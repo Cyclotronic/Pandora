@@ -1481,6 +1481,7 @@ impl GpibMonitor {
                                             display_state: None,
                                             display_pending: false,
                                             epoch_origin_idx: None,
+                                            epoch_origin_utc: app.cal72_epoch_origin_utc,
                                             cached_available_constants: Vec::new(),
                                             cached_epoch_samples: Vec::new(),
                                             last_fault: None,

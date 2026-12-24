@@ -537,7 +537,7 @@ impl Cal72AnalyzerPanel {
                     ui.separator();
                     draw_pill(
                         ui,
-                        &format!("Custom Epoch / Origin: {ep_lbl}"),
+                        &format!("Global Epoch / Origin: {ep_lbl}"),
                         pal.weak,
                         pal.card_alt_bg,
                     );
@@ -549,11 +549,11 @@ impl Cal72AnalyzerPanel {
                                 .color(pal.weak),
                         )
                         .on_hover_text(
-                            "Restore elapsed time (Day 0.000) and baseline (Δ = 0.000 ppm) to the original first recorded sample (raw CSV untouched)",
+                            "Restore elapsed time (Day 0.000) and baseline (Δ = 0.000 ppm) to the original first recorded sample across all meters (raw CSV untouched)",
                         )
                         .clicked()
                     {
-                        app.reset_cal72_epoch_origin(Some(slot_idx));
+                        app.reset_cal72_epoch_origin(None);
                     }
                 }
 
@@ -822,17 +822,18 @@ impl Cal72AnalyzerPanel {
                 crate::panels::options_drawer::OptionsDrawerPanel::show_time_axis_segmented(
                     app, ui, pal,
                 );
-                if app
-                    .cal72_slots
-                    .get(slot_idx)
-                    .is_some_and(|s| s.has_custom_epoch())
+                if (app.cal72_epoch_origin_utc.is_some()
+                    || app
+                        .cal72_slots
+                        .get(slot_idx)
+                        .is_some_and(|s| s.has_custom_epoch()))
                     && ui
                         .small_button(
                             RichText::new("Reset Epoch / Origin to Start").color(pal.weak),
                         )
                         .clicked()
                 {
-                    app.reset_cal72_epoch_origin(Some(slot_idx));
+                    app.reset_cal72_epoch_origin(None);
                 }
                 ui.label(
                     RichText::new(

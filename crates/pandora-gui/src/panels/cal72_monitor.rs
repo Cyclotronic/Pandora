@@ -57,18 +57,29 @@ pub(crate) fn resolve_hovered_slot_origin_unix(
             })
         });
     matched
-        .and_then(|s| slot_origin_unix_for(s.epoch_samples()))
+        .and_then(|s| {
+            s.epoch_origin_utc
+                .map(pandora_core::datetime_to_unix_secs)
+                .or_else(|| slot_origin_unix_for(s.epoch_samples()))
+        })
         .unwrap_or(fallback_unix)
 }
 
 /// Resolves the SN18A drift-limit cone origin in Stacked Monitor `Timestamp` mode.
-/// When visible slots have differing custom Epochs, anchors the cone to the active focused slot's
-/// Epoch (or the sole custom-epoch visible slot) instead of an unrelated earlier slot's start.
+/// When a unified global UTC Epoch is active, anchors the cone to that shared UTC epoch.
+/// Otherwise falls back to the focused / sole custom-epoch visible slot.
 pub(crate) fn resolve_sn18a_cone_origin_unix(
     slots: &[Cal72SlotUiState],
     selected_slot_idx: usize,
     fallback_unix: f64,
 ) -> f64 {
+    if let Some(t_epoch) = slots
+        .iter()
+        .find(|s| s.visible_on_plot && s.epoch_origin_utc.is_some())
+        .and_then(|s| s.epoch_origin_utc)
+    {
+        return pandora_core::datetime_to_unix_secs(t_epoch);
+    }
     let custom_visible: Vec<(usize, &Cal72SlotUiState)> = slots
         .iter()
         .enumerate()
@@ -131,14 +142,16 @@ pub(crate) fn resolve_cal72_context_target(
 
     let slot = &slots[slot_idx];
     let origin_idx = slot.effective_epoch_idx();
-    let origin_t0 = slot.samples[origin_idx..]
-        .iter()
-        .find(|s| s.has_valid_cal72())
-        .or_else(|| slot.samples.get(origin_idx))
-        .map(|s| s.timestamp_utc);
+    let origin_t0 = slot.epoch_origin_utc.or_else(|| {
+        slot.samples[origin_idx..]
+            .iter()
+            .find(|s| s.has_valid_cal72())
+            .or_else(|| slot.samples.get(origin_idx))
+            .map(|s| s.timestamp_utc)
+    });
     let rel_secs = |s: &pandora_core::Cal72Sample| -> f64 {
         if let Some(t0) = origin_t0 {
-            if origin_idx > 0 {
+            if slot.epoch_origin_utc.is_some() || origin_idx > 0 {
                 return ((s.timestamp_utc - t0).num_milliseconds() as f64 / 1_000.0).max(0.0);
             }
         }
@@ -218,8 +231,8 @@ pub(crate) fn apply_graph_point_action(
         }) => {
             app.set_cal72_epoch_origin(slot_idx, sample_idx);
         }
-        Some(GraphPointContextAction::ResetEpochOrigin { slot_idx }) => {
-            app.reset_cal72_epoch_origin(Some(slot_idx));
+        Some(GraphPointContextAction::ResetEpochOrigin { .. }) => {
+            app.reset_cal72_epoch_origin(None);
         }
         None => {}
     }
@@ -994,6 +1007,7 @@ impl Cal72MonitorPanel {
                         display_state: None,
                         display_pending: false,
                         epoch_origin_idx: None,
+                        epoch_origin_utc: app.cal72_epoch_origin_utc,
                         cached_available_constants: Vec::new(),
                         cached_epoch_samples: Vec::new(),
                         last_fault: None,
@@ -2082,18 +2096,48 @@ impl Cal72MonitorPanel {
                     app, ui, pal,
                 );
 
-                let active_epochs: Vec<String> = app
-                    .cal72_slots
-                    .iter()
-                    .filter_map(|s| {
-                        s.epoch_indicator_label()
-                            .map(|lbl| format!("{}: {lbl}", s.label))
-                    })
-                    .collect();
-                if !active_epochs.is_empty() {
+                ui.separator();
+                ui.label(
+                    RichText::new("Global Epoch (UTC):")
+                        .size(11.5)
+                        .color(pal.text_muted),
+                );
+                let ep_resp = ui.add(
+                    egui::TextEdit::singleline(&mut app.cal72_epoch_input_text)
+                        .desired_width(162.0)
+                        .hint_text("YYYY-MM-DD HH:MM:SS UTC"),
+                );
+                let enter_apply =
+                    ep_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui
+                    .small_button("Set Epoch")
+                    .on_hover_text(
+                        "Apply a shared UTC Epoch / Origin across all graphed meters and series (YYYY-MM-DD HH:MM:SS UTC or YYYY-MM-DD)",
+                    )
+                    .clicked()
+                    || enter_apply
+                {
+                    if let Some(parsed_utc) =
+                        pandora_core::parse_epoch_utc_input(&app.cal72_epoch_input_text)
+                    {
+                        app.set_cal72_epoch_origin_utc(parsed_utc, None);
+                    } else if !app.cal72_epoch_input_text.trim().is_empty() {
+                        app.push_log(
+                            pandora_core::LogLevel::Warn,
+                            format!(
+                                "Invalid UTC Epoch timestamp '{}'. Expected YYYY-MM-DD HH:MM:SS UTC (or YYYY-MM-DD).",
+                                app.cal72_epoch_input_text.trim()
+                            ),
+                        );
+                    }
+                }
+                if let Some(global_utc) = app.cal72_epoch_origin_utc {
                     draw_pill(
                         ui,
-                        &format!("Custom Epoch / Origin — {}", active_epochs.join(" | ")),
+                        &format!(
+                            "Global Epoch: {}",
+                            global_utc.format("%Y-%m-%d %H:%M:%S UTC")
+                        ),
                         pal.weak,
                         pal.card_alt_bg,
                     );
@@ -2105,11 +2149,42 @@ impl Cal72MonitorPanel {
                                 .color(pal.weak),
                         )
                         .on_hover_text(
-                            "Restore elapsed time (Day 0.000) and baseline (Δ = 0.000 ppm) to the first recorded sample for all units (raw CSV untouched)",
+                            "Restore elapsed time (Day 0.000) and baseline (Δ = 0.000 ppm) to the first recorded sample across all meters (raw CSV untouched)",
                         )
                         .clicked()
                     {
                         app.reset_cal72_epoch_origin(None);
+                    }
+                } else {
+                    let active_epochs: Vec<String> = app
+                        .cal72_slots
+                        .iter()
+                        .filter_map(|s| {
+                            s.epoch_indicator_label()
+                                .map(|lbl| format!("{}: {lbl}", s.label))
+                        })
+                        .collect();
+                    if !active_epochs.is_empty() {
+                        draw_pill(
+                            ui,
+                            &format!("Custom Epoch / Origin — {}", active_epochs.join(" | ")),
+                            pal.weak,
+                            pal.card_alt_bg,
+                        );
+                        if ui
+                            .button(
+                                RichText::new("Reset Epoch / Origin to Start")
+                                    .size(11.8)
+                                    .strong()
+                                    .color(pal.weak),
+                            )
+                            .on_hover_text(
+                                "Restore elapsed time (Day 0.000) and baseline (Δ = 0.000 ppm) to the first recorded sample for all units (raw CSV untouched)",
+                            )
+                            .clicked()
+                        {
+                            app.reset_cal72_epoch_origin(None);
+                        }
                     }
                 }
 
@@ -3475,11 +3550,13 @@ impl Cal72MonitorPanel {
                 continue;
             }
             let origin_idx = slot.effective_epoch_idx();
-            let origin_t0 = slot.samples[origin_idx..]
-                .iter()
-                .find(|p| p.has_valid_cal72())
-                .or_else(|| slot.samples.get(origin_idx))
-                .map(|p| p.timestamp_utc);
+            let origin_t0 = slot.epoch_origin_utc.or_else(|| {
+                slot.samples[origin_idx..]
+                    .iter()
+                    .find(|p| p.has_valid_cal72())
+                    .or_else(|| slot.samples.get(origin_idx))
+                    .map(|p| p.timestamp_utc)
+            });
             let c0 = slot.samples[origin_idx..]
                 .iter()
                 .find_map(|p| p.constant_value(&const_key))
@@ -3487,7 +3564,7 @@ impl Cal72MonitorPanel {
             let start_idx = slot.samples.len().saturating_sub(n_limit);
             for (offset, samp) in slot.samples[start_idx..].iter().enumerate() {
                 let samp_idx = start_idx + offset;
-                let rel_h = if origin_idx > 0 {
+                let rel_h = if slot.has_custom_epoch() {
                     origin_t0.map_or(samp.elapsed_hours, |t0| {
                         (samp.timestamp_utc - t0).num_milliseconds() as f64 / 3_600_000.0
                     })
@@ -4870,7 +4947,7 @@ impl Cal72MonitorPanel {
         let n = slot.samples.len();
         let selected_slot_idx = app.cal72_selected_slot_idx;
         let origin_idx = slot.effective_epoch_idx();
-        let has_custom_epoch = origin_idx > 0;
+        let has_custom_epoch = slot.has_custom_epoch();
         let epoch_baseline = has_custom_epoch
             .then(|| {
                 slot.samples[origin_idx..]
@@ -4879,7 +4956,9 @@ impl Cal72MonitorPanel {
                     .or_else(|| slot.samples.get(origin_idx))
             })
             .flatten();
-        let epoch_t0 = epoch_baseline.map(|s| s.timestamp_utc);
+        let epoch_t0 = slot
+            .epoch_origin_utc
+            .or_else(|| epoch_baseline.map(|s| s.timestamp_utc));
         let epoch_c0 = epoch_baseline
             .map(|s| s.cal72)
             .filter(|v| v.is_finite() && v.abs() > 1e-12);
@@ -4888,7 +4967,7 @@ impl Cal72MonitorPanel {
             ui.horizontal_wrapped(|ui| {
                 draw_pill(
                     ui,
-                    &format!("Custom Epoch / Origin: {ep_lbl}"),
+                    &format!("Global Epoch / Origin: {ep_lbl}"),
                     pal.weak,
                     pal.card_alt_bg,
                 );
@@ -4900,7 +4979,7 @@ impl Cal72MonitorPanel {
                             .color(pal.weak),
                     )
                     .on_hover_text(
-                        "Restore Hours and Δ (ppm) to the original first recorded sample (raw CSV untouched)",
+                        "Restore Hours and Δ (ppm) to the original first recorded sample across all meters (raw CSV untouched)",
                     )
                     .clicked()
                 {
@@ -4988,7 +5067,7 @@ impl Cal72MonitorPanel {
                             row.set_selected(true);
                         }
                         let s = &slot.samples[sample_idx];
-                        let is_epoch_row = has_custom_epoch && sample_idx == origin_idx;
+                        let is_epoch_row = has_custom_epoch && origin_idx < n && sample_idx == origin_idx;
                         let is_pre_epoch = has_custom_epoch && sample_idx < origin_idx;
                         let disp_hours = if let Some(t0) = epoch_t0 {
                             (s.timestamp_utc - t0).num_milliseconds() as f64 / 3_600_000.0
@@ -5146,7 +5225,7 @@ impl Cal72MonitorPanel {
             app.cal72_scroll_to_highlight = false;
         }
         if reset_table_epoch {
-            app.reset_cal72_epoch_origin(Some(selected_slot_idx));
+            app.reset_cal72_epoch_origin(None);
         }
     }
 
@@ -5679,6 +5758,7 @@ mod tests {
             display_state: None,
             display_pending: false,
             epoch_origin_idx,
+            epoch_origin_utc: None,
             cached_available_constants: Vec::new(),
             cached_epoch_samples: Vec::new(),
             last_fault: None,

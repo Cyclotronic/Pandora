@@ -1350,6 +1350,8 @@ struct DeepReq {
     iso_tol_c: f64,
     #[serde(default)]
     epoch_origin_idx: Option<usize>,
+    #[serde(default)]
+    epoch_origin_utc: Option<String>,
 }
 
 fn default_const_key() -> String {
@@ -1930,8 +1932,15 @@ fn handle_http_connection(
                 drift_limit_ppm_per_day: g.cal72_config.drift_limit_ppm_per_day,
                 ..AnalysisWindowSpec::default()
             };
-            let eff_samples =
-                pandora_core::reanchor_samples_at_epoch(&slot.samples, req.epoch_origin_idx);
+            let eff_samples = if let Some(parsed_utc) = req
+                .epoch_origin_utc
+                .as_deref()
+                .and_then(pandora_core::parse_epoch_utc_input)
+            {
+                pandora_core::reanchor_samples_at_epoch_utc(&slot.samples, Some(parsed_utc))
+            } else {
+                pandora_core::reanchor_samples_at_epoch(&slot.samples, req.epoch_origin_idx)
+            };
             let deep = analyze_slot_deep(&slot.slot_id, &eff_samples, &spec);
             let js = serde_json::to_string(&deep).unwrap_or_else(|_| "{}".into());
             write_json(&mut stream, 200, &js)

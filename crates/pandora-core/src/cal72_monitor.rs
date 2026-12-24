@@ -2514,6 +2514,125 @@ pub fn reanchor_samples_at_epoch(
     out
 }
 
+/// Resolves the anchor index for a shared UTC epoch timestamp across any timestamped series.
+///
+/// Returns the index of the earliest valid (non-FAULT) sample whose timestamp is at or after
+/// `epoch_utc`:
+/// - If the series started at or after `epoch_utc`, returns the first valid sample index so no
+///   data is dropped.
+/// - `FAULT` / invalid rows are always skipped and never selected as the epoch anchor.
+/// - If the series has no valid samples at or after `epoch_utc`, returns `None`.
+pub fn resolve_epoch_index_for_timestamp<T, FTime, FValid>(
+    samples: &[T],
+    epoch_utc: DateTime<Utc>,
+    mut time_of: FTime,
+    mut is_valid: FValid,
+) -> Option<usize>
+where
+    FTime: FnMut(&T) -> DateTime<Utc>,
+    FValid: FnMut(&T) -> bool,
+{
+    let mut best: Option<(usize, DateTime<Utc>)> = None;
+    for (idx, s) in samples.iter().enumerate() {
+        if !is_valid(s) {
+            continue;
+        }
+        let ts = time_of(s);
+        if ts >= epoch_utc {
+            match best {
+                None => best = Some((idx, ts)),
+                Some((_, best_ts)) if ts < best_ts => best = Some((idx, ts)),
+                _ => {}
+            }
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+/// Convenience wrapper around [`resolve_epoch_index_for_timestamp`] for [`Cal72Sample`] series,
+/// excluding `FAULT` rows (`!s.has_valid_cal72()`).
+pub fn resolve_cal72_epoch_index_at_utc(
+    samples: &[Cal72Sample],
+    epoch_utc: DateTime<Utc>,
+) -> Option<usize> {
+    resolve_epoch_index_for_timestamp(
+        samples,
+        epoch_utc,
+        |s| s.timestamp_utc,
+        |s| s.has_valid_cal72(),
+    )
+}
+
+/// Returns a non-destructive derived slice of `samples` anchored to a shared UTC `epoch_utc`.
+///
+/// - Resolves the anchor to the earliest valid (non-FAULT) sample with `timestamp_utc >= epoch_utc`.
+/// - Re-anchors `elapsed_hours` relative to `epoch_utc` (`>= 0.0 h`) so all meters/series share
+///   the exact same `t = 0` timeline even when a series started after `epoch_utc`.
+/// - Re-anchors `cal72_ppm` (`0.000 ppm`) to that resolved valid anchor sample.
+/// - When `epoch_utc` is `None`, returns `samples.to_vec()` unchanged.
+/// - When `samples` has no valid (non-FAULT) samples at or after `epoch_utc`, returns an empty `Vec`.
+pub fn reanchor_samples_at_epoch_utc(
+    samples: &[Cal72Sample],
+    epoch_utc: Option<DateTime<Utc>>,
+) -> Vec<Cal72Sample> {
+    let Some(t_epoch) = epoch_utc else {
+        return samples.to_vec();
+    };
+    let Some(idx) = resolve_cal72_epoch_index_at_utc(samples, t_epoch) else {
+        return Vec::new();
+    };
+    let mut out = samples[idx..].to_vec();
+    let c0 = out[0].cal72;
+    for s in out.iter_mut() {
+        let dt_secs = (s.timestamp_utc - t_epoch).num_milliseconds() as f64 / 1000.0;
+        s.elapsed_hours = (dt_secs / 3600.0).max(0.0);
+        if s.has_valid_cal72() {
+            s.cal72_ppm = ((s.cal72 - c0) / c0) * 1e6;
+        } else {
+            s.cal72_ppm = f64::NAN;
+        }
+    }
+    out
+}
+
+/// Parses an operator-supplied UTC epoch timestamp string into `DateTime<Utc>`.
+///
+/// Accepts RFC 3339 (`2026-12-03T12:34:56Z`), `YYYY-MM-DD HH:MM:SS UTC`,
+/// `YYYY-MM-DD HH:MM:SS`, `YYYY-MM-DD HH:MM`, or `YYYY-MM-DD` (00:00:00 UTC).
+pub fn parse_epoch_utc_input(raw: &str) -> Option<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    let stripped = trimmed
+        .strip_suffix("UTC")
+        .or_else(|| trimmed.strip_suffix("utc"))
+        .or_else(|| trimmed.strip_suffix('Z'))
+        .or_else(|| trimmed.strip_suffix('z'))
+        .unwrap_or(trimmed)
+        .trim();
+    for fmt in [
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M",
+    ] {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(stripped, fmt) {
+            return Some(DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc));
+        }
+    }
+    if let Ok(nd) = NaiveDate::parse_from_str(stripped, "%Y-%m-%d") {
+        let ndt = nd.and_hms_opt(0, 0, 0)?;
+        return Some(DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc));
+    }
+    None
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SlashDateOrder {
     MonthDayYear,
@@ -5858,6 +5977,102 @@ CAL? 176 = 39.56
         assert_eq!(samples.len(), 6);
         assert!((samples[2].elapsed_hours - 48.0).abs() < 1e-9);
         assert!((samples[2].cal72_ppm - 10.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn reanchor_samples_at_epoch_utc_handles_sync_late_start_faults_and_empty_tail() {
+        let t0 = DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mk = |hours: i64, cal72: f64, event_kind: &str| Cal72Sample {
+            timestamp_utc: t0 + chrono::Duration::hours(hours),
+            elapsed_hours: hours as f64,
+            slot_id: "slot_1".into(),
+            meter_id: "HP3458A".into(),
+            event_kind: event_kind.into(),
+            temp_c: 35.0,
+            temp_imputed: false,
+            cal72,
+            cal72_ppm: 0.0,
+            cal73: None,
+            dcv_mean_v: None,
+            cal_40k_ohm: Some(40_000.0),
+            cal_7v_ref: Some(7.0),
+            calnum: Some(12),
+            rms_noise_ppm: None,
+            allan_dev_ppm: None,
+            nplc1_vs_100_ppm: None,
+            err_codes: String::new(),
+            extra_constants: BTreeMap::new(),
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
+            calstr: String::new(),
+            annotation: None,
+        };
+
+        // Series with a FAULT row right at the epoch timestamp (48h) and valid samples at 0h, 24h, 49h, 72h.
+        let mut s_with_fault = vec![
+            mk(0, 1.000_000_00, "ACAL_DCV"),
+            mk(24, 1.000_002_00, "ACAL_DCV"),
+            mk(48, f64::NAN, "FAULT"),
+            mk(49, 1.000_005_00, "ACAL_DCV"),
+            mk(72, 1.000_006_00, "ACAL_DCV"),
+        ];
+        renormalize_samples(&mut s_with_fault);
+
+        let epoch_utc = t0 + chrono::Duration::hours(48);
+        assert_eq!(
+            resolve_cal72_epoch_index_at_utc(&s_with_fault, epoch_utc),
+            Some(3)
+        );
+        let re = reanchor_samples_at_epoch_utc(&s_with_fault, Some(epoch_utc));
+        assert_eq!(re.len(), 2);
+        // Elapsed hours are relative to shared epoch_utc (49h - 48h = 1.0h, 72h - 48h = 24.0h)
+        assert!((re[0].elapsed_hours - 1.0).abs() < 1e-9);
+        assert!((re[0].cal72_ppm - 0.0).abs() < 1e-9);
+        assert!((re[1].elapsed_hours - 24.0).abs() < 1e-9);
+        assert!((re[1].cal72_ppm - 1.0).abs() < 1e-3);
+
+        // Series that started AFTER epoch_utc (at 72h, 96h) remains completely intact
+        let mut late_series = vec![
+            mk(72, 1.000_010_00, "ACAL_DCV"),
+            mk(96, 1.000_012_00, "ACAL_DCV"),
+        ];
+        renormalize_samples(&mut late_series);
+        assert_eq!(
+            resolve_cal72_epoch_index_at_utc(&late_series, epoch_utc),
+            Some(0)
+        );
+        let re_late = reanchor_samples_at_epoch_utc(&late_series, Some(epoch_utc));
+        assert_eq!(re_late.len(), 2);
+        assert!((re_late[0].elapsed_hours - 24.0).abs() < 1e-9);
+        assert!((re_late[0].cal72_ppm - 0.0).abs() < 1e-9);
+        assert!((re_late[1].elapsed_hours - 48.0).abs() < 1e-9);
+
+        // Series with no valid samples at or after epoch_utc yields None / empty slice
+        let early_only = vec![
+            mk(0, 1.000_000_00, "ACAL_DCV"),
+            mk(24, 1.000_001_00, "ACAL_DCV"),
+            mk(60, f64::NAN, "FAULT"),
+        ];
+        assert_eq!(
+            resolve_cal72_epoch_index_at_utc(&early_only, epoch_utc),
+            None
+        );
+        assert!(reanchor_samples_at_epoch_utc(&early_only, Some(epoch_utc)).is_empty());
+
+        // Date/time parser accepts standard UTC formats
+        assert_eq!(
+            parse_epoch_utc_input("2026-12-03 00:00:00 UTC"),
+            Some(epoch_utc)
+        );
+        assert_eq!(
+            parse_epoch_utc_input("2026-12-03T00:00:00Z"),
+            Some(epoch_utc)
+        );
+        assert_eq!(parse_epoch_utc_input("2026-12-03"), Some(epoch_utc));
+        assert_eq!(parse_epoch_utc_input("not-a-date"), None);
     }
 
     #[test]

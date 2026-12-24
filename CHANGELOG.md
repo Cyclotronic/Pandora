@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.113] - 2026-12-24
+
+### Added
+- **Unified Timestamp-Based Epoch Origin Across All Graphed Meters & Series (`pandora-core`, `pandora-gui`)**:
+  - **Shared UTC Epoch Resolution (`pandora_core::cal72_monitor`)**: Added generic `resolve_epoch_index_for_timestamp`, `resolve_cal72_epoch_index_at_utc`, `reanchor_samples_at_epoch_utc`, and `parse_epoch_utc_input` helpers so setting an epoch captures a single UTC timestamp and synchronizes every series to its earliest valid (non-FAULT) sample at or after that timestamp while re-anchoring `elapsed_hours` to the shared UTC timeline. Series starting after the epoch remain completely intact without losing data, and `FAULT` rows are always excluded from epoch anchoring.
+  - **Synchronized Multi-Meter Epoch in `Pandora-3458A` (Desktop GUI, Deep Analyzer & Web UI)**: Right-clicking any datapoint and selecting **Set as Epoch / Origin** now applies that UTC timestamp globally across all loaded meters and graphed series (Stacked Monitor, SN18A drift-limit cone, OLS/bivariate drift regressions, Allan deviation, Deep Analyzer, Recent Readings, and Raw Log table highlights).
+  - **Direct UTC Date/Time Epoch Control & Lockstep Reset**: Added a **Global Epoch (UTC)** input (`YYYY-MM-DD HH:MM:SS UTC` / `YYYY-MM-DD`) and active epoch badge in both the Desktop GUI and Web UI Stacked Monitor toolbars, plus lockstep **Reset Epoch / Origin to Start** across all meters and `/api/deep` support for `epoch_origin_utc`.
+
 ## [0.6.112] - 2026-12-24
 
 ### Changed

@@ -380,11 +380,14 @@ pub struct Cal72SlotUiState {
     pub keep_display_name: bool,
     pub display_state: Option<pandora_instruments::Hp3458ADisplayState>,
     pub display_pending: bool,
-    /// Non-destructive custom Epoch / Origin sample index into `samples` (`None` = session start).
+    /// Non-destructive custom Epoch / Origin sample index into `samples` (`None` = session start,
+    /// or no valid samples at/after `epoch_origin_utc` when a global UTC epoch is active).
     pub epoch_origin_idx: Option<usize>,
+    /// Shared global UTC Epoch / Origin timestamp applied across all graphed meters/series.
+    pub epoch_origin_utc: Option<chrono::DateTime<chrono::Utc>>,
     /// Cached `available_constants_in_samples(&samples)` recomputed only when `samples` changes.
     pub cached_available_constants: Vec<(String, String, usize)>,
-    /// Cached re-anchored epoch slice (populated only when `epoch_origin_idx` is `Some(i)` with `i > 0`).
+    /// Cached re-anchored epoch slice (populated when `epoch_origin_utc` is `Some(_)` or `epoch_origin_idx` is `Some(i)` with `i > 0`).
     pub cached_epoch_samples: Vec<Cal72Sample>,
     /// Most recent live transport/connection fault for this slot (not written to measurement CSV).
     pub last_fault: Option<(chrono::DateTime<chrono::Utc>, String)>,
@@ -392,16 +395,23 @@ pub struct Cal72SlotUiState {
 
 impl Cal72SlotUiState {
     /// Recomputes per-slot derived caches (`cached_available_constants` and `cached_epoch_samples`).
-    /// Call whenever `samples` or `epoch_origin_idx` is modified.
+    /// Call whenever `samples`, `epoch_origin_utc`, or `epoch_origin_idx` is modified.
     pub fn refresh_sample_caches(&mut self) {
         self.cached_available_constants =
             pandora_core::available_constants_in_samples(&self.samples);
-        let eff_idx = self.effective_epoch_idx();
-        if eff_idx > 0 {
+        if let Some(t_epoch) = self.epoch_origin_utc {
+            self.epoch_origin_idx =
+                pandora_core::resolve_cal72_epoch_index_at_utc(&self.samples, t_epoch);
             self.cached_epoch_samples =
-                pandora_core::reanchor_samples_at_epoch(&self.samples, Some(eff_idx));
+                pandora_core::reanchor_samples_at_epoch_utc(&self.samples, Some(t_epoch));
         } else {
-            self.cached_epoch_samples.clear();
+            let eff_idx = self.effective_epoch_idx();
+            if eff_idx > 0 {
+                self.cached_epoch_samples =
+                    pandora_core::reanchor_samples_at_epoch(&self.samples, Some(eff_idx));
+            } else {
+                self.cached_epoch_samples.clear();
+            }
         }
     }
 
@@ -410,10 +420,15 @@ impl Cal72SlotUiState {
         &self.cached_available_constants
     }
 
-    /// Returns the effective origin sample index clamped to `samples` (`0` = original start).
-    /// If the stored index points at a legacy `FAULT` placeholder row, advances to the first
-    /// valid measurement sample at or after it so plots, overlays, and tables stay aligned.
+    /// Returns the effective origin sample index clamped to `0..=samples.len()`.
+    /// - When a shared `epoch_origin_utc` is active and no valid sample exists at/after it,
+    ///   returns `self.samples.len()` (empty tail slice).
+    /// - Otherwise advances past any legacy `FAULT` placeholder row to the first valid sample.
     pub fn effective_epoch_idx(&self) -> usize {
+        if let Some(t_epoch) = self.epoch_origin_utc {
+            return pandora_core::resolve_cal72_epoch_index_at_utc(&self.samples, t_epoch)
+                .unwrap_or(self.samples.len());
+        }
         let Some(idx) = self
             .epoch_origin_idx
             .filter(|&i| i > 0 && i < self.samples.len())
@@ -429,15 +444,17 @@ impl Cal72SlotUiState {
         }
     }
 
-    /// True when a custom non-zero Epoch / Origin is active for this slot.
+    /// True when a custom Epoch / Origin is active for this slot.
     pub fn has_custom_epoch(&self) -> bool {
-        self.effective_epoch_idx() > 0
+        self.epoch_origin_utc.is_some() || self.effective_epoch_idx() > 0
     }
 
     /// Returns a borrowed slice starting at the active Epoch / Origin,
-    /// re-anchored to `elapsed_hours = 0.0` (`Day 0.000`) and `cal72_ppm = 0.000` (zero per-frame copy).
+    /// re-anchored to the shared epoch timeline and `cal72_ppm = 0.000` (zero per-frame copy).
     pub fn epoch_samples(&self) -> &[Cal72Sample] {
-        if self.has_custom_epoch() && !self.cached_epoch_samples.is_empty() {
+        if self.epoch_origin_utc.is_some()
+            || (self.has_custom_epoch() && !self.cached_epoch_samples.is_empty())
+        {
             &self.cached_epoch_samples
         } else {
             &self.samples
@@ -446,6 +463,15 @@ impl Cal72SlotUiState {
 
     /// Returns a concise human-readable indicator of the active custom Epoch / Origin, if any.
     pub fn epoch_indicator_label(&self) -> Option<String> {
+        if let Some(t_epoch) = self.epoch_origin_utc {
+            let utc_str = t_epoch.format("%Y-%m-%d %H:%M:%S UTC");
+            let idx = self.effective_epoch_idx();
+            return if idx < self.samples.len() {
+                Some(format!("Sample #{} ({utc_str})", idx + 1))
+            } else {
+                Some(format!("No samples >= {utc_str}"))
+            };
+        }
         let idx = self.effective_epoch_idx();
         if idx == 0 {
             return None;
@@ -460,8 +486,8 @@ impl Cal72SlotUiState {
 }
 
 /// Cache key for `Cal5700App::get_or_compute_deep_analysis`:
-/// `(slot_idx, sample_count, last_timestamp_ms, effective_epoch_idx, window_spec)`.
-type Cal72DeepCacheKey = (usize, usize, i64, usize, AnalysisWindowSpec);
+/// `(slot_idx, sample_count, last_timestamp_ms, effective_epoch_idx, epoch_origin_utc_ms, window_spec)`.
+type Cal72DeepCacheKey = (usize, usize, i64, usize, Option<i64>, AnalysisWindowSpec);
 
 /// Optional automated screenshot-tour state (`--capture-screenshots <dir>`).
 pub struct ScreenshotTour {
@@ -760,6 +786,10 @@ pub struct Cal5700App {
     pub cal72_recent_readings_count: usize,
     pub cal72_recent_table_open: bool,
     pub cal72_recent_unit_filter: Option<usize>,
+    /// Shared global UTC Epoch / Origin timestamp applied across all 3458A meter slots.
+    pub cal72_epoch_origin_utc: Option<DateTime<Utc>>,
+    /// Editable UTC date/time text buffer for direct global Epoch / Origin entry.
+    pub cal72_epoch_input_text: String,
     cal72_deep_cache: Option<(Cal72DeepCacheKey, DeepSlotAnalysis)>,
 
     // Global Panel & Drawer Layout State
@@ -1117,6 +1147,7 @@ impl Cal5700App {
                 display_state: None,
                 display_pending: false,
                 epoch_origin_idx: None,
+                epoch_origin_utc: None,
                 cached_available_constants: Vec::new(),
                 cached_epoch_samples: Vec::new(),
                 last_fault: None,
@@ -1371,6 +1402,8 @@ impl Cal5700App {
             cal72_recent_readings_count: 5,
             cal72_recent_table_open: true,
             cal72_recent_unit_filter: None,
+            cal72_epoch_origin_utc: None,
+            cal72_epoch_input_text: String::new(),
             cal72_deep_cache: None,
             left_panel_collapsed: false,
             options_drawer_open: false,
@@ -1491,72 +1524,115 @@ impl Cal5700App {
             });
     }
 
-    /// Non-destructively sets `sample_idx` as the Epoch / Origin (`t = 0`, `Δ = 0.000 ppm`)
-    /// for `slot_idx` and recalculates all derived analyses and plots from that point forward.
+    /// Non-destructively captures the UTC timestamp of `sample_idx` (advancing past any `FAULT`
+    /// placeholder row to the nearest valid sample) on `slot_idx` and applies it as the unified
+    /// global Epoch / Origin across **all** meter slots.
     pub fn set_cal72_epoch_origin(&mut self, slot_idx: usize, sample_idx: usize) {
-        let limit = self.cal72_drift_limit_ppm_day.clamp(0.005, 50.0);
-        let Some(slot) = self.cal72_slots.get_mut(slot_idx) else {
+        let Some(slot) = self.cal72_slots.get(slot_idx) else {
             return;
         };
         if slot.samples.is_empty() {
             return;
         }
         let clamped_idx = sample_idx.min(slot.samples.len() - 1);
-        let ts_str = slot.samples[clamped_idx]
-            .timestamp_utc
-            .format("%Y-%m-%d %H:%M:%S UTC")
-            .to_string();
-        let slot_label = slot.label.clone();
-        slot.epoch_origin_idx = (clamped_idx > 0).then_some(clamped_idx);
-        slot.refresh_sample_caches();
-        let eff_len = slot.epoch_samples().len();
-        let analysis = analyze_slot_with_limit(&slot.slot_id, slot.epoch_samples(), limit);
-        slot.analysis = analysis;
-        self.cal72_deep_cache = None;
-        self.reset_plot_zoom();
-        if clamped_idx == 0 {
-            self.push_log(
-                LogLevel::Info,
-                format!("{slot_label}: Epoch / Origin set to session start (Sample #1, {ts_str})"),
-            );
+        let resolved_idx = if slot.samples[clamped_idx].has_valid_cal72() {
+            Some(clamped_idx)
         } else {
+            slot.samples[clamped_idx..]
+                .iter()
+                .position(|s| s.has_valid_cal72())
+                .map(|rel| clamped_idx + rel)
+        };
+        let Some(valid_idx) = resolved_idx else {
             self.push_log(
-                LogLevel::Info,
+                LogLevel::Warn,
                 format!(
-                    "{slot_label}: Set Epoch / Origin to Sample #{} ({ts_str}) — recalculated {} samples from t = 0, Δ = 0.000 ppm",
-                    clamped_idx + 1,
-                    eff_len
+                    "{}: Cannot set Epoch / Origin on a FAULT-only tail with no valid measurement samples",
+                    slot.label
                 ),
             );
+            return;
+        };
+        let epoch_utc = slot.samples[valid_idx].timestamp_utc;
+        let slot_label = slot.label.clone();
+        self.set_cal72_epoch_origin_utc(epoch_utc, Some((slot_label, valid_idx)));
+    }
+
+    /// Non-destructively applies a shared UTC timestamp (`epoch_utc`) as the unified Epoch / Origin
+    /// across **all** loaded 3458A meter slots, re-anchoring every slot to its earliest valid
+    /// (non-FAULT) sample at or after `epoch_utc`.
+    pub fn set_cal72_epoch_origin_utc(
+        &mut self,
+        epoch_utc: DateTime<Utc>,
+        source: Option<(String, usize)>,
+    ) {
+        let limit = self.cal72_drift_limit_ppm_day.clamp(0.005, 50.0);
+        let ts_str = epoch_utc.format("%Y-%m-%d %H:%M:%S UTC").to_string();
+        self.cal72_epoch_origin_utc = Some(epoch_utc);
+        self.cal72_epoch_input_text = ts_str.clone();
+        let mut synced_slots = 0usize;
+        let mut total_eff_samples = 0usize;
+        for slot in &mut self.cal72_slots {
+            slot.epoch_origin_utc = Some(epoch_utc);
+            slot.refresh_sample_caches();
+            let eff_len = slot.epoch_samples().len();
+            if !slot.samples.is_empty() {
+                synced_slots += 1;
+                total_eff_samples += eff_len;
+            }
+            slot.analysis = analyze_slot_with_limit(&slot.slot_id, slot.epoch_samples(), limit);
+        }
+        self.cal72_deep_cache = None;
+        self.reset_plot_zoom();
+        match source {
+            Some((slot_label, valid_idx)) => {
+                self.push_log(
+                    LogLevel::Info,
+                    format!(
+                        "Set unified Epoch / Origin to {ts_str} (from {slot_label} Sample #{}) — synchronized {synced_slots} meter(s), {total_eff_samples} samples from t = 0",
+                        valid_idx + 1
+                    ),
+                );
+            }
+            None => {
+                self.push_log(
+                    LogLevel::Info,
+                    format!(
+                        "Set unified Epoch / Origin to {ts_str} — synchronized {synced_slots} meter(s), {total_eff_samples} samples from t = 0"
+                    ),
+                );
+            }
         }
     }
 
-    /// Restores the Epoch / Origin back to the original first recorded sample (`index 0`).
-    /// Pass `Some(slot_idx)` to reset one slot, or `None` to reset all slots with a custom epoch.
-    pub fn reset_cal72_epoch_origin(&mut self, slot_idx: Option<usize>) {
+    /// Restores the shared Epoch / Origin back to each meter's original first recorded sample
+    /// (`index 0`) across **all** slots in lockstep.
+    pub fn reset_cal72_epoch_origin(&mut self, _slot_idx: Option<usize>) {
         let limit = self.cal72_drift_limit_ppm_day.clamp(0.005, 50.0);
+        let had_global = self.cal72_epoch_origin_utc.take().is_some();
+        self.cal72_epoch_input_text.clear();
         let mut reset_labels: Vec<String> = Vec::new();
-        for (i, slot) in self.cal72_slots.iter_mut().enumerate() {
-            if let Some(target) = slot_idx {
-                if i != target {
-                    continue;
-                }
-            }
-            if slot.epoch_origin_idx.is_some() {
+        for slot in &mut self.cal72_slots {
+            if slot.epoch_origin_utc.is_some() || slot.epoch_origin_idx.is_some() {
+                slot.epoch_origin_utc = None;
                 slot.epoch_origin_idx = None;
                 slot.refresh_sample_caches();
                 slot.analysis = analyze_slot_with_limit(&slot.slot_id, &slot.samples, limit);
                 reset_labels.push(slot.label.clone());
             }
         }
-        if !reset_labels.is_empty() {
+        if had_global || !reset_labels.is_empty() {
             self.cal72_deep_cache = None;
             self.reset_plot_zoom();
             self.push_log(
                 LogLevel::Info,
                 format!(
-                    "Reset Epoch / Origin to session start for: {}",
-                    reset_labels.join(", ")
+                    "Reset unified Epoch / Origin to session start for: {}",
+                    if reset_labels.is_empty() {
+                        "all meters".to_string()
+                    } else {
+                        reset_labels.join(", ")
+                    }
                 ),
             );
         }
@@ -1722,7 +1798,7 @@ impl Cal5700App {
     }
 
     pub fn get_or_compute_deep_analysis(&mut self, slot_idx: usize) -> DeepSlotAnalysis {
-        let (cnt, last_ms, epoch_idx) = self
+        let (cnt, last_ms, epoch_idx, epoch_utc_ms) = self
             .cal72_slots
             .get(slot_idx)
             .map(|s| {
@@ -1733,14 +1809,16 @@ impl Cal5700App {
                         .map(|p| p.timestamp_utc.timestamp_millis())
                         .unwrap_or(0),
                     s.effective_epoch_idx(),
+                    s.epoch_origin_utc.map(|t| t.timestamp_millis()),
                 )
             })
-            .unwrap_or((0, 0, 0));
+            .unwrap_or((0, 0, 0, None));
         let key = (
             slot_idx,
             cnt,
             last_ms,
             epoch_idx,
+            epoch_utc_ms,
             self.cal72_analyzer_spec.clone(),
         );
         if let Some((ref cached_k, ref cached_val)) = self.cal72_deep_cache {
@@ -2392,6 +2470,7 @@ impl Cal5700App {
                             display_state: None,
                             display_pending: false,
                             epoch_origin_idx: None,
+                            epoch_origin_utc: self.cal72_epoch_origin_utc,
                             cached_available_constants: Vec::new(),
                             cached_epoch_samples: Vec::new(),
                             last_fault: None,
@@ -6738,12 +6817,15 @@ impl Cal5700App {
                             display_state: None,
                             display_pending: false,
                             epoch_origin_idx: None,
+                            epoch_origin_utc: None,
                             cached_available_constants: Vec::new(),
                             cached_epoch_samples: Vec::new(),
                             last_fault: None,
                         })
                         .collect();
                 }
+                self.cal72_epoch_origin_utc = None;
+                self.cal72_epoch_input_text.clear();
                 let mut any_samples = false;
                 for (slot_id, csv_path, samples, analysis) in slot_data {
                     if !samples.is_empty() {
@@ -6752,6 +6834,7 @@ impl Cal5700App {
                     if let Some(s) = self.cal72_slots.iter_mut().find(|x| x.slot_id == slot_id) {
                         s.csv_path = Some(csv_path);
                         s.samples = samples;
+                        s.epoch_origin_utc = None;
                         s.epoch_origin_idx = None;
                         s.refresh_sample_caches();
                         s.analysis = analysis;
@@ -6815,8 +6898,10 @@ impl Cal5700App {
                     if s.samples.last().is_some_and(|p| p.has_valid_cal72()) {
                         s.last_fault = None;
                     }
-                    if s.epoch_origin_idx
-                        .is_some_and(|idx| idx == 0 || idx >= s.samples.len())
+                    s.epoch_origin_utc = self.cal72_epoch_origin_utc;
+                    if s.epoch_origin_utc.is_none()
+                        && s.epoch_origin_idx
+                            .is_some_and(|idx| idx == 0 || idx >= s.samples.len())
                     {
                         s.epoch_origin_idx = None;
                     }
@@ -9584,11 +9669,11 @@ mod tests {
         assert!((deep.points[0].hours - 0.0).abs() < 1e-9);
         assert!((deep.points[0].raw_ppm - 0.0).abs() < 1e-9);
 
-        // Verify get_or_compute_deep_analysis cache key includes effective_epoch_idx
+        // Verify get_or_compute_deep_analysis cache key includes effective_epoch_idx / epoch_origin_utc
         let cached_e2 = app.get_or_compute_deep_analysis(0);
         assert_eq!(cached_e2.points.len(), 4);
-        // Mutate epoch_origin_idx directly without clearing cal72_deep_cache; cache must still miss!
-        app.cal72_slots[0].epoch_origin_idx = Some(3);
+        // Mutate epoch_origin_utc directly without clearing cal72_deep_cache; cache must still miss!
+        app.cal72_slots[0].epoch_origin_utc = Some(t0 + chrono::Duration::days(3));
         app.cal72_slots[0].refresh_sample_caches();
         let cached_e3 = app.get_or_compute_deep_analysis(0);
         assert_eq!(cached_e3.points.len(), 3);
@@ -9596,9 +9681,125 @@ mod tests {
         // Reset Epoch / Origin to Start restores original full-session drift
         app.reset_cal72_epoch_origin(Some(0));
         assert!(!app.cal72_slots[0].has_custom_epoch());
+        assert!(app.cal72_epoch_origin_utc.is_none());
         assert!(
             (app.cal72_slots[0].analysis.raw_ols_ppm_per_day.unwrap() - full_rate).abs() < 1e-9
         );
+    }
+
+    #[test]
+    fn cal72_unified_epoch_origin_syncs_all_meters_handles_late_start_and_excludes_faults() {
+        let mut app =
+            Cal5700App::new_for_flavor(AppFlavor::Study3458a, pandora_core::spawn_engine(), true);
+        assert!(app.cal72_slots.len() >= 3);
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mk = |slot_id: &str, hours: i64, cal72: f64, kind: &str| Cal72Sample {
+            timestamp_utc: t0 + chrono::Duration::hours(hours),
+            elapsed_hours: hours as f64,
+            slot_id: slot_id.into(),
+            meter_id: "HP3458A".into(),
+            event_kind: kind.into(),
+            temp_c: 35.0,
+            temp_imputed: false,
+            cal72,
+            cal72_ppm: 0.0,
+            cal73: None,
+            dcv_mean_v: None,
+            cal_40k_ohm: Some(40_000.0),
+            cal_7v_ref: Some(7.0),
+            calnum: Some(12),
+            rms_noise_ppm: Some(0.015),
+            allan_dev_ppm: Some(0.010),
+            nplc1_vs_100_ppm: Some(0.02),
+            err_codes: String::new(),
+            extra_constants: std::collections::BTreeMap::new(),
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
+            calstr: String::new(),
+            annotation: None,
+        };
+
+        // Meter 1: samples at 0h, 24h, 48h, 72h, 96h
+        let id0 = app.cal72_slots[0].slot_id.clone();
+        let mut s0 = vec![
+            mk(&id0, 0, 1.000_000_00, "ACAL_DCV"),
+            mk(&id0, 24, 1.000_005_00, "ACAL_DCV"),
+            mk(&id0, 48, 1.000_010_00, "ACAL_DCV"),
+            mk(&id0, 72, 1.000_010_00, "ACAL_DCV"),
+            mk(&id0, 96, 1.000_010_00, "ACAL_DCV"),
+        ];
+        renormalize_samples(&mut s0);
+        app.cal72_slots[0].samples = s0;
+
+        // Meter 2: has a FAULT row right at 48h and valid samples at 0h, 24h, 50h, 74h, 98h
+        let id1 = app.cal72_slots[1].slot_id.clone();
+        let mut s1 = vec![
+            mk(&id1, 0, 1.000_000_00, "ACAL_DCV"),
+            mk(&id1, 24, 1.000_004_00, "ACAL_DCV"),
+            mk(&id1, 48, f64::NAN, "FAULT"),
+            mk(&id1, 50, 1.000_008_00, "ACAL_DCV"),
+            mk(&id1, 74, 1.000_008_00, "ACAL_DCV"),
+            mk(&id1, 98, 1.000_008_00, "ACAL_DCV"),
+        ];
+        renormalize_samples(&mut s1);
+        app.cal72_slots[1].samples = s1;
+
+        // Meter 3: started AFTER epoch (at 72h, 96h) — must remain completely intact!
+        let id2 = app.cal72_slots[2].slot_id.clone();
+        let mut s2 = vec![
+            mk(&id2, 72, 1.000_020_00, "ACAL_DCV"),
+            mk(&id2, 96, 1.000_021_00, "ACAL_DCV"),
+        ];
+        renormalize_samples(&mut s2);
+        app.cal72_slots[2].samples = s2;
+        app.recompute_all_slot_verdicts();
+
+        // Set Epoch / Origin on Meter 1 at index 2 (48h = 2026-12-03 00:00:00 UTC)
+        app.set_cal72_epoch_origin(0, 2);
+        let expected_utc = t0 + chrono::Duration::hours(48);
+        assert_eq!(app.cal72_epoch_origin_utc, Some(expected_utc));
+
+        // Meter 1 anchored at index 2 (t = 0.0h)
+        assert_eq!(app.cal72_slots[0].effective_epoch_idx(), 2);
+        assert_eq!(app.cal72_slots[0].epoch_samples().len(), 3);
+        assert!((app.cal72_slots[0].epoch_samples()[0].elapsed_hours - 0.0).abs() < 1e-9);
+        assert!((app.cal72_slots[0].epoch_samples()[0].cal72_ppm - 0.0).abs() < 1e-9);
+
+        // Meter 2 skips FAULT row at index 2 (48h) and anchors at valid index 3 (50h -> t = 2.0h)
+        assert_eq!(app.cal72_slots[1].effective_epoch_idx(), 3);
+        assert_eq!(app.cal72_slots[1].epoch_samples().len(), 3);
+        assert!(app.cal72_slots[1].epoch_samples()[0].has_valid_cal72());
+        assert!((app.cal72_slots[1].epoch_samples()[0].elapsed_hours - 2.0).abs() < 1e-9);
+        assert!((app.cal72_slots[1].epoch_samples()[0].cal72_ppm - 0.0).abs() < 1e-9);
+        assert!(
+            app.cal72_slots[1]
+                .analysis
+                .raw_ols_ppm_per_day
+                .unwrap()
+                .abs()
+                < 1e-6
+        );
+
+        // Meter 3 started after epoch (72h) -> keeps all 2 samples intact, aligned to shared epoch (t = 24.0h)
+        assert_eq!(app.cal72_slots[2].effective_epoch_idx(), 0);
+        assert_eq!(app.cal72_slots[2].epoch_samples().len(), 2);
+        assert!((app.cal72_slots[2].epoch_samples()[0].elapsed_hours - 24.0).abs() < 1e-9);
+        assert!((app.cal72_slots[2].epoch_samples()[0].cal72_ppm - 0.0).abs() < 1e-9);
+
+        // Resetting from any slot clears the unified epoch across ALL meters in lockstep
+        app.reset_cal72_epoch_origin(Some(1));
+        assert!(app.cal72_epoch_origin_utc.is_none());
+        for slot in app.cal72_slots.iter().take(3) {
+            assert!(!slot.has_custom_epoch());
+            assert_eq!(slot.epoch_origin_utc, None);
+            assert_eq!(slot.epoch_origin_idx, None);
+        }
+        assert_eq!(app.cal72_slots[0].epoch_samples().len(), 5);
+        assert_eq!(app.cal72_slots[1].epoch_samples().len(), 6);
+        assert_eq!(app.cal72_slots[2].epoch_samples().len(), 2);
     }
 
     /// An app holding `n` distinct As-Found points, delivered through the event path.
