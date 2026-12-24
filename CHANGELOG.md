@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.95] - 2026-12-24
+
+### Fixed
+- **Full-Message HP 3458A Error Classification (`pandora-core`, `pandora-instruments`)**:
+  - Removed all numeric error-code-based classification and decision branches in HP 3458A error handling (`pandora_core::cal72_monitor::classify_hp3458a_error`, `Hp3458aErrorSummary::format_findings`, and `pandora_instruments::hp3458a::operations`).
+  - All A3 ADC fault, A5 NVRAM/CalRAM checksum warning, A2 AC flatness/board warning, and non-fatal parameter-error decisions are now made strictly from the full `ERRSTR?` explanatory message text rather than generic/overloaded error code numbers. Bare numeric error codes without explanatory text no longer trigger hardware fault classifications.
+  - Updated `U180HealthVerdict::CriticalHardwareFault` badge text from `"A3 FAULT (114/205)"` to `"A3 FAULT"`, matching the Web Console.
+
 ## [0.6.94] - 2026-12-24
 
 ### Fixed

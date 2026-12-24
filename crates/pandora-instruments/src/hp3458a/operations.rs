@@ -491,11 +491,19 @@ impl Hp3458ADriver {
                 }
             }
         }
-        // Drain any non-fatal constant query error (106 = parameter out of range, 105 = undefined param)
-        // on older firmware revisions so the error register stays clean.
+        // Drain any non-fatal unsupported constant query error (parameter/undefined/syntax text)
+        // on older firmware revisions so the error register stays clean, deciding strictly from
+        // the full explanatory error text rather than numeric error codes.
         if let Ok(post_errs) = self.drain_errors() {
             for (code, msg) in post_errs {
-                if code != 105 && code != 106 {
+                let lower = msg.to_ascii_lowercase();
+                let is_unsupported_param = (lower.contains("parameter")
+                    || lower.contains("undefined")
+                    || lower.contains("syntax"))
+                    && !lower.contains("cal value out of range")
+                    && !lower.contains("hardware")
+                    && !lower.contains("system error");
+                if !is_unsupported_param {
                     errs.push((code, msg));
                 }
             }

@@ -1390,21 +1390,23 @@ pub fn merge_slot_253_constants_dsv(samples: &mut [Cal72Sample], log_dir: &Path,
 }
 
 /// Subsystem / severity classification of one HP/Agilent 3458A `ERRSTR?` entry.
+///
+/// Classification is derived **exclusively** from the full explanatory error text — never from
+/// numeric error codes, which are generic and overloaded across unrelated instrument subsystems.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Hp3458aErrorKind {
-    /// Confirmed A3 ADC / U180 hardware fault:
-    /// - `114` with A3 / ADC / multislope rundown / convergence text
-    /// - `205` (`CAL VALUE OUT OF RANGE`, excluding A2 AC flatness messages)
-    /// - `209` (`TIMEOUT: UNABLE TO READ A/D` / `INTERNAL OVERLOAD`)
+    /// Confirmed A3 ADC / U180 hardware fault identified by explanatory text
+    /// (e.g. `multislope rundown convergence`, `CAL VALUE OUT OF RANGE` excluding A2/AC flatness,
+    /// `TIMEOUT: UNABLE TO READ A/D`, `INTERNAL OVERLOAD`).
     A3HardwareFault,
-    /// A5 NVRAM / calibration RAM / battery / checksum warning
-    /// (e.g. `114:SYSTEM ERROR -- Nonvolatile ram checksum`).
+    /// A5 NVRAM / calibration RAM / battery / checksum warning identified by explanatory text
+    /// (e.g. `SYSTEM ERROR -- Nonvolatile ram checksum`).
     A5NvramWarning,
-    /// Non-A3 hardware/system warning
-    /// (e.g. `204:HARDWARE FAILURE -- FLATNESS DAC CONVERGENCE` on the A2 AC board,
-    /// or `114:SYSTEM ERROR` for non-A3 subsystems).
+    /// Non-A3 hardware/system warning identified by explanatory text
+    /// (e.g. `HARDWARE FAILURE -- FLATNESS DAC CONVERGENCE` on the A2 AC converter board,
+    /// or non-A3 `SYSTEM ERROR` / `HARDWARE FAILURE` messages).
     NonA3HardwareWarning,
-    /// Syntax, parameter, or other non-hardware error (e.g. `103:SYNTAX`, `FAULT(...)`).
+    /// Syntax, parameter, bare numeric code without explanatory text, or other non-hardware entry.
     Other,
 }
 
@@ -1510,12 +1512,18 @@ impl Hp3458aErrorSummary {
                 )
             };
             let raw_lower = raw.to_ascii_lowercase();
-            let board_hint =
-                if raw.trim_start().starts_with("204") || raw_lower.contains("flatness") {
-                    ", A2 AC converter board — separate from A3 ADC health"
-                } else {
-                    ", non-A3 subsystem"
-                };
+            let board_hint = if raw_lower.contains("flatness")
+                || raw_lower.contains("dac convergence")
+                || raw_lower.contains("ac converter")
+                || raw_lower.contains("rms converter")
+                || raw_lower
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|w| w == "a2")
+            {
+                ", A2 AC converter board — separate from A3 ADC health"
+            } else {
+                ", non-A3 subsystem"
+            };
             out.push(format!(
                 "Non-A3 hardware/system warning ({} event(s), {status}{board_hint}): last at {ts_str} — \"{raw}\".",
                 self.non_a3_warning_count
@@ -1589,70 +1597,119 @@ fn split_err_entries(err_codes: &str) -> Vec<&str> {
     out
 }
 
-fn classify_hp3458a_error(code: Option<i32>, message: &str) -> Hp3458aErrorKind {
-    let msg = message.to_ascii_lowercase();
-    match code {
-        Some(114) => {
-            // HP 3458A Error 114 (`SYSTEM ERROR -- <detail>`) is an umbrella code covering
-            // both A5 NVRAM/battery checksum errors and A3 multislope rundown failures.
-            if msg.contains("nonvolatile")
-                || msg.contains("nvram")
-                || msg.contains("nv ram")
-                || msg.contains("calram")
-                || msg.contains("cal ram")
-                || msg.contains("checksum")
-                || msg.contains("battery")
-                || msg.contains("sram")
-                || msg.contains("ram error")
-                || msg.contains("ram test")
-            {
-                Hp3458aErrorKind::A5NvramWarning
-            } else if msg.contains("rundown")
-                || msg.contains("multislope")
-                || msg.contains("multi-slope")
-                || msg.contains("convergence")
-                || msg.contains("a/d")
-                || msg.contains("adc")
-                || msg.contains("u180")
-                || msg.contains("integrator")
-                || msg.contains("balance")
-                || msg.contains("slope")
-                || msg.contains("cal 72")
-                || msg.contains("cal72")
-                || msg.contains("cal? 72")
-                || msg
-                    .split(|c: char| !c.is_ascii_alphanumeric())
-                    .any(|w| w == "a3")
-            {
-                Hp3458aErrorKind::A3HardwareFault
-            } else {
-                Hp3458aErrorKind::NonA3HardwareWarning
-            }
-        }
-        // HP 3458A Error 204 is `HARDWARE FAILURE -- FLATNESS DAC CONVERGENCE` (A2 AC converter board),
-        // not an A3 ADC / U180 multislope rundown failure.
-        Some(204) => Hp3458aErrorKind::NonA3HardwareWarning,
-        // HP 3458A Error 205 (`CAL VALUE OUT OF RANGE`): A3/CAL72 fault unless explicitly AC/flatness/A2.
-        Some(205) => {
-            if msg.contains("flatness")
-                || msg.contains("acv")
-                || msg
-                    .split(|c: char| !c.is_ascii_alphanumeric())
-                    .any(|w| w == "a2")
-            {
-                Hp3458aErrorKind::NonA3HardwareWarning
-            } else {
-                Hp3458aErrorKind::A3HardwareFault
-            }
-        }
-        // HP 3458A Error 209 (`TIMEOUT: UNABLE TO READ A/D` / `INTERNAL OVERLOAD`): A3 ADC fault.
-        Some(209) => Hp3458aErrorKind::A3HardwareFault,
-        _ => Hp3458aErrorKind::Other,
+/// Classifies an HP/Agilent 3458A error entry strictly from its full explanatory message text.
+///
+/// Numeric error codes are intentionally ignored because 3458A error codes are generic/overloaded
+/// across unrelated subsystems; bare numeric codes without explanatory text always classify as
+/// [`Hp3458aErrorKind::Other`].
+fn classify_hp3458a_error(message: &str) -> Hp3458aErrorKind {
+    let msg = message.trim().to_ascii_lowercase();
+    if msg.is_empty() || msg == "no error" || msg == "none" {
+        return Hp3458aErrorKind::Other;
     }
+
+    // Syntax, command, and parameter errors are never hardware faults regardless of any numeric prefix.
+    if msg.starts_with("syntax")
+        || msg.contains("syntax --")
+        || msg.contains("syntax error")
+        || msg.contains("expected:")
+        || msg.contains("undefined")
+        || msg.contains("parameter out of range")
+        || msg.contains("illegal parameter")
+        || msg.contains("command error")
+        || msg.contains("bad arg")
+    {
+        return Hp3458aErrorKind::Other;
+    }
+
+    // 1. A5 NVRAM / CalRAM / battery / checksum warnings (checked before A3/general hardware).
+    if msg.contains("nonvolatile")
+        || msg.contains("non-volatile")
+        || msg.contains("nvram")
+        || msg.contains("nv ram")
+        || msg.contains("calram")
+        || msg.contains("cal ram")
+        || msg.contains("checksum")
+        || msg.contains("battery")
+        || msg.contains("sram")
+        || msg.contains("ram error")
+        || msg.contains("ram test")
+        || msg.contains("ram fail")
+        || msg.contains("ram lost")
+        || msg.contains("memory lost")
+    {
+        return Hp3458aErrorKind::A5NvramWarning;
+    }
+
+    let has_word = |needle: &str| {
+        msg.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|w| w == needle)
+    };
+
+    // 2. Explicit A2 AC converter / flatness warnings (never misattributed to A3 ADC).
+    if msg.contains("flatness")
+        || msg.contains("dac convergence")
+        || msg.contains("ac converter")
+        || msg.contains("rms converter")
+        || has_word("a2")
+    {
+        return Hp3458aErrorKind::NonA3HardwareWarning;
+    }
+
+    let is_hw_context = msg.contains("hardware")
+        || msg.contains("system error")
+        || msg.contains("fault")
+        || msg.contains("fail")
+        || msg.contains("error");
+    let mentions_a3_fault = is_hw_context
+        && has_word("a3")
+        && !msg.contains("non-a3")
+        && !msg.contains("non a3")
+        && !msg.contains("non_a3");
+
+    // 3. Confirmed A3 ADC / U180 / multislope rundown / A/D timeout / CAL value out of range faults.
+    if msg.contains("rundown")
+        || msg.contains("multislope")
+        || msg.contains("multi-slope")
+        || msg.contains("convergence")
+        || msg.contains("unable to read a/d")
+        || msg.contains("a/d timeout")
+        || msg.contains("a/d")
+        || msg.contains("adc")
+        || msg.contains("cal value out of range")
+        || msg.contains("internal overload")
+        || msg.contains("u180")
+        || msg.contains("integrator")
+        || msg.contains("balance")
+        || msg.contains("slope")
+        || msg.contains("cal 72")
+        || msg.contains("cal72")
+        || msg.contains("cal? 72")
+        || mentions_a3_fault
+    {
+        return Hp3458aErrorKind::A3HardwareFault;
+    }
+
+    // 4. Other non-A3 hardware/system error messages.
+    if msg.contains("hardware failure")
+        || msg.contains("system error")
+        || msg.contains("self test")
+        || msg.contains("self-test")
+        || msg.contains("selftest")
+        || msg.contains("rom error")
+        || msg.contains("power supply")
+        || msg.contains("overtemp")
+        || msg.contains("over-temp")
+    {
+        return Hp3458aErrorKind::NonA3HardwareWarning;
+    }
+
+    Hp3458aErrorKind::Other
 }
 
 /// Parses individual HP/Agilent 3458A `ERRSTR?` entries from a `Cal72Sample::err_codes` string
-/// (splitting on `|` and code-delimited `;`) and classifies each entry by hardware subsystem.
+/// (splitting on `|` and code-delimited `;`) and classifies each entry exclusively from its
+/// explanatory text.
 pub fn parse_hp3458a_err_codes(err_codes: &str) -> Vec<ParsedHp3458aError> {
     split_err_entries(err_codes)
         .into_iter()
@@ -1661,7 +1718,7 @@ pub fn parse_hp3458a_err_codes(err_codes: &str) -> Vec<ParsedHp3458aError> {
                 Some((c, m)) => (Some(c), m.to_string()),
                 None => (None, raw.to_string()),
             };
-            let kind = classify_hp3458a_error(code, &msg);
+            let kind = classify_hp3458a_error(&msg);
             ParsedHp3458aError {
                 code,
                 message: msg,
@@ -1673,10 +1730,12 @@ pub fn parse_hp3458a_err_codes(err_codes: &str) -> Vec<ParsedHp3458aError> {
 }
 
 /// Returns `true` if `err_codes` contains a confirmed HP 3458A A3 ADC / `CAL? 72` hardware fault
-/// (`114` with A3/ADC/rundown/convergence text, `205` CAL value out of range, or `209` A/D timeout).
+/// based solely on explanatory error text (e.g. `multislope rundown convergence`,
+/// `CAL VALUE OUT OF RANGE`, `TIMEOUT: UNABLE TO READ A/D`, `INTERNAL OVERLOAD`).
 ///
-/// Explicitly does NOT trigger on `114:SYSTEM ERROR -- Nonvolatile ram checksum` (A5 NVRAM),
-/// `204:HARDWARE FAILURE -- FLATNESS DAC CONVERGENCE` (A2 AC board), or multi-digit codes like `1140`.
+/// Explicitly ignores numeric error codes alone and does NOT trigger on
+/// `SYSTEM ERROR -- Nonvolatile ram checksum` (A5 NVRAM), `FLATNESS DAC CONVERGENCE` (A2 AC board),
+/// syntax/parameter errors, or bare numeric codes with no explanation.
 pub fn err_codes_have_a3_fault(err_codes: &str) -> bool {
     parse_hp3458a_err_codes(err_codes)
         .iter()
@@ -3771,7 +3830,7 @@ pub enum U180HealthVerdict {
     MarginalWatch,
     /// Exceeds Agilent Service Note `3458A-18A` `0.43 ppm/day` continuous A3 `CAL? 72` drift limit!
     Sn18aDriftFail,
-    /// Hardware error `114` (multislope rundown convergence), `205` (cal 72 out of range), or `209` detected.
+    /// Confirmed A3 ADC / U180 hardware fault detected from full `ERRSTR?` explanatory text.
     CriticalHardwareFault,
 }
 
@@ -3784,7 +3843,7 @@ impl U180HealthVerdict {
             Self::HealthyPass => "SN18A PASS",
             Self::MarginalWatch => "WATCH",
             Self::Sn18aDriftFail => "SN18A FAIL (U180)",
-            Self::CriticalHardwareFault => "A3 FAULT (114/205)",
+            Self::CriticalHardwareFault => "A3 FAULT",
         }
     }
 }
@@ -6306,13 +6365,50 @@ CAL? 176 = 39.56
             Hp3458aErrorKind::NonA3HardwareWarning
         );
 
-        // 205 and 209 remain confirmed A3 hardware faults.
+        // Full explanatory text for A3 hardware faults triggers A3HardwareFault regardless of code.
         assert!(err_codes_have_a3_fault(
             "205:HARDWARE FAILURE -- CAL VALUE OUT OF RANGE"
         ));
         assert!(err_codes_have_a3_fault(
             "209:HARDWARE FAILURE -- TIMEOUT: UNABLE TO READ A/D"
         ));
+        assert!(err_codes_have_a3_fault(
+            "HARDWARE FAILURE -- TIMEOUT: UNABLE TO READ A/D"
+        ));
+        assert!(err_codes_have_a3_fault(
+            "SYSTEM ERROR -- multislope rundown convergence"
+        ));
+
+        // Never classify based on bare error code numbers with no explanatory text.
+        for bare in ["114", "204", "205", "209", "0"] {
+            let parsed_bare = parse_hp3458a_err_codes(bare);
+            assert_eq!(parsed_bare.len(), 1);
+            assert_eq!(
+                parsed_bare[0].kind,
+                Hp3458aErrorKind::Other,
+                "bare numeric code `{bare}` must never trigger a hardware classification"
+            );
+            assert!(!err_codes_have_a3_fault(bare));
+            assert!(!err_codes_have_a5_nvram_warning(bare));
+        }
+
+        // Numeric code must never override explanatory text (even when paired with another code).
+        assert_eq!(
+            parse_hp3458a_err_codes("205:SYNTAX -- unexpected token")[0].kind,
+            Hp3458aErrorKind::Other
+        );
+        assert_eq!(
+            parse_hp3458a_err_codes("209:SYSTEM ERROR -- Nonvolatile ram checksum")[0].kind,
+            Hp3458aErrorKind::A5NvramWarning
+        );
+        assert_eq!(
+            parse_hp3458a_err_codes("114:HARDWARE FAILURE -- FLATNESS DAC CONVERGENCE")[0].kind,
+            Hp3458aErrorKind::NonA3HardwareWarning
+        );
+        assert_eq!(
+            U180HealthVerdict::CriticalHardwareFault.badge_text(),
+            "A3 FAULT"
+        );
 
         // Full slot analysis: historical 114 NVRAM checksum must NOT trigger CriticalHardwareFault.
         let mut samples = make_clean_cal72_session(20);
