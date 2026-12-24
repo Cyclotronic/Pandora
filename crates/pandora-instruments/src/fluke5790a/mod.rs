@@ -199,6 +199,29 @@ impl Fluke5790ADriver {
         }
     }
 
+    /// Clears the GPIB/VXI-11 link (`clear()`, retrying once on transient reconnect timeout),
+    /// invalidates cached verified state so the next `configure_measurement_with_options` re-applies
+    /// input/range/filter cleanly, clears SCPI status (`*CLS; EXTRIG ON`), and drains queued errors.
+    pub fn clear_and_resync(&mut self) -> Result<(), Fluke5790AError> {
+        let is_sim = self.is_simulated_endpoint();
+        self.mark_state_unknown("link clear/resync after fault");
+        if let Err(first_err) = self.link.clear() {
+            if !is_sim {
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            if self.link.clear().is_err() {
+                return Err(Fluke5790AError::Transport(first_err));
+            }
+        }
+        if !is_sim {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let t = self.io_timeout.max(Duration::from_secs(5));
+        self.link.write("*CLS; EXTRIG ON", t)?;
+        let _ = self.drain_errors();
+        Ok(())
+    }
+
     /// Unconditionally clears the GPIB interface/device (`clear()`), clears status (`*CLS`),
     /// selects a safe `1000 V`-capable input (`INPUT1` or `INPUT2`, never `SHUNT`/`WBND`),
     /// locks `RANGE 1000` with `EXTGUARD OFF`, drains all queued FIFO errors, and verifies
@@ -208,7 +231,10 @@ impl Fluke5790ADriver {
         preferred_input: Fluke5790AInput,
     ) -> Result<Fluke5790ALiveState, Fluke5790AError> {
         let is_sim = self.is_simulated_endpoint();
-        let _ = self.link.clear();
+        if self.link.clear().is_err() && !is_sim {
+            std::thread::sleep(Duration::from_millis(120));
+            let _ = self.link.clear();
+        }
         if !is_sim {
             std::thread::sleep(Duration::from_millis(30));
         }
@@ -224,16 +250,19 @@ impl Fluke5790ADriver {
             Fluke5790AInput::Input2
         };
 
-        self.link.write("*CLS; EXTRIG ON", Duration::from_secs(4))?;
+        let park_t = self
+            .io_timeout
+            .clamp(Duration::from_secs(5), Duration::from_secs(30));
+        self.link.write("*CLS; EXTRIG ON", park_t)?;
         self.link.write(
             &format!("INPUT {}; RANGE 1000; EXTGUARD OFF", safe_inp.as_str()),
-            Duration::from_secs(5),
+            park_t,
         )?;
         let _ = self.drain_errors();
 
         let mut verified_range_v = 1000.0;
         let mut verified_locked = true;
-        if let Ok(rng) = self.link.query("RANGE?", Duration::from_secs(3)) {
+        if let Ok(rng) = self.link.query("RANGE?", park_t) {
             let fields: Vec<&str> = rng.split(',').map(str::trim).collect();
             if let Some(first) = fields.first().and_then(|v| v.parse::<f64>().ok()) {
                 if first.is_finite() && (first - 1000.0).abs() <= 50.0 {

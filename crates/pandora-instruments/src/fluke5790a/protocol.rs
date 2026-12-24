@@ -122,7 +122,7 @@ impl Fluke5790ADriver {
     /// Drains the Fluke 5790A 16-entry FIFO error queue (`ERR?` removes 1 entry per call)
     /// until `0,"No Error"`, returning all collected non-zero `(code, message)` entries.
     pub fn drain_errors(&mut self) -> Result<Vec<(u16, String)>, Fluke5790AError> {
-        let t = Duration::from_secs(3);
+        let t = self.io_timeout.max(Duration::from_secs(4));
         let mut faults = Vec::new();
         for _ in 0..16 {
             let e = self.link.query("ERR?", t)?;

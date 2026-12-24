@@ -527,3 +527,162 @@ fn sim_5790a_rejects_bare_cal_date_and_bare_cal_rpt_and_accepts_abort() {
     assert!(sess.query("CAL_RPT? ACTIVE", t).is_ok());
     assert!(sess.write("ABORT", t).is_ok());
 }
+
+#[test]
+fn measure_settled_respects_io_timeout_for_uncert_and_clear_and_resync_invalidates_cache() {
+    use pandora_transport::{EndpointConfig, GpibSession, TransportError, WriteGateMode};
+    use std::sync::{Arc, Mutex};
+
+    struct RecordingTimeoutSession {
+        ep: EndpointConfig,
+        gate: WriteGateMode,
+        desync: bool,
+        query_timeouts: Arc<Mutex<Vec<(String, Duration)>>>,
+        clears: Arc<Mutex<usize>>,
+        writes: Arc<Mutex<Vec<String>>>,
+        fail_uncert_once: Arc<Mutex<bool>>,
+    }
+
+    impl GpibSession for RecordingTimeoutSession {
+        fn target_name(&self) -> &str {
+            "fluke5790a"
+        }
+        fn endpoint(&self) -> &EndpointConfig {
+            &self.ep
+        }
+        fn gate_mode(&self) -> WriteGateMode {
+            self.gate
+        }
+        fn set_gate_mode(&mut self, mode: WriteGateMode) {
+            self.gate = mode;
+        }
+        fn is_desync_suspected(&self) -> bool {
+            self.desync
+        }
+        fn write(&mut self, cmd: &str, _timeout: Duration) -> Result<(), TransportError> {
+            if self.desync {
+                return Err(TransportError::Io(
+                    "session desynchronized after prior timeout; call clear() before reading"
+                        .into(),
+                ));
+            }
+            self.writes.lock().unwrap().push(cmd.to_string());
+            Ok(())
+        }
+        fn read_to_eoi(&mut self, _timeout: Duration) -> Result<String, TransportError> {
+            Ok(String::new())
+        }
+        fn query(&mut self, cmd: &str, timeout: Duration) -> Result<String, TransportError> {
+            if self.desync {
+                return Err(TransportError::Io(
+                    "session desynchronized after prior timeout; call clear() before reading"
+                        .into(),
+                ));
+            }
+            self.query_timeouts
+                .lock()
+                .unwrap()
+                .push((cmd.to_string(), timeout));
+            match cmd {
+                "MEAS?" => Ok("0.1990476,31600.0,0".to_string()),
+                "UNCERT?" => {
+                    let mut flag = self.fail_uncert_once.lock().unwrap();
+                    if *flag {
+                        *flag = false;
+                        self.desync = true;
+                        return Err(TransportError::Timeout(timeout));
+                    }
+                    Ok("44.5,PPM,90".to_string())
+                }
+                "ERR?" => Ok("0,\"No Error\"".to_string()),
+                _ => Ok(String::new()),
+            }
+        }
+        fn read_stb(&mut self) -> Result<u8, TransportError> {
+            Ok(0)
+        }
+        fn clear(&mut self) -> Result<(), TransportError> {
+            self.desync = false;
+            *self.clears.lock().unwrap() += 1;
+            Ok(())
+        }
+        fn go_local(&mut self) -> Result<(), TransportError> {
+            Ok(())
+        }
+    }
+
+    let query_timeouts = Arc::new(Mutex::new(Vec::new()));
+    let clears = Arc::new(Mutex::new(0usize));
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let fail_uncert_once = Arc::new(Mutex::new(true));
+
+    let sess = RecordingTimeoutSession {
+        ep: EndpointConfig::Simulated {
+            profile: "5790A".into(),
+            pad: 10,
+        },
+        gate: WriteGateMode::ExtendedStandardOutput {
+            allow_hv_above_100v: true,
+        },
+        desync: false,
+        query_timeouts: query_timeouts.clone(),
+        clears: clears.clone(),
+        writes: writes.clone(),
+        fail_uncert_once: fail_uncert_once.clone(),
+    };
+    let mut drv = Fluke5790ADriver::new(Box::new(sess)).with_io_timeout(Duration::from_secs(257));
+    drv.configure_measurement_with_options(
+        Fluke5790AInput::Input2,
+        0.199,
+        31623.0,
+        None,
+        false,
+        true,
+        "AUTO",
+        "MEDIUM",
+    )
+    .unwrap();
+
+    // First measure_settled: UNCERT? must receive the 257 s io_timeout (not hardcoded 3 s),
+    // and when UNCERT? times out, measure_settled recovers the link via clear_and_resync()
+    // so the session is never left desynchronized.
+    let rdg1 = drv.measure_settled(Duration::from_secs(12)).unwrap();
+    assert!((rdg1.volts - 0.1990476).abs() < 1e-9);
+    assert!(rdg1.uncert_ppm.is_none());
+    assert_eq!(*clears.lock().unwrap(), 1);
+    {
+        let log = query_timeouts.lock().unwrap();
+        let uncert_t = log
+            .iter()
+            .find(|(c, _)| c == "UNCERT?")
+            .map(|(_, t)| *t)
+            .expect("expected UNCERT? query");
+        assert_eq!(
+            uncert_t,
+            Duration::from_secs(257),
+            "UNCERT? must honor configured io_timeout instead of hardcoded 3 s"
+        );
+    }
+
+    // Because clear_and_resync() invalidated state certainty, calling configure_measurement_with_options
+    // again with the same parameters must re-write INPUT/RANGE/DFILT instead of skipping.
+    writes.lock().unwrap().clear();
+    drv.configure_measurement_with_options(
+        Fluke5790AInput::Input2,
+        0.199,
+        31623.0,
+        None,
+        false,
+        true,
+        "AUTO",
+        "MEDIUM",
+    )
+    .unwrap();
+    let rewrites = writes.lock().unwrap().clone();
+    assert!(
+        rewrites
+            .iter()
+            .any(|w| w.starts_with("INPUT INPUT2; RANGE")),
+        "expected configure to re-apply RANGE after clear_and_resync(): {rewrites:?}"
+    );
+}

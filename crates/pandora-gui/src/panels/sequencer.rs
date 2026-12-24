@@ -31,6 +31,190 @@ use pandora_core::{
 };
 use pandora_instruments::MeterOcompMode;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TestPointContextAction {
+    Disable(Vec<usize>),
+    Enable(Vec<usize>),
+    Cut(Vec<usize>),
+    Copy(Vec<usize>),
+    PasteAfter(usize),
+    Delete(Vec<usize>),
+}
+
+/// Applies a multi-row right-click context action (`Disable`, `Enable`, `Cut`, `Copy`, `Paste`,
+/// `Delete`) to `points` and `clipboard`. Returns the updated anchor/selected row index if any.
+fn apply_test_point_context_action(
+    points: &mut Vec<EditableTestPoint>,
+    clipboard: &mut Vec<EditableTestPoint>,
+    action: TestPointContextAction,
+) -> Option<usize> {
+    let normalize = |mut rows: Vec<usize>, len: usize| -> Vec<usize> {
+        rows.retain(|&r| r < len);
+        rows.sort_unstable();
+        rows.dedup();
+        rows
+    };
+
+    match action {
+        TestPointContextAction::Disable(rows) => {
+            let rows = normalize(rows, points.len());
+            for &r in &rows {
+                points[r].enabled = false;
+            }
+            rows.last().copied()
+        }
+        TestPointContextAction::Enable(rows) => {
+            let rows = normalize(rows, points.len());
+            for &r in &rows {
+                points[r].enabled = true;
+            }
+            rows.last().copied()
+        }
+        TestPointContextAction::Copy(rows) => {
+            let rows = normalize(rows, points.len());
+            if !rows.is_empty() {
+                *clipboard = rows.iter().map(|&r| points[r].clone()).collect();
+            }
+            rows.last().copied()
+        }
+        TestPointContextAction::Cut(rows) => {
+            let rows = normalize(rows, points.len());
+            if rows.is_empty() {
+                return None;
+            }
+            *clipboard = rows.iter().map(|&r| points[r].clone()).collect();
+            for &r in rows.iter().rev() {
+                points.remove(r);
+            }
+            if points.is_empty() {
+                None
+            } else {
+                Some(rows[0].min(points.len() - 1))
+            }
+        }
+        TestPointContextAction::PasteAfter(anchor) => {
+            if clipboard.is_empty() {
+                return None;
+            }
+            let insert_at = if points.is_empty() {
+                0
+            } else {
+                (anchor + 1).min(points.len())
+            };
+            let pasted_len = clipboard.len();
+            points.splice(insert_at..insert_at, clipboard.iter().cloned());
+            Some(insert_at + pasted_len - 1)
+        }
+        TestPointContextAction::Delete(rows) => {
+            let rows = normalize(rows, points.len());
+            if rows.is_empty() {
+                return None;
+            }
+            for &r in rows.iter().rev() {
+                points.remove(r);
+            }
+            if points.is_empty() {
+                None
+            } else {
+                Some(rows[0].min(points.len() - 1))
+            }
+        }
+    }
+}
+
+fn show_test_point_row_context_menu(
+    resp: &egui::Response,
+    row_idx: usize,
+    selected_rows: &[usize],
+    clipboard_len: usize,
+    pal: &Palette,
+    pending_action: &mut Option<TestPointContextAction>,
+) {
+    resp.context_menu(|ui| {
+        let targets: Vec<usize> = if selected_rows.contains(&row_idx) && !selected_rows.is_empty() {
+            selected_rows.to_vec()
+        } else {
+            vec![row_idx]
+        };
+        let n = targets.len();
+        let paste_anchor = targets.last().copied().unwrap_or(row_idx);
+
+        ui.label(
+            RichText::new(if n == 1 {
+                "1 point selected".to_string()
+            } else {
+                format!("{n} points selected")
+            })
+            .small()
+            .color(pal.text_secondary),
+        );
+        ui.separator();
+
+        let disable_lbl = if n > 1 {
+            format!("Disable points ({n})")
+        } else {
+            "Disable points".to_string()
+        };
+        if ui.button(disable_lbl).clicked() {
+            *pending_action = Some(TestPointContextAction::Disable(targets.clone()));
+            ui.close_menu();
+        }
+        let enable_lbl = if n > 1 {
+            format!("Enable points ({n})")
+        } else {
+            "Enable points".to_string()
+        };
+        if ui.button(enable_lbl).clicked() {
+            *pending_action = Some(TestPointContextAction::Enable(targets.clone()));
+            ui.close_menu();
+        }
+
+        ui.separator();
+        let cut_lbl = if n > 1 {
+            format!("Cut ({n})")
+        } else {
+            "Cut".to_string()
+        };
+        if ui.button(cut_lbl).clicked() {
+            *pending_action = Some(TestPointContextAction::Cut(targets.clone()));
+            ui.close_menu();
+        }
+        let copy_lbl = if n > 1 {
+            format!("Copy ({n})")
+        } else {
+            "Copy".to_string()
+        };
+        if ui.button(copy_lbl).clicked() {
+            *pending_action = Some(TestPointContextAction::Copy(targets.clone()));
+            ui.close_menu();
+        }
+        let paste_lbl = if clipboard_len > 0 {
+            format!("Paste ({clipboard_len})")
+        } else {
+            "Paste".to_string()
+        };
+        if ui
+            .add_enabled(clipboard_len > 0, egui::Button::new(paste_lbl))
+            .on_disabled_hover_text("Copy or Cut one or more test points first")
+            .clicked()
+        {
+            *pending_action = Some(TestPointContextAction::PasteAfter(paste_anchor));
+            ui.close_menu();
+        }
+
+        ui.separator();
+        let del_lbl = if n > 1 {
+            format!("Delete ({n})")
+        } else {
+            "Delete".to_string()
+        };
+        if ui.button(RichText::new(del_lbl).color(pal.fail)).clicked() {
+            *pending_action = Some(TestPointContextAction::Delete(targets));
+            ui.close_menu();
+        }
+    });
+}
+
 fn custom_range_choices_for(
     func: &str,
     is_datron: bool,
@@ -2846,10 +3030,20 @@ impl SequencerPanel {
 
                         let drag_src_id = egui::Id::new("proto_custom_drag_src_row");
                         let sel_row_id = egui::Id::new("proto_custom_last_selected_row");
+                        let clipboard_id = egui::Id::new("proto_custom_points_clipboard");
                         let mut drag_src: Option<usize> =
                             ui.ctx().data(|d| d.get_temp(drag_src_id));
                         let mut drop_target: Option<usize> = None;
                         let mut last_sel_row: Option<usize> = None;
+                        let mut pending_ctx_action: Option<TestPointContextAction> = None;
+                        let clipboard_len: usize = ui.ctx().data(|d| {
+                            d.get_temp::<Vec<EditableTestPoint>>(clipboard_id)
+                                .map_or(0, |v| v.len())
+                        });
+                        let selected_rows_for_ctx: Vec<usize> = grid
+                            .state
+                            .selected_row_col_slices(points_snapshot.len(), CUSTOM_HEADERS.len())
+                            .0;
 
                         let scroll_out = crate::theme::show_bidirectional_table(
                             ui,
@@ -2910,10 +3104,23 @@ impl SequencerPanel {
                                     }
                                     row.set_selected(is_sel);
                                     let pt = &mut app.config.custom_points[i];
+                                    let mut attach_cell = |g: &mut crate::grid::Grid<_>,
+                                                           resp: &egui::Response,
+                                                           col: usize| {
+                                        g.cell(resp, i, col);
+                                        show_test_point_row_context_menu(
+                                            resp,
+                                            i,
+                                            &selected_rows_for_ctx,
+                                            clipboard_len,
+                                            pal,
+                                            &mut pending_ctx_action,
+                                        );
+                                    };
                                     let resp = grid.column(&mut row, false, |ui| {
                                         ui.checkbox(&mut pt.enabled, "");
                                     });
-                                    grid.cell(&resp, i, 0);
+                                    attach_cell(&mut grid, &resp, 0);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         egui::ComboBox::from_id_salt(("cust_pt_fn", i))
@@ -2958,7 +3165,7 @@ impl SequencerPanel {
                                                 }
                                             });
                                     });
-                                    grid.cell(&resp, i, 1);
+                                    attach_cell(&mut grid, &resp, 1);
 
                                     if pt.is_gate_row() {
                                         let gate_text = pt.gate_before.get_or_insert_with(|| {
@@ -2990,10 +3197,10 @@ impl SequencerPanel {
                                                     ),
                                             );
                                         });
-                                        grid.cell(&resp, i, 2);
+                                        attach_cell(&mut grid, &resp, 2);
                                         for c_idx in 3..=15 {
                                             let resp = grid.column(&mut row, false, |_ui| {});
-                                            grid.cell(&resp, i, c_idx);
+                                            attach_cell(&mut grid, &resp, c_idx);
                                         }
                                     } else {
                                     let resp = grid.column(&mut row, false, |ui| {
@@ -3038,7 +3245,7 @@ impl SequencerPanel {
                                                 pt.range_token
                                             ));
                                     });
-                                    grid.cell(&resp, i, 2);
+                                    attach_cell(&mut grid, &resp, 2);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         ui.add(
@@ -3052,7 +3259,7 @@ impl SequencerPanel {
                                                 .max_decimals(8),
                                         );
                                     });
-                                    grid.cell(&resp, i, 3);
+                                    attach_cell(&mut grid, &resp, 3);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         ui.monospace(
@@ -3061,7 +3268,7 @@ impl SequencerPanel {
                                             ),
                                         );
                                     });
-                                    grid.cell(&resp, i, 4);
+                                    attach_cell(&mut grid, &resp, 4);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         ui.add(
@@ -3070,7 +3277,7 @@ impl SequencerPanel {
                                                 .range(0.0..=30_000_000.0),
                                         );
                                     });
-                                    grid.cell(&resp, i, 5);
+                                    attach_cell(&mut grid, &resp, 5);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         egui::ComboBox::from_id_salt(("cust_pt_det", i))
@@ -3092,7 +3299,7 @@ impl SequencerPanel {
                                                 pt.detector_override.short_code()
                                             ));
                                     });
-                                    grid.cell(&resp, i, 6);
+                                    attach_cell(&mut grid, &resp, 6);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         egui::ComboBox::from_id_salt(("cust_pt_sense", i))
@@ -3112,7 +3319,7 @@ impl SequencerPanel {
                                                 "Remote Sense: Auto (ACV defaults to 2W local sense), 2W (S0 / EXTSENSE OFF), or 4W (S1 / EXTSENSE ON where hardware permits).",
                                             );
                                     });
-                                    grid.cell(&resp, i, 7);
+                                    attach_cell(&mut grid, &resp, 7);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         let pt_3458_applicable = !pt.is_gate_row()
@@ -3196,7 +3403,7 @@ impl SequencerPanel {
                                             );
                                         }
                                     });
-                                    grid.cell(&resp, i, 8);
+                                    attach_cell(&mut grid, &resp, 8);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         let def_soak = default_soak_delay_secs_for_point(
@@ -3228,7 +3435,7 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    grid.cell(&resp, i, 9);
+                                    attach_cell(&mut grid, &resp, 9);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         let mut has_u = pt.custom_ref_uncert_ppm.is_some();
@@ -3248,7 +3455,7 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    grid.cell(&resp, i, 10);
+                                    attach_cell(&mut grid, &resp, 10);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         let mut has_dmm = pt.dmm_range_override.is_some();
@@ -3276,7 +3483,7 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    grid.cell(&resp, i, 11);
+                                    attach_cell(&mut grid, &resp, 11);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         let mut has_s = pt.samples_override.is_some();
@@ -3292,7 +3499,7 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    grid.cell(&resp, i, 12);
+                                    attach_cell(&mut grid, &resp, 12);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         let mut has_r = pt.reject_override.is_some();
@@ -3308,7 +3515,7 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    grid.cell(&resp, i, 13);
+                                    attach_cell(&mut grid, &resp, 13);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         ui.add(
@@ -3319,7 +3526,7 @@ impl SequencerPanel {
                                             "Retries (attempts = retries + 1): extra tries after a failed measurement before the point is given up. The default of 2 retries means up to 3 attempts per point. Every failed attempt is recorded on the result row.",
                                         );
                                     });
-                                    grid.cell(&resp, i, 14);
+                                    attach_cell(&mut grid, &resp, 14);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         let mut has_gate = pt.gate_before.is_some();
@@ -3348,7 +3555,7 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    grid.cell(&resp, i, 15);
+                                    attach_cell(&mut grid, &resp, 15);
                                     }
 
                                     let resp = grid.column(&mut row, false, |ui| {
@@ -3394,7 +3601,7 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    grid.cell(&resp, i, 16);
+                                    attach_cell(&mut grid, &resp, 16);
                                 });
                             })
                             },
@@ -3402,6 +3609,25 @@ impl SequencerPanel {
                         crate::theme::finish_bidirectional_table_grid(ui, &mut grid, &scroll_out);
                         if let Some(sel) = last_sel_row {
                             ui.ctx().data_mut(|d| d.insert_temp(sel_row_id, sel));
+                        }
+                        if let Some(ctx_action) = pending_ctx_action {
+                            let mut clip: Vec<EditableTestPoint> = ui
+                                .ctx()
+                                .data(|d| d.get_temp(clipboard_id))
+                                .unwrap_or_default();
+                            let new_sel = apply_test_point_context_action(
+                                &mut app.config.custom_points,
+                                &mut clip,
+                                ctx_action,
+                            );
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(clipboard_id, clip);
+                                if let Some(s) = new_sel {
+                                    d.insert_temp(sel_row_id, s);
+                                } else {
+                                    d.remove::<usize>(sel_row_id);
+                                }
+                            });
                         }
                         if ui.input(|i| i.pointer.any_released()) {
                             if let (Some(src), Some(dst)) = (drag_src, drop_target) {
@@ -5268,5 +5494,108 @@ impl SequencerPanel {
                         });
                 });
         });
+    }
+}
+
+#[cfg(test)]
+mod test_point_context_menu_tests {
+    use super::*;
+
+    fn sample_points(n: usize) -> Vec<EditableTestPoint> {
+        (0..n)
+            .map(|i| EditableTestPoint {
+                enabled: true,
+                function: "ACV".to_string(),
+                range_token: "R4".to_string(),
+                value: (i as f64) + 1.0,
+                unit: "V".to_string(),
+                freq_hz: 1000.0 * ((i as f64) + 1.0),
+                soak_delay_secs: None,
+                nplc_override: None,
+                aper_override: None,
+                samples_override: None,
+                reject_override: None,
+                detector_override: PointDetectorChoice::Auto,
+                sense_mode: pandora_core::SenseModeChoice::Auto,
+                custom_ref_uncert_ppm: None,
+                dmm_range_override: None,
+                range_lock_from: None,
+                gate_before: None,
+                parallel_triggers: Vec::new(),
+                max_retries: pandora_core::protocol::default_point_retries(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn context_menu_disable_enable_copy_cut_paste_delete_multi_row() {
+        let mut pts = sample_points(5);
+        let mut clip = Vec::new();
+
+        // Disable non-contiguous rows (1 and 3)
+        let sel = apply_test_point_context_action(
+            &mut pts,
+            &mut clip,
+            TestPointContextAction::Disable(vec![3, 1, 1, 99]),
+        );
+        assert_eq!(sel, Some(3));
+        assert!(pts[0].enabled);
+        assert!(!pts[1].enabled);
+        assert!(pts[2].enabled);
+        assert!(!pts[3].enabled);
+        assert!(pts[4].enabled);
+
+        // Enable rows 1 and 3 back
+        apply_test_point_context_action(
+            &mut pts,
+            &mut clip,
+            TestPointContextAction::Enable(vec![1, 3]),
+        );
+        assert!(pts.iter().all(|p| p.enabled));
+
+        // Copy rows 0 and 2, then paste after row 4
+        apply_test_point_context_action(
+            &mut pts,
+            &mut clip,
+            TestPointContextAction::Copy(vec![2, 0]),
+        );
+        assert_eq!(clip.len(), 2);
+        assert!((clip[0].value - 1.0).abs() < 1e-9);
+        assert!((clip[1].value - 3.0).abs() < 1e-9);
+
+        let sel_paste = apply_test_point_context_action(
+            &mut pts,
+            &mut clip,
+            TestPointContextAction::PasteAfter(4),
+        );
+        assert_eq!(sel_paste, Some(6));
+        assert_eq!(pts.len(), 7);
+        assert!((pts[5].value - 1.0).abs() < 1e-9);
+        assert!((pts[6].value - 3.0).abs() < 1e-9);
+
+        // Cut rows 1 and 2, then paste after row 0
+        apply_test_point_context_action(
+            &mut pts,
+            &mut clip,
+            TestPointContextAction::Cut(vec![1, 2]),
+        );
+        assert_eq!(pts.len(), 5);
+        assert_eq!(clip.len(), 2);
+        assert!((clip[0].value - 2.0).abs() < 1e-9);
+        assert!((clip[1].value - 3.0).abs() < 1e-9);
+
+        apply_test_point_context_action(&mut pts, &mut clip, TestPointContextAction::PasteAfter(0));
+        assert_eq!(pts.len(), 7);
+        assert!((pts[1].value - 2.0).abs() < 1e-9);
+        assert!((pts[2].value - 3.0).abs() < 1e-9);
+
+        // Delete rows 5 and 6
+        let sel_del = apply_test_point_context_action(
+            &mut pts,
+            &mut clip,
+            TestPointContextAction::Delete(vec![5, 6]),
+        );
+        assert_eq!(pts.len(), 5);
+        assert_eq!(sel_del, Some(4));
     }
 }

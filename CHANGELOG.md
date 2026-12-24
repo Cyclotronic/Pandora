@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.108] - 2026-12-24
+
+### Added
+- **Test Points Editor Multi-Row Right-Click Context Menu (`pandora-gui`)**:
+  - Added a right-click context menu on the Custom Editable Test Points Editor table across both `Pandora-57xx` and `Pandora-Datron` supporting bulk manipulation of single or multi-row selections: **Disable points**, **Enable points**, **Cut**, **Copy**, **Paste**, and **Delete** (preserving multi-row selections when right-clicking any cell on an already-selected row).
+
+### Fixed
+- **Fluke 5790A I/O Timeout & AC Flatness Retry-Once Fault Recovery (`pandora-instruments`, `pandora-core`)**:
+  - Fixed `Fluke5790ADriver::measure_settled` (`UNCERT?` / `CAL_SPEC?`) and `drain_errors` (`ERR?`) using hardcoded 3-second timeouts instead of honoring the configured I/O timeout, which could trigger premature VXI-11 write timeouts and leave the session desynchronized mid-sweep.
+  - Added `Fluke5790ADriver::clear_and_resync` to automatically clear/resync the link and invalidate cached range state after a transport timeout or measurement error so subsequent commands never inherit a desynchronized VXI-11 session.
+  - Updated both Datron 4708/4808 and Fluke 57xx **DUT AC Flatness** sweeps so that when **Don't stop with faults or errors** mode is active, any non-operator-abort configure, calibrator-programming, or measurement fault (including Fluke 5790A and reference DMM errors) clears/resyncs the link, retries the affected point once, and skips to the next point if the retry also fails instead of aborting the sweep.
+
 ## [0.6.107] - 2026-12-24
 
 ### Added

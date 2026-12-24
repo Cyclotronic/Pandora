@@ -277,28 +277,10 @@ impl Fluke5790ADriver {
 
             if status == 0 || (status == 3 && start.elapsed() > Duration::from_secs(4)) {
                 let mut uncert = None;
-                if let Ok(u_reply) = self.link.query("UNCERT?", Duration::from_secs(3)) {
-                    if let Some(ppm_tok) = u_reply.split(',').next() {
-                        if let Ok(u) = ppm_tok.trim().parse::<f64>() {
-                            if u > 0.0 && u.is_finite() {
-                                uncert = Some(u);
-                            }
-                        }
-                    }
-                }
-                let abs_v = v.abs();
-                if uncert.is_none() && abs_v >= FLUKE_5790A_MIN_MEASURABLE_V {
-                    let active_inp = self
-                        .live_state
-                        .as_ref()
-                        .map(|s| s.active_input.clone())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "INPUT2".to_string());
-                    if let Ok(spec_reply) = self.link.query(
-                        &format!("CAL_SPEC? {active_inp},{abs_v:.8},{f:.4}"),
-                        Duration::from_secs(3),
-                    ) {
-                        if let Some(ppm_tok) = spec_reply.split(',').next() {
+                let mut aux_link_fault = false;
+                match self.link.query("UNCERT?", query_t) {
+                    Ok(u_reply) => {
+                        if let Some(ppm_tok) = u_reply.split(',').next() {
                             if let Ok(u) = ppm_tok.trim().parse::<f64>() {
                                 if u > 0.0 && u.is_finite() {
                                     uncert = Some(u);
@@ -306,13 +288,24 @@ impl Fluke5790ADriver {
                             }
                         }
                     }
-                    // Fallback to 1 kHz AC midband spec if CAL_SPEC? at 0 Hz returns 0 on DC
-                    if uncert.is_none() && f == 0.0 && !active_inp.eq_ignore_ascii_case("SHUNT") {
-                        if let Ok(spec_ac) = self.link.query(
-                            &format!("CAL_SPEC? {active_inp},{abs_v:.8},1000.0"),
-                            Duration::from_secs(3),
-                        ) {
-                            if let Some(ppm_tok) = spec_ac.split(',').next() {
+                    Err(_) => {
+                        aux_link_fault = true;
+                    }
+                }
+                let abs_v = v.abs();
+                if !aux_link_fault && uncert.is_none() && abs_v >= FLUKE_5790A_MIN_MEASURABLE_V {
+                    let active_inp = self
+                        .live_state
+                        .as_ref()
+                        .map(|s| s.active_input.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "INPUT2".to_string());
+                    match self.link.query(
+                        &format!("CAL_SPEC? {active_inp},{abs_v:.8},{f:.4}"),
+                        query_t,
+                    ) {
+                        Ok(spec_reply) => {
+                            if let Some(ppm_tok) = spec_reply.split(',').next() {
                                 if let Ok(u) = ppm_tok.trim().parse::<f64>() {
                                     if u > 0.0 && u.is_finite() {
                                         uncert = Some(u);
@@ -320,10 +313,44 @@ impl Fluke5790ADriver {
                                 }
                             }
                         }
+                        Err(_) => {
+                            aux_link_fault = true;
+                        }
+                    }
+                    // Fallback to 1 kHz AC midband spec if CAL_SPEC? at 0 Hz returns 0 on DC
+                    if !aux_link_fault
+                        && uncert.is_none()
+                        && f == 0.0
+                        && !active_inp.eq_ignore_ascii_case("SHUNT")
+                    {
+                        match self.link.query(
+                            &format!("CAL_SPEC? {active_inp},{abs_v:.8},1000.0"),
+                            query_t,
+                        ) {
+                            Ok(spec_ac) => {
+                                if let Some(ppm_tok) = spec_ac.split(',').next() {
+                                    if let Ok(u) = ppm_tok.trim().parse::<f64>() {
+                                        if u > 0.0 && u.is_finite() {
+                                            uncert = Some(u);
+                                        }
+                                    }
+                                }
+                            }
+                            Err(_) => {
+                                aux_link_fault = true;
+                            }
+                        }
                     }
                 }
+                if aux_link_fault {
+                    // Do not leave a VXI-11 session poisoned with `desync_suspected` after a
+                    // best-effort UNCERT?/CAL_SPEC? timeout; recover the link immediately.
+                    let _ = self.clear_and_resync();
+                }
                 if let Some(st) = &mut self.live_state {
-                    st.state_certainty = HardwareStateCertainty::Verified;
+                    if !aux_link_fault {
+                        st.state_certainty = HardwareStateCertainty::Verified;
+                    }
                     st.latest_volts = v;
                     st.latest_freq_hz = f;
                     st.status_code = status;

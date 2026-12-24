@@ -10869,345 +10869,452 @@ impl EngineWorker {
                         true,
                     );
 
-                    if let Some(ref mut m5790) = meter_5790 {
-                        if let Err(e) = m5790.configure_measurement_with_options(
-                            sweep.meter_5790a_input.to_driver_input(),
-                            expected_v,
-                            freq_hz,
-                            sweep.dmm_range_override,
-                            sweep.meter_5790a_ext_guard,
-                            eff_5790_hires,
-                            eff_5790_dfilt_mode.as_option_str(),
-                            eff_5790_dfilt_restart.as_option_str(),
-                        ) {
-                            let err_s = e.to_string();
-                            self.emit_5790a_fault(format!(
-                                "Fluke 5790A AC Flatness configure ({amp_abs} {} @ {freq_hz} Hz): {err_s}",
-                                sweep.unit
-                            ));
+                    let max_attempts: usize = if config.dont_stop_on_faults { 2 } else { 1 };
+                    for attempt in 1..=max_attempts {
+                        if attempt > 1
+                            && (self.check_abort_no_stby().is_err()
+                                || self.wait_if_paused().is_err())
+                        {
                             let _ = fluke.standby();
                             release_3458_only(&mut meter_3458);
-                            self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
-                            return Err((records, err_s));
+                            if use_5790a || meter_5790.is_some() {
+                                self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
+                            }
+                            recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
+                            return Err((records, "Aborted by operator".to_string()));
                         }
-                        if let Some(ref st5) = m5790.live_state {
-                            let _ = self.ev_tx.send(EngineEvent::Meter5790AState(st5.clone()));
+
+                        if let Some(ref mut m5790) = meter_5790 {
+                            if let Err(e) = m5790.configure_measurement_with_options(
+                                sweep.meter_5790a_input.to_driver_input(),
+                                expected_v,
+                                freq_hz,
+                                sweep.dmm_range_override,
+                                sweep.meter_5790a_ext_guard,
+                                eff_5790_hires,
+                                eff_5790_dfilt_mode.as_option_str(),
+                                eff_5790_dfilt_restart.as_option_str(),
+                            ) {
+                                let err_s = e.to_string();
+                                self.emit_5790a_fault(format!(
+                                    "Fluke 5790A AC Flatness configure ({amp_abs} {} @ {freq_hz} Hz): {err_s}",
+                                    sweep.unit
+                                ));
+                                let _ = fluke.standby();
+                                let _ = fluke.drain_faults();
+                                prev_amp_abs = None;
+                                if config.dont_stop_on_faults {
+                                    let _ = m5790.clear_and_resync();
+                                    if attempt < max_attempts {
+                                        self.log(
+                                            LogLevel::Warn,
+                                            format!(
+                                                "AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz configure faulted on attempt {attempt}/{max_attempts} (`Don't stop with faults` active) — clearing link and retrying once: {err_s}",
+                                                sweep.unit
+                                            ),
+                                        );
+                                        continue;
+                                    }
+                                    self.log(
+                                        LogLevel::Warn,
+                                        format!(
+                                            "AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz configure faulted on retry (attempt {attempt}/{max_attempts}, `Don't stop with faults` active) — skipping point: {err_s}",
+                                            sweep.unit
+                                        ),
+                                    );
+                                    break;
+                                }
+                                release_3458_only(&mut meter_3458);
+                                self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
+                                return Err((records, err_s));
+                            }
+                            if let Some(ref st5) = m5790.live_state {
+                                let _ = self.ev_tx.send(EngineEvent::Meter5790AState(st5.clone()));
+                            }
+                        } else if let Some(ref mut dmm) = meter_3458 {
+                            if let Err(e) = dmm.configure_measurement_with_range(
+                                cal_func,
+                                amp_abs,
+                                sweep.dmm_range_override,
+                                Some(freq_hz),
+                            ) {
+                                let _ = fluke.standby();
+                                let _ = fluke.drain_faults();
+                                prev_amp_abs = None;
+                                if config.dont_stop_on_faults {
+                                    if attempt < max_attempts {
+                                        self.log(
+                                            LogLevel::Warn,
+                                            format!(
+                                                "AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz DMM configure faulted on attempt {attempt}/{max_attempts} (`Don't stop with faults` active) — retrying once: {e}",
+                                                sweep.unit
+                                            ),
+                                        );
+                                        continue;
+                                    }
+                                    self.log(
+                                        LogLevel::Warn,
+                                        format!(
+                                            "AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz DMM configure faulted on retry (attempt {attempt}/{max_attempts}, `Don't stop with faults` active) — skipping point: {e}",
+                                            sweep.unit
+                                        ),
+                                    );
+                                    break;
+                                }
+                                release_3458_only(&mut meter_3458);
+                                return Err((records, e.to_string()));
+                            }
+                            let _ = self
+                                .ev_tx
+                                .send(EngineEvent::MeterState(dmm.live_state().clone()));
                         }
-                    } else if let Some(ref mut dmm) = meter_3458 {
-                        if let Err(e) = dmm.configure_measurement_with_range(
-                            cal_func,
-                            amp_abs,
-                            sweep.dmm_range_override,
-                            Some(freq_hz),
-                        ) {
+
+                        let freq_only_change = prev_amp_abs
+                            .is_some_and(|pa| (pa - amp_abs).abs() <= pa.abs().max(1e-9) * 1e-9);
+                        let stay_live_57xx = sweep.keep_source_live
+                            || config.keep_source_alive_5790a
+                            || freq_only_change;
+                        let prog_res = if stay_live_57xx {
+                            fluke
+                                .program_and_verify_output_live_if_same_range(
+                                    cal_func,
+                                    amp_abs,
+                                    freq_hz,
+                                    false,
+                                    cur_aux,
+                                    sweep.range_lock,
+                                )
+                                .map(|_| ())
+                        } else {
+                            fluke
+                                .program_and_verify_output(
+                                    cal_func,
+                                    amp_abs,
+                                    freq_hz,
+                                    false,
+                                    cur_aux,
+                                    sweep.range_lock,
+                                )
+                                .and_then(|_| fluke.operate())
+                        };
+                        if prog_res.is_ok() {
+                            prev_amp_abs = Some(amp_abs);
+                        } else {
+                            prev_amp_abs = None;
+                        }
+                        if let Err(e) = prog_res {
                             let _ = fluke.standby();
+                            let _ = fluke.drain_faults();
+                            if config.dont_stop_on_faults {
+                                if attempt < max_attempts {
+                                    self.log(
+                                        LogLevel::Warn,
+                                        format!(
+                                            "AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz faulted on attempt {attempt}/{max_attempts} (`Don't stop with faults` active) — retrying once: {e}",
+                                            sweep.unit
+                                        ),
+                                    );
+                                    continue;
+                                }
+                                self.log(
+                                    LogLevel::Warn,
+                                    format!(
+                                        "AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz faulted on retry (attempt {attempt}/{max_attempts}, `Don't stop with faults` active) — skipping point: {e}",
+                                        sweep.unit
+                                    ),
+                                );
+                                break;
+                            }
                             release_3458_only(&mut meter_3458);
+                            if use_5790a || meter_5790.is_some() {
+                                self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
+                            }
                             return Err((records, e.to_string()));
                         }
-                        let _ = self
-                            .ev_tx
-                            .send(EngineEvent::MeterState(dmm.live_state().clone()));
-                    }
+                        let active_rng = fluke
+                            .live_state()
+                            .map(|s| s.active_range.clone())
+                            .unwrap_or_else(|| sweep.range_token.clone());
+                        if let Some(cs) = fluke.live_state() {
+                            let _ = self.ev_tx.send(EngineEvent::CalibratorState(cs.clone()));
+                        }
+                        let uut_spec_ppm = fluke
+                            .query_live_uncert(amp_abs)
+                            .ok()
+                            .map(|u| u.ppm.max(1e-6))
+                            .or_else(|| {
+                                manual_specs::fluke_model_uut_spec_ppm(
+                                    config.calibrator_family,
+                                    &func_up,
+                                    amp_abs,
+                                    freq_hz,
+                                    config.ref_spec_interval,
+                                )
+                            });
 
-                    let freq_only_change = prev_amp_abs
-                        .is_some_and(|pa| (pa - amp_abs).abs() <= pa.abs().max(1e-9) * 1e-9);
-                    let stay_live_57xx = sweep.keep_source_live
-                        || config.keep_source_alive_5790a
-                        || freq_only_change;
-                    let prog_res = if stay_live_57xx {
-                        fluke
-                            .program_and_verify_output_live_if_same_range(
-                                cal_func,
-                                amp_abs,
-                                freq_hz,
-                                false,
-                                cur_aux,
-                                sweep.range_lock,
-                            )
-                            .map(|_| ())
-                    } else {
-                        fluke
-                            .program_and_verify_output(
-                                cal_func,
-                                amp_abs,
-                                freq_hz,
-                                false,
-                                cur_aux,
-                                sweep.range_lock,
-                            )
-                            .and_then(|_| fluke.operate())
-                    };
-                    if prog_res.is_ok() {
-                        prev_amp_abs = Some(amp_abs);
-                    } else {
-                        prev_amp_abs = None;
-                    }
-                    if let Err(e) = prog_res {
-                        let _ = fluke.standby();
-                        let _ = fluke.drain_faults();
-                        if config.dont_stop_on_faults {
-                            self.log(
-                                LogLevel::Warn,
-                                format!("AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz faulted (`Don't stop with faults` active): {e}", sweep.unit),
-                            );
-                            continue;
+                        let eff_soak = effective_sweep_soak_secs(
+                            sweep.soak_secs,
+                            (is_both_sim && config.sim_fast_settle).then_some(0.01),
+                        );
+                        if self
+                            .wait_with_countdown_and_abort(&mut fluke, "AC Flatness soak", eff_soak)
+                            .is_err()
+                        {
+                            let _ = fluke.standby();
+                            release_3458_only(&mut meter_3458);
+                            if use_5790a || meter_5790.is_some() {
+                                self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
+                            }
+                            recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
+                            return Err((records, "Aborted during soak".to_string()));
                         }
-                        release_3458_only(&mut meter_3458);
-                        if use_5790a || meter_5790.is_some() {
-                            self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
-                        }
-                        return Err((records, e.to_string()));
-                    }
-                    let active_rng = fluke
-                        .live_state()
-                        .map(|s| s.active_range.clone())
-                        .unwrap_or_else(|| sweep.range_token.clone());
-                    if let Some(cs) = fluke.live_state() {
-                        let _ = self.ev_tx.send(EngineEvent::CalibratorState(cs.clone()));
-                    }
-                    let uut_spec_ppm = fluke
-                        .query_live_uncert(amp_abs)
-                        .ok()
-                        .map(|u| u.ppm.max(1e-6))
-                        .or_else(|| {
-                            manual_specs::fluke_model_uut_spec_ppm(
-                                config.calibrator_family,
+                        self.refresh_env_reading(&config.env_sensor, is_both_sim);
+
+                        let total_reads =
+                            sweep.samples_per_step.max(1) + sweep.reject_first_samples;
+                        let mut meas_freq: Option<f64> = None;
+                        let mut ref_u_ppm: Option<f64> = None;
+                        let mut meter_tc: Option<f64> = None;
+                        let rds_vec = if let Some(ref mut m5790) = meter_5790 {
+                            let mut v_out = Vec::with_capacity(total_reads);
+                            let lbl = format!("{amp_abs} {} @ {freq_hz:.0} Hz", sweep.unit);
+                            let t0 = Instant::now();
+                            let mut abort_or_err: Option<(bool, String)> = None;
+                            for s_i in 0..total_reads {
+                                if self.check_abort_no_stby().is_err() {
+                                    abort_or_err = Some((true, "Aborted by operator".to_string()));
+                                    break;
+                                }
+                                match m5790.measure_settled(tmo.max(Duration::from_secs(12))) {
+                                    Ok(rdg) => {
+                                        if rdg.uncert_ppm.is_some() {
+                                            ref_u_ppm = rdg.uncert_ppm;
+                                        }
+                                        if rdg.freq_hz > 0.0 && rdg.freq_hz.is_finite() {
+                                            meas_freq = Some(rdg.freq_hz);
+                                        }
+                                        if let Some(ref st5) = m5790.live_state {
+                                            let _ = self
+                                                .ev_tx
+                                                .send(EngineEvent::Meter5790AState(st5.clone()));
+                                        }
+                                        let scaled = a40b_r.map_or(rdg.volts, |rs| rdg.volts / rs);
+                                        let err_ppm =
+                                            ((scaled - amp_abs) / amp_abs.abs().max(1e-12)) * 1e6;
+                                        let _ = self.ev_tx.send(EngineEvent::LiveSample(
+                                            LiveSampleEvent {
+                                                point_label: lbl.clone(),
+                                                function: func_up.clone(),
+                                                stage: if s_i < sweep.reject_first_samples {
+                                                    SampleStage::Settling
+                                                } else {
+                                                    SampleStage::Pre
+                                                },
+                                                sample_index: s_i + 1,
+                                                target_samples: total_reads,
+                                                elapsed_secs: t0.elapsed().as_secs_f64(),
+                                                nominal: amp_abs,
+                                                raw_reading: scaled,
+                                                error_ppm: err_ppm,
+                                                spec_ppm: uut_spec_ppm.unwrap_or(100.0),
+                                                tur: None,
+                                                meter_temp_c: None,
+                                                env_temp_c: self.latest_env.map(|e| e.0),
+                                                env_rh_pct: self.latest_env.map(|e| e.1),
+                                                env_pressure_hpa: self.latest_env.and_then(|e| e.2),
+                                                measured_freq_hz: meas_freq,
+                                            },
+                                        ));
+                                        v_out.push(scaled);
+                                    }
+                                    Err(e) => {
+                                        let err_s = e.to_string();
+                                        self.emit_5790a_fault(format!(
+                                            "Fluke 5790A AC Flatness measurement ({lbl}): {err_s}"
+                                        ));
+                                        abort_or_err = Some((false, err_s));
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some((recomp, msg)) = abort_or_err {
+                                let _ = fluke.standby();
+                                let _ = fluke.drain_faults();
+                                prev_amp_abs = None;
+                                if config.dont_stop_on_faults && !recomp {
+                                    let _ = m5790.clear_and_resync();
+                                    if attempt < max_attempts {
+                                        self.log(
+                                        LogLevel::Warn,
+                                        format!(
+                                            "AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz faulted on attempt {attempt}/{max_attempts} (`Don't stop with faults` active) — clearing link and retrying once: {msg}",
+                                            sweep.unit
+                                        ),
+                                    );
+                                        continue;
+                                    }
+                                    self.log(
+                                    LogLevel::Warn,
+                                    format!(
+                                        "AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz faulted on retry (attempt {attempt}/{max_attempts}, `Don't stop with faults` active) — skipping point: {msg}",
+                                        sweep.unit
+                                    ),
+                                );
+                                    break;
+                                }
+                                release_3458_only(&mut meter_3458);
+                                self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
+                                if recomp {
+                                    recompute_ac_flatness_relative_metrics(
+                                        &mut records,
+                                        sweep.ref_freq_hz,
+                                    );
+                                }
+                                return Err((records, msg));
+                            }
+                            if ref_u_ppm.is_none() {
+                                ref_u_ppm = manual_specs::fluke_5790a_acv_uncert_ppm_on_range(
+                                    sweep.dmm_range_override,
+                                    expected_v,
+                                    freq_hz,
+                                    config.ref_spec_interval,
+                                );
+                            }
+                            v_out
+                        } else {
+                            let dmm = meter_3458.as_mut().unwrap();
+                            let lbl = format!("{amp_abs} {} @ {freq_hz:.0} Hz", sweep.unit);
+                            let total_reads = sweep
+                                .samples_per_step
+                                .max(1)
+                                .saturating_add(sweep.reject_first_samples);
+                            let v_out = match self.acquire_streaming_burst(
+                                &mut fluke,
+                                dmm,
+                                total_reads,
+                                sweep.reject_first_samples,
+                                sweep.nplc,
+                                1.0,
+                                &lbl,
+                                &func_up,
+                                SampleStage::Pre,
+                                amp_abs,
+                                uut_spec_ppm.unwrap_or(100.0),
+                                None,
+                            ) {
+                                Ok(v) => v.0,
+                                Err(e) => {
+                                    let _ = fluke.standby();
+                                    let _ = fluke.drain_faults();
+                                    prev_amp_abs = None;
+                                    if config.dont_stop_on_faults
+                                        && !matches!(
+                                            e,
+                                            CampaignAbort::EmergencyStop
+                                                | CampaignAbort::GateAborted
+                                        )
+                                    {
+                                        if attempt < max_attempts {
+                                            self.log(
+                                            LogLevel::Warn,
+                                            format!(
+                                                "AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz faulted on attempt {attempt}/{max_attempts} (`Don't stop with faults` active) — retrying once: {e:?}",
+                                                sweep.unit
+                                            ),
+                                        );
+                                            continue;
+                                        }
+                                        self.log(
+                                        LogLevel::Warn,
+                                        format!(
+                                            "AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz faulted on retry (attempt {attempt}/{max_attempts}, `Don't stop with faults` active) — skipping point: {e:?}",
+                                            sweep.unit
+                                        ),
+                                    );
+                                        break;
+                                    }
+                                    release_3458_only(&mut meter_3458);
+                                    if use_5790a || meter_5790.is_some() {
+                                        self.emergency_reset_and_park_5790a(
+                                            &park_cfg,
+                                            meter_5790.as_mut(),
+                                        );
+                                    }
+                                    return Err((records, format!("{e:?}")));
+                                }
+                            };
+                            let _ = dmm.query_temp_c();
+                            meter_tc = dmm.live_state().internal_temp_c;
+                            ref_u_ppm = manual_specs::meter_3458a_uncertainty_for_tier(
                                 &func_up,
                                 amp_abs,
                                 freq_hz,
                                 config.ref_spec_interval,
-                            )
-                        });
-
-                    let eff_soak = effective_sweep_soak_secs(
-                        sweep.soak_secs,
-                        (is_both_sim && config.sim_fast_settle).then_some(0.01),
-                    );
-                    if self
-                        .wait_with_countdown_and_abort(&mut fluke, "AC Flatness soak", eff_soak)
-                        .is_err()
-                    {
-                        let _ = fluke.standby();
-                        release_3458_only(&mut meter_3458);
-                        if use_5790a || meter_5790.is_some() {
-                            self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
-                        }
-                        recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
-                        return Err((records, "Aborted during soak".to_string()));
-                    }
-                    self.refresh_env_reading(&config.env_sensor, is_both_sim);
-
-                    let total_reads = sweep.samples_per_step.max(1) + sweep.reject_first_samples;
-                    let mut meas_freq: Option<f64> = None;
-                    let mut ref_u_ppm: Option<f64> = None;
-                    let mut meter_tc: Option<f64> = None;
-                    let rds_vec = if let Some(ref mut m5790) = meter_5790 {
-                        let mut v_out = Vec::with_capacity(total_reads);
-                        let lbl = format!("{amp_abs} {} @ {freq_hz:.0} Hz", sweep.unit);
-                        let t0 = Instant::now();
-                        let mut abort_or_err: Option<(bool, String)> = None;
-                        for s_i in 0..total_reads {
-                            if self.check_abort_no_stby().is_err() {
-                                abort_or_err = Some((true, "Aborted by operator".to_string()));
-                                break;
-                            }
-                            match m5790.measure_settled(tmo.max(Duration::from_secs(12))) {
-                                Ok(rdg) => {
-                                    if rdg.uncert_ppm.is_some() {
-                                        ref_u_ppm = rdg.uncert_ppm;
-                                    }
-                                    if rdg.freq_hz > 0.0 && rdg.freq_hz.is_finite() {
-                                        meas_freq = Some(rdg.freq_hz);
-                                    }
-                                    if let Some(ref st5) = m5790.live_state {
-                                        let _ = self
-                                            .ev_tx
-                                            .send(EngineEvent::Meter5790AState(st5.clone()));
-                                    }
-                                    let scaled = a40b_r.map_or(rdg.volts, |rs| rdg.volts / rs);
-                                    let err_ppm =
-                                        ((scaled - amp_abs) / amp_abs.abs().max(1e-12)) * 1e6;
-                                    let _ =
-                                        self.ev_tx.send(EngineEvent::LiveSample(LiveSampleEvent {
-                                            point_label: lbl.clone(),
-                                            function: func_up.clone(),
-                                            stage: if s_i < sweep.reject_first_samples {
-                                                SampleStage::Settling
-                                            } else {
-                                                SampleStage::Pre
-                                            },
-                                            sample_index: s_i + 1,
-                                            target_samples: total_reads,
-                                            elapsed_secs: t0.elapsed().as_secs_f64(),
-                                            nominal: amp_abs,
-                                            raw_reading: scaled,
-                                            error_ppm: err_ppm,
-                                            spec_ppm: uut_spec_ppm.unwrap_or(100.0),
-                                            tur: None,
-                                            meter_temp_c: None,
-                                            env_temp_c: self.latest_env.map(|e| e.0),
-                                            env_rh_pct: self.latest_env.map(|e| e.1),
-                                            env_pressure_hpa: self.latest_env.and_then(|e| e.2),
-                                            measured_freq_hz: meas_freq,
-                                        }));
-                                    v_out.push(scaled);
-                                }
-                                Err(e) => {
-                                    let err_s = e.to_string();
-                                    self.emit_5790a_fault(format!(
-                                        "Fluke 5790A AC Flatness measurement ({lbl}): {err_s}"
-                                    ));
-                                    abort_or_err = Some((false, err_s));
-                                    break;
-                                }
-                            }
-                        }
-                        if let Some((recomp, msg)) = abort_or_err {
-                            let _ = fluke.standby();
-                            let _ = fluke.drain_faults();
-                            if config.dont_stop_on_faults && !recomp {
-                                self.log(
-                                    LogLevel::Warn,
-                                    format!("AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz faulted (`Don't stop with faults` active): {msg}", sweep.unit),
-                                );
-                                continue;
-                            }
-                            release_3458_only(&mut meter_3458);
-                            self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
-                            if recomp {
-                                recompute_ac_flatness_relative_metrics(
-                                    &mut records,
-                                    sweep.ref_freq_hz,
-                                );
-                            }
-                            return Err((records, msg));
-                        }
-                        if ref_u_ppm.is_none() {
-                            ref_u_ppm = manual_specs::fluke_5790a_acv_uncert_ppm_on_range(
+                                config.effective_meter_ref_tier(),
                                 sweep.dmm_range_override,
-                                expected_v,
-                                freq_hz,
-                                config.ref_spec_interval,
                             );
-                        }
-                        v_out
-                    } else {
-                        let dmm = meter_3458.as_mut().unwrap();
-                        let lbl = format!("{amp_abs} {} @ {freq_hz:.0} Hz", sweep.unit);
-                        let total_reads = sweep
-                            .samples_per_step
-                            .max(1)
-                            .saturating_add(sweep.reject_first_samples);
-                        let v_out = match self.acquire_streaming_burst(
-                            &mut fluke,
-                            dmm,
-                            total_reads,
-                            sweep.reject_first_samples,
-                            sweep.nplc,
-                            1.0,
-                            &lbl,
-                            &func_up,
-                            SampleStage::Pre,
-                            amp_abs,
-                            uut_spec_ppm.unwrap_or(100.0),
-                            None,
-                        ) {
-                            Ok(v) => v.0,
-                            Err(e) => {
-                                let _ = fluke.standby();
-                                let _ = fluke.drain_faults();
-                                if config.dont_stop_on_faults
-                                    && !matches!(
-                                        e,
-                                        CampaignAbort::EmergencyStop | CampaignAbort::GateAborted
-                                    )
-                                {
-                                    self.log(
-                                        LogLevel::Warn,
-                                        format!("AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz faulted (`Don't stop with faults` active): {e:?}", sweep.unit),
-                                    );
-                                    continue;
-                                }
-                                release_3458_only(&mut meter_3458);
-                                if use_5790a || meter_5790.is_some() {
-                                    self.emergency_reset_and_park_5790a(
-                                        &park_cfg,
-                                        meter_5790.as_mut(),
-                                    );
-                                }
-                                return Err((records, format!("{e:?}")));
-                            }
+                            v_out
                         };
-                        let _ = dmm.query_temp_c();
-                        meter_tc = dmm.live_state().internal_temp_c;
-                        ref_u_ppm = manual_specs::meter_3458a_uncertainty_for_tier(
-                            &func_up,
+
+                        let st = SampleBurstStats::compute_with_discard(
                             amp_abs,
-                            freq_hz,
-                            config.ref_spec_interval,
-                            config.effective_meter_ref_tier(),
-                            sweep.dmm_range_override,
+                            rds_vec,
+                            sweep.reject_first_samples,
+                            ref_u_ppm,
                         );
-                        v_out
-                    };
+                        let abs_err = st.mean - amp_abs;
+                        let error_ppm = (abs_err / amp_abs) * 1e6;
+                        let error_pct = error_ppm / 10_000.0;
+                        let error_db = 20.0 * (st.mean.abs().max(1e-18) / amp_abs).log10();
+                        let pct_of_spec =
+                            uut_spec_ppm.map(|sp| (error_ppm / sp.abs().max(1e-9)) * 100.0);
+                        let (env_t, env_h, env_p) = match self.latest_env {
+                            Some((t, h, p)) => (Some(t), Some(h), p),
+                            None => (None, None, None),
+                        };
 
-                    let st = SampleBurstStats::compute_with_discard(
-                        amp_abs,
-                        rds_vec,
-                        sweep.reject_first_samples,
-                        ref_u_ppm,
-                    );
-                    let abs_err = st.mean - amp_abs;
-                    let error_ppm = (abs_err / amp_abs) * 1e6;
-                    let error_pct = error_ppm / 10_000.0;
-                    let error_db = 20.0 * (st.mean.abs().max(1e-18) / amp_abs).log10();
-                    let pct_of_spec =
-                        uut_spec_ppm.map(|sp| (error_ppm / sp.abs().max(1e-9)) * 100.0);
-                    let (env_t, env_h, env_p) = match self.latest_env {
-                        Some((t, h, p)) => (Some(t), Some(h), p),
-                        None => (None, None, None),
-                    };
-
-                    let mut rec = AcFlatnessPointRecord {
-                        point_index: pt_idx,
-                        amp_index: amp_idx,
-                        freq_index: freq_idx,
-                        completed_at: Utc::now(),
-                        function: func_up.clone(),
-                        range_token: active_rng,
-                        programmed_amplitude: amp_abs,
-                        unit: sweep.unit.clone(),
-                        programmed_freq_hz: freq_hz,
-                        measured_freq_hz: meas_freq,
-                        measured_mean: st.mean,
-                        measured_median: st.median,
-                        abs_error: abs_err,
-                        error_ppm,
-                        error_pct,
-                        error_db,
-                        flatness_vs_ref_ppm: None,
-                        stdev_ppm: st.stdev_ppm,
-                        ref_uncert_ppm: ref_u_ppm,
-                        uut_spec_ppm,
-                        pct_of_spec,
-                        kept_samples: st.effective_kept_count(),
-                        discarded_samples: st.effective_discarded_count(),
-                        meter_temp_c: meter_tc,
-                        env_temp_c: env_t,
-                        env_rh_pct: env_h,
-                        env_pressure_hpa: env_p,
-                        raw_readings: st.all_raw_kept_readings().to_vec(),
-                        discarded_readings: st.all_raw_discarded_readings().to_vec(),
-                        is_reference_point: is_ref_pt,
-                        annotation: is_ref_pt.then(|| "Reference Point".to_string()),
-                    };
-                    records.push(rec.clone());
-                    recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
-                    if let Some(updated) = records.last() {
-                        rec.flatness_vs_ref_ppm = updated.flatness_vs_ref_ppm;
-                        rec.error_db = updated.error_db;
+                        let mut rec = AcFlatnessPointRecord {
+                            point_index: pt_idx,
+                            amp_index: amp_idx,
+                            freq_index: freq_idx,
+                            completed_at: Utc::now(),
+                            function: func_up.clone(),
+                            range_token: active_rng,
+                            programmed_amplitude: amp_abs,
+                            unit: sweep.unit.clone(),
+                            programmed_freq_hz: freq_hz,
+                            measured_freq_hz: meas_freq,
+                            measured_mean: st.mean,
+                            measured_median: st.median,
+                            abs_error: abs_err,
+                            error_ppm,
+                            error_pct,
+                            error_db,
+                            flatness_vs_ref_ppm: None,
+                            stdev_ppm: st.stdev_ppm,
+                            ref_uncert_ppm: ref_u_ppm,
+                            uut_spec_ppm,
+                            pct_of_spec,
+                            kept_samples: st.effective_kept_count(),
+                            discarded_samples: st.effective_discarded_count(),
+                            meter_temp_c: meter_tc,
+                            env_temp_c: env_t,
+                            env_rh_pct: env_h,
+                            env_pressure_hpa: env_p,
+                            raw_readings: st.all_raw_kept_readings().to_vec(),
+                            discarded_readings: st.all_raw_discarded_readings().to_vec(),
+                            is_reference_point: is_ref_pt,
+                            annotation: is_ref_pt.then(|| "Reference Point".to_string()),
+                        };
+                        records.push(rec.clone());
+                        recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
+                        if let Some(updated) = records.last() {
+                            rec.flatness_vs_ref_ppm = updated.flatness_vs_ref_ppm;
+                            rec.error_db = updated.error_db;
+                        }
+                        let _ = self.ev_tx.send(EngineEvent::AcFlatnessPointCompleted(rec));
+                        break;
                     }
-                    let _ = self.ev_tx.send(EngineEvent::AcFlatnessPointCompleted(rec));
                 }
             }
             let _ = fluke.restore_safe_idle_state();
@@ -11317,302 +11424,176 @@ impl EngineWorker {
                         (pt_idx as f32) / (total_pts.max(1) as f32),
                         true,
                     );
-                    if let Some(ref mut m5790) = meter_5790 {
-                        if let Err(e) = m5790.configure_measurement_with_options(
-                            sweep.meter_5790a_input.to_driver_input(),
-                            expected_v,
-                            freq_hz,
-                            sweep.dmm_range_override,
-                            sweep.meter_5790a_ext_guard,
-                            eff_5790_hires,
-                            eff_5790_dfilt_mode.as_option_str(),
-                            eff_5790_dfilt_restart.as_option_str(),
-                        ) {
-                            let err_s = e.to_string();
-                            self.emit_5790a_fault(format!(
-                                "Fluke 5790A Datron AC Flatness configure ({amp_abs} {} @ {freq_hz} Hz): {err_s}",
-                                sweep.unit
-                            ));
+                    let max_attempts: usize = if config.dont_stop_on_faults { 2 } else { 1 };
+                    for attempt in 1..=max_attempts {
+                        if attempt > 1
+                            && (self.check_abort_no_stby().is_err()
+                                || self.wait_if_paused().is_err())
+                        {
                             let _ = datron.standby();
-                            release_3458_only(&mut meter_3458);
-                            self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
-                            return Err((records, err_s));
-                        }
-                        if let Some(ref st5) = m5790.live_state {
-                            let _ = self.ev_tx.send(EngineEvent::Meter5790AState(st5.clone()));
-                        }
-                    } else if let Some(ref mut dmm) = meter_3458 {
-                        if let Err(e) = dmm.configure_measurement_with_range(
-                            cal_func,
-                            amp_abs,
-                            sweep.dmm_range_override,
-                            Some(freq_hz),
-                        ) {
-                            let _ = datron.standby();
-                            release_3458_only(&mut meter_3458);
-                            return Err((records, e.to_string()));
-                        }
-                        let _ = self
-                            .ev_tx
-                            .send(EngineEvent::MeterState(dmm.live_state().clone()));
-                    }
-                    let req = if func_up == "ACI" {
-                        DatronOutputRequest::aci(
-                            if amp_abs > 0.19 {
-                                5
-                            } else if amp_abs > 0.019 {
-                                4
-                            } else if amp_abs > 0.0019 {
-                                3
-                            } else if amp_abs > 0.00019 {
-                                2
-                            } else {
-                                1
-                            },
-                            amp_abs,
-                            freq_hz,
-                            true,
-                        )
-                    } else {
-                        let r_code = locked_datron_ac_r
-                            .filter(|&r| (2..=8).contains(&r))
-                            .unwrap_or(if amp_abs > 190.0 {
-                                8
-                            } else if amp_abs > 19.0 {
-                                7
-                            } else if amp_abs > 1.9 {
-                                6
-                            } else if amp_abs > 0.19 {
-                                5
-                            } else if amp_abs > 0.019 {
-                                4
-                            } else if amp_abs > 0.0019 {
-                                3
-                            } else {
-                                2
-                            });
-                        DatronOutputRequest::acv(r_code, amp_abs, freq_hz, false, true)
-                    };
-                    let datron_freq_only = prev_datron_amp_abs
-                        .is_some_and(|pa| (pa - amp_abs).abs() <= pa.abs().max(1e-9) * 1e-9);
-                    let stay_live_datron = sweep.keep_source_live
-                        || config.keep_source_alive_5790a
-                        || datron_freq_only;
-                    let verified = match if stay_live_datron {
-                        datron.program_and_verify_output_live_if_same_range(&req)
-                    } else {
-                        datron.program_and_verify_output(&req)
-                    } {
-                        Ok(v) => {
-                            prev_datron_amp_abs = Some(amp_abs);
-                            v
-                        }
-                        Err(e) => {
-                            prev_datron_amp_abs = None;
-                            let _ = datron.standby();
-                            if config.dont_stop_on_faults {
-                                self.log(
-                                    LogLevel::Warn,
-                                    format!("Datron AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz faulted (`Don't stop with faults` active): {e}", sweep.unit),
-                                );
-                                continue;
-                            }
                             release_3458_only(&mut meter_3458);
                             if use_5790a || meter_5790.is_some() {
                                 self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
                             }
-                            return Err((records, e.to_string()));
+                            recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
+                            return Err((records, "Aborted by operator".to_string()));
                         }
-                    };
-                    let uut_spec_ppm = crate::datron_specs::lookup_datron_spec(
-                        target_model,
-                        d_intv,
-                        cal_func,
-                        amp_abs,
-                        Some(freq_hz),
-                    )
-                    .and_then(|s| s.total_ppm);
-                    let _ = self
-                        .ev_tx
-                        .send(EngineEvent::CalibratorState(CalibratorLiveState {
-                            state_certainty: pandora_instruments::HardwareStateCertainty::Verified,
-                            live_uncert_ppm: uut_spec_ppm,
-                            cur_post: "FRONT".to_string(),
-                            updated_at: Utc::now(),
-                            model: match target_model {
-                                DatronModel::Datron4808 => CalibratorModel::Datron4808,
-                                DatronModel::Datron4708 => CalibratorModel::Datron4708,
-                            },
-                            serial: target_model.display_name().to_string(),
-                            firmware: fw_v3.clone(),
-                            operate: verified.status.operate,
-                            high_voltage_active: verified.stb.high_voltage_active,
-                            function: Some(cal_func),
-                            output_value: verified.readback_value,
-                            output_unit: sweep.unit.clone(),
-                            frequency_hz: freq_hz,
-                            active_range: format!("R{}", verified.status.range_code),
-                            range_locked: !verified.status.autorange,
-                            ext_sense: verified.status.remote_sense,
-                            ext_guard: verified.status.remote_guard,
-                            boost_5725a: false,
-                            cal_switch_enabled: Some(verified.status.cal_enabled_w1),
-                            cal_temp_c: None,
-                            last_fault: None,
-                        }));
-                    let eff_soak = effective_sweep_soak_secs(
-                        sweep.soak_secs,
-                        (is_both_sim && config.sim_fast_settle).then_some(0.0),
-                    );
-                    if self
-                        .wait_with_countdown_no_stby(
-                            &format!("R{} @ {freq_hz:.0} Hz", req.range_code),
-                            eff_soak,
-                        )
-                        .is_err()
-                    {
-                        let _ = datron.standby();
-                        release_3458_only(&mut meter_3458);
-                        if use_5790a || meter_5790.is_some() {
-                            self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
-                        }
-                        recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
-                        return Err((records, "Aborted during soak".to_string()));
-                    }
-                    self.refresh_env_reading(&config.env_sensor, is_both_sim);
-                    let total_reads = sweep.samples_per_step.max(1) + sweep.reject_first_samples;
-                    let mut meas_freq: Option<f64> = None;
-                    let mut ref_u_ppm: Option<f64> = None;
-                    let mut meter_tc: Option<f64> = None;
-                    let lbl = format!("{amp_abs} {} @ {freq_hz:.0} Hz", sweep.unit);
-                    let t0 = Instant::now();
-                    let rds_vec = if let Some(ref mut m5790) = meter_5790 {
-                        let mut v_out = Vec::with_capacity(total_reads);
-                        let mut abort_or_err: Option<(bool, String)> = None;
-                        for s_i in 0..total_reads {
-                            if self.check_abort_no_stby().is_err() {
-                                abort_or_err = Some((true, "Aborted by operator".to_string()));
-                                break;
-                            }
-                            match m5790.measure_settled(tmo.max(Duration::from_secs(12))) {
-                                Ok(rdg) => {
-                                    if rdg.uncert_ppm.is_some() {
-                                        ref_u_ppm = rdg.uncert_ppm;
-                                    }
-                                    if rdg.freq_hz > 0.0 && rdg.freq_hz.is_finite() {
-                                        meas_freq = Some(rdg.freq_hz);
-                                    }
-                                    if let Some(ref st5) = m5790.live_state {
-                                        let _ = self
-                                            .ev_tx
-                                            .send(EngineEvent::Meter5790AState(st5.clone()));
-                                    }
-                                    let scaled = a40b_r.map_or(rdg.volts, |rs| rdg.volts / rs);
-                                    let err_ppm =
-                                        ((scaled - amp_abs) / amp_abs.abs().max(1e-12)) * 1e6;
-                                    let _ =
-                                        self.ev_tx.send(EngineEvent::LiveSample(LiveSampleEvent {
-                                            point_label: lbl.clone(),
-                                            function: func_up.clone(),
-                                            stage: if s_i < sweep.reject_first_samples {
-                                                SampleStage::Settling
-                                            } else {
-                                                SampleStage::Pre
-                                            },
-                                            sample_index: s_i + 1,
-                                            target_samples: total_reads,
-                                            elapsed_secs: t0.elapsed().as_secs_f64(),
-                                            nominal: amp_abs,
-                                            raw_reading: scaled,
-                                            error_ppm: err_ppm,
-                                            spec_ppm: uut_spec_ppm.unwrap_or(100.0),
-                                            tur: None,
-                                            meter_temp_c: None,
-                                            env_temp_c: self.latest_env.map(|e| e.0),
-                                            env_rh_pct: self.latest_env.map(|e| e.1),
-                                            env_pressure_hpa: self.latest_env.and_then(|e| e.2),
-                                            measured_freq_hz: meas_freq,
-                                        }));
-                                    v_out.push(scaled);
-                                }
-                                Err(e) => {
-                                    let err_s = e.to_string();
-                                    self.emit_5790a_fault(format!(
-                                        "Fluke 5790A Datron AC Flatness measurement ({lbl}): {err_s}"
-                                    ));
-                                    abort_or_err = Some((false, err_s));
-                                    break;
-                                }
-                            }
-                        }
-                        if let Some((recomp, msg)) = abort_or_err {
-                            let _ = datron.standby();
-                            if config.dont_stop_on_faults && !recomp {
-                                self.log(
-                                    LogLevel::Warn,
-                                    format!("Datron AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz faulted (`Don't stop with faults` active): {msg}", sweep.unit),
-                                );
-                                continue;
-                            }
-                            release_3458_only(&mut meter_3458);
-                            self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
-                            if recomp {
-                                recompute_ac_flatness_relative_metrics(
-                                    &mut records,
-                                    sweep.ref_freq_hz,
-                                );
-                            }
-                            return Err((records, msg));
-                        }
-                        if ref_u_ppm.is_none() {
-                            ref_u_ppm = manual_specs::fluke_5790a_acv_uncert_ppm_on_range(
-                                sweep.dmm_range_override,
+                        if let Some(ref mut m5790) = meter_5790 {
+                            if let Err(e) = m5790.configure_measurement_with_options(
+                                sweep.meter_5790a_input.to_driver_input(),
                                 expected_v,
                                 freq_hz,
-                                config.ref_spec_interval,
-                            );
-                        }
-                        v_out
-                    } else {
-                        let dmm = meter_3458.as_mut().unwrap();
-                        let stop_ref = &self.emergency_stop;
-                        let ev_tx_ref = &self.ev_tx;
-                        let latest_env = self.latest_env;
-                        let out_v = match dmm.read_burst_streaming_cancellable(
-                            total_reads,
-                            sweep.nplc,
-                            || stop_ref.load(Ordering::SeqCst),
-                            |i, val, st| {
-                                let err_ppm = ((val - amp_abs) / amp_abs.abs().max(1e-12)) * 1e6;
-                                let _ = ev_tx_ref.send(EngineEvent::LiveSample(LiveSampleEvent {
-                                    point_label: lbl.clone(),
-                                    function: func_up.clone(),
-                                    stage: if i < sweep.reject_first_samples {
-                                        SampleStage::Settling
-                                    } else {
-                                        SampleStage::Pre
-                                    },
-                                    sample_index: i + 1,
-                                    target_samples: total_reads,
-                                    elapsed_secs: t0.elapsed().as_secs_f64(),
-                                    nominal: amp_abs,
-                                    raw_reading: val,
-                                    error_ppm: err_ppm,
-                                    spec_ppm: uut_spec_ppm.unwrap_or(100.0),
-                                    tur: None,
-                                    meter_temp_c: st.internal_temp_c,
-                                    env_temp_c: latest_env.map(|e| e.0),
-                                    env_rh_pct: latest_env.map(|e| e.1),
-                                    env_pressure_hpa: latest_env.and_then(|e| e.2),
-                                    measured_freq_hz: Some(freq_hz),
-                                }));
-                                let _ = ev_tx_ref.send(EngineEvent::MeterState(st.clone()));
-                                std::ops::ControlFlow::Continue(())
-                            },
-                        ) {
-                            Ok(v) => v,
-                            Err(e) => {
+                                sweep.dmm_range_override,
+                                sweep.meter_5790a_ext_guard,
+                                eff_5790_hires,
+                                eff_5790_dfilt_mode.as_option_str(),
+                                eff_5790_dfilt_restart.as_option_str(),
+                            ) {
+                                let err_s = e.to_string();
+                                self.emit_5790a_fault(format!(
+                                    "Fluke 5790A Datron AC Flatness configure ({amp_abs} {} @ {freq_hz} Hz): {err_s}",
+                                    sweep.unit
+                                ));
                                 let _ = datron.standby();
+                                prev_datron_amp_abs = None;
+                                if config.dont_stop_on_faults {
+                                    let _ = m5790.clear_and_resync();
+                                    if attempt < max_attempts {
+                                        self.log(
+                                            LogLevel::Warn,
+                                            format!(
+                                                "Datron AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz configure faulted on attempt {attempt}/{max_attempts} (`Don't stop with faults` active) — clearing link and retrying once: {err_s}",
+                                                sweep.unit
+                                            ),
+                                        );
+                                        continue;
+                                    }
+                                    self.log(
+                                        LogLevel::Warn,
+                                        format!(
+                                            "Datron AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz configure faulted on retry (attempt {attempt}/{max_attempts}, `Don't stop with faults` active) — skipping point: {err_s}",
+                                            sweep.unit
+                                        ),
+                                    );
+                                    break;
+                                }
+                                release_3458_only(&mut meter_3458);
+                                self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
+                                return Err((records, err_s));
+                            }
+                            if let Some(ref st5) = m5790.live_state {
+                                let _ = self.ev_tx.send(EngineEvent::Meter5790AState(st5.clone()));
+                            }
+                        } else if let Some(ref mut dmm) = meter_3458 {
+                            if let Err(e) = dmm.configure_measurement_with_range(
+                                cal_func,
+                                amp_abs,
+                                sweep.dmm_range_override,
+                                Some(freq_hz),
+                            ) {
+                                let _ = datron.standby();
+                                prev_datron_amp_abs = None;
+                                if config.dont_stop_on_faults {
+                                    if attempt < max_attempts {
+                                        self.log(
+                                            LogLevel::Warn,
+                                            format!(
+                                                "Datron AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz DMM configure faulted on attempt {attempt}/{max_attempts} (`Don't stop with faults` active) — retrying once: {e}",
+                                                sweep.unit
+                                            ),
+                                        );
+                                        continue;
+                                    }
+                                    self.log(
+                                        LogLevel::Warn,
+                                        format!(
+                                            "Datron AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz DMM configure faulted on retry (attempt {attempt}/{max_attempts}, `Don't stop with faults` active) — skipping point: {e}",
+                                            sweep.unit
+                                        ),
+                                    );
+                                    break;
+                                }
+                                release_3458_only(&mut meter_3458);
+                                return Err((records, e.to_string()));
+                            }
+                            let _ = self
+                                .ev_tx
+                                .send(EngineEvent::MeterState(dmm.live_state().clone()));
+                        }
+                        let req = if func_up == "ACI" {
+                            DatronOutputRequest::aci(
+                                if amp_abs > 0.19 {
+                                    5
+                                } else if amp_abs > 0.019 {
+                                    4
+                                } else if amp_abs > 0.0019 {
+                                    3
+                                } else if amp_abs > 0.00019 {
+                                    2
+                                } else {
+                                    1
+                                },
+                                amp_abs,
+                                freq_hz,
+                                true,
+                            )
+                        } else {
+                            let r_code = locked_datron_ac_r
+                                .filter(|&r| (2..=8).contains(&r))
+                                .unwrap_or(if amp_abs > 190.0 {
+                                    8
+                                } else if amp_abs > 19.0 {
+                                    7
+                                } else if amp_abs > 1.9 {
+                                    6
+                                } else if amp_abs > 0.19 {
+                                    5
+                                } else if amp_abs > 0.019 {
+                                    4
+                                } else if amp_abs > 0.0019 {
+                                    3
+                                } else {
+                                    2
+                                });
+                            DatronOutputRequest::acv(r_code, amp_abs, freq_hz, false, true)
+                        };
+                        let datron_freq_only = prev_datron_amp_abs
+                            .is_some_and(|pa| (pa - amp_abs).abs() <= pa.abs().max(1e-9) * 1e-9);
+                        let stay_live_datron = sweep.keep_source_live
+                            || config.keep_source_alive_5790a
+                            || datron_freq_only;
+                        let verified = match if stay_live_datron {
+                            datron.program_and_verify_output_live_if_same_range(&req)
+                        } else {
+                            datron.program_and_verify_output(&req)
+                        } {
+                            Ok(v) => {
+                                prev_datron_amp_abs = Some(amp_abs);
+                                v
+                            }
+                            Err(e) => {
+                                prev_datron_amp_abs = None;
+                                let _ = datron.standby();
+                                if config.dont_stop_on_faults {
+                                    if attempt < max_attempts {
+                                        self.log(
+                                        LogLevel::Warn,
+                                        format!(
+                                            "Datron AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz faulted on attempt {attempt}/{max_attempts} (`Don't stop with faults` active) — retrying once: {e}",
+                                            sweep.unit
+                                        ),
+                                    );
+                                        continue;
+                                    }
+                                    self.log(
+                                    LogLevel::Warn,
+                                    format!(
+                                        "Datron AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz faulted on retry (attempt {attempt}/{max_attempts}, `Don't stop with faults` active) — skipping point: {e}",
+                                        sweep.unit
+                                    ),
+                                );
+                                    break;
+                                }
                                 release_3458_only(&mut meter_3458);
                                 if use_5790a || meter_5790.is_some() {
                                     self.emergency_reset_and_park_5790a(
@@ -11623,70 +11604,314 @@ impl EngineWorker {
                                 return Err((records, e.to_string()));
                             }
                         };
-                        let _ = dmm.query_temp_c();
-                        meter_tc = dmm.live_state().internal_temp_c;
-                        ref_u_ppm = manual_specs::meter_3458a_uncertainty_for_tier(
-                            &func_up,
+                        let uut_spec_ppm = crate::datron_specs::lookup_datron_spec(
+                            target_model,
+                            d_intv,
+                            cal_func,
                             amp_abs,
-                            freq_hz,
-                            config.ref_spec_interval,
-                            config.effective_meter_ref_tier(),
-                            sweep.dmm_range_override,
+                            Some(freq_hz),
+                        )
+                        .and_then(|s| s.total_ppm);
+                        let _ =
+                            self.ev_tx
+                                .send(EngineEvent::CalibratorState(CalibratorLiveState {
+                                    state_certainty:
+                                        pandora_instruments::HardwareStateCertainty::Verified,
+                                    live_uncert_ppm: uut_spec_ppm,
+                                    cur_post: "FRONT".to_string(),
+                                    updated_at: Utc::now(),
+                                    model: match target_model {
+                                        DatronModel::Datron4808 => CalibratorModel::Datron4808,
+                                        DatronModel::Datron4708 => CalibratorModel::Datron4708,
+                                    },
+                                    serial: target_model.display_name().to_string(),
+                                    firmware: fw_v3.clone(),
+                                    operate: verified.status.operate,
+                                    high_voltage_active: verified.stb.high_voltage_active,
+                                    function: Some(cal_func),
+                                    output_value: verified.readback_value,
+                                    output_unit: sweep.unit.clone(),
+                                    frequency_hz: freq_hz,
+                                    active_range: format!("R{}", verified.status.range_code),
+                                    range_locked: !verified.status.autorange,
+                                    ext_sense: verified.status.remote_sense,
+                                    ext_guard: verified.status.remote_guard,
+                                    boost_5725a: false,
+                                    cal_switch_enabled: Some(verified.status.cal_enabled_w1),
+                                    cal_temp_c: None,
+                                    last_fault: None,
+                                }));
+                        let eff_soak = effective_sweep_soak_secs(
+                            sweep.soak_secs,
+                            (is_both_sim && config.sim_fast_settle).then_some(0.0),
                         );
-                        out_v
-                    };
-                    let st = SampleBurstStats::compute_with_discard(
-                        amp_abs,
-                        rds_vec,
-                        sweep.reject_first_samples,
-                        ref_u_ppm,
-                    );
-                    let abs_err = st.mean - amp_abs;
-                    let error_ppm = (abs_err / amp_abs) * 1e6;
-                    let error_pct = error_ppm / 10_000.0;
-                    let error_db = 20.0 * (st.mean.abs().max(1e-18) / amp_abs).log10();
-                    let pct_of_spec =
-                        uut_spec_ppm.map(|sp| (error_ppm / sp.abs().max(1e-9)) * 100.0);
-                    let mut rec = AcFlatnessPointRecord {
-                        point_index: pt_idx,
-                        amp_index: amp_idx,
-                        freq_index: freq_idx,
-                        completed_at: Utc::now(),
-                        function: func_up.clone(),
-                        range_token: format!("R{}", req.range_code),
-                        programmed_amplitude: amp_abs,
-                        unit: sweep.unit.clone(),
-                        programmed_freq_hz: freq_hz,
-                        measured_freq_hz: meas_freq,
-                        measured_mean: st.mean,
-                        measured_median: st.median,
-                        abs_error: abs_err,
-                        error_ppm,
-                        error_pct,
-                        error_db,
-                        flatness_vs_ref_ppm: None,
-                        stdev_ppm: st.stdev_ppm,
-                        ref_uncert_ppm: ref_u_ppm,
-                        uut_spec_ppm,
-                        pct_of_spec,
-                        kept_samples: st.effective_kept_count(),
-                        discarded_samples: st.effective_discarded_count(),
-                        meter_temp_c: meter_tc,
-                        env_temp_c: self.latest_env.map(|e| e.0),
-                        env_rh_pct: self.latest_env.map(|e| e.1),
-                        env_pressure_hpa: self.latest_env.and_then(|e| e.2),
-                        raw_readings: st.all_raw_kept_readings().to_vec(),
-                        discarded_readings: st.all_raw_discarded_readings().to_vec(),
-                        is_reference_point: is_ref_pt,
-                        annotation: is_ref_pt.then(|| "Reference Point".to_string()),
-                    };
-                    records.push(rec.clone());
-                    recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
-                    if let Some(updated) = records.last() {
-                        rec.flatness_vs_ref_ppm = updated.flatness_vs_ref_ppm;
-                        rec.error_db = updated.error_db;
+                        if self
+                            .wait_with_countdown_no_stby(
+                                &format!("R{} @ {freq_hz:.0} Hz", req.range_code),
+                                eff_soak,
+                            )
+                            .is_err()
+                        {
+                            let _ = datron.standby();
+                            release_3458_only(&mut meter_3458);
+                            if use_5790a || meter_5790.is_some() {
+                                self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
+                            }
+                            recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
+                            return Err((records, "Aborted during soak".to_string()));
+                        }
+                        self.refresh_env_reading(&config.env_sensor, is_both_sim);
+                        let total_reads =
+                            sweep.samples_per_step.max(1) + sweep.reject_first_samples;
+                        let mut meas_freq: Option<f64> = None;
+                        let mut ref_u_ppm: Option<f64> = None;
+                        let mut meter_tc: Option<f64> = None;
+                        let lbl = format!("{amp_abs} {} @ {freq_hz:.0} Hz", sweep.unit);
+                        let t0 = Instant::now();
+                        let rds_vec = if let Some(ref mut m5790) = meter_5790 {
+                            let mut v_out = Vec::with_capacity(total_reads);
+                            let mut abort_or_err: Option<(bool, String)> = None;
+                            for s_i in 0..total_reads {
+                                if self.check_abort_no_stby().is_err() {
+                                    abort_or_err = Some((true, "Aborted by operator".to_string()));
+                                    break;
+                                }
+                                match m5790.measure_settled(tmo.max(Duration::from_secs(12))) {
+                                    Ok(rdg) => {
+                                        if rdg.uncert_ppm.is_some() {
+                                            ref_u_ppm = rdg.uncert_ppm;
+                                        }
+                                        if rdg.freq_hz > 0.0 && rdg.freq_hz.is_finite() {
+                                            meas_freq = Some(rdg.freq_hz);
+                                        }
+                                        if let Some(ref st5) = m5790.live_state {
+                                            let _ = self
+                                                .ev_tx
+                                                .send(EngineEvent::Meter5790AState(st5.clone()));
+                                        }
+                                        let scaled = a40b_r.map_or(rdg.volts, |rs| rdg.volts / rs);
+                                        let err_ppm =
+                                            ((scaled - amp_abs) / amp_abs.abs().max(1e-12)) * 1e6;
+                                        let _ = self.ev_tx.send(EngineEvent::LiveSample(
+                                            LiveSampleEvent {
+                                                point_label: lbl.clone(),
+                                                function: func_up.clone(),
+                                                stage: if s_i < sweep.reject_first_samples {
+                                                    SampleStage::Settling
+                                                } else {
+                                                    SampleStage::Pre
+                                                },
+                                                sample_index: s_i + 1,
+                                                target_samples: total_reads,
+                                                elapsed_secs: t0.elapsed().as_secs_f64(),
+                                                nominal: amp_abs,
+                                                raw_reading: scaled,
+                                                error_ppm: err_ppm,
+                                                spec_ppm: uut_spec_ppm.unwrap_or(100.0),
+                                                tur: None,
+                                                meter_temp_c: None,
+                                                env_temp_c: self.latest_env.map(|e| e.0),
+                                                env_rh_pct: self.latest_env.map(|e| e.1),
+                                                env_pressure_hpa: self.latest_env.and_then(|e| e.2),
+                                                measured_freq_hz: meas_freq,
+                                            },
+                                        ));
+                                        v_out.push(scaled);
+                                    }
+                                    Err(e) => {
+                                        let err_s = e.to_string();
+                                        self.emit_5790a_fault(format!(
+                                        "Fluke 5790A Datron AC Flatness measurement ({lbl}): {err_s}"
+                                    ));
+                                        abort_or_err = Some((false, err_s));
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some((recomp, msg)) = abort_or_err {
+                                let _ = datron.standby();
+                                prev_datron_amp_abs = None;
+                                if config.dont_stop_on_faults && !recomp {
+                                    let _ = m5790.clear_and_resync();
+                                    if attempt < max_attempts {
+                                        self.log(
+                                        LogLevel::Warn,
+                                        format!(
+                                            "Datron AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz faulted on attempt {attempt}/{max_attempts} (`Don't stop with faults` active) — clearing link and retrying once: {msg}",
+                                            sweep.unit
+                                        ),
+                                    );
+                                        continue;
+                                    }
+                                    self.log(
+                                    LogLevel::Warn,
+                                    format!(
+                                        "Datron AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz faulted on retry (attempt {attempt}/{max_attempts}, `Don't stop with faults` active) — skipping point: {msg}",
+                                        sweep.unit
+                                    ),
+                                );
+                                    break;
+                                }
+                                release_3458_only(&mut meter_3458);
+                                self.emergency_reset_and_park_5790a(&park_cfg, meter_5790.as_mut());
+                                if recomp {
+                                    recompute_ac_flatness_relative_metrics(
+                                        &mut records,
+                                        sweep.ref_freq_hz,
+                                    );
+                                }
+                                return Err((records, msg));
+                            }
+                            if ref_u_ppm.is_none() {
+                                ref_u_ppm = manual_specs::fluke_5790a_acv_uncert_ppm_on_range(
+                                    sweep.dmm_range_override,
+                                    expected_v,
+                                    freq_hz,
+                                    config.ref_spec_interval,
+                                );
+                            }
+                            v_out
+                        } else {
+                            let dmm = meter_3458.as_mut().unwrap();
+                            let stop_ref = &self.emergency_stop;
+                            let ev_tx_ref = &self.ev_tx;
+                            let latest_env = self.latest_env;
+                            let out_v = match dmm.read_burst_streaming_cancellable(
+                                total_reads,
+                                sweep.nplc,
+                                || stop_ref.load(Ordering::SeqCst),
+                                |i, val, st| {
+                                    let err_ppm =
+                                        ((val - amp_abs) / amp_abs.abs().max(1e-12)) * 1e6;
+                                    let _ =
+                                        ev_tx_ref.send(EngineEvent::LiveSample(LiveSampleEvent {
+                                            point_label: lbl.clone(),
+                                            function: func_up.clone(),
+                                            stage: if i < sweep.reject_first_samples {
+                                                SampleStage::Settling
+                                            } else {
+                                                SampleStage::Pre
+                                            },
+                                            sample_index: i + 1,
+                                            target_samples: total_reads,
+                                            elapsed_secs: t0.elapsed().as_secs_f64(),
+                                            nominal: amp_abs,
+                                            raw_reading: val,
+                                            error_ppm: err_ppm,
+                                            spec_ppm: uut_spec_ppm.unwrap_or(100.0),
+                                            tur: None,
+                                            meter_temp_c: st.internal_temp_c,
+                                            env_temp_c: latest_env.map(|e| e.0),
+                                            env_rh_pct: latest_env.map(|e| e.1),
+                                            env_pressure_hpa: latest_env.and_then(|e| e.2),
+                                            measured_freq_hz: Some(freq_hz),
+                                        }));
+                                    let _ = ev_tx_ref.send(EngineEvent::MeterState(st.clone()));
+                                    std::ops::ControlFlow::Continue(())
+                                },
+                            ) {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    let _ = datron.standby();
+                                    prev_datron_amp_abs = None;
+                                    if config.dont_stop_on_faults
+                                        && !self.emergency_stop.load(Ordering::SeqCst)
+                                    {
+                                        if attempt < max_attempts {
+                                            self.log(
+                                            LogLevel::Warn,
+                                            format!(
+                                                "Datron AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz DMM burst faulted on attempt {attempt}/{max_attempts} (`Don't stop with faults` active) — retrying once: {e}",
+                                                sweep.unit
+                                            ),
+                                        );
+                                            continue;
+                                        }
+                                        self.log(
+                                        LogLevel::Warn,
+                                        format!(
+                                            "Datron AC Flatness step {amp_abs} {} @ {freq_hz:.0} Hz DMM burst faulted on retry (attempt {attempt}/{max_attempts}, `Don't stop with faults` active) — skipping point: {e}",
+                                            sweep.unit
+                                        ),
+                                    );
+                                        break;
+                                    }
+                                    release_3458_only(&mut meter_3458);
+                                    if use_5790a || meter_5790.is_some() {
+                                        self.emergency_reset_and_park_5790a(
+                                            &park_cfg,
+                                            meter_5790.as_mut(),
+                                        );
+                                    }
+                                    return Err((records, e.to_string()));
+                                }
+                            };
+                            let _ = dmm.query_temp_c();
+                            meter_tc = dmm.live_state().internal_temp_c;
+                            ref_u_ppm = manual_specs::meter_3458a_uncertainty_for_tier(
+                                &func_up,
+                                amp_abs,
+                                freq_hz,
+                                config.ref_spec_interval,
+                                config.effective_meter_ref_tier(),
+                                sweep.dmm_range_override,
+                            );
+                            out_v
+                        };
+                        let st = SampleBurstStats::compute_with_discard(
+                            amp_abs,
+                            rds_vec,
+                            sweep.reject_first_samples,
+                            ref_u_ppm,
+                        );
+                        let abs_err = st.mean - amp_abs;
+                        let error_ppm = (abs_err / amp_abs) * 1e6;
+                        let error_pct = error_ppm / 10_000.0;
+                        let error_db = 20.0 * (st.mean.abs().max(1e-18) / amp_abs).log10();
+                        let pct_of_spec =
+                            uut_spec_ppm.map(|sp| (error_ppm / sp.abs().max(1e-9)) * 100.0);
+                        let mut rec = AcFlatnessPointRecord {
+                            point_index: pt_idx,
+                            amp_index: amp_idx,
+                            freq_index: freq_idx,
+                            completed_at: Utc::now(),
+                            function: func_up.clone(),
+                            range_token: format!("R{}", req.range_code),
+                            programmed_amplitude: amp_abs,
+                            unit: sweep.unit.clone(),
+                            programmed_freq_hz: freq_hz,
+                            measured_freq_hz: meas_freq,
+                            measured_mean: st.mean,
+                            measured_median: st.median,
+                            abs_error: abs_err,
+                            error_ppm,
+                            error_pct,
+                            error_db,
+                            flatness_vs_ref_ppm: None,
+                            stdev_ppm: st.stdev_ppm,
+                            ref_uncert_ppm: ref_u_ppm,
+                            uut_spec_ppm,
+                            pct_of_spec,
+                            kept_samples: st.effective_kept_count(),
+                            discarded_samples: st.effective_discarded_count(),
+                            meter_temp_c: meter_tc,
+                            env_temp_c: self.latest_env.map(|e| e.0),
+                            env_rh_pct: self.latest_env.map(|e| e.1),
+                            env_pressure_hpa: self.latest_env.and_then(|e| e.2),
+                            raw_readings: st.all_raw_kept_readings().to_vec(),
+                            discarded_readings: st.all_raw_discarded_readings().to_vec(),
+                            is_reference_point: is_ref_pt,
+                            annotation: is_ref_pt.then(|| "Reference Point".to_string()),
+                        };
+                        records.push(rec.clone());
+                        recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
+                        if let Some(updated) = records.last() {
+                            rec.flatness_vs_ref_ppm = updated.flatness_vs_ref_ppm;
+                            rec.error_db = updated.error_db;
+                        }
+                        let _ = self.ev_tx.send(EngineEvent::AcFlatnessPointCompleted(rec));
+                        break;
                     }
-                    let _ = self.ev_tx.send(EngineEvent::AcFlatnessPointCompleted(rec));
                 }
             }
             let _ = datron.restore_safe_idle_state();

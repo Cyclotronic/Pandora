@@ -260,7 +260,12 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
             self.press(r, c, mods);
             self.state.dragging = !mods.command;
         }
-        if resp.secondary_clicked() && !is_cell_selected {
+        let is_row_selected = self
+            .state
+            .selected_row_col_slices(self.ids.len(), self.headers.len())
+            .0
+            .contains(&r);
+        if resp.secondary_clicked() && !is_cell_selected && !is_row_selected {
             self.acquire(&resp.ctx);
             self.press(r, c, Modifiers::NONE);
         }
