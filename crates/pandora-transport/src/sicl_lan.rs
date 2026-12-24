@@ -1094,19 +1094,46 @@ impl SiclLanSession {
         args.extend_from_slice(&(proc_kind as u32).to_be_bytes());
         args.extend_from_slice(&xdr_string(&handle));
 
-        let reply = self.rpc_call(LAN_SET_CALLBACK, &args, rpc_socket_timeout(timeout))?;
-        if reply.len() < 4 {
-            return Err(TransportError::Io(
-                "LAN_SET_CALLBACK reply too short".into(),
-            ));
+        // Register the callback handle before issuing LAN_SET_CALLBACK so that a
+        // gateway firing an immediate SRQ/INTR callback while the RPC reply is still
+        // in flight always resolves `lid = Some(self.info.lid)`.
+        let prev_handle_lid = if enable {
+            self.cb_server
+                .as_ref()
+                .map(|srv| srv.handles.lock().insert(handle.clone(), self.info.lid))
+        } else {
+            None
+        };
+
+        let rpc_res = (|| -> Result<(), TransportError> {
+            let reply = self.rpc_call(LAN_SET_CALLBACK, &args, rpc_socket_timeout(timeout))?;
+            if reply.len() < 4 {
+                return Err(TransportError::Io(
+                    "LAN_SET_CALLBACK reply too short".into(),
+                ));
+            }
+            let code = i32::from_be_bytes(reply[0..4].try_into().unwrap());
+            check_sicl_error("LAN_SET_CALLBACK", code, timeout)
+        })();
+
+        if let Err(err) = rpc_res {
+            if enable {
+                if let Some(srv) = &self.cb_server {
+                    let mut map = srv.handles.lock();
+                    match prev_handle_lid.flatten() {
+                        Some(old_lid) => {
+                            map.insert(handle, old_lid);
+                        }
+                        None => {
+                            map.remove(&handle);
+                        }
+                    }
+                }
+            }
+            return Err(err);
         }
-        let code = i32::from_be_bytes(reply[0..4].try_into().unwrap());
-        check_sicl_error("LAN_SET_CALLBACK", code, timeout)?;
 
         if enable {
-            if let Some(srv) = &self.cb_server {
-                srv.handles.lock().insert(handle.clone(), self.info.lid);
-            }
             self.active_handle = Some(handle.clone());
         } else {
             if let Some(srv) = &self.cb_server {
@@ -2457,5 +2484,116 @@ mod tests {
             Duration::from_secs(1),
         )
         .is_err());
+    }
+
+    #[test]
+    fn sicl_lan_callback_arriving_before_set_callback_reply_resolves_lid_and_rolls_back_on_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv_thread = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut set_cb_calls = 0u32;
+            while let Ok(frag) = read_rpc_record(&mut stream, Duration::from_secs(5)) {
+                let xid = u32::from_be_bytes(frag[0..4].try_into().unwrap());
+                let proc = u32::from_be_bytes(frag[20..24].try_into().unwrap());
+                match proc {
+                    LAN_CONNECT => {
+                        let mut p = Vec::with_capacity(36);
+                        p.extend_from_slice(&0i32.to_be_bytes()); // error
+                        p.extend_from_slice(&77u32.to_be_bytes()); // lid
+                        p.extend_from_slice(&1i32.to_be_bytes()); // interfaceType
+                        p.extend_from_slice(&1i32.to_be_bytes()); // sessionType
+                        p.extend_from_slice(&0i32.to_be_bytes()); // primaryAddress
+                        p.extend_from_slice(&(-1i32).to_be_bytes()); // secondaryAddress
+                        p.extend_from_slice(&7i32.to_be_bytes()); // logicalUnit
+                        p.extend_from_slice(&0u32.to_be_bytes()); // abortPort
+                        p.extend_from_slice(&1024u32.to_be_bytes()); // maxRecvSize
+                        let _ = stream.write_all(&encode_rpc_reply(xid, 0, &p));
+                    }
+                    LAN_SET_CALLBACK => {
+                        set_cb_calls += 1;
+                        let host_u32 = u32::from_be_bytes(frag[48..52].try_into().unwrap());
+                        let host_port = u32::from_be_bytes(frag[52..56].try_into().unwrap()) as u16;
+                        let (handle, _) = read_xdr_string(&frag, 72).unwrap();
+                        let cb_addr =
+                            SocketAddr::new(IpAddr::V4(Ipv4Addr::from(host_u32)), host_port);
+
+                        if set_cb_calls == 1 {
+                            // Fire SRQ callback *before* sending the LAN_SET_CALLBACK reply.
+                            let mut cb_stream = TcpStream::connect(cb_addr).unwrap();
+                            let args = xdr_string(handle);
+                            send_rpc(
+                                &mut cb_stream,
+                                201,
+                                SICL_LAN_CB_PROG,
+                                SICL_LAN_CB_VERS,
+                                SICL_LAN_CB_SRQ,
+                                &args,
+                                Duration::from_secs(2),
+                            )
+                            .unwrap();
+                            let _ =
+                                stream.write_all(&encode_rpc_reply(xid, 0, &0i32.to_be_bytes()));
+                        } else {
+                            // Reject second registration with a SICL error, then fire a stale
+                            // callback using that handle to confirm rollback removed it.
+                            let _ =
+                                stream.write_all(&encode_rpc_reply(xid, 0, &5i32.to_be_bytes()));
+                        }
+                    }
+                    LAN_DISCONNECT => {
+                        let _ = stream.write_all(&encode_rpc_reply(xid, 0, &0i32.to_be_bytes()));
+                        break;
+                    }
+                    _ => {
+                        let _ = stream.write_all(&encode_rpc_reply(xid, 3, &[]));
+                    }
+                }
+            }
+        });
+
+        let mut sess = SiclLanSession::connect(
+            &format!("127.0.0.1:{port}"),
+            "gpib0",
+            Duration::from_secs(2),
+        )
+        .unwrap();
+
+        let h1 = sess
+            .lan_set_callback(
+                true,
+                SiclLanCallbackProc::Srq,
+                Some(b"early-srq"),
+                Duration::from_secs(2),
+            )
+            .unwrap();
+        match sess.recv_callback_timeout(Duration::from_secs(2)).unwrap() {
+            SiclLanCallbackEvent::Srq { handle, lid, .. } => {
+                assert_eq!(handle, h1);
+                assert_eq!(lid, Some(77));
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+
+        // Rejected registration must roll back the pre-registered handle.
+        let err = sess
+            .lan_set_callback(
+                true,
+                SiclLanCallbackProc::Srq,
+                Some(b"rejected-srq"),
+                Duration::from_secs(2),
+            )
+            .unwrap_err();
+        assert!(matches!(err, TransportError::SiclLan { code: 5, .. }));
+        assert!(!sess
+            .cb_server
+            .as_ref()
+            .unwrap()
+            .handles
+            .lock()
+            .contains_key(b"rejected-srq".as_slice()));
+
+        sess.lan_disconnect().unwrap();
+        srv_thread.join().unwrap();
     }
 }

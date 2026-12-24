@@ -4,6 +4,13 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.96] - 2026-12-24
+
+### Fixed
+- **SICL/LAN Callback Handle Registration Race (`pandora-transport`)**:
+  - Pre-register the callback handle in the isolated `0x0607ae` `SiclLanCallbackServer` handle map *before* issuing `LAN_SET_CALLBACK` (with rollback to the previous entry on RPC or SICL error), ensuring that an immediate SRQ or INTR callback arriving while the `LAN_SET_CALLBACK` reply is still in flight always resolves `lid = Some(session_lid)` rather than `None`.
+  - Added a deterministic regression test verifying early-callback `lid` resolution and handle rollback on rejected `LAN_SET_CALLBACK` registrations.
+
 ## [0.6.95] - 2026-12-24
 
 ### Fixed
