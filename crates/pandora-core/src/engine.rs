@@ -127,6 +127,8 @@ fn readback_source_3458a(config: &RunConfiguration) -> ReadbackSource {
     match (config.primary_dmm, sim) {
         (crate::PrimaryReferenceDmm::Datron1281, true) => ReadbackSource::SimulatedDatron1281,
         (crate::PrimaryReferenceDmm::Datron1281, false) => ReadbackSource::Datron1281,
+        (crate::PrimaryReferenceDmm::Keithley2001, true) => ReadbackSource::SimulatedKeithley2001,
+        (crate::PrimaryReferenceDmm::Keithley2001, false) => ReadbackSource::Keithley2001,
         (crate::PrimaryReferenceDmm::Hp3458A, true) => ReadbackSource::SimulatedHp3458A,
         (crate::PrimaryReferenceDmm::Hp3458A, false) => ReadbackSource::Hp3458A,
     }
@@ -1559,6 +1561,81 @@ impl EngineWorker {
                             self.emit_error(
                                 &format!(
                                     "Datron 1281 connect ({})",
+                                    config.meter_endpoint.bus_summary()
+                                ),
+                                e.to_string(),
+                            );
+                        }
+                    }
+                } else if config.meter_3458a_enabled
+                    && config.primary_dmm == crate::PrimaryReferenceDmm::Keithley2001
+                {
+                    let k2001_tgt = config
+                        .meter_endpoint
+                        .format_bus_target("Keithley 2001", true);
+                    match self.hub.open_session_with_timeout(
+                        &k2001_tgt,
+                        config.meter_endpoint.clone(),
+                        WriteGateMode::VerificationOutput {
+                            allow_hv_above_100v: false,
+                        },
+                        tmo,
+                    ) {
+                        Ok(mut sess) => {
+                            let _ = sess.clear();
+                            let mut k2001 = pandora_instruments::Keithley2001Driver::new(sess)
+                                .with_io_timeout(tmo);
+                            match k2001.identify() {
+                                Ok(mut st) => {
+                                    if config.keithley2001_preamp_1801
+                                        && st.preamp_1801_firmware_supported
+                                    {
+                                        let _ = k2001.set_preamp_1801_state(
+                                            true,
+                                            config.keithley2001_preamp_filter,
+                                        );
+                                        st = k2001.live_state().clone();
+                                    }
+                                    let preamp_note = if st.preamp_1801_firmware_supported {
+                                        if st.options.has_1801_preamp() {
+                                            "1801 Preamp Unlocked (B-fw)"
+                                        } else {
+                                            "B-fw (1801 capable)"
+                                        }
+                                    } else {
+                                        "A-fw (1801 locked)"
+                                    };
+                                    meter_desc = Some(format!(
+                                        "{} {} ({}, {})",
+                                        st.identity.manufacturer,
+                                        st.identity.model,
+                                        st.identity.firmware_display_str(),
+                                        preamp_note
+                                    ));
+                                    let _ = self.ev_tx.send(EngineEvent::Keithley2001State(st));
+                                }
+                                Err(e) => {
+                                    k2001.mark_state_unknown(e.to_string());
+                                    let _ = self.ev_tx.send(EngineEvent::Keithley2001State(
+                                        k2001.live_state().clone(),
+                                    ));
+                                    self.emit_error(
+                                        &format!(
+                                            "Keithley 2001 identify ({})",
+                                            config.meter_endpoint.bus_summary()
+                                        ),
+                                        e.to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = self.ev_tx.send(EngineEvent::Keithley2001State(
+                                pandora_instruments::Keithley2001LiveState::unknown(e.to_string()),
+                            ));
+                            self.emit_error(
+                                &format!(
+                                    "Keithley 2001 connect ({})",
                                     config.meter_endpoint.bus_summary()
                                 ),
                                 e.to_string(),

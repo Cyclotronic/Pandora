@@ -14,6 +14,9 @@ use pandora_instruments::datron1281::{
     datron1281_uncertainty_for_value, Datron1281CalWindow, Datron1281Function,
 };
 use pandora_instruments::datron4708::DatronModel;
+use pandora_instruments::keithley2001::{
+    keithley2001_uncertainty_for_value, Keithley2001CalWindow, Keithley2001Function,
+};
 use pandora_instruments::keithley2002::{
     keithley2002_uncertainty_for_value, Keithley2002CalWindow, Keithley2002Function,
 };
@@ -36,6 +39,8 @@ pub enum ReferenceInstrumentKind {
     Hp3458A,
     /// Fluke 5790A / 5790B AC Measurement Standard (for ACV/ACI points; falls back to 3458A on DC/OHM).
     Fluke5790A,
+    /// Keithley Model 2001 7.5-digit DMM (printed specs, plus Model 1801 preamp ranges).
+    Keithley2001,
     /// Keithley Model 2002 8.5-digit DMM (printed Enhanced / Normal Mode RMS specs).
     Keithley2002,
     /// Datron / Wavetek Model 1281 8.5-digit Standards Lab DMM (printed specs).
@@ -43,9 +48,10 @@ pub enum ReferenceInstrumentKind {
 }
 
 impl ReferenceInstrumentKind {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Hp3458A,
         Self::Fluke5790A,
+        Self::Keithley2001,
         Self::Keithley2002,
         Self::Datron1281,
     ];
@@ -54,6 +60,7 @@ impl ReferenceInstrumentKind {
         match self {
             Self::Hp3458A => "HP 3458A",
             Self::Fluke5790A => "Fluke 5790A/B",
+            Self::Keithley2001 => "Keithley 2001",
             Self::Keithley2002 => "Keithley 2002",
             Self::Datron1281 => "Datron 1281",
         }
@@ -265,6 +272,26 @@ fn map_datron1281_window(interval: CalInterval) -> Datron1281CalWindow {
     }
 }
 
+fn map_k2001_function(func: &str) -> Option<Keithley2001Function> {
+    match func.trim().to_ascii_uppercase().as_str() {
+        "DCV" => Some(Keithley2001Function::DcVolts),
+        "ACV" | "WBV" | "WB" => Some(Keithley2001Function::AcVolts),
+        "DCI" => Some(Keithley2001Function::DcCurrent),
+        "ACI" => Some(Keithley2001Function::AcCurrent),
+        "OHM" | "OHMF" | "RES4W" => Some(Keithley2001Function::Resistance4W),
+        "OHM2W" | "RES2W" => Some(Keithley2001Function::Resistance2W),
+        _ => None,
+    }
+}
+
+fn map_k2001_window(interval: CalInterval) -> Keithley2001CalWindow {
+    match interval {
+        CalInterval::Hours24 => Keithley2001CalWindow::Hours24,
+        CalInterval::Days90 => Keithley2001CalWindow::Days90,
+        CalInterval::Year1 | CalInterval::Years2 => Keithley2001CalWindow::Year1,
+    }
+}
+
 fn map_k2002_function(func: &str) -> Option<Keithley2002Function> {
     match func.trim().to_ascii_uppercase().as_str() {
         "DCV" => Some(Keithley2002Function::DcVolts),
@@ -461,6 +488,30 @@ pub fn evaluate_point_uncertainty(
                     freq_opt,
                     map_datron1281_window(interval),
                     pt.dmm_range_override,
+                )
+                .and_then(|u| u.ppm_uncertainty)
+            });
+            (lbl, ppm)
+        } else if budget.reference_instrument == ReferenceInstrumentKind::Keithley2001 {
+            let use_1801 = cfg.keithley2001_preamp_1801;
+            let lbl = if use_1801 {
+                "Keithley 2001 + 1801".to_string()
+            } else {
+                "Keithley 2001".to_string()
+            };
+            let ppm = map_k2001_function(&fc).and_then(|kfn| {
+                let freq_opt = if matches!(fc.as_str(), "ACV" | "ACI" | "WBV" | "WB") {
+                    Some(pt.freq_hz.max(1.0))
+                } else {
+                    None
+                };
+                keithley2001_uncertainty_for_value(
+                    kfn,
+                    pt.value,
+                    freq_opt,
+                    map_k2001_window(interval),
+                    pt.dmm_range_override,
+                    use_1801,
                 )
                 .and_then(|u| u.ppm_uncertainty)
             });
@@ -1010,5 +1061,31 @@ mod tests {
         assert!((rows[2].ref_printed_ppm.unwrap() - 4.0).abs() < 1e-9);
         assert!((rows[3].ref_printed_ppm.unwrap() - 22.0).abs() < 1e-9);
         assert!((rows[4].ref_printed_ppm.unwrap() - 200.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn evaluates_keithley2001_and_1801_printed_specs() {
+        let mut cfg = RunConfiguration {
+            calibrator_family: CalibratorFamily::Fluke5720A,
+            ref_spec_interval: CalInterval::Hours24,
+            primary_dmm: crate::PrimaryReferenceDmm::Keithley2001,
+            ..Default::default()
+        };
+        cfg.uncertainty_budget.reference_instrument = ReferenceInstrumentKind::Keithley2001;
+
+        let pts = vec![
+            sample_pt("DCV", 10.0, "V", 0.0),
+            sample_pt("OHM", 10e3, "Ohm", 0.0),
+        ];
+        let rows = evaluate_plan_uncertainty(&cfg, &pts);
+        assert_eq!(rows[0].ref_instrument_label, "Keithley 2001");
+        assert!((rows[0].ref_printed_ppm.unwrap() - 15.0).abs() < 1e-9);
+
+        cfg.keithley2001_preamp_1801 = true;
+        cfg.ref_spec_interval = CalInterval::Days90;
+        let preamp_pts = vec![sample_pt("DCV", 20e-6, "V", 0.0)];
+        let preamp_rows = evaluate_plan_uncertainty(&cfg, &preamp_pts);
+        assert_eq!(preamp_rows[0].ref_instrument_label, "Keithley 2001 + 1801");
+        assert!((preamp_rows[0].ref_printed_ppm.unwrap() - 510.0).abs() < 1e-9);
     }
 }

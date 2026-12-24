@@ -859,10 +859,18 @@ impl ConnectionPanel {
                     cols[1].vertical(|ui| {
                         let is_1281 = app.config.primary_dmm
                             == pandora_core::PrimaryReferenceDmm::Datron1281;
-                        let dmm_probe_kind = if is_1281 {
-                            pandora_instruments::InstrumentProbeKind::Datron1281
-                        } else {
-                            pandora_instruments::InstrumentProbeKind::Hp3458A
+                        let is_2001 = app.config.primary_dmm
+                            == pandora_core::PrimaryReferenceDmm::Keithley2001;
+                        let dmm_probe_kind = match app.config.primary_dmm {
+                            pandora_core::PrimaryReferenceDmm::Datron1281 => {
+                                pandora_instruments::InstrumentProbeKind::Datron1281
+                            }
+                            pandora_core::PrimaryReferenceDmm::Keithley2001 => {
+                                pandora_instruments::InstrumentProbeKind::Keithley2001
+                            }
+                            pandora_core::PrimaryReferenceDmm::Hp3458A => {
+                                pandora_instruments::InstrumentProbeKind::Hp3458A
+                            }
                         };
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Primary DMM:").strong().size(12.0));
@@ -872,16 +880,22 @@ impl ConnectionPanel {
                             }
                             if app.config.primary_dmm != prev_dmm {
                                 meta_changed = true;
-                                if app.config.primary_dmm
-                                    == pandora_core::PrimaryReferenceDmm::Datron1281
-                                {
-                                    app.meter_ep_form.sim_profile = "datron1281".to_string();
-                                    app.config.uncertainty_budget.reference_instrument =
-                                        pandora_core::uncertainty_budget::ReferenceInstrumentKind::Datron1281;
-                                } else {
-                                    app.meter_ep_form.sim_profile = "hp3458a".to_string();
-                                    app.config.uncertainty_budget.reference_instrument =
-                                        pandora_core::uncertainty_budget::ReferenceInstrumentKind::Hp3458A;
+                                match app.config.primary_dmm {
+                                    pandora_core::PrimaryReferenceDmm::Datron1281 => {
+                                        app.meter_ep_form.sim_profile = "datron1281".to_string();
+                                        app.config.uncertainty_budget.reference_instrument =
+                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Datron1281;
+                                    }
+                                    pandora_core::PrimaryReferenceDmm::Keithley2001 => {
+                                        app.meter_ep_form.sim_profile = "keithley2001".to_string();
+                                        app.config.uncertainty_budget.reference_instrument =
+                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Keithley2001;
+                                    }
+                                    pandora_core::PrimaryReferenceDmm::Hp3458A => {
+                                        app.meter_ep_form.sim_profile = "hp3458a".to_string();
+                                        app.config.uncertainty_budget.reference_instrument =
+                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Hp3458A;
+                                    }
                                 }
                             }
                         });
@@ -892,10 +906,12 @@ impl ConnectionPanel {
                             "Reference Multimeter",
                             if is_1281 {
                                 "Datron / Wavetek 1281 (IEEE-488.2 • High-Res ACV & Rear/Ratio)"
+                            } else if is_2001 {
+                                "Keithley Model 2001 (7½-Digit SCPI • B-FW 1801 Preamp)"
                             } else {
                                 "HP / Agilent / Keysight 3458A (HPL Protocol)"
                             },
-                            if is_1281 {
+                            if is_1281 || is_2001 {
                                 "e.g. GPIB0::16::INSTR"
                             } else {
                                 "e.g. GPIB0::22::INSTR"
@@ -905,6 +921,8 @@ impl ConnectionPanel {
                                 &mut app.config.meter_3458a_enabled,
                                 if is_1281 {
                                     "Enable Datron 1281 Reference Meter"
+                                } else if is_2001 {
+                                    "Enable Keithley 2001 Reference Meter"
                                 } else {
                                     "Enable HP 3458A Reference Meter"
                                 },
@@ -912,6 +930,8 @@ impl ConnectionPanel {
                             &mut app.config.user_tags.meter_3458a,
                             if is_1281 {
                                 "e.g. Primary Datron 1281"
+                            } else if is_2001 {
+                                "e.g. Keithley 2001 (B17 + 1801)"
                             } else {
                                 "e.g. Primary 3458A Opt 002"
                             },
@@ -1060,6 +1080,95 @@ impl ConnectionPanel {
                                     });
                                 });
                         }
+                        if is_2001 && app.config.meter_3458a_enabled {
+                            ui.add_space(4.0);
+                            egui::Frame::group(ui.style())
+                                .fill(pal.card_bg)
+                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    let b_fw_unlocked = app
+                                        .meter_2001_state
+                                        .as_ref()
+                                        .map(|s| s.preamp_1801_firmware_supported)
+                                        .unwrap_or(false);
+                                    ui.label(
+                                        RichText::new("Keithley 2001 & Model 1801 Preamp Controls")
+                                            .strong()
+                                            .size(12.0),
+                                    );
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("NPLC:");
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut app.config.keithley2001_nplc)
+                                                    .range(0.01..=10.0)
+                                                    .speed(0.1)
+                                                    .max_decimals(2),
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                        if ui
+                                            .checkbox(
+                                                &mut app.config.keithley2001_ocomp,
+                                                "OCOMP (<= 20 kOhm)",
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.add_enabled_ui(b_fw_unlocked, |ui| {
+                                            if ui
+                                                .checkbox(
+                                                    &mut app.config.keithley2001_preamp_1801,
+                                                    "Model 1801 Preamp",
+                                                )
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                            }
+                                            egui::ComboBox::from_id_salt("k1801_filt")
+                                                .selected_text(
+                                                    app.config.keithley2001_preamp_filter.label(),
+                                                )
+                                                .width(125.0)
+                                                .show_ui(ui, |ui| {
+                                                    for spd in
+                                                        pandora_instruments::Keithley1801FilterSpeed::ALL
+                                                    {
+                                                        if ui
+                                                            .selectable_value(
+                                                                &mut app.config.keithley2001_preamp_filter,
+                                                                spd,
+                                                                spd.label(),
+                                                            )
+                                                            .changed()
+                                                        {
+                                                            meta_changed = true;
+                                                        }
+                                                    }
+                                                });
+                                        });
+                                        let fw_note = match app.meter_2001_state.as_ref() {
+                                            Some(s) if s.preamp_1801_firmware_supported => format!(
+                                                "Unlocked (FW {})",
+                                                s.identity.firmware_display_str()
+                                            ),
+                                            Some(s) => format!(
+                                                "Locked: FW {} (B-series required)",
+                                                s.identity.firmware_display_str()
+                                            ),
+                                            None => "Connect B-series FW to unlock 1801".to_string(),
+                                        };
+                                        ui.label(
+                                            RichText::new(fw_note).size(11.0).color(pal.text_muted),
+                                        );
+                                    });
+                                });
+                        }
                     });
                 });
                 if let Some(act) = cal_action {
@@ -1096,12 +1205,16 @@ impl ConnectionPanel {
                     app.validation_pending.insert("dmm".to_string());
                     let ep = app.meter_ep_form.to_endpoint();
                     let tmo = app.config.io_timeout_secs.clamp(2, 30);
-                    let probe_kind = if app.config.primary_dmm
-                        == pandora_core::PrimaryReferenceDmm::Datron1281
-                    {
-                        pandora_instruments::InstrumentProbeKind::Datron1281
-                    } else {
-                        pandora_instruments::InstrumentProbeKind::Hp3458A
+                    let probe_kind = match app.config.primary_dmm {
+                        pandora_core::PrimaryReferenceDmm::Datron1281 => {
+                            pandora_instruments::InstrumentProbeKind::Datron1281
+                        }
+                        pandora_core::PrimaryReferenceDmm::Keithley2001 => {
+                            pandora_instruments::InstrumentProbeKind::Keithley2001
+                        }
+                        pandora_core::PrimaryReferenceDmm::Hp3458A => {
+                            pandora_instruments::InstrumentProbeKind::Hp3458A
+                        }
                     };
                     match act {
                         EndpointCardAction::Validate { identify_display } => {

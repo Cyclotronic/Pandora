@@ -9,6 +9,7 @@ pub mod datron4708;
 pub mod fluke5700;
 pub mod fluke5790a;
 pub mod hp3458a;
+pub mod keithley2001;
 pub mod keithley2002;
 pub mod probe;
 pub mod scanner;
@@ -44,6 +45,17 @@ pub use hp3458a::{
     covering_3458a_range, format_3458a_range_label, HP3458A_ACI_RANGES_A, HP3458A_ACV_RANGES_V,
     HP3458A_DCI_RANGES_A, HP3458A_DCV_RANGES_V, HP3458A_OHM_RANGES,
 };
+pub use keithley2001::{
+    covering_2001_range, format_2001_range_label, keithley2001_uncertainty_for_value,
+    Keithley1801AdjustmentStep, Keithley1801FilterSpeed, Keithley2001AdjustmentStatus,
+    Keithley2001AutozeroType, Keithley2001CalWindow, Keithley2001Driver, Keithley2001Error,
+    Keithley2001FilterType, Keithley2001Function, Keithley2001Identity, Keithley2001LiveState,
+    Keithley2001MeasureConfig, Keithley2001Options, Keithley2001Reading,
+    Keithley2001SelfTestResult, Keithley2001Uncertainty, KEITHLEY1801_ACV_RANGES_V,
+    KEITHLEY1801_DCV_RANGES_V, KEITHLEY1801_OHM4W_RANGES, KEITHLEY2001_ACI_RANGES_A,
+    KEITHLEY2001_ACV_RANGES_V, KEITHLEY2001_DCI_RANGES_A, KEITHLEY2001_DCV_RANGES_V,
+    KEITHLEY2001_OHM2W_RANGES, KEITHLEY2001_OHM4W_RANGES,
+};
 pub use keithley2002::{
     covering_2002_range, format_2002_range_label, Keithley2002AutozeroType, Keithley2002CalStatus,
     Keithley2002CalStep, Keithley2002Driver, Keithley2002Error, Keithley2002FilterType,
@@ -75,14 +87,15 @@ pub struct InstrumentReferenceDocs {
 }
 
 /// Embedded reference text for the meter and calibrator families, in a fixed order:
-/// HP 3458A, Fluke 5700A series, Datron 4708 / 4808, Fluke 5790A, Keithley 2002, Datron 1281.
-pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 6] {
+/// HP 3458A, Fluke 5700A series, Datron 4708 / 4808, Fluke 5790A, Keithley 2002, Datron 1281, Keithley 2001.
+pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 7] {
     static HP3458A: InstrumentReferenceDocs = hp3458a::REFERENCE_DOCS;
     static FLUKE5700: InstrumentReferenceDocs = fluke5700::REFERENCE_DOCS;
     static DATRON4708: InstrumentReferenceDocs = datron4708::REFERENCE_DOCS;
     static FLUKE5790A: InstrumentReferenceDocs = fluke5790a::REFERENCE_DOCS;
     static KEITHLEY2002: InstrumentReferenceDocs = keithley2002::REFERENCE_DOCS;
     static DATRON1281: InstrumentReferenceDocs = datron1281::REFERENCE_DOCS;
+    static KEITHLEY2001: InstrumentReferenceDocs = keithley2001::REFERENCE_DOCS;
     [
         &HP3458A,
         &FLUKE5700,
@@ -90,6 +103,7 @@ pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 6] {
         &FLUKE5790A,
         &KEITHLEY2002,
         &DATRON1281,
+        &KEITHLEY2001,
     ]
 }
 
@@ -100,7 +114,7 @@ mod reference_docs_tests {
     #[test]
     fn every_embedded_reference_text_is_non_empty_and_starts_with_a_title() {
         let all = all_reference_docs();
-        assert_eq!(all.len(), 6);
+        assert_eq!(all.len(), 7);
         for docs in all {
             assert!(!docs.family.trim().is_empty());
             for (name, text) in [

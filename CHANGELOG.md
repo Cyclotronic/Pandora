@@ -4,6 +4,16 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.98] - 2026-12-24
+
+### Added
+- **Keithley Model 2001 7½-Digit Reference DMM & Model 1801 Nanovolt Preamp Support (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added standalone IEEE-488.2 / SCPI-1991.0 driver (`pandora_instruments::keithley2001`) covering DCV, ACV, 2W/4W Ohms (with offset-compensated ohms up to `20 kΩ`), DCI, and ACI with input protection ceilings (`±1100 V` peak DCV, `750 V rms` / `2×10^7 V·Hz` ACV, `2 A` fused current), `0.01..=10.0` NPLC, `3½`–`7½` digit resolution, idle-gated autozero, `*OPT?` decoding, `*TST?` self-test, and safe `1000 V` DCV parking.
+  - Added **Keithley Model 1801 Nanovolt Preamp** option support (`20 µV`, `200 µV`, `2 mV` DCV; `500 µV` low-frequency ACV; `2 mΩ`–`200 Ω` 4W Ohms; `Slow`/`Medium`/`Fast` preamp filter; and WriteGate-protected 1801 zero/gain/save/lock adjustment routines following BIPM/GUM adjustment vs. calibration terminology).
+  - Enforced strict **B-series firmware gating** (`*IDN?` main firmware beginning with `'B'`) in both the driver and UI: Keithley 2001 units reporting A-series firmware automatically lock out all Model 1801 preamp controls and adjustment commands.
+  - Added printed Keithley Model 2001 (`24 Hours`, `90 Days`, `1 Year`) and Model 1801 Nanovolt Preamp accuracy specification tables wired into the **Test Points Uncertainty Editor** and **Uncertainty Calculation PDF Report** (`ReferenceInstrumentKind::Keithley2001`), plus embedded offline reference documentation (`all_reference_docs()`).
+  - Added deterministic `SimKeithley2001State` simulator profiles (`keithley2001` B-firmware with 1801 preamp and `keithley2001_afw` A-firmware), GPIB bus scanner identification (`GpibScannedKind::Keithley2001`), non-disruptive configuration probe (`InstrumentProbeKind::Keithley2001`), and **Primary Reference DMM (`HP 3458A` / `Datron 1281` / `Keithley 2001`)** + **Keithley 2001 & Model 1801 Preamp Controls** across `Pandora-57xx` and `Pandora-Datron`.
+
 ## [0.6.97] - 2026-12-24
 
 ### Added

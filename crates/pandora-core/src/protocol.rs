@@ -38,6 +38,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_k2001_nplc() -> f64 {
+    10.0
+}
+
 fn default_env_sensor_host() -> String {
     "127.0.0.1".to_string()
 }
@@ -162,15 +166,18 @@ pub enum PrimaryReferenceDmm {
     Hp3458A,
     /// Datron / Wavetek 1281 8½-Digit Standards Lab DMM.
     Datron1281,
+    /// Keithley Model 2001 7½-Digit High Performance DMM (with B-firmware 1801 preamp support).
+    Keithley2001,
 }
 
 impl PrimaryReferenceDmm {
-    pub const ALL: [Self; 2] = [Self::Hp3458A, Self::Datron1281];
+    pub const ALL: [Self; 3] = [Self::Hp3458A, Self::Datron1281, Self::Keithley2001];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Hp3458A => "HP 3458A",
             Self::Datron1281 => "Datron 1281",
+            Self::Keithley2001 => "Keithley 2001",
         }
     }
 
@@ -178,6 +185,7 @@ impl PrimaryReferenceDmm {
         match self {
             Self::Hp3458A => "3458A",
             Self::Datron1281 => "1281",
+            Self::Keithley2001 => "2001",
         }
     }
 }
@@ -1461,6 +1469,18 @@ pub struct RunConfiguration {
     /// Datron 1281 internal Selfcal correction (`SELFCORR ON/OFF`).
     #[serde(default = "default_true")]
     pub datron1281_selfcorr: bool,
+    /// Keithley 2001 integration period in Power Line Cycles (`0.01..=10.0`).
+    #[serde(default = "default_k2001_nplc")]
+    pub keithley2001_nplc: f64,
+    /// Keithley 2001 offset-compensated ohms (`RES`/`FRES` up to `20 kΩ`).
+    #[serde(default)]
+    pub keithley2001_ocomp: bool,
+    /// Keithley 1801 Nanovolt Preamp enable (requires Keithley 2001 B-series firmware).
+    #[serde(default)]
+    pub keithley2001_preamp_1801: bool,
+    /// Keithley 1801 Nanovolt Preamp filter speed (`Slow`, `Medium`, `Fast`).
+    #[serde(default)]
+    pub keithley2001_preamp_filter: pandora_instruments::Keithley1801FilterSpeed,
 }
 
 impl RunConfiguration {
@@ -1477,6 +1497,7 @@ impl RunConfiguration {
             let role = match self.primary_dmm {
                 PrimaryReferenceDmm::Hp3458A => "Reference Meter (HP 3458A)",
                 PrimaryReferenceDmm::Datron1281 => "Reference Meter (Datron 1281)",
+                PrimaryReferenceDmm::Keithley2001 => "Reference Meter (Keithley 2001)",
             };
             active.push((role, &self.meter_endpoint));
         }
@@ -1584,6 +1605,10 @@ impl Default for RunConfiguration {
             datron1281_true_ohms: true,
             datron1281_guard_mode: pandora_instruments::Datron1281GuardMode::Internal,
             datron1281_selfcorr: true,
+            keithley2001_nplc: 10.0,
+            keithley2001_ocomp: false,
+            keithley2001_preamp_1801: false,
+            keithley2001_preamp_filter: pandora_instruments::Keithley1801FilterSpeed::Slow,
         }
     }
 }
@@ -1946,6 +1971,12 @@ pub enum ReadbackSource {
     /// The built-in simulator standing in for the Datron 1281.
     #[serde(rename = "simulated_datron1281")]
     SimulatedDatron1281,
+    /// Keithley Model 2001 multimeter on a real bus connection.
+    #[serde(rename = "keithley2001")]
+    Keithley2001,
+    /// The built-in simulator standing in for the Keithley 2001.
+    #[serde(rename = "simulated_keithley2001")]
+    SimulatedKeithley2001,
 }
 
 /// Which instrument model or family played which role in one campaign run, as configured when the
@@ -2847,16 +2878,23 @@ pub enum LinearityRefMeter {
     Hp3458A,
     Fluke5790A,
     Datron1281,
+    Keithley2001,
 }
 
 impl LinearityRefMeter {
-    pub const ALL: [Self; 3] = [Self::Hp3458A, Self::Fluke5790A, Self::Datron1281];
+    pub const ALL: [Self; 4] = [
+        Self::Hp3458A,
+        Self::Fluke5790A,
+        Self::Datron1281,
+        Self::Keithley2001,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Hp3458A => "HP 3458A",
             Self::Fluke5790A => "Fluke 5790A",
             Self::Datron1281 => "Datron 1281",
+            Self::Keithley2001 => "Keithley 2001",
         }
     }
 }
@@ -4094,6 +4132,7 @@ pub enum EngineEvent {
     },
     Meter5790AState(pandora_instruments::Fluke5790ALiveState),
     Datron1281State(pandora_instruments::Datron1281LiveState),
+    Keithley2001State(pandora_instruments::Keithley2001LiveState),
     CampaignAborted {
         reason: String,
         auto_bundle_path: Option<PathBuf>,

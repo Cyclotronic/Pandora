@@ -248,7 +248,8 @@ fn check_single_subcommand(
             ];
             let ok = exact_allowed.contains(&uc.as_str())
                 || prefix_allowed.iter().any(|p| uc.starts_with(p))
-                || is_safe_readonly_display_text(sub);
+                || is_safe_readonly_display_text(sub)
+                || is_safe_keithley_dmm_readonly(&uc);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -438,7 +439,9 @@ fn check_single_subcommand(
             ];
             let ok = allowed_verbs.contains(&base)
                 || exact_ro.contains(&uc.as_str())
-                || prefix_ro.iter().any(|p| uc.starts_with(p));
+                || prefix_ro.iter().any(|p| uc.starts_with(p))
+                || is_safe_keithley_dmm_readonly(&uc)
+                || is_safe_keithley_dmm_config(&uc, base);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -635,7 +638,9 @@ fn check_single_subcommand(
             ];
             let ok = allowed_verbs.contains(&base)
                 || exact_ro.contains(&uc.as_str())
-                || prefix_ro.iter().any(|p| uc.starts_with(p));
+                || prefix_ro.iter().any(|p| uc.starts_with(p))
+                || is_safe_keithley_dmm_readonly(&uc)
+                || is_safe_keithley_dmm_config(&uc, base);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -861,7 +866,10 @@ fn check_single_subcommand(
             ];
             let ok = allowed_cal_verbs.contains(&base)
                 || exact_ro.contains(&uc.as_str())
-                || prefix_ro.iter().any(|p| uc.starts_with(p));
+                || prefix_ro.iter().any(|p| uc.starts_with(p))
+                || is_safe_keithley_dmm_readonly(&uc)
+                || is_safe_keithley_dmm_config(&uc, base)
+                || is_keithley_dmm_cal_unlocked(&uc, base);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -930,6 +938,84 @@ fn check_single_subcommand(
     }
 
     Ok(())
+}
+
+/// Returns `true` for read-only Keithley 2001/2002 SCPI queries permitted in every mode.
+fn is_safe_keithley_dmm_readonly(uc: &str) -> bool {
+    matches!(
+        uc,
+        ":SYST:FRSW?"
+            | ":SYST:LFR?"
+            | ":SYST:ERR?"
+            | ":SENS:FUNC?"
+            | ":SENS:VOLT:DC:PRE:STAT?"
+            | ":CAL:PROT:SWIT?"
+            | ":CAL:PROT:DATE?"
+            | ":CAL:PROT:NDUE?"
+            | ":CAL:PROT:DATA?"
+            | ":READ?"
+            | ":SENS:DATA:LAT?"
+            | ":SENS:DATA:FRES?"
+    )
+}
+
+/// Returns `true` for non-destructive Keithley 2001/2002 SCPI measurement configuration commands.
+fn is_safe_keithley_dmm_config(uc: &str, base: &str) -> bool {
+    if matches!(
+        base,
+        ":INIT:CONT"
+            | ":ABOR"
+            | ":DISP:ENAB"
+            | ":DISP:WIND1:TEXT:DATA"
+            | ":DISP:WIND1:TEXT:STAT"
+            | ":DISP:WIND2:TEXT:DATA"
+            | ":DISP:WIND2:TEXT:STAT"
+            | ":SYST:AZER:TYPE"
+            | ":SYST:AZER:STAT"
+            | ":SYST:LSYN:STAT"
+            | ":SYST:PRES"
+            | ":FORM:ELEM"
+            | ":SENS:FUNC"
+    ) {
+        return true;
+    }
+    if let Some(rest) = base.strip_prefix(":SENS:") {
+        let valid_prefix = rest.starts_with("VOLT:DC:")
+            || rest.starts_with("VOLT:AC:")
+            || rest.starts_with("CURR:DC:")
+            || rest.starts_with("CURR:AC:")
+            || rest.starts_with("RES:")
+            || rest.starts_with("FRES:")
+            || rest.starts_with("FREQ:")
+            || rest.starts_with("TEMP:");
+        if valid_prefix
+            && (rest.contains(":RANG")
+                || rest.contains(":NPLC")
+                || rest.contains(":DIG")
+                || rest.contains(":AVER")
+                || rest.contains(":OCOM")
+                || rest.contains(":PRE:STAT")
+                || rest.contains(":PRE:FILT"))
+        {
+            return !uc.contains(":CAL:");
+        }
+    }
+    false
+}
+
+/// Returns `true` for Keithley 2001 / Model 1801 adjustment commands allowed only in
+/// `WriteGateMode::CalibrationUnlocked`.
+fn is_keithley_dmm_cal_unlocked(_uc: &str, base: &str) -> bool {
+    matches!(
+        base,
+        ":CAL:PROT:PRE:ZERO"
+            | ":CAL:PROT:PRE:V20U"
+            | ":CAL:PROT:PRE:V200U"
+            | ":CAL:PROT:PRE:V2M"
+            | ":CAL:PROT:SAVE"
+            | ":CAL:PROT:LOCK"
+            | ":CAL:UNPR:ACC"
+    )
 }
 
 /// Checks whether `sub` is a strictly sanitized, non-disruptive front-panel display label
