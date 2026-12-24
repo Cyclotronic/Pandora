@@ -125,6 +125,8 @@ fn failed_attempt(attempt_index: usize, reason: &str) -> FailedAttempt {
 fn readback_source_3458a(config: &RunConfiguration) -> ReadbackSource {
     let sim = matches!(config.meter_endpoint, EndpointConfig::Simulated { .. });
     match (config.primary_dmm, sim) {
+        (crate::PrimaryReferenceDmm::Datron1271, true) => ReadbackSource::SimulatedDatron1271,
+        (crate::PrimaryReferenceDmm::Datron1271, false) => ReadbackSource::Datron1271,
         (crate::PrimaryReferenceDmm::Datron1281, true) => ReadbackSource::SimulatedDatron1281,
         (crate::PrimaryReferenceDmm::Datron1281, false) => ReadbackSource::Datron1281,
         (crate::PrimaryReferenceDmm::Keithley2001, true) => ReadbackSource::SimulatedKeithley2001,
@@ -1515,6 +1517,65 @@ impl EngineWorker {
 
                 let mut meter_desc = None;
                 if config.meter_3458a_enabled
+                    && config.primary_dmm == crate::PrimaryReferenceDmm::Datron1271
+                {
+                    let d1271_tgt = config.meter_endpoint.format_bus_target("Datron 1271", true);
+                    match self.hub.open_session_with_timeout(
+                        &d1271_tgt,
+                        config.meter_endpoint.clone(),
+                        WriteGateMode::VerificationOutput {
+                            allow_hv_above_100v: false,
+                        },
+                        tmo,
+                    ) {
+                        Ok(mut sess) => {
+                            let _ = sess.clear();
+                            let mut d1271 = pandora_instruments::Datron1271Driver::new(sess)
+                                .with_io_timeout(tmo);
+                            match d1271.sync_live_state() {
+                                Ok(_) => {
+                                    let _ =
+                                        d1271.set_input_terminal(config.datron1271_input_terminal);
+                                    let _ = d1271.set_selfcorr(config.datron1271_selfcorr);
+                                    let st = d1271.live_state().clone();
+                                    meter_desc = Some(format!(
+                                        "{} {} ({}, {})",
+                                        st.identity.manufacturer,
+                                        st.identity.model,
+                                        st.identity.firmware,
+                                        st.input_terminal.label()
+                                    ));
+                                    let _ = self.ev_tx.send(EngineEvent::Datron1271State(st));
+                                }
+                                Err(e) => {
+                                    d1271.mark_state_unknown(e.to_string());
+                                    let _ = self.ev_tx.send(EngineEvent::Datron1271State(
+                                        d1271.live_state().clone(),
+                                    ));
+                                    self.emit_error(
+                                        &format!(
+                                            "Datron 1271 identify ({})",
+                                            config.meter_endpoint.bus_summary()
+                                        ),
+                                        e.to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = self.ev_tx.send(EngineEvent::Datron1271State(
+                                pandora_instruments::Datron1271LiveState::unknown(e.to_string()),
+                            ));
+                            self.emit_error(
+                                &format!(
+                                    "Datron 1271 connect ({})",
+                                    config.meter_endpoint.bus_summary()
+                                ),
+                                e.to_string(),
+                            );
+                        }
+                    }
+                } else if config.meter_3458a_enabled
                     && config.primary_dmm == crate::PrimaryReferenceDmm::Datron1281
                 {
                     let d1281_tgt = config.meter_endpoint.format_bus_target("Datron 1281", true);

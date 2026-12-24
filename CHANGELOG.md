@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.104] - 2026-12-24
+
+### Added
+- **Datron / Wavetek Model 1271 8½-Digit Reference DMM Support (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added standalone IEEE-488.2 driver (`pandora_instruments::datron1271`) covering `DCV`, `ACV`, 2W/4W `OHMS`, `TRUE_OHMS`, `LOI_OHMS`, `HV_OHMS`, `DCI`, and `ACI` with input protection ceilings (`±1000 V` DCV, `1000 V rms` / `2×10^7 V·Hz` ACV, `1 A` fused current), `*OPT?` option decoding (Options 10/20/30/40), resolution (`RESL4`..`RESL8`), guard (`INT_GRD` / `EXT_GRD`), `SELFCORR ON/OFF`, `*TST?` self-test, and safe `1000 V` DCV parking.
+  - Added **High-Resolution ACV** support (`RESL6` 6½-digit resolution with `FAST_OFF`, selectable AC/DC coupling `ACCP`/`DCCP`, and selectable or frequency-adaptive analog bandwidth filtering `FILT100`/`FILT40`/`FILT10`/`FILT1`) and **Front / Rear Input Terminal Switching** (`INPUT FRONT`, `INPUT REAR`, `INPUT OFF` with Option 40 gating).
+  - Added printed Datron 1271 accuracy specification tables (`24 Hours`, `90 Days`, `1 Year`) wired into the **Test Points Uncertainty Editor** and **Uncertainty Calculation PDF Report** (`ReferenceInstrumentKind::Datron1271`), plus embedded offline reference documentation (`all_reference_docs()`).
+  - Added deterministic `SimDatron1271State` simulator backend, GPIB bus scanner identification (`GpibScannedKind::Datron1271`), non-disruptive configuration probe (`InstrumentProbeKind::Datron1271`), and **Primary Reference DMM (`Datron 1271`)** + **Datron 1271 Advanced Controls** in Bench Connection, Linearity, and AC Flatness panels across `Pandora-57xx` and `Pandora-Datron`.
+
 ## [0.6.103] - 2026-12-24
 
 ### Added

@@ -10,6 +10,9 @@ use crate::manual_specs::{
 use crate::protocol::{CalibratorFamily, EditableTestPoint, PointDetectorChoice, RunConfiguration};
 use crate::report::ReportError;
 use chrono::Utc;
+use pandora_instruments::datron1271::{
+    datron1271_uncertainty_for_value, Datron1271CalWindow, Datron1271Function,
+};
 use pandora_instruments::datron1281::{
     datron1281_uncertainty_for_value, Datron1281CalWindow, Datron1281Function,
 };
@@ -51,6 +54,8 @@ pub enum ReferenceInstrumentKind {
     Keithley2001,
     /// Keithley Model 2002 8.5-digit DMM (printed Enhanced / Normal Mode RMS specs).
     Keithley2002,
+    /// Datron / Wavetek Model 1271 8.5-digit Automated Systems DMM (printed specs).
+    Datron1271,
     /// Datron / Wavetek Model 1281 8.5-digit Standards Lab DMM (printed specs).
     Datron1281,
     /// HP / Agilent / Keysight 34420A 7.5-digit NanoVolt / Micro-Ohm Meter (printed specs).
@@ -64,11 +69,12 @@ pub enum ReferenceInstrumentKind {
 }
 
 impl ReferenceInstrumentKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Hp3458A,
         Self::Fluke5790A,
         Self::Keithley2001,
         Self::Keithley2002,
+        Self::Datron1271,
         Self::Datron1281,
         Self::Hp34420a,
         Self::Keithley182,
@@ -82,6 +88,7 @@ impl ReferenceInstrumentKind {
             Self::Fluke5790A => "Fluke 5790A/B",
             Self::Keithley2001 => "Keithley 2001",
             Self::Keithley2002 => "Keithley 2002",
+            Self::Datron1271 => "Datron 1271",
             Self::Datron1281 => "Datron 1281",
             Self::Hp34420a => "HP 34420A",
             Self::Keithley182 => "Keithley 182",
@@ -269,6 +276,30 @@ fn map_cal_function(func: &str) -> Option<CalFunction> {
         "OHM2W" | "RES2W" => Some(CalFunction::Resistance2W),
         "WBV" | "WB" => Some(CalFunction::WidebandAc),
         _ => None,
+    }
+}
+
+fn map_datron1271_function(func: &str, true_ohms: bool) -> Option<Datron1271Function> {
+    match func.to_ascii_uppercase().as_str() {
+        "DCV" => Some(Datron1271Function::DcVolts),
+        "ACV" | "WBV" | "WB" => Some(Datron1271Function::AcVolts),
+        "DCI" => Some(Datron1271Function::DcCurrent),
+        "ACI" => Some(Datron1271Function::AcCurrent),
+        "OHM" | "OHMF" | "RES4W" => Some(if true_ohms {
+            Datron1271Function::TrueOhms
+        } else {
+            Datron1271Function::Resistance4W
+        }),
+        "OHM2W" | "RES2W" => Some(Datron1271Function::Resistance2W),
+        _ => None,
+    }
+}
+
+fn map_datron1271_window(interval: CalInterval) -> Datron1271CalWindow {
+    match interval {
+        CalInterval::Hours24 => Datron1271CalWindow::Hours24,
+        CalInterval::Days90 => Datron1271CalWindow::Days90,
+        CalInterval::Year1 | CalInterval::Years2 => Datron1271CalWindow::Year1,
     }
 }
 
@@ -515,7 +546,25 @@ pub fn evaluate_point_uncertainty(
         || (fc == "ACI" && cfg.use_5790a_for_aci);
 
     let (ref_instrument_label, ref_printed_ppm) =
-        if budget.reference_instrument == ReferenceInstrumentKind::Datron1281 {
+        if budget.reference_instrument == ReferenceInstrumentKind::Datron1271 {
+            let lbl = "Datron 1271".to_string();
+            let ppm = map_datron1271_function(&fc, cfg.datron1271_true_ohms).and_then(|dfn| {
+                let freq_opt = if matches!(fc.as_str(), "ACV" | "ACI" | "WBV" | "WB") {
+                    Some(pt.freq_hz.max(1.0))
+                } else {
+                    None
+                };
+                datron1271_uncertainty_for_value(
+                    dfn,
+                    pt.value,
+                    freq_opt,
+                    map_datron1271_window(interval),
+                    pt.dmm_range_override,
+                )
+                .and_then(|u| u.ppm_uncertainty)
+            });
+            (lbl, ppm)
+        } else if budget.reference_instrument == ReferenceInstrumentKind::Datron1281 {
             let lbl = "Datron 1281".to_string();
             let ppm = map_datron1281_function(&fc, cfg.datron1281_true_ohms).and_then(|dfn| {
                 let freq_opt = if matches!(fc.as_str(), "ACV" | "ACI" | "WBV" | "WB") {
@@ -1122,6 +1171,33 @@ mod tests {
         let meta = std::fs::metadata(&pdf_path).expect("PDF metadata");
         assert!(meta.len() > 2000);
         let _ = std::fs::remove_file(&pdf_path);
+    }
+
+    #[test]
+    fn evaluates_datron1271_printed_specs_across_functions() {
+        let mut cfg = RunConfiguration {
+            calibrator_family: CalibratorFamily::Fluke5720A,
+            ref_spec_interval: CalInterval::Hours24,
+            primary_dmm: crate::PrimaryReferenceDmm::Datron1271,
+            ..Default::default()
+        };
+        cfg.uncertainty_budget.reference_instrument = ReferenceInstrumentKind::Datron1271;
+
+        let pts = vec![
+            sample_pt("DCV", 10.0, "V", 0.0),
+            sample_pt("ACV", 10.0, "V", 1000.0),
+            sample_pt("OHM", 10e3, "Ohm", 0.0),
+            sample_pt("DCI", 10e-3, "A", 0.0),
+            sample_pt("ACI", 10e-3, "A", 1000.0),
+        ];
+        let rows = evaluate_plan_uncertainty(&cfg, &pts);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].ref_instrument_label, "Datron 1271");
+        assert!((rows[0].ref_printed_ppm.unwrap() - 0.9).abs() < 1e-9);
+        assert!((rows[1].ref_printed_ppm.unwrap() - 50.0).abs() < 1e-9);
+        assert!((rows[2].ref_printed_ppm.unwrap() - 4.5).abs() < 1e-9);
+        assert!((rows[3].ref_printed_ppm.unwrap() - 27.0).abs() < 1e-9);
+        assert!((rows[4].ref_printed_ppm.unwrap() - 225.0).abs() < 1e-9);
     }
 
     #[test]

@@ -2512,6 +2512,11 @@ impl LinearitySweepPanel {
                                     && config.primary_dmm
                                         == pandora_core::PrimaryReferenceDmm::Hp3458A
                             }
+                            LinearityRefMeter::Datron1271 => {
+                                config.meter_3458a_enabled
+                                    && config.primary_dmm
+                                        == pandora_core::PrimaryReferenceDmm::Datron1271
+                            }
                             LinearityRefMeter::Datron1281 => {
                                 config.meter_3458a_enabled
                                     && config.primary_dmm
