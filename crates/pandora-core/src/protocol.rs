@@ -153,6 +153,35 @@ impl CurrentPostChoice {
     }
 }
 
+/// Primary reference DMM model configured on the calibration bench (`Pandora-57xx` / `Pandora-Datron`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum PrimaryReferenceDmm {
+    /// HP / Agilent / Keysight 3458A (default).
+    #[default]
+    Hp3458A,
+    /// Datron / Wavetek 1281 8½-Digit Standards Lab DMM.
+    Datron1281,
+}
+
+impl PrimaryReferenceDmm {
+    pub const ALL: [Self; 2] = [Self::Hp3458A, Self::Datron1281];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Hp3458A => "HP 3458A",
+            Self::Datron1281 => "Datron 1281",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Hp3458A => "3458A",
+            Self::Datron1281 => "1281",
+        }
+    }
+}
+
 /// Operator selection for the Fluke 5790A AC Measurement Standard input terminal (`INPUT 1` vs `INPUT 2`).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -1405,6 +1434,33 @@ pub struct RunConfiguration {
     /// Operator uncertainty budget overrides, confidence level, and additional contributors (shunts, dividers, custom).
     #[serde(default)]
     pub uncertainty_budget: crate::uncertainty_budget::UncertaintyBudgetConfig,
+    /// Primary reference DMM family attached to `meter_endpoint` (`HP 3458A` or `Datron 1281`).
+    #[serde(default)]
+    pub primary_dmm: PrimaryReferenceDmm,
+    /// Datron 1281 front / rear input terminal & dual-channel ratio selection (`INPUT FRONT/CH_A/CH_B/DIV_B/SUB_B/DEVTN/OFF`).
+    #[serde(default)]
+    pub datron1281_input_terminal: pandora_instruments::Datron1281InputTerminal,
+    /// Datron 1281 High-Resolution ACV mode (`RESL6`, `FAST_OFF`).
+    #[serde(default = "default_true")]
+    pub datron1281_acv_hires: bool,
+    /// Datron 1281 AC coupling (`ACCP` vs `DCCP`).
+    #[serde(default)]
+    pub datron1281_acv_coupling: pandora_instruments::Datron1281Coupling,
+    /// Datron 1281 AC analog bandwidth filter (`Auto`, `FILT100`, `FILT40`, `FILT10`, `FILT1`).
+    #[serde(default)]
+    pub datron1281_acv_filter: pandora_instruments::Datron1281AcFilterBand,
+    /// Datron 1281 measurement resolution (`RESL4`..`RESL8`).
+    #[serde(default)]
+    pub datron1281_resolution: pandora_instruments::Datron1281Resolution,
+    /// Datron 1281 True-Ohms (thermal-EMF offset-compensated resistance) on `10 Ω..10 kΩ`.
+    #[serde(default = "default_true")]
+    pub datron1281_true_ohms: bool,
+    /// Datron 1281 guard connection mode (`INT_GRD` / `EXT_GRD`).
+    #[serde(default)]
+    pub datron1281_guard_mode: pandora_instruments::Datron1281GuardMode,
+    /// Datron 1281 internal Selfcal correction (`SELFCORR ON/OFF`).
+    #[serde(default = "default_true")]
+    pub datron1281_selfcorr: bool,
 }
 
 impl RunConfiguration {
@@ -1418,7 +1474,11 @@ impl RunConfiguration {
         let mut active: Vec<(&str, &EndpointConfig)> = Vec::with_capacity(3);
         active.push((cal_role.as_str(), &self.calibrator_endpoint));
         if self.meter_3458a_enabled {
-            active.push(("Reference Meter (HP 3458A)", &self.meter_endpoint));
+            let role = match self.primary_dmm {
+                PrimaryReferenceDmm::Hp3458A => "Reference Meter (HP 3458A)",
+                PrimaryReferenceDmm::Datron1281 => "Reference Meter (Datron 1281)",
+            };
+            active.push((role, &self.meter_endpoint));
         }
         if let Some(ref ep5790) = self.meter_5790a_endpoint {
             active.push(("AC Transfer Standard (Fluke 5790A)", ep5790));
@@ -1515,6 +1575,15 @@ impl Default for RunConfiguration {
             fluke_5790_model: pandora_instruments::Fluke5790Model::Fluke5790A,
             global_soak_delay_secs: None,
             uncertainty_budget: crate::uncertainty_budget::UncertaintyBudgetConfig::default(),
+            primary_dmm: PrimaryReferenceDmm::Hp3458A,
+            datron1281_input_terminal: pandora_instruments::Datron1281InputTerminal::Front,
+            datron1281_acv_hires: true,
+            datron1281_acv_coupling: pandora_instruments::Datron1281Coupling::AcCoupled,
+            datron1281_acv_filter: pandora_instruments::Datron1281AcFilterBand::Auto,
+            datron1281_resolution: pandora_instruments::Datron1281Resolution::Res8_5,
+            datron1281_true_ohms: true,
+            datron1281_guard_mode: pandora_instruments::Datron1281GuardMode::Internal,
+            datron1281_selfcorr: true,
         }
     }
 }
@@ -1871,6 +1940,12 @@ pub enum ReadbackSource {
     /// The built-in simulator standing in for the Fluke 5790.
     #[serde(rename = "simulated_fluke5790")]
     SimulatedFluke5790A,
+    /// Datron / Wavetek 1281 multimeter on a real bus connection.
+    #[serde(rename = "datron1281")]
+    Datron1281,
+    /// The built-in simulator standing in for the Datron 1281.
+    #[serde(rename = "simulated_datron1281")]
+    SimulatedDatron1281,
 }
 
 /// Which instrument model or family played which role in one campaign run, as configured when the
@@ -2123,7 +2198,7 @@ impl RunConfiguration {
             .is_some()
             .then(|| self.fluke_5790_model.display_name().to_string());
         let reference_meter = if self.meter_3458a_enabled {
-            Some("HP 3458A".to_string())
+            Some(self.primary_dmm.label().to_string())
         } else {
             meter_5790.clone()
         };
@@ -2771,15 +2846,17 @@ pub enum LinearityRefMeter {
     #[default]
     Hp3458A,
     Fluke5790A,
+    Datron1281,
 }
 
 impl LinearityRefMeter {
-    pub const ALL: [Self; 2] = [Self::Hp3458A, Self::Fluke5790A];
+    pub const ALL: [Self; 3] = [Self::Hp3458A, Self::Fluke5790A, Self::Datron1281];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Hp3458A => "HP 3458A",
             Self::Fluke5790A => "Fluke 5790A",
+            Self::Datron1281 => "Datron 1281",
         }
     }
 }
@@ -4016,6 +4093,7 @@ pub enum EngineEvent {
         message: String,
     },
     Meter5790AState(pandora_instruments::Fluke5790ALiveState),
+    Datron1281State(pandora_instruments::Datron1281LiveState),
     CampaignAborted {
         reason: String,
         auto_bundle_path: Option<PathBuf>,

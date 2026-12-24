@@ -123,10 +123,12 @@ fn failed_attempt(attempt_index: usize, reason: &str) -> FailedAttempt {
 }
 
 fn readback_source_3458a(config: &RunConfiguration) -> ReadbackSource {
-    if matches!(config.meter_endpoint, EndpointConfig::Simulated { .. }) {
-        ReadbackSource::SimulatedHp3458A
-    } else {
-        ReadbackSource::Hp3458A
+    let sim = matches!(config.meter_endpoint, EndpointConfig::Simulated { .. });
+    match (config.primary_dmm, sim) {
+        (crate::PrimaryReferenceDmm::Datron1281, true) => ReadbackSource::SimulatedDatron1281,
+        (crate::PrimaryReferenceDmm::Datron1281, false) => ReadbackSource::Datron1281,
+        (crate::PrimaryReferenceDmm::Hp3458A, true) => ReadbackSource::SimulatedHp3458A,
+        (crate::PrimaryReferenceDmm::Hp3458A, false) => ReadbackSource::Hp3458A,
     }
 }
 
@@ -1504,7 +1506,66 @@ impl EngineWorker {
                 }
 
                 let mut meter_desc = None;
-                if config.meter_3458a_enabled {
+                if config.meter_3458a_enabled
+                    && config.primary_dmm == crate::PrimaryReferenceDmm::Datron1281
+                {
+                    let d1281_tgt = config.meter_endpoint.format_bus_target("Datron 1281", true);
+                    match self.hub.open_session_with_timeout(
+                        &d1281_tgt,
+                        config.meter_endpoint.clone(),
+                        WriteGateMode::VerificationOutput {
+                            allow_hv_above_100v: false,
+                        },
+                        tmo,
+                    ) {
+                        Ok(mut sess) => {
+                            let _ = sess.clear();
+                            let mut d1281 = pandora_instruments::Datron1281Driver::new(sess)
+                                .with_io_timeout(tmo);
+                            match d1281.sync_live_state() {
+                                Ok(_) => {
+                                    let _ =
+                                        d1281.set_input_terminal(config.datron1281_input_terminal);
+                                    let _ = d1281.set_selfcorr(config.datron1281_selfcorr);
+                                    let st = d1281.live_state().clone();
+                                    meter_desc = Some(format!(
+                                        "{} {} ({}, {})",
+                                        st.identity.manufacturer,
+                                        st.identity.model,
+                                        st.identity.firmware,
+                                        st.input_terminal.label()
+                                    ));
+                                    let _ = self.ev_tx.send(EngineEvent::Datron1281State(st));
+                                }
+                                Err(e) => {
+                                    d1281.mark_state_unknown(e.to_string());
+                                    let _ = self.ev_tx.send(EngineEvent::Datron1281State(
+                                        d1281.live_state().clone(),
+                                    ));
+                                    self.emit_error(
+                                        &format!(
+                                            "Datron 1281 identify ({})",
+                                            config.meter_endpoint.bus_summary()
+                                        ),
+                                        e.to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = self.ev_tx.send(EngineEvent::Datron1281State(
+                                pandora_instruments::Datron1281LiveState::unknown(e.to_string()),
+                            ));
+                            self.emit_error(
+                                &format!(
+                                    "Datron 1281 connect ({})",
+                                    config.meter_endpoint.bus_summary()
+                                ),
+                                e.to_string(),
+                            );
+                        }
+                    }
+                } else if config.meter_3458a_enabled {
                     match self.hub.open_session_with_timeout(
                         &dmm_tgt,
                         config.meter_endpoint.clone(),

@@ -2507,7 +2507,16 @@ impl LinearitySweepPanel {
                 if can_use_5790a {
                     for rm in LinearityRefMeter::ALL {
                         let enabled = match rm {
-                            LinearityRefMeter::Hp3458A => config.meter_3458a_enabled,
+                            LinearityRefMeter::Hp3458A => {
+                                config.meter_3458a_enabled
+                                    && config.primary_dmm
+                                        == pandora_core::PrimaryReferenceDmm::Hp3458A
+                            }
+                            LinearityRefMeter::Datron1281 => {
+                                config.meter_3458a_enabled
+                                    && config.primary_dmm
+                                        == pandora_core::PrimaryReferenceDmm::Datron1281
+                            }
                             LinearityRefMeter::Fluke5790A => config.meter_5790a_endpoint.is_some(),
                         };
                         if ui

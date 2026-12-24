@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.97] - 2026-12-24
+
+### Added
+- **Datron / Wavetek 1281 8½-Digit Reference DMM Support (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added standalone IEEE-488.2 driver (`pandora_instruments::datron1281`) covering DCV, ACV, 2W/4W Ohms, True-Ohms (`TRUE_OHMS`), Low-Current/High-Voltage Ohms, DCI, and ACI with input protection enforcement (`±1000 V` DCV, `1000 V rms` / `2×10^7 V·Hz` ACV, `1 A` fused current), option decoding (`*OPT?` Options 10/20/30/40), resolution control (`RESL4`–`RESL8`), guard switching (`INT_GRD`/`EXT_GRD`), SelfCorr control (`SELFCORR ON/OFF`), self-test (`*TST?`), and safe `1000 V` DCV parking.
+  - Added full **High-Resolution ACV** support (`RESL6` 6½-digit, `FAST_OFF`, selectable `ACCP`/`DCCP` coupling, and selectable `FILT100`/`FILT40`/`FILT10`/`FILT1` or frequency-adaptive analog bandwidth filtering) and **Rear-Input / Dual-Channel Ratio** switching (`INPUT FRONT`, `INPUT CH_A`, `INPUT CH_B`, `INPUT DIV_B` [A/B], `INPUT SUB_B` [A-B], `INPUT DEVTN` [(A-B)/B], and `INPUT OFF`).
+  - Added printed Datron 1281 accuracy specification tables (`24 Hours`, `90 Days`, `1 Year`) wired into the **Test Points Uncertainty Editor** and **Uncertainty Calculation PDF Report** (`ReferenceInstrumentKind::Datron1281`), plus embedded offline reference documentation (`all_reference_docs()`).
+  - Added deterministic `SimDatron1281State` simulator support, GPIB bus scanner identification (`GpibScannedKind::Datron1281`), non-disruptive configuration probe (`InstrumentProbeKind::Datron1281`), and **Primary Reference DMM (`HP 3458A` / `Datron 1281`)** + **Datron 1281 Advanced Controls** in Bench Connection, Linearity, and AC Flatness panels across both `Pandora-57xx` and `Pandora-Datron`.
+
 ## [0.6.96] - 2026-12-24
 
 ### Fixed

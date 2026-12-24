@@ -559,6 +559,14 @@ impl AcFlatnessPanel {
                     (_, None) => "Auto".to_string(),
                     (LinearityRefMeter::Fluke5790A, Some(v)) => format_5790a_range_label(v),
                     (LinearityRefMeter::Hp3458A, Some(v)) => format_3458a_range_label(cal_fn, v),
+                    (LinearityRefMeter::Datron1281, Some(v)) => {
+                        let dfn = if self.sweep.function == "ACI" {
+                            pandora_instruments::Datron1281Function::AcCurrent
+                        } else {
+                            pandora_instruments::Datron1281Function::AcVolts
+                        };
+                        pandora_instruments::format_1281_range_label(dfn, v)
+                    }
                 };
                 egui::ComboBox::from_id_salt("ac_flat_mtr_range")
                     .selected_text(sel_mtr_rng)
@@ -580,6 +588,20 @@ impl AcFlatnessPanel {
                                     HP3458A_ACI_RANGES_A
                                 } else {
                                     HP3458A_ACV_RANGES_V
+                                };
+                                for &(rv, rlbl) in tbl {
+                                    ui.selectable_value(
+                                        &mut self.sweep.dmm_range_override,
+                                        Some(rv),
+                                        rlbl,
+                                    );
+                                }
+                            }
+                            LinearityRefMeter::Datron1281 => {
+                                let tbl = if self.sweep.function == "ACI" {
+                                    pandora_instruments::DATRON1281_ACI_RANGES_A
+                                } else {
+                                    pandora_instruments::DATRON1281_ACV_RANGES_V
                                 };
                                 for &(rv, rlbl) in tbl {
                                     ui.selectable_value(
@@ -1187,10 +1209,13 @@ impl AcFlatnessPanel {
                         LinearityRefMeter::Hp3458A => meter_state
                             .map(|m| m.id_string.clone())
                             .unwrap_or_else(|| "HP 3458A".to_string()),
+                        LinearityRefMeter::Datron1281 => "Datron 1281".to_string(),
                     };
                     let mtr_tag = match self.sweep.ref_meter {
                         LinearityRefMeter::Fluke5790A => config.user_tags.meter_5790a.trim(),
-                        LinearityRefMeter::Hp3458A => config.user_tags.meter_3458a.trim(),
+                        LinearityRefMeter::Hp3458A | LinearityRefMeter::Datron1281 => {
+                            config.user_tags.meter_3458a.trim()
+                        }
                     };
                     if !mtr_tag.is_empty() {
                         mtr_id.push_str(&format!(" [{mtr_tag}]"));

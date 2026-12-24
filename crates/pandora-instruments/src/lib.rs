@@ -4,6 +4,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+pub mod datron1281;
 pub mod datron4708;
 pub mod fluke5700;
 pub mod fluke5790a;
@@ -15,6 +16,15 @@ pub mod smu;
 pub mod thp_sensor;
 pub mod units;
 
+pub use datron1281::{
+    covering_1281_range, datron1281_uncertainty_for_value, format_1281_range_label,
+    Datron1281AcFilterBand, Datron1281CalWindow, Datron1281Coupling, Datron1281Driver,
+    Datron1281Error, Datron1281Function, Datron1281GuardMode, Datron1281Identity,
+    Datron1281InputTerminal, Datron1281LiveState, Datron1281MeasureConfig, Datron1281Options,
+    Datron1281Reading, Datron1281Resolution, Datron1281SelfTestResult, Datron1281Uncertainty,
+    DATRON1281_ACI_RANGES_A, DATRON1281_ACV_RANGES_V, DATRON1281_DCI_RANGES_A,
+    DATRON1281_DCV_RANGES_V, DATRON1281_OHM_RANGES, DATRON1281_TRUE_OHM_RANGES,
+};
 pub use datron4708::{format_datron_m_for_range, DatronModel};
 pub use fluke5700::{
     append_cal_shifts_csv, build_calcheck_execution_from_text, parse_fluke_cal_report,
@@ -65,19 +75,21 @@ pub struct InstrumentReferenceDocs {
 }
 
 /// Embedded reference text for the meter and calibrator families, in a fixed order:
-/// HP 3458A, Fluke 5700A series, Datron 4708 / 4808, Fluke 5790A, Keithley 2002.
-pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 5] {
+/// HP 3458A, Fluke 5700A series, Datron 4708 / 4808, Fluke 5790A, Keithley 2002, Datron 1281.
+pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 6] {
     static HP3458A: InstrumentReferenceDocs = hp3458a::REFERENCE_DOCS;
     static FLUKE5700: InstrumentReferenceDocs = fluke5700::REFERENCE_DOCS;
     static DATRON4708: InstrumentReferenceDocs = datron4708::REFERENCE_DOCS;
     static FLUKE5790A: InstrumentReferenceDocs = fluke5790a::REFERENCE_DOCS;
     static KEITHLEY2002: InstrumentReferenceDocs = keithley2002::REFERENCE_DOCS;
+    static DATRON1281: InstrumentReferenceDocs = datron1281::REFERENCE_DOCS;
     [
         &HP3458A,
         &FLUKE5700,
         &DATRON4708,
         &FLUKE5790A,
         &KEITHLEY2002,
+        &DATRON1281,
     ]
 }
 
@@ -88,7 +100,7 @@ mod reference_docs_tests {
     #[test]
     fn every_embedded_reference_text_is_non_empty_and_starts_with_a_title() {
         let all = all_reference_docs();
-        assert_eq!(all.len(), 5);
+        assert_eq!(all.len(), 6);
         for docs in all {
             assert!(!docs.family.trim().is_empty());
             for (name, text) in [
