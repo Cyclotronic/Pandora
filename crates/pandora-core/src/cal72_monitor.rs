@@ -91,6 +91,10 @@ pub struct Cal72SlotConfig {
     /// monitoring to preserve VFD phosphor life, and restores `DISP ON` on Stop/Abort/Disconnect.
     #[serde(default)]
     pub blank_display: bool,
+    /// When enabled (and `blank_display` is false), keeps this slot's configured `label` shown on
+    /// the 3458A front-panel VFD (`DISP MSG,'<label>'`) while active, restoring `DISP ON` on Stop/Disconnect.
+    #[serde(default)]
+    pub keep_display_name: bool,
 }
 
 impl Cal72SlotConfig {
@@ -119,6 +123,7 @@ impl Cal72SlotConfig {
                 },
                 csv_override: None,
                 blank_display: false,
+                keep_display_name: false,
             })
             .collect()
     }

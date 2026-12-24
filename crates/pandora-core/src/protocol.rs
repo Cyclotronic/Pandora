@@ -286,6 +286,18 @@ impl InstrumentUserTags {
     }
 }
 
+/// Persistent per-instrument option to keep the configured user tag / display name shown on
+/// the instrument's front-panel display while active (where supported by the driver).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstrumentKeepDisplayFlags {
+    #[serde(default)]
+    pub calibrator: bool,
+    #[serde(default)]
+    pub meter_3458a: bool,
+    #[serde(default)]
+    pub meter_5790a: bool,
+}
+
 /// Optional LAN Temperature / Humidity / Barometric Pressure (THP) sensor configuration (`host:port`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EnvSensorConfig {
@@ -1248,6 +1260,8 @@ pub struct RunConfiguration {
     #[serde(default)]
     pub user_tags: InstrumentUserTags,
     #[serde(default)]
+    pub keep_display_name: InstrumentKeepDisplayFlags,
+    #[serde(default)]
     pub operation_mode: OperationMode,
     #[serde(default = "default_io_timeout_secs")]
     pub io_timeout_secs: u64,
@@ -1431,6 +1445,7 @@ impl Default for RunConfiguration {
             meter_endpoint: EndpointConfig::default_meter_3458a_visa(),
             meter_3458a_enabled: true,
             user_tags: InstrumentUserTags::default(),
+            keep_display_name: InstrumentKeepDisplayFlags::default(),
             operation_mode: OperationMode::BasicCalibration,
             io_timeout_secs: default_io_timeout_secs(),
             io_timeout_ms: None,
@@ -3607,6 +3622,22 @@ pub fn load_calibration_results_file_upgraded(
 pub enum EngineCommand {
     /// Scan Host VISA resources (`?*::INSTR`).
     ScanVisaResources,
+    /// Non-disruptive `Test / Validate Configuration` probe for a single instrument endpoint,
+    /// optionally writing a sanitized front-panel display label if the driver supports it.
+    ValidateInstrument {
+        target_key: String,
+        kind: pandora_instruments::InstrumentProbeKind,
+        endpoint: EndpointConfig,
+        display_label: Option<String>,
+        timeout_secs: u64,
+    },
+    /// Restores normal front-panel display (`DISP ON` / clear text) on a single instrument endpoint.
+    RestoreInstrumentDisplay {
+        target_key: String,
+        kind: pandora_instruments::InstrumentProbeKind,
+        endpoint: EndpointConfig,
+        timeout_secs: u64,
+    },
     /// Connect and run non-invasive identification + status poll on both endpoints.
     ConnectAndPoll {
         config: RunConfiguration,
@@ -3845,6 +3876,17 @@ pub enum EngineCommand {
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
     VisaResourcesDiscovered(Result<Vec<pandora_transport::DiscoveredResource>, String>),
+    /// Outcome of a non-disruptive `Test / Validate Configuration` probe for `target_key`.
+    InstrumentValidated {
+        target_key: String,
+        result: pandora_instruments::InstrumentValidationResult,
+    },
+    /// Outcome of a front-panel display restore (`DISP ON` / clear text) for `target_key`.
+    InstrumentDisplayRestored {
+        target_key: String,
+        ok: bool,
+        message: String,
+    },
     Bus(BusEvent),
     Log {
         timestamp: DateTime<Utc>,

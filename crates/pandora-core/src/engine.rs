@@ -1299,6 +1299,77 @@ impl EngineWorker {
                     .map_err(|e| e.to_string());
                 let _ = self.ev_tx.send(EngineEvent::VisaResourcesDiscovered(res));
             }
+            EngineCommand::ValidateInstrument {
+                target_key,
+                kind,
+                endpoint,
+                display_label,
+                timeout_secs,
+            } => {
+                let tmo = Duration::from_secs(timeout_secs.clamp(2, 30));
+                let result = pandora_instruments::validate_instrument_endpoint(
+                    &self.hub,
+                    kind,
+                    &endpoint,
+                    display_label.as_deref(),
+                    tmo,
+                );
+                let level = if result.ok {
+                    LogLevel::Success
+                } else {
+                    LogLevel::Warn
+                };
+                self.log(
+                    level,
+                    format!("Validate [{target_key}]: {}", result.summary_line()),
+                );
+                let _ = self
+                    .ev_tx
+                    .send(EngineEvent::InstrumentValidated { target_key, result });
+            }
+            EngineCommand::RestoreInstrumentDisplay {
+                target_key,
+                kind,
+                endpoint,
+                timeout_secs,
+            } => {
+                let tmo = Duration::from_secs(timeout_secs.clamp(2, 30));
+                match pandora_instruments::restore_endpoint_display(&self.hub, kind, &endpoint, tmo)
+                {
+                    Ok(true) => {
+                        let msg = format!(
+                            "{}: normal front-panel display restored",
+                            kind.display_name()
+                        );
+                        self.log(LogLevel::Info, msg.clone());
+                        let _ = self.ev_tx.send(EngineEvent::InstrumentDisplayRestored {
+                            target_key,
+                            ok: true,
+                            message: msg,
+                        });
+                    }
+                    Ok(false) => {
+                        let msg = format!(
+                            "{}: front-panel display restore not applicable",
+                            kind.display_name()
+                        );
+                        let _ = self.ev_tx.send(EngineEvent::InstrumentDisplayRestored {
+                            target_key,
+                            ok: true,
+                            message: msg,
+                        });
+                    }
+                    Err(e) => {
+                        let msg = format!("Display restore failed: {e}");
+                        self.log(LogLevel::Warn, format!("[{target_key}] {msg}"));
+                        let _ = self.ev_tx.send(EngineEvent::InstrumentDisplayRestored {
+                            target_key,
+                            ok: false,
+                            message: msg,
+                        });
+                    }
+                }
+            }
             EngineCommand::SetJournalPath { path } => {
                 let desc = path
                     .as_ref()
@@ -1457,6 +1528,13 @@ impl EngineWorker {
                                             e.to_string(),
                                         );
                                     }
+                                    if config.keep_display_name.meter_3458a
+                                        && !config.meter_3458a_blank_display
+                                        && !config.user_tags.meter_3458a.trim().is_empty()
+                                    {
+                                        let _ =
+                                            meter.set_display_label(&config.user_tags.meter_3458a);
+                                    }
                                     let _ = self
                                         .ev_tx
                                         .send(EngineEvent::MeterState(meter.live_state().clone()));
@@ -1475,7 +1553,14 @@ impl EngineWorker {
                                     );
                                 }
                             }
-                            meter.release_to_free_run();
+                            if config.keep_display_name.meter_3458a
+                                && !config.meter_3458a_blank_display
+                                && !config.user_tags.meter_3458a.trim().is_empty()
+                            {
+                                meter.release_to_free_run_keeping_display();
+                            } else {
+                                meter.release_to_free_run();
+                            }
                         }
                         Err(e) => {
                             let _ = self.ev_tx.send(EngineEvent::MeterState(
@@ -15514,6 +15599,14 @@ impl Cal72MonitorWorker {
                         slot_id: slot.slot_id.clone(),
                         display_state: post_disp,
                     });
+                } else if slot.keep_display_name && !slot.label.trim().is_empty() {
+                    let _ = dmm.set_display_label(&slot.label);
+                    let post_disp = dmm.query_display_state().ok();
+                    dmm.release_to_free_run_keeping_display();
+                    let _ = self.ev_tx.send(EngineEvent::Cal72SlotDisplayState {
+                        slot_id: slot.slot_id.clone(),
+                        display_state: post_disp,
+                    });
                 } else {
                     let post_disp = dmm.query_display_state().ok();
                     if post_disp == Some(pandora_instruments::Hp3458ADisplayState::Off) {
@@ -16837,6 +16930,7 @@ mod tests {
             },
             csv_override: None,
             blank_display: false,
+            keep_display_name: false,
         }];
         let t_abort = Instant::now();
         ch.cmd_tx

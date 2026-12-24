@@ -202,6 +202,10 @@ fn check_single_subcommand(
                 "DISP?",
                 "DISP ON",
                 "DISP OFF,' '",
+                ":CAL:PROT:DATE?",
+                ":DISP:WIND1:TEXT:STAT ON",
+                ":DISP:WIND1:TEXT:STAT OFF",
+                "U0X",
                 "TARM HOLD",
                 "TARM AUTO",
                 "TRIG HOLD",
@@ -240,7 +244,8 @@ fn check_single_subcommand(
                 "MREAD ",
             ];
             let ok = exact_allowed.contains(&uc.as_str())
-                || prefix_allowed.iter().any(|p| uc.starts_with(p));
+                || prefix_allowed.iter().any(|p| uc.starts_with(p))
+                || is_safe_readonly_display_text(sub);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -316,6 +321,10 @@ fn check_single_subcommand(
                 "DISP?",
                 "DISP ON",
                 "DISP OFF,' '",
+                ":CAL:PROT:DATE?",
+                ":DISP:WIND1:TEXT:STAT ON",
+                ":DISP:WIND1:TEXT:STAT OFF",
+                "U0X",
                 "TARM HOLD",
                 "TARM AUTO",
                 "TRIG HOLD",
@@ -438,6 +447,10 @@ fn check_single_subcommand(
                 "DISP?",
                 "DISP ON",
                 "DISP OFF,' '",
+                ":CAL:PROT:DATE?",
+                ":DISP:WIND1:TEXT:STAT ON",
+                ":DISP:WIND1:TEXT:STAT OFF",
+                "U0X",
                 "TARM HOLD",
                 "TARM AUTO",
                 "TRIG HOLD",
@@ -769,6 +782,34 @@ fn check_single_subcommand(
     }
 
     Ok(())
+}
+
+/// Checks whether `sub` is a strictly sanitized, non-disruptive front-panel display label
+/// command (`DISP MSG,'<1..=16 ASCII>'` on HP 3458A or `:DISP:WIND1:TEXT:DATA '<1..=20 ASCII>'`
+/// on Keithley SCPI instruments). Rejects quotes, semicolons, control characters, and empty text.
+fn is_safe_readonly_display_text(sub: &str) -> bool {
+    let trimmed = sub.trim();
+    let up = trimmed.to_ascii_uppercase();
+    let (inner, max_len) = if let Some(rest) = up.strip_prefix("DISP MSG,'") {
+        let Some(_) = rest.strip_suffix('\'') else {
+            return false;
+        };
+        let raw_inner = &trimmed[10..trimmed.len() - 1];
+        (raw_inner, 16usize)
+    } else if let Some(rest) = up.strip_prefix(":DISP:WIND1:TEXT:DATA '") {
+        let Some(_) = rest.strip_suffix('\'') else {
+            return false;
+        };
+        let raw_inner = &trimmed[23..trimmed.len() - 1];
+        (raw_inner, 20usize)
+    } else {
+        return false;
+    };
+    !inner.is_empty()
+        && inner.len() <= max_len
+        && inner
+            .chars()
+            .all(|c| c.is_ascii() && !c.is_ascii_control() && c != '\'' && c != '"' && c != ';')
 }
 
 /// Returns `true` for unconditional SMU safe-state output-disable / abort commands across
@@ -2244,6 +2285,23 @@ mod tests {
         assert!(check_gate("CAL_RNG DC1100V, 1000V", cal_unl).is_ok());
         assert!(check_gate("CAL_RNG DC1100V, 1100V", cal_unl).is_err());
         assert!(check_gate("CAL_RNG AC1100V, 1005V", cal_unl).is_err());
+    }
+
+    #[test]
+    fn readonly_display_label_and_probe_commands_enforced() {
+        let ro = WriteGateMode::ReadOnly;
+        assert!(check_gate("DISP MSG,'REF-3458A'", ro).is_ok());
+        assert!(check_gate("DISP ON", ro).is_ok());
+        assert!(check_gate(":DISP:WIND1:TEXT:DATA 'K2002 REF'", ro).is_ok());
+        assert!(check_gate(":DISP:WIND1:TEXT:STAT ON", ro).is_ok());
+        assert!(check_gate(":DISP:WIND1:TEXT:STAT OFF", ro).is_ok());
+        assert!(check_gate(":CAL:PROT:DATE?", ro).is_ok());
+        assert!(check_gate("U0X", ro).is_ok());
+        // Reject empty, oversized, or injected payloads in ReadOnly
+        assert!(check_gate("DISP MSG,''", ro).is_err());
+        assert!(check_gate("DISP MSG,'TOO_LONG_17_CHARS'", ro).is_err());
+        assert!(check_gate("DISP MSG,'OK';OUT 1000 V", ro).is_err());
+        assert!(check_gate(":DISP:WIND1:TEXT:DATA '012345678901234567890'", ro).is_err());
     }
 
     #[test]

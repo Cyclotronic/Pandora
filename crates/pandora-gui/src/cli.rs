@@ -28,6 +28,8 @@ pub struct CommonCliArgs {
     pub show_help: bool,
     pub show_version: bool,
     pub smoke: bool,
+    pub validate: bool,
+    pub identify_display: bool,
     pub headless: bool,
     pub tui: bool,
     pub web_enabled: bool,
@@ -977,6 +979,8 @@ pub fn cli_args_need_console(args: &[String]) -> bool {
                 | "-V"
                 | "--version"
                 | "--smoke"
+                | "--validate"
+                | "--identify-display"
                 | "--export-qa-pack"
                 | "--upgrade-records"
                 | "--headless"
@@ -1092,6 +1096,16 @@ where
         "--smoke" => {
             reject_inline(flag, inline_val)?;
             common.smoke = true;
+            1
+        }
+        "--validate" => {
+            reject_inline(flag, inline_val)?;
+            common.validate = true;
+            1
+        }
+        "--identify-display" => {
+            reject_inline(flag, inline_val)?;
+            common.identify_display = true;
             1
         }
         "--headless" => {

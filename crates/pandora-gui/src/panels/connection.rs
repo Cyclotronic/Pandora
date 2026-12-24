@@ -92,6 +92,11 @@ enum InlineSimSection {
     Meter5790A,
 }
 
+enum EndpointCardAction {
+    Validate { identify_display: bool },
+    RestoreDisplay,
+}
+
 impl ConnectionPanel {
     #[allow(clippy::too_many_arguments)]
     fn show_endpoint_card(
@@ -105,6 +110,11 @@ impl ConnectionPanel {
         enabled_opt: Option<(&mut bool, &str)>,
         user_tag: &mut String,
         user_tag_hint: &str,
+        keep_display_name: &mut bool,
+        probe_kind: pandora_instruments::InstrumentProbeKind,
+        validation_result: Option<&pandora_instruments::InstrumentValidationResult>,
+        validation_pending: bool,
+        card_action: &mut Option<EndpointCardAction>,
         form: &mut EndpointFormState,
         discovered_visa: &[DiscoveredResource],
         inline_sim: InlineSimSection,
@@ -586,6 +596,121 @@ impl ConnectionPanel {
                         });
                 }
             }
+
+            // Non-disruptive Test / Validate Configuration & Front-Panel Display Label controls
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            let caps = probe_kind.capabilities();
+            ui.horizontal_wrapped(|ui| {
+                let test_lbl = if validation_pending {
+                    "Validating..."
+                } else {
+                    "Test / Validate"
+                };
+                if ui
+                    .add_enabled(
+                        !validation_pending,
+                        egui::Button::new(RichText::new(test_lbl).size(12.2).strong()),
+                    )
+                    .on_hover_text(
+                        "Non-disruptive ReadOnly probe: verifies link health, model ID, serial number, and last calibration date without enabling outputs or altering calibration state.",
+                    )
+                    .clicked()
+                {
+                    *card_action = Some(EndpointCardAction::Validate {
+                        identify_display: false,
+                    });
+                }
+
+                if caps.supports_display_text {
+                    let has_tag = !user_tag.trim().is_empty();
+                    if ui
+                        .add_enabled(
+                            !validation_pending && has_tag,
+                            egui::Button::new(RichText::new("Identify on Display").size(12.2)),
+                        )
+                        .on_hover_text(if has_tag {
+                            format!(
+                                "Validate and write User tag (max {} ASCII chars) to this instrument's front-panel display.",
+                                caps.max_display_chars
+                            )
+                        } else {
+                            "Enter a User tag above to write a label to the instrument's front-panel display.".to_string()
+                        })
+                        .clicked()
+                    {
+                        *card_action = Some(EndpointCardAction::Validate {
+                            identify_display: true,
+                        });
+                    }
+                    if ui
+                        .add_enabled(
+                            !validation_pending,
+                            egui::Button::new(RichText::new("Restore Display").size(12.2)),
+                        )
+                        .on_hover_text("Restore normal front-panel readings (DISP ON / clear custom display text).")
+                        .clicked()
+                    {
+                        *card_action = Some(EndpointCardAction::RestoreDisplay);
+                    }
+                } else {
+                    ui.label(
+                        RichText::new("Display text: N/A on this model")
+                            .size(11.5)
+                            .color(pal.text_muted),
+                    );
+                }
+            });
+
+            if caps.supports_display_text {
+                ui.add_space(4.0);
+                if ui
+                    .checkbox(
+                        keep_display_name,
+                        RichText::new("Keep display name on front panel while active")
+                            .size(12.0),
+                    )
+                    .on_hover_text(
+                        "Persisted per-instrument option: shows the configured User tag on the front panel while connected/active, and restores normal display (DISP ON) on Stop, Disconnect, or Local Release.",
+                    )
+                    .changed()
+                {
+                    meta_changed = true;
+                }
+            }
+
+            if let Some(res) = validation_result {
+                ui.add_space(6.0);
+                let (bg, border, pill_txt, pill_bg) = if res.ok {
+                    (pal.card_alt_bg, pal.good, "VALIDATED", pal.good)
+                } else {
+                    (pal.card_alt_bg, pal.bad, "FAILED", pal.bad)
+                };
+                Frame::NONE
+                    .fill(bg)
+                    .stroke(Stroke::new(1.0_f32, border))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            draw_pill(ui, pill_txt, Color32::WHITE, pill_bg);
+                            ui.label(
+                                RichText::new(res.summary_line())
+                                    .size(11.8)
+                                    .color(pal.text_primary),
+                            );
+                        });
+                        for w in &res.warnings {
+                            ui.label(
+                                RichText::new(format!("Note: {w}"))
+                                    .size(11.2)
+                                    .color(pal.text_muted),
+                            );
+                        }
+                    });
+            }
         });
         meta_changed
     }
@@ -694,6 +819,18 @@ impl ConnectionPanel {
                 };
 
                 // 1. Primary Required Instruments (Source Calibrator + Reference Multimeter)
+                let cal_probe_kind = if is_datron {
+                    pandora_instruments::InstrumentProbeKind::Datron4708
+                } else {
+                    pandora_instruments::InstrumentProbeKind::Fluke57xx
+                };
+                let mut cal_action: Option<EndpointCardAction> = None;
+                let mut dmm_action: Option<EndpointCardAction> = None;
+                let cal_val_res = app.validation_results.get("cal").cloned();
+                let cal_val_pending = app.validation_pending.contains("cal");
+                let dmm_val_res = app.validation_results.get("dmm").cloned();
+                let dmm_val_pending = app.validation_pending.contains("dmm");
+
                 ui.columns(2, |cols| {
                     meta_changed |= Self::show_endpoint_card(
                         &mut cols[0],
@@ -706,6 +843,11 @@ impl ConnectionPanel {
                         None,
                         &mut app.config.user_tags.calibrator,
                         "e.g. Lab Calibrator #1 / Asset ID",
+                        &mut app.config.keep_display_name.calibrator,
+                        cal_probe_kind,
+                        cal_val_res.as_ref(),
+                        cal_val_pending,
+                        &mut cal_action,
                         &mut app.cal_ep_form,
                         &app.discovered_visa,
                         InlineSimSection::Calibrator { is_datron },
@@ -729,6 +871,11 @@ impl ConnectionPanel {
                             )),
                             &mut app.config.user_tags.meter_3458a,
                             "e.g. Primary 3458A Opt 002",
+                            &mut app.config.keep_display_name.meter_3458a,
+                            pandora_instruments::InstrumentProbeKind::Hp3458A,
+                            dmm_val_res.as_ref(),
+                            dmm_val_pending,
+                            &mut dmm_action,
                             &mut app.meter_ep_form,
                             &app.discovered_visa,
                             InlineSimSection::Meter3458A,
@@ -739,6 +886,66 @@ impl ConnectionPanel {
                         );
                     });
                 });
+                if let Some(act) = cal_action {
+                    app.validation_pending.insert("cal".to_string());
+                    let ep = app.cal_ep_form.to_endpoint();
+                    let tmo = app.config.io_timeout_secs.clamp(2, 30);
+                    match act {
+                        EndpointCardAction::Validate { identify_display } => {
+                            let lbl = identify_display
+                                .then(|| app.config.user_tags.calibrator.clone())
+                                .filter(|s| !s.trim().is_empty());
+                            let _ = app.channels.cmd_tx.send(EngineCommand::ValidateInstrument {
+                                target_key: "cal".to_string(),
+                                kind: cal_probe_kind,
+                                endpoint: ep,
+                                display_label: lbl,
+                                timeout_secs: tmo,
+                            });
+                        }
+                        EndpointCardAction::RestoreDisplay => {
+                            let _ = app
+                                .channels
+                                .cmd_tx
+                                .send(EngineCommand::RestoreInstrumentDisplay {
+                                    target_key: "cal".to_string(),
+                                    kind: cal_probe_kind,
+                                    endpoint: ep,
+                                    timeout_secs: tmo,
+                                });
+                        }
+                    }
+                }
+                if let Some(act) = dmm_action {
+                    app.validation_pending.insert("dmm".to_string());
+                    let ep = app.meter_ep_form.to_endpoint();
+                    let tmo = app.config.io_timeout_secs.clamp(2, 30);
+                    match act {
+                        EndpointCardAction::Validate { identify_display } => {
+                            let lbl = identify_display
+                                .then(|| app.config.user_tags.meter_3458a.clone())
+                                .filter(|s| !s.trim().is_empty());
+                            let _ = app.channels.cmd_tx.send(EngineCommand::ValidateInstrument {
+                                target_key: "dmm".to_string(),
+                                kind: pandora_instruments::InstrumentProbeKind::Hp3458A,
+                                endpoint: ep,
+                                display_label: lbl,
+                                timeout_secs: tmo,
+                            });
+                        }
+                        EndpointCardAction::RestoreDisplay => {
+                            let _ = app
+                                .channels
+                                .cmd_tx
+                                .send(EngineCommand::RestoreInstrumentDisplay {
+                                    target_key: "dmm".to_string(),
+                                    kind: pandora_instruments::InstrumentProbeKind::Hp3458A,
+                                    endpoint: ep,
+                                    timeout_secs: tmo,
+                                });
+                        }
+                    }
+                }
                 if m3458a_en_before && !app.config.meter_3458a_enabled && app.meter_5790a_enabled {
                     app.active_meter_bezel_5790a = true;
                 }
@@ -862,6 +1069,9 @@ impl ConnectionPanel {
                                 }
                             });
                             let mut dummy_sim_dirty = false;
+                            let mut m5790_action: Option<EndpointCardAction> = None;
+                            let m5790_val_res = app.validation_results.get("dmm_5790a").cloned();
+                            let m5790_val_pending = app.validation_pending.contains("dmm_5790a");
                             meta_changed |= Self::show_endpoint_card(
                                 ui,
                                 pal,
@@ -873,6 +1083,11 @@ impl ConnectionPanel {
                                 None,
                                 &mut app.config.user_tags.meter_5790a,
                                 "e.g. Lab 5790A AC Standard",
+                                &mut app.config.keep_display_name.meter_5790a,
+                                pandora_instruments::InstrumentProbeKind::Fluke5790A,
+                                m5790_val_res.as_ref(),
+                                m5790_val_pending,
+                                &mut m5790_action,
                                 &mut app.meter_5790a_form,
                                 &app.discovered_visa,
                                 InlineSimSection::Meter5790A,
@@ -881,6 +1096,37 @@ impl ConnectionPanel {
                                 &mut app.config.auto_confirm_gates_in_sim,
                                 &mut dummy_sim_dirty,
                             );
+                            if let Some(act) = m5790_action {
+                                app.validation_pending.insert("dmm_5790a".to_string());
+                                let ep = app.meter_5790a_form.to_endpoint();
+                                let tmo = app.config.io_timeout_secs.clamp(2, 30);
+                                match act {
+                                    EndpointCardAction::Validate { identify_display } => {
+                                        let lbl = identify_display
+                                            .then(|| app.config.user_tags.meter_5790a.clone())
+                                            .filter(|s| !s.trim().is_empty());
+                                        let _ = app.channels.cmd_tx.send(
+                                            EngineCommand::ValidateInstrument {
+                                                target_key: "dmm_5790a".to_string(),
+                                                kind: pandora_instruments::InstrumentProbeKind::Fluke5790A,
+                                                endpoint: ep,
+                                                display_label: lbl,
+                                                timeout_secs: tmo,
+                                            },
+                                        );
+                                    }
+                                    EndpointCardAction::RestoreDisplay => {
+                                        let _ = app.channels.cmd_tx.send(
+                                            EngineCommand::RestoreInstrumentDisplay {
+                                                target_key: "dmm_5790a".to_string(),
+                                                kind: pandora_instruments::InstrumentProbeKind::Fluke5790A,
+                                                endpoint: ep,
+                                                timeout_secs: tmo,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
                         }
                         ui.add_space(8.0);
                         if is_datron {

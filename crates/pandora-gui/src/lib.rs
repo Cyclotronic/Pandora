@@ -727,6 +727,12 @@ fn print_help(flavor: AppFlavor) {
     );
     println!("  --smoke                    Run headless UI & statistical verification self-test");
     println!(
+        "  --validate                 Non-disruptively validate configured instrument connections (ID, serial, cal date)"
+    );
+    println!(
+        "  --identify-display         With --validate: write each instrument's User tag to supported front-panel displays"
+    );
+    println!(
         "  --export-qa-pack <DIR>     Run headless smoke + export sample PDFs & SunCAL QA pack"
     );
     println!("  --capture-screenshots <D>  Render Dark/Light visual QA tour to directory <D>");
@@ -900,6 +906,95 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
 
     if cli.common.smoke {
         run_headless_smoke(flavor);
+        return Ok(());
+    }
+
+    if cli.common.validate {
+        let store_path = cli
+            .common
+            .config_path
+            .clone()
+            .unwrap_or_else(|| presets::resolve_default_store_path(flavor));
+        let store = presets::UserProfilesStore::load_for_flavor(&store_path, flavor);
+        let mut app = Cal5700App::new_for_flavor(flavor, EngineChannels::dummy().0, cli.common.sim);
+        app.apply_loaded_store(store, cli.common.sim, false);
+        let hub = pandora_transport::TransportHub::new();
+        let tmo = std::time::Duration::from_secs(app.config.io_timeout_secs.clamp(2, 30));
+        let mut all_ok = true;
+        if flavor == AppFlavor::Study3458a {
+            for slot in app.cal72_slots.iter().filter(|s| s.enabled) {
+                let lbl = cli
+                    .common
+                    .identify_display
+                    .then_some(slot.label.as_str())
+                    .filter(|s| !s.trim().is_empty());
+                let res = pandora_instruments::validate_instrument_endpoint(
+                    &hub,
+                    pandora_instruments::InstrumentProbeKind::Hp3458A,
+                    &slot.ep_form.to_endpoint(),
+                    lbl,
+                    tmo,
+                );
+                println!("[{}] {}", slot.slot_id, res.summary_line());
+                all_ok &= res.ok;
+            }
+        } else {
+            let cal_kind = if flavor == AppFlavor::Datron4708 {
+                pandora_instruments::InstrumentProbeKind::Datron4708
+            } else {
+                pandora_instruments::InstrumentProbeKind::Fluke57xx
+            };
+            let cal_lbl = cli
+                .common
+                .identify_display
+                .then_some(app.config.user_tags.calibrator.as_str())
+                .filter(|s| !s.trim().is_empty());
+            let cal_res = pandora_instruments::validate_instrument_endpoint(
+                &hub,
+                cal_kind,
+                &app.cal_ep_form.to_endpoint(),
+                cal_lbl,
+                tmo,
+            );
+            println!("[cal] {}", cal_res.summary_line());
+            all_ok &= cal_res.ok;
+
+            if app.config.meter_3458a_enabled {
+                let m_lbl = cli
+                    .common
+                    .identify_display
+                    .then_some(app.config.user_tags.meter_3458a.as_str())
+                    .filter(|s| !s.trim().is_empty());
+                let m_res = pandora_instruments::validate_instrument_endpoint(
+                    &hub,
+                    pandora_instruments::InstrumentProbeKind::Hp3458A,
+                    &app.meter_ep_form.to_endpoint(),
+                    m_lbl,
+                    tmo,
+                );
+                println!("[dmm] {}", m_res.summary_line());
+                all_ok &= m_res.ok;
+            }
+            if app.meter_5790a_enabled {
+                let m5_lbl = cli
+                    .common
+                    .identify_display
+                    .then_some(app.config.user_tags.meter_5790a.as_str())
+                    .filter(|s| !s.trim().is_empty());
+                let m5_res = pandora_instruments::validate_instrument_endpoint(
+                    &hub,
+                    pandora_instruments::InstrumentProbeKind::Fluke5790A,
+                    &app.meter_5790a_form.to_endpoint(),
+                    m5_lbl,
+                    tmo,
+                );
+                println!("[dmm_5790a] {}", m5_res.summary_line());
+                all_ok &= m5_res.ok;
+            }
+        }
+        if !all_ok {
+            std::process::exit(1);
+        }
         return Ok(());
     }
 

@@ -129,6 +129,24 @@ impl Hp3458ADriver {
         Ok(state)
     }
 
+    /// Writes a sanitized front-panel label (`DISP MSG,'<label>'`, max 16 printable ASCII chars)
+    /// to the HP 3458A VFD display. Restored to normal readings via `restore_display_on()` (`DISP ON`).
+    pub fn set_display_label(&mut self, label: &str) -> Result<Option<String>, MeterError> {
+        self.prepare_for_queries()?;
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        let written = crate::probe::write_display_label(
+            crate::InstrumentProbeKind::Hp3458A,
+            self.session.as_mut(),
+            label,
+            t,
+        )?;
+        if written.is_some() {
+            self.live_state.display_state = Some(crate::Hp3458ADisplayState::Msg);
+            self.live_state.updated_at = Utc::now();
+        }
+        Ok(written)
+    }
+
     /// Best-effort restoration of the HP 3458A front-panel VFD (`DISP ON`) when the link is healthy.
     pub fn restore_display_on(&mut self) {
         if !self.session.is_desync_suspected()

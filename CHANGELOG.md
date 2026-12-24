@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.93] - 2026-12-23
+
+### Added
+- **Non-Disruptive Instrument Configuration Test / Validate & Front-Panel Display Labeling (`pandora-transport`, `pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - **Capability-Gated Instrument Probe (`pandora_instruments::probe`)**: Added a strictly `WriteGateMode::ReadOnly` configuration validation engine (`validate_instrument_endpoint`, `write_display_label`, `restore_display_normal`, `restore_endpoint_display`) that verifies link health, model ID, serial number (where reported), firmware revision, and last calibration date without ever enabling outputs or altering calibration state.
+  - **Documented Per-Driver Protocol Support**: Uses each instrument family's documented native/SCPI queries (`*IDN?` + `CAL_DATE? CAL` on Fluke 5700A/5720A/5730A; `*IDN?` + `CAL_DATE? AC, ACTIVE` on Fluke 5790A/5790B; `V3=` + `X8=` with R2D2 framing and `STB` fallback on Datron 4708/4808; `ID?` + `REV?` + `CALSTR?` on HP 3458A; `*IDN?` + `:CAL:PROT:DATE?` on Keithley 2002/2400; `U0X` on Keithley 237), with clean fallback behavior when optional queries are unavailable.
+  - **Front-Panel Display Label & Persistent "Keep Display Name" Option**: Added sanitized front-panel display label writes (`DISP MSG,'<label>'` / `DISP ON` on HP 3458A; `:DISP:WIND1:TEXT:DATA` / `:DISP:WIND1:TEXT:STAT ON|OFF` on Keithley SCPI instruments) gated behind explicit per-driver capability flags, plus a persisted `keep_display_name` option (`RunConfiguration::keep_display_name` and `Cal72SlotConfig::keep_display_name`) that keeps the instrument's configured display name active while connected/monitoring and cleanly restores normal display (`DISP ON`) on Stop, Disconnect, or Local Release.
+  - **Desktop GUI, Web Console & CLI Integration**: Added inline **Test / Validate**, **Identify on Display**, **Restore Display**, and **Keep display name** controls with live validation badges across `Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A` (Desktop GUI Bench Connection & 3458A slot cards, Web Console `/api/bench/validate` & `/api/bench/restore-display`, and CLI `--validate [--identify-display]`).
+
 ## [0.6.92] - 2026-12-23
 
 ### Added

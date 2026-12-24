@@ -9,6 +9,7 @@ pub mod fluke5700;
 pub mod fluke5790a;
 pub mod hp3458a;
 pub mod keithley2002;
+pub mod probe;
 pub mod scanner;
 pub mod smu;
 pub mod thp_sensor;
@@ -43,6 +44,12 @@ pub use keithley2002::{
     KEITHLEY2002_OHM4W_RANGES,
 };
 pub use pandora_transport::TransportError;
+pub use probe::{
+    build_display_label_commands, build_display_restore_commands, restore_display_normal,
+    restore_endpoint_display, sanitize_display_label, validate_instrument_endpoint,
+    write_display_label, InstrumentProbeCapabilities, InstrumentProbeKind,
+    InstrumentValidationResult,
+};
 pub use scanner::{scan_gpib_bus, GpibScanHit, GpibScannedKind};
 pub use units::{fluke_idn_has_5725a, human_calibrator_range_label};
 

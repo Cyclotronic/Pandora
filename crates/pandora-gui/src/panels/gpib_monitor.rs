@@ -1475,6 +1475,7 @@ impl GpibMonitor {
                                             ),
                                             confirm_reset_armed: false,
                                             blank_display: false,
+                                            keep_display_name: false,
                                             display_state: None,
                                             display_pending: false,
                                             epoch_origin_idx: None,

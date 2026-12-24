@@ -1991,6 +1991,11 @@ async function saveWebBenchConfig() {
       meter_3458a: document.getElementById('bc-m3458-tag')?.value?.trim() || '',
       meter_5790a: document.getElementById('bc-m5790-tag')?.value?.trim() || '',
       thp_sensor: (S.state?.run_config?.user_tags?.thp_sensor) || ''
+    },
+    keep_display_name: {
+      calibrator: false,
+      meter_3458a: !!document.getElementById('bc-m3458-keep-disp')?.checked,
+      meter_5790a: false
     }
   };
   if (isDatron) {
@@ -2011,6 +2016,67 @@ async function saveWebBenchConfig() {
     S._lastCalSub = null;
     render();
   }
+}
+
+async function validateWebInstrument(targetKey, identifyDisplay) {
+  const isDatron = S.state?.app_flavor === 'datron4708';
+  let endpoint, display_label;
+  if (targetKey === 'cal') {
+    endpoint = readEndpointFromDom('bc-cal', isDatron ? 16 : 4, isDatron ? '4808' : 'fluke5720a');
+    display_label = document.getElementById('bc-cal-tag')?.value?.trim() || '';
+  } else if (targetKey === 'dmm') {
+    endpoint = readEndpointFromDom('bc-m3458', 22, 'hp3458a_ref');
+    display_label = document.getElementById('bc-m3458-tag')?.value?.trim() || '';
+  } else {
+    endpoint = readEndpointFromDom('bc-m5790', 6, 'Sim5790A');
+    display_label = document.getElementById('bc-m5790-tag')?.value?.trim() || '';
+  }
+  try {
+    await api('/api/bench/validate', 'POST', {
+      target_key: targetKey,
+      endpoint,
+      identify_display: !!identifyDisplay,
+      display_label
+    });
+    S.benchMsg = 'Validating ' + targetKey + '...';
+    S._lastCalSub = null;
+    setTimeout(() => { S._lastCalSub = null; pollState(); }, 400);
+    await pollState();
+  } catch (e) {
+    S.benchMsg = 'Validate failed: ' + (e.message || e);
+    S._lastCalSub = null;
+    render();
+  }
+}
+
+async function restoreWebDisplay(targetKey) {
+  const endpoint = readEndpointFromDom('bc-m3458', 22, 'hp3458a_ref');
+  try {
+    await api('/api/bench/restore-display', 'POST', { target_key: targetKey, endpoint });
+    S.benchMsg = 'Restoring normal display on ' + targetKey + '...';
+    S._lastCalSub = null;
+    setTimeout(() => { S._lastCalSub = null; pollState(); }, 400);
+    await pollState();
+  } catch (e) {
+    S.benchMsg = 'Restore display failed: ' + (e.message || e);
+    S._lastCalSub = null;
+    render();
+  }
+}
+
+function renderValidationBadgeHtml(res) {
+  if (!res) return '';
+  const parts = [];
+  if (res.model) parts.push(res.model);
+  if (res.serial) parts.push('S/N ' + res.serial);
+  if (res.firmware) parts.push('FW ' + res.firmware);
+  if (res.last_cal_date) parts.push('Cal ' + res.last_cal_date);
+  if (res.display_label_written) parts.push("DISP '" + res.display_label_written + "'");
+  const msg = res.ok ? (parts.join(' | ') || 'OK') : (res.error || 'Unreachable');
+  const warns = (res.warnings || []).map(w => `<div style="font-size:11px;color:var(--warn,#eab308)">Note: ${esc(w)}</div>`).join('');
+  return `<div style="margin-top:6px;padding:6px 8px;border-radius:6px;border:1px solid ${res.ok?'var(--good)':'var(--bad)'};font-size:11.5px">
+    <span class="chip ${res.ok?'chip-good':'chip-bad'}">${res.ok?'VALIDATED':'FAILED'}</span> ${esc(msg)}${warns}
+  </div>`;
 }
 
 async function runWebPrecheck() {
@@ -2749,6 +2815,8 @@ function renderBenchConnectionHtml(st) {
   const m5790Sims = [['Sim5790A','Fluke 5790A AC Measurement Standard'],['Sim5790B','Fluke 5790B AC Measurement Standard']];
   const pre = st.precheck_summary;
   const visa = st.discovered_visa || [];
+  const vres = st.validation_results || {};
+  const kdn = rc.keep_display_name || {};
   return `
     <div class="card">
       <div class="card-title">1. Bench Connection &amp; Instrument Configuration ${S.benchMsg ? `<span class="chip chip-pass">${esc(S.benchMsg)}</span>` : ''}</div>
@@ -2771,6 +2839,10 @@ function renderBenchConnectionHtml(st) {
             <label><input id="bc-dopt-60" type="checkbox" ${rc.datron_opt_60_current_10a?'checked':''}/> Opt 60 10A</label>
             <label><input id="bc-dopt-70" type="checkbox" ${rc.datron_opt_70_wideband?'checked':''}/> Opt 70 WB</label>
           </div>` : ''}
+          <div class="toolbar" style="margin-top:8px;font-size:12px">
+            <button onclick="validateWebInstrument('cal', false)">Test / Validate</button>
+          </div>
+          ${renderValidationBadgeHtml(vres.cal)}
         </div>
         <div class="card" style="background:var(--card-alt);padding:11px">
           <div class="card-title" style="font-size:14px">HP 3458A Reference DMM <span class="chip ${st.meter_state?'chip-good':'chip-muted'}">${rc.meter_3458a_enabled===false?'DISABLED':(st.meter_state?'ONLINE':'NOT POLLED')}</span></div>
@@ -2780,6 +2852,15 @@ function renderBenchConnectionHtml(st) {
           </div>
           <div class="toolbar" style="font-size:12.5px"><label style="width:100%">User Tag: <input id="bc-m3458-tag" type="text" style="width:100%" placeholder="e.g. Ref 3458A-A" value="${esc(tags.meter_3458a||'')}"/></label></div>
           ${renderEndpointFieldsHtml('bc-m3458', rc.meter_endpoint, dmmSims, 22)}
+          <div class="toolbar" style="margin-top:8px;font-size:12px">
+            <button onclick="validateWebInstrument('dmm', false)">Test / Validate</button>
+            <button onclick="validateWebInstrument('dmm', true)">Identify on Display</button>
+            <button onclick="restoreWebDisplay('dmm')">Restore Display</button>
+          </div>
+          <div class="toolbar" style="margin-top:4px;font-size:12px">
+            <label><input id="bc-m3458-keep-disp" type="checkbox" ${kdn.meter_3458a?'checked':''}/> Keep display name on front panel while active</label>
+          </div>
+          ${renderValidationBadgeHtml(vres.dmm)}
         </div>
         <div class="card" style="background:var(--card-alt);padding:11px">
           <div class="card-title" style="font-size:14px">Fluke 5790A / 5790B AC Std <span class="chip ${st.meter_5790a_state?'chip-good':'chip-muted'}">${rc.meter_5790a_enabled?(st.meter_5790a_state?'ONLINE':'ENABLED'):'DISABLED'}</span></div>
@@ -2789,6 +2870,10 @@ function renderBenchConnectionHtml(st) {
           </div>
           <div class="toolbar" style="font-size:12.5px"><label style="width:100%">User Tag: <input id="bc-m5790-tag" type="text" style="width:100%" placeholder="e.g. 5790A AC Ref" value="${esc(tags.meter_5790a||'')}"/></label></div>
           ${renderEndpointFieldsHtml('bc-m5790', rc.meter_5790a_endpoint, m5790Sims, 6)}
+          <div class="toolbar" style="margin-top:8px;font-size:12px">
+            <button onclick="validateWebInstrument('dmm_5790a', false)">Test / Validate</button>
+          </div>
+          ${renderValidationBadgeHtml(vres.dmm_5790a)}
         </div>
       </div>
       <div class="toolbar" style="margin-top:10px">

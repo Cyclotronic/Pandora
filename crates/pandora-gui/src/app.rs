@@ -377,6 +377,7 @@ pub struct Cal72SlotUiState {
     pub analysis: Cal72SlotAnalysis,
     pub confirm_reset_armed: bool,
     pub blank_display: bool,
+    pub keep_display_name: bool,
     pub display_state: Option<pandora_instruments::Hp3458ADisplayState>,
     pub display_pending: bool,
     /// Non-destructive custom Epoch / Origin sample index into `samples` (`None` = session start).
@@ -529,6 +530,9 @@ pub struct Cal5700App {
     pub meter_5790a_enabled: bool,
     pub discovered_visa: Vec<DiscoveredResource>,
     pub visa_scan_error: Option<String>,
+    pub validation_results:
+        std::collections::BTreeMap<String, pandora_instruments::InstrumentValidationResult>,
+    pub validation_pending: std::collections::BTreeSet<String>,
     pub sim_knobs: SimKnobs,
 
     // Guided Workflow & Presets
@@ -1100,6 +1104,7 @@ impl Cal5700App {
                 analysis: analyze_slot_with_limit(&sc.slot_id, &[], default_limit),
                 confirm_reset_armed: false,
                 blank_display: sc.blank_display,
+                keep_display_name: sc.keep_display_name,
                 display_state: None,
                 display_pending: false,
                 epoch_origin_idx: None,
@@ -1156,6 +1161,8 @@ impl Cal5700App {
             meter_5790a_enabled: false,
             discovered_visa: Vec::new(),
             visa_scan_error: None,
+            validation_results: std::collections::BTreeMap::new(),
+            validation_pending: std::collections::BTreeSet::new(),
             sim_knobs: SimKnobs::default(),
             active_preset: ProcedurePreset::AsFoundVerify,
             custom_phases_override: false,
@@ -1740,6 +1747,7 @@ impl Cal5700App {
                     endpoint: s.ep_form.to_endpoint(),
                     csv_override: None,
                     blank_display: s.blank_display,
+                    keep_display_name: s.keep_display_name,
                 })
                 .collect(),
             poll_mode: self.cal72_poll_mode,
@@ -1874,6 +1882,7 @@ impl Cal5700App {
             env_sensor: self.config.env_sensor.clone(),
             lab_config: Some(self.config.lab_config.clone()),
             user_tags: self.config.user_tags.clone(),
+            keep_display_name: self.config.keep_display_name.clone(),
             use_5790a_for_acv: self.config.use_5790a_for_acv,
             use_5790a_for_aci: self.config.use_5790a_for_aci,
             meter_5790a_input: self.config.meter_5790a_input,
@@ -2051,6 +2060,7 @@ impl Cal5700App {
                 .iter()
                 .any(|f| f.eq_ignore_ascii_case("ACI"));
             self.config.user_tags = mcp_cfg.user_tags.clone();
+            self.config.keep_display_name = mcp_cfg.keep_display_name.clone();
             self.config.operation_mode = mcp_cfg.operation_mode;
             self.config.perform_adjustment = mcp_cfg.perform_adjustment;
             self.config.adjustments_unlocked = mcp_cfg.adjustments_unlocked;
@@ -2218,6 +2228,7 @@ impl Cal5700App {
             self.meter_5790a_enabled = snap.meter_5790a_enabled;
             self.config.env_sensor = snap.env_sensor.clone();
             self.config.user_tags = snap.user_tags.clone();
+            self.config.keep_display_name = snap.keep_display_name.clone();
             if let Some(ref lc) = snap.lab_config {
                 self.config.lab_config = lc.clone();
                 if self.config.lab_config.sensors.topology
@@ -2359,6 +2370,7 @@ impl Cal5700App {
                             analysis: analyze_slot_with_limit(&sc.slot_id, &[], lim),
                             confirm_reset_armed: false,
                             blank_display: sc.blank_display,
+                            keep_display_name: sc.keep_display_name,
                             display_state: None,
                             display_pending: false,
                             epoch_origin_idx: None,
@@ -2721,6 +2733,7 @@ impl Cal5700App {
             meter_5790a_enabled: self.meter_5790a_enabled,
             env_sensor: self.config.env_sensor.clone(),
             user_tags: self.config.user_tags.clone(),
+            keep_display_name: self.config.keep_display_name.clone(),
             meter_has_opt002: self.config.meter_has_opt002,
             meter_ref_tier: self.config.meter_ref_tier,
             meter_ocomp_mode: self.config.meter_ocomp_mode,
@@ -2747,6 +2760,7 @@ impl Cal5700App {
             self.meter_5790a_enabled = p.meter_5790a_enabled;
             self.config.env_sensor = p.env_sensor;
             self.config.user_tags = p.user_tags;
+            self.config.keep_display_name = p.keep_display_name;
             self.config.meter_has_opt002 = p.meter_has_opt002;
             self.config.meter_ref_tier = if p.meter_ref_tier
                 == pandora_core::manual_specs::Meter3458ARefTier::Standard
@@ -6332,6 +6346,24 @@ impl Cal5700App {
                     self.push_log(LogLevel::Warn, format!("Host VISA scan: {e}"));
                 }
             },
+            EngineEvent::InstrumentValidated { target_key, result } => {
+                self.validation_pending.remove(&target_key);
+                self.validation_results.insert(target_key, result);
+            }
+            EngineEvent::InstrumentDisplayRestored {
+                target_key,
+                ok,
+                message,
+            } => {
+                self.validation_pending.remove(&target_key);
+                if let Some(r) = self.validation_results.get_mut(&target_key) {
+                    if ok {
+                        r.display_label_written = None;
+                    } else {
+                        r.warnings.push(message);
+                    }
+                }
+            }
             EngineEvent::Bus(ev) => {
                 if !self.gpib_paused {
                     self.bus_events.push_front(ev);
@@ -6645,6 +6677,7 @@ impl Cal5700App {
                             analysis: analyze_slot_with_limit(&sc.slot_id, &[], lim),
                             confirm_reset_armed: false,
                             blank_display: sc.blank_display,
+                            keep_display_name: sc.keep_display_name,
                             display_state: None,
                             display_pending: false,
                             epoch_origin_idx: None,

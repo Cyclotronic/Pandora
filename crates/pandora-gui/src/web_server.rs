@@ -208,6 +208,8 @@ pub struct SharedWebSnapshot {
     pub calibrator_state: Option<CalibratorLiveState>,
     pub meter_state: Option<Meter3458ALiveState>,
     pub meter_5790a_state: Option<Fluke5790ALiveState>,
+    pub validation_results:
+        std::collections::BTreeMap<String, pandora_instruments::InstrumentValidationResult>,
     pub discovered_visa: Vec<DiscoveredResource>,
     pub gpib_scan_hits: Vec<GpibScanHit>,
     pub precheck_summary: Option<(bool, Vec<String>)>,
@@ -316,6 +318,7 @@ impl SharedWebSnapshot {
             calibrator_state: None,
             meter_state: None,
             meter_5790a_state: None,
+            validation_results: std::collections::BTreeMap::new(),
             discovered_visa: Vec::new(),
             gpib_scan_hits: Vec::new(),
             precheck_summary: None,
@@ -414,6 +417,23 @@ impl SharedWebSnapshot {
             EngineEvent::CalibratorState(s) => self.calibrator_state = Some(s.clone()),
             EngineEvent::MeterState(s) => self.meter_state = Some(s.clone()),
             EngineEvent::Meter5790AState(s) => self.meter_5790a_state = Some(s.clone()),
+            EngineEvent::InstrumentValidated { target_key, result } => {
+                self.validation_results
+                    .insert(target_key.clone(), result.clone());
+            }
+            EngineEvent::InstrumentDisplayRestored {
+                target_key,
+                ok,
+                message,
+            } => {
+                if let Some(r) = self.validation_results.get_mut(target_key) {
+                    if *ok {
+                        r.display_label_written = None;
+                    } else {
+                        r.warnings.push(message.clone());
+                    }
+                }
+            }
             EngineEvent::BenchDisconnected => {
                 if let Some(ref mut c) = self.calibrator_state {
                     c.state_certainty =
@@ -1153,6 +1173,7 @@ struct WebRunConfigView<'a> {
     meter_endpoint: &'a EndpointConfig,
     meter_5790a_endpoint: &'a Option<EndpointConfig>,
     user_tags: &'a InstrumentUserTags,
+    keep_display_name: &'a pandora_core::InstrumentKeepDisplayFlags,
     operation_mode: OperationMode,
     ref_spec_interval: CalInterval,
     meter_has_opt002: bool,
@@ -1210,6 +1231,8 @@ struct ApiStateResponse<'a> {
     calibrator_state: &'a Option<CalibratorLiveState>,
     meter_state: &'a Option<Meter3458ALiveState>,
     meter_5790a_state: &'a Option<Fluke5790ALiveState>,
+    validation_results:
+        &'a std::collections::BTreeMap<String, pandora_instruments::InstrumentValidationResult>,
     discovered_visa: &'a [DiscoveredResource],
     precheck_summary: &'a Option<(bool, Vec<String>)>,
     last_manual_reply: Option<serde_json::Value>,
@@ -1702,6 +1725,7 @@ fn handle_http_connection(
                 calibrator_state: &g.calibrator_state,
                 meter_state: &g.meter_state,
                 meter_5790a_state: &g.meter_5790a_state,
+                validation_results: &g.validation_results,
                 discovered_visa: &g.discovered_visa,
                 precheck_summary: &g.precheck_summary,
                 last_manual_reply: g.last_manual_reply.as_ref().map(|res| match res {
@@ -1732,6 +1756,7 @@ fn handle_http_connection(
                     meter_endpoint: &g.run_config.meter_endpoint,
                     meter_5790a_endpoint: &g.run_config.meter_5790a_endpoint,
                     user_tags: &g.run_config.user_tags,
+                    keep_display_name: &g.run_config.keep_display_name,
                     operation_mode: g.run_config.operation_mode,
                     ref_spec_interval: g.run_config.ref_spec_interval,
                     meter_has_opt002: g.run_config.meter_has_opt002,
@@ -2241,6 +2266,7 @@ fn handle_http_connection(
                 meter_5790a_endpoint: Option<EndpointConfig>,
                 fluke_5790_model: Option<Fluke5790Model>,
                 user_tags: Option<InstrumentUserTags>,
+                keep_display_name: Option<pandora_core::InstrumentKeepDisplayFlags>,
                 datron_opt_20_acv: Option<bool>,
                 datron_opt_30_hv_1000v: Option<bool>,
                 datron_opt_40_current: Option<bool>,
@@ -2312,6 +2338,9 @@ fn handle_http_connection(
                 if let Some(tags) = req.user_tags {
                     g.run_config.user_tags = tags;
                 }
+                if let Some(kdn) = req.keep_display_name {
+                    g.run_config.keep_display_name = kdn;
+                }
                 if let Some(v) = req.datron_opt_20_acv {
                     g.run_config.datron_opt_20_acv = v;
                 }
@@ -2339,6 +2368,149 @@ fn handle_http_connection(
                 return Ok(());
             };
             let _ = channels.cmd_tx.send(EngineCommand::ScanVisaResources);
+            write_ok_with_seq(&mut stream, seq)
+        }
+        ("POST", "/api/bench/validate") => {
+            #[derive(Deserialize)]
+            struct ValidateReq {
+                target_key: String,
+                endpoint: Option<EndpointConfig>,
+                identify_display: Option<bool>,
+                display_label: Option<String>,
+            }
+            let Ok(req) = serde_json::from_slice::<ValidateReq>(body_bytes) else {
+                return write_json(&mut stream, 400, r#"{"error":"Invalid validate JSON"}"#);
+            };
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
+            let (kind, ep, lbl, tmo) = {
+                let g = shared.read().unwrap_or_else(|e| e.into_inner());
+                let tmo = g.run_config.io_timeout_secs.clamp(2, 30);
+                match req.target_key.as_str() {
+                    "cal" => {
+                        let k = if g.app_flavor == AppFlavor::Datron4708
+                            || g.run_config.calibrator_family.is_datron()
+                        {
+                            pandora_instruments::InstrumentProbeKind::Datron4708
+                        } else {
+                            pandora_instruments::InstrumentProbeKind::Fluke57xx
+                        };
+                        let ep = req
+                            .endpoint
+                            .unwrap_or_else(|| g.run_config.calibrator_endpoint.clone());
+                        let lbl = req
+                            .identify_display
+                            .unwrap_or(false)
+                            .then(|| {
+                                req.display_label
+                                    .unwrap_or_else(|| g.run_config.user_tags.calibrator.clone())
+                            })
+                            .filter(|s| !s.trim().is_empty());
+                        (k, ep, lbl, tmo)
+                    }
+                    "dmm" => {
+                        let ep = req
+                            .endpoint
+                            .unwrap_or_else(|| g.run_config.meter_endpoint.clone());
+                        let lbl = req
+                            .identify_display
+                            .unwrap_or(false)
+                            .then(|| {
+                                req.display_label
+                                    .unwrap_or_else(|| g.run_config.user_tags.meter_3458a.clone())
+                            })
+                            .filter(|s| !s.trim().is_empty());
+                        (
+                            pandora_instruments::InstrumentProbeKind::Hp3458A,
+                            ep,
+                            lbl,
+                            tmo,
+                        )
+                    }
+                    "dmm_5790a" => {
+                        let ep = req
+                            .endpoint
+                            .or_else(|| g.run_config.meter_5790a_endpoint.clone())
+                            .unwrap_or_else(|| EndpointConfig::Visa {
+                                resource: "GPIB0::6::INSTR".to_string(),
+                            });
+                        let lbl = req
+                            .identify_display
+                            .unwrap_or(false)
+                            .then(|| {
+                                req.display_label
+                                    .unwrap_or_else(|| g.run_config.user_tags.meter_5790a.clone())
+                            })
+                            .filter(|s| !s.trim().is_empty());
+                        (
+                            pandora_instruments::InstrumentProbeKind::Fluke5790A,
+                            ep,
+                            lbl,
+                            tmo,
+                        )
+                    }
+                    _ => {
+                        return write_json(
+                            &mut stream,
+                            400,
+                            r#"{"error":"Unknown target_key (expected cal, dmm, or dmm_5790a)"}"#,
+                        );
+                    }
+                }
+            };
+            let _ = channels.cmd_tx.send(EngineCommand::ValidateInstrument {
+                target_key: req.target_key,
+                kind,
+                endpoint: ep,
+                display_label: lbl,
+                timeout_secs: tmo,
+            });
+            write_ok_with_seq(&mut stream, seq)
+        }
+        ("POST", "/api/bench/restore-display") => {
+            #[derive(Deserialize)]
+            struct RestoreReq {
+                target_key: String,
+                endpoint: Option<EndpointConfig>,
+            }
+            let Ok(req) = serde_json::from_slice::<RestoreReq>(body_bytes) else {
+                return write_json(
+                    &mut stream,
+                    400,
+                    r#"{"error":"Invalid restore-display JSON"}"#,
+                );
+            };
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
+            let (kind, ep, tmo) = {
+                let g = shared.read().unwrap_or_else(|e| e.into_inner());
+                let tmo = g.run_config.io_timeout_secs.clamp(2, 30);
+                match req.target_key.as_str() {
+                    "dmm" => (
+                        pandora_instruments::InstrumentProbeKind::Hp3458A,
+                        req.endpoint
+                            .unwrap_or_else(|| g.run_config.meter_endpoint.clone()),
+                        tmo,
+                    ),
+                    _ => {
+                        return write_json(
+                            &mut stream,
+                            400,
+                            r#"{"error":"Display restore is only applicable to display-capable targets (dmm)"}"#,
+                        );
+                    }
+                }
+            };
+            let _ = channels
+                .cmd_tx
+                .send(EngineCommand::RestoreInstrumentDisplay {
+                    target_key: req.target_key,
+                    kind,
+                    endpoint: ep,
+                    timeout_secs: tmo,
+                });
             write_ok_with_seq(&mut stream, seq)
         }
         ("POST", "/api/bench/precheck") => {

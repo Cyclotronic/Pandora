@@ -3290,6 +3290,8 @@ pub struct Sim3458AState {
     pub front_terminals: bool,
     /// HP 3458A front-panel VFD display control state (`0`=OFF, `1`=ON, `2`=MSG, `3`=CLR).
     pub display_mode: u8,
+    /// Last front-panel display text written via `DISP MSG,'<text>'`.
+    pub display_text: Option<String>,
     pub errors: VecDeque<(i32, String)>,
 
     rng: SimRng,
@@ -3338,6 +3340,7 @@ impl Sim3458AState {
             read_count: 0,
             front_terminals: true,
             display_mode: 1,
+            display_text: None,
             errors: VecDeque::new(),
             rng: SimRng::new(seed),
             tx_queue: VecDeque::new(),
@@ -4133,10 +4136,33 @@ impl Sim3458AState {
                     .trim()
                     .to_ascii_uppercase();
                 match first.as_str() {
-                    "OFF" | "0" => self.display_mode = 0,
-                    "ON" | "1" | "" => self.display_mode = 1,
-                    "MSG" | "2" => self.display_mode = 2,
-                    "CLR" | "3" => self.display_mode = 3,
+                    "OFF" | "0" => {
+                        self.display_mode = 0;
+                        self.display_text = None;
+                    }
+                    "ON" | "1" | "" => {
+                        self.display_mode = 1;
+                        self.display_text = None;
+                    }
+                    "MSG" | "2" => {
+                        self.display_mode = 2;
+                        let msg = arg_raw
+                            .split_once(',')
+                            .map(|(_, rest)| {
+                                rest.trim()
+                                    .trim_matches('\'')
+                                    .trim_matches('"')
+                                    .chars()
+                                    .take(16)
+                                    .collect::<String>()
+                            })
+                            .filter(|s| !s.is_empty());
+                        self.display_text = msg;
+                    }
+                    "CLR" | "3" => {
+                        self.display_mode = 3;
+                        self.display_text = None;
+                    }
                     _ => {}
                 }
             }

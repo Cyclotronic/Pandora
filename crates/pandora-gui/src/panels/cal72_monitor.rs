@@ -990,6 +990,7 @@ impl Cal72MonitorPanel {
                         analysis: analyze_slot_with_limit(&format!("slot_{next_num}"), &[], lim),
                         confirm_reset_armed: false,
                         blank_display: false,
+                        keep_display_name: false,
                         display_state: None,
                         display_pending: false,
                         epoch_origin_idx: None,
@@ -1016,6 +1017,9 @@ impl Cal72MonitorPanel {
             let mut reset_idx: Option<usize> = None;
             let mut open_deep_idx: Option<usize> = None;
             let mut toggle_disp_idx: Option<usize> = None;
+            let mut validate_slot_req: Option<(usize, bool)> = None;
+            let mut restore_disp_slot_idx: Option<usize> = None;
+            let mut keep_name_changed = false;
 
             let slot_count = app.cal72_slots.len();
             let row_pairs = slot_count.div_ceil(2);
@@ -1029,6 +1033,9 @@ impl Cal72MonitorPanel {
                         let col_swatch = Self::slot_color(s_idx, pal.is_dark);
                         let can_remove = s_idx >= 4;
                         let cycle_active = app.cal72_polling_now;
+                        let val_key = format!("cal72_{}", app.cal72_slots[s_idx].slot_id);
+                        let val_res = app.validation_results.get(&val_key).cloned();
+                        let val_pending = app.validation_pending.contains(&val_key);
                         let slot = &mut app.cal72_slots[s_idx];
                         Self::show_compact_slot_card(
                             col_ui,
@@ -1039,15 +1046,55 @@ impl Cal72MonitorPanel {
                             cycle_active,
                             slot,
                             &discovered,
+                            val_res.as_ref(),
+                            val_pending,
                             &mut remove_idx,
                             &mut reset_idx,
                             &mut open_deep_idx,
                             &mut toggle_disp_idx,
+                            &mut validate_slot_req,
+                            &mut restore_disp_slot_idx,
+                            &mut keep_name_changed,
                         );
                     }
                 });
                 if pair_r + 1 < row_pairs {
                     ui.add_space(6.0);
+                }
+            }
+
+            if keep_name_changed {
+                app.persist_local_state();
+            }
+            if let Some((vi, identify)) = validate_slot_req {
+                if let Some(slot) = app.cal72_slots.get(vi) {
+                    let key = format!("cal72_{}", slot.slot_id);
+                    app.validation_pending.insert(key.clone());
+                    let lbl = identify
+                        .then(|| slot.label.clone())
+                        .filter(|s| !s.trim().is_empty());
+                    let _ = app.channels.cmd_tx.send(EngineCommand::ValidateInstrument {
+                        target_key: key,
+                        kind: pandora_instruments::InstrumentProbeKind::Hp3458A,
+                        endpoint: slot.ep_form.to_endpoint(),
+                        display_label: lbl,
+                        timeout_secs: u64::from(app.cal72_io_timeout_secs.clamp(2, 30)),
+                    });
+                }
+            }
+            if let Some(ri) = restore_disp_slot_idx {
+                if let Some(slot) = app.cal72_slots.get(ri) {
+                    let key = format!("cal72_{}", slot.slot_id);
+                    app.validation_pending.insert(key.clone());
+                    let _ = app
+                        .channels
+                        .cmd_tx
+                        .send(EngineCommand::RestoreInstrumentDisplay {
+                            target_key: key,
+                            kind: pandora_instruments::InstrumentProbeKind::Hp3458A,
+                            endpoint: slot.ep_form.to_endpoint(),
+                            timeout_secs: u64::from(app.cal72_io_timeout_secs.clamp(2, 30)),
+                        });
                 }
             }
 
@@ -1139,10 +1186,15 @@ impl Cal72MonitorPanel {
         cycle_active: bool,
         slot: &mut Cal72SlotUiState,
         discovered: &[DiscoveredResource],
+        validation_result: Option<&pandora_instruments::InstrumentValidationResult>,
+        validation_pending: bool,
         remove_idx: &mut Option<usize>,
         reset_idx: &mut Option<usize>,
         open_deep_idx: &mut Option<usize>,
         toggle_disp_idx: &mut Option<usize>,
+        validate_slot_req: &mut Option<(usize, bool)>,
+        restore_disp_slot_idx: &mut Option<usize>,
+        keep_name_changed: &mut bool,
     ) {
         Frame::NONE
             .fill(pal.card_alt_bg)
@@ -1365,7 +1417,58 @@ impl Cal72MonitorPanel {
                     {
                         *toggle_disp_idx = Some(idx);
                     }
+                    if ui
+                        .checkbox(
+                            &mut slot.keep_display_name,
+                            RichText::new("Keep display name").size(11.5),
+                        )
+                        .on_hover_text(
+                            "Keep this slot's label shown on the 3458A VFD (DISP MSG) while active; restores DISP ON on Stop/Disconnect.",
+                        )
+                        .changed()
+                    {
+                        *keep_name_changed = true;
+                    }
                 });
+                ui.add_space(3.0);
+                ui.horizontal_wrapped(|ui| {
+                    let test_lbl = if validation_pending {
+                        "Validating..."
+                    } else {
+                        "Test / Validate"
+                    };
+                    if ui
+                        .add_enabled(!validation_pending, egui::Button::new(RichText::new(test_lbl).size(11.2)))
+                        .on_hover_text("Non-disruptive ReadOnly probe: queries ID?, REV?, and CALSTR?.")
+                        .clicked()
+                    {
+                        *validate_slot_req = Some((idx, false));
+                    }
+                    if ui
+                        .add_enabled(
+                            !validation_pending && !slot.label.trim().is_empty(),
+                            egui::Button::new(RichText::new("Identify").size(11.2)),
+                        )
+                        .on_hover_text("Validate and display this slot's label on the 3458A front panel (DISP MSG).")
+                        .clicked()
+                    {
+                        *validate_slot_req = Some((idx, true));
+                    }
+                    if ui
+                        .add_enabled(!validation_pending, egui::Button::new(RichText::new("Restore VFD").size(11.2)))
+                        .on_hover_text("Restore normal 3458A display (DISP ON).")
+                        .clicked()
+                    {
+                        *restore_disp_slot_idx = Some(idx);
+                    }
+                });
+                if let Some(res) = validation_result {
+                    ui.label(
+                        RichText::new(res.summary_line())
+                            .size(11.0)
+                            .color(if res.ok { pal.good } else { pal.bad }),
+                    );
+                }
             });
     }
 
@@ -5558,6 +5661,7 @@ mod tests {
             analysis,
             confirm_reset_armed: false,
             blank_display: false,
+            keep_display_name: false,
             display_state: None,
             display_pending: false,
             epoch_origin_idx,

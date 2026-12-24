@@ -39,6 +39,8 @@ pub struct SavedBenchPreset {
     pub env_sensor: EnvSensorConfig,
     #[serde(default)]
     pub user_tags: InstrumentUserTags,
+    #[serde(default)]
+    pub keep_display_name: pandora_core::InstrumentKeepDisplayFlags,
     pub meter_has_opt002: bool,
     #[serde(default)]
     pub meter_ref_tier: Meter3458ARefTier,
@@ -148,6 +150,8 @@ pub struct LastSessionSnapshot {
     pub lab_config: Option<pandora_environmentals::LabConfiguration>,
     #[serde(default)]
     pub user_tags: InstrumentUserTags,
+    #[serde(default)]
+    pub keep_display_name: pandora_core::InstrumentKeepDisplayFlags,
     #[serde(default)]
     pub use_5790a_for_acv: bool,
     #[serde(default)]
@@ -364,6 +368,7 @@ impl UserProfilesStore {
                     meter_5790a_enabled: false,
                     env_sensor: EnvSensorConfig::default(),
                     user_tags: InstrumentUserTags::default(),
+                    keep_display_name: pandora_core::InstrumentKeepDisplayFlags::default(),
                     meter_has_opt002: false,
                     meter_ref_tier: Meter3458ARefTier::Standard,
                     meter_ocomp_mode: MeterOcompMode::On,
@@ -385,6 +390,7 @@ impl UserProfilesStore {
                     meter_5790a_enabled: false,
                     env_sensor: EnvSensorConfig::default(),
                     user_tags: InstrumentUserTags::default(),
+                    keep_display_name: pandora_core::InstrumentKeepDisplayFlags::default(),
                     meter_has_opt002: false,
                     meter_ref_tier: Meter3458ARefTier::Standard,
                     meter_ocomp_mode: MeterOcompMode::On,
@@ -692,6 +698,7 @@ mod tests {
                 meter_5790a: "AC-5790A".into(),
                 thp_sensor: "Lab-THP".into(),
             },
+            keep_display_name: pandora_core::InstrumentKeepDisplayFlags::default(),
             meter_has_opt002: true,
             meter_ref_tier: Meter3458ARefTier::Hfl,
             meter_ocomp_mode: MeterOcompMode::On,
@@ -726,6 +733,7 @@ mod tests {
                 meter_5790a: "Std-5790A".into(),
                 thp_sensor: "Probe-THP".into(),
             },
+            keep_display_name: pandora_core::InstrumentKeepDisplayFlags::default(),
             meter_has_opt002: false,
             meter_ref_tier: Meter3458ARefTier::Standard,
             meter_ocomp_mode: MeterOcompMode::On,
