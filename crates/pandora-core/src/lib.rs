@@ -20,6 +20,7 @@ pub mod record_upgrade;
 pub mod report;
 pub mod resolved_plan;
 pub mod settling;
+pub mod thermal_sweep;
 pub mod time_axis;
 pub mod uncertainty_budget;
 pub mod vault;

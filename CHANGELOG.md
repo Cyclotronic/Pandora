@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.111] - 2026-12-24
+
+### Added
+- **Pandora-PPA Phase 1 Temperature Controllers, Software-Slope Thermal Sweeps & TC Analysis (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - **TEC & Thermometer Drivers (`pandora_instruments::thermal`)**: Added typed SCPI drivers for the **Keithley 2510 / 2510-AT TEC SourceMeter** (RTD Callendar-Van Dusen & Thermistor Steinhart-Hart transducers, 4-wire remote sense, PID tuning, and hardware V/I/T protection limits), **Arroyo 5300 Series (5305 / 5310) TECSource** (`TEC:MODE:T`, `TEC:SENSOR`, `TEC:PID`, `TEC:LIM:*`, `TEC:T`, `TEC:OUT`), and **Fluke / Hart Scientific 1529 Chub-E4** 4-channel standards thermometer (`READ? 1..4`), plus a deterministic `SimThermalChamber` model for offline and CI verification.
+  - **Write-Gate Safety Boundaries (`pandora-transport`)**: Added unconditional emergency output-off allowlisting for Arroyo `TEC:OUT 0` / `TEC:OUT OFF` alongside `:OUTP OFF`, read-only query allowlisting for TEC and Fluke 1529 telemetry, and automatic TEC output disable on sweep completion, stop, abort, or error.
+  - **Host-Calculated Software-Slope Sweep Engine & TC Analysis (`pandora_core::thermal_sweep`)**: Implemented host-side per-point setpoint calculation (`SimpleRamp`, `LymexStep` mid-ramp dwell, and `XdevsCycle` bipolar cycle) that programs every target temperature directly into the TEC controller rather than relying on fast internal controller ramps. Added selectable reference temperature sensors (`TEC Internal PV`, `Fluke 1529 Ch 1..4`, or `Ambient THP`), optional linear time-drift detrending, **Box-Method TC** (`ppm/°C`), **1st-Order Linear** and **2nd-Order Quadratic** ($\alpha$, $\beta$, turnover $T_0$, $R^2$) fits, mid-span thermal hysteresis, semicolon-delimited `.dsv` export/import, and Landscape A4 vector TC PDF reports.
+  - **Pandora-PPA Thermal Sweep & TC Workspace (`pandora-gui`)**: Added the **Thermal Sweep & TC** tab to `Pandora-PPA` with live TEC/thermometer/safety-limit controls, software-slope profile editor, live reference-sensor switching, dual real-time plots (Time Series + TC & Hysteresis curve with Quadratic/Linear fits and Box-Method envelope), and one-click `.dsv` and TC PDF report exports.
+
 ## [0.6.110] - 2026-12-24
 
 ### Fixed

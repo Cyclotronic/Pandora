@@ -12,6 +12,7 @@ pub mod markdown_view;
 pub mod multi_vi;
 pub mod ppa_cli_tui;
 pub mod ppa_web;
+pub mod thermal_sweep_ui;
 pub mod wiring_diagram;
 
 use crate::characterization::multi_vi::{
@@ -48,6 +49,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharWorkspace {
     ViTracer,
+    ThermalSweep,
     InstrumentModules,
     ChannelMapping,
     WiringConnections,
@@ -57,8 +59,9 @@ pub enum CharWorkspace {
 }
 
 impl CharWorkspace {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::ViTracer,
+        Self::ThermalSweep,
         Self::InstrumentModules,
         Self::ChannelMapping,
         Self::WiringConnections,
@@ -70,6 +73,7 @@ impl CharWorkspace {
     pub const fn label(self) -> &'static str {
         match self {
             Self::ViTracer => "VI-Tracer",
+            Self::ThermalSweep => "Thermal Sweep & TC",
             Self::InstrumentModules => "Instrument & Modules",
             Self::ChannelMapping => "Channel Mapping & Rewiring",
             Self::WiringConnections => "Wiring & Connections",
@@ -127,6 +131,7 @@ pub struct CharacterizationApp {
     pub doc_tab: DocTab,
     pub about_modal_open: bool,
     pub lab_config_ui: crate::panels::lab_config::LabConfigUiState,
+    pub thermal_sweep_ui: thermal_sweep_ui::ThermalSweepUiState,
     /// Result of the operator-initiated "Check for Updates" query (never run automatically).
     pub update_check_state: Arc<Mutex<UpdateUiState>>,
     // Endpoint editing buffers
@@ -233,6 +238,7 @@ impl CharacterizationApp {
             doc_tab: DocTab::Operation,
             about_modal_open: false,
             lab_config_ui: crate::panels::lab_config::LabConfigUiState::default(),
+            thermal_sweep_ui: thermal_sweep_ui::ThermalSweepUiState::new(),
             update_check_state: Arc::new(Mutex::new(UpdateUiState::Idle)),
             channels,
         };
@@ -646,6 +652,7 @@ impl CharacterizationApp {
 
     pub fn update_ui(&mut self, ctx: &egui::Context) {
         self.drain_events();
+        self.thermal_sweep_ui.poll_events(ctx);
         if self.style_dirty {
             theme::apply_theme(ctx, self.theme_mode, 1.0);
             self.style_dirty = false;
@@ -734,6 +741,7 @@ impl CharacterizationApp {
                     {
                         self.channels.emergency_stop.store(true, Ordering::SeqCst);
                         self.running = false;
+                        self.thermal_sweep_ui.emergency_off();
                         let _ = self
                             .channels
                             .cmd_tx
@@ -973,6 +981,7 @@ impl CharacterizationApp {
             )
             .show(ctx, |ui| match self.workspace {
                 CharWorkspace::ViTracer => self.draw_vi_tracer_workspace(ui, ctx, &pal),
+                CharWorkspace::ThermalSweep => self.thermal_sweep_ui.draw(ui, &pal),
                 CharWorkspace::InstrumentModules => self.draw_instrument_workspace(ui, &pal),
                 CharWorkspace::ChannelMapping => self.draw_channel_mapping_workspace(ui, &pal),
                 CharWorkspace::WiringConnections => {

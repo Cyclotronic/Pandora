@@ -20,6 +20,7 @@ pub mod keithley2182;
 pub mod probe;
 pub mod scanner;
 pub mod smu;
+pub mod thermal;
 pub mod thp_sensor;
 pub mod units;
 
@@ -142,6 +143,12 @@ pub use probe::{
     InstrumentValidationResult,
 };
 pub use scanner::{scan_gpib_bus, GpibScanHit, GpibScannedKind};
+pub use thermal::{
+    Arroyo5300Config, Arroyo5300Driver, Arroyo5300SensorType, Fluke1529Driver, Fluke1529Reading,
+    Keithley2510Config, Keithley2510Driver, Keithley2510Transducer, SimThermalChamber,
+    SimThermalSnapshot, TecControllerKind, TecLiveReading, TecPidParams, TecSafetyLimits,
+    ThermalDriverError, ThermalReferenceSensor,
+};
 pub use units::{fluke_idn_has_5725a, human_calibrator_range_label};
 
 /// Offline reference text for one instrument family (operation, communication, service),
