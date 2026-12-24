@@ -131,6 +131,8 @@ fn readback_source_3458a(config: &RunConfiguration) -> ReadbackSource {
         (crate::PrimaryReferenceDmm::Keithley2001, false) => ReadbackSource::Keithley2001,
         (crate::PrimaryReferenceDmm::Hp34420a, true) => ReadbackSource::SimulatedHp34420a,
         (crate::PrimaryReferenceDmm::Hp34420a, false) => ReadbackSource::Hp34420a,
+        (crate::PrimaryReferenceDmm::Keithley182, true) => ReadbackSource::SimulatedKeithley182,
+        (crate::PrimaryReferenceDmm::Keithley182, false) => ReadbackSource::Keithley182,
         (crate::PrimaryReferenceDmm::Hp3458A, true) => ReadbackSource::SimulatedHp3458A,
         (crate::PrimaryReferenceDmm::Hp3458A, false) => ReadbackSource::Hp3458A,
     }
@@ -1693,6 +1695,63 @@ impl EngineWorker {
                             self.emit_error(
                                 &format!(
                                     "HP 34420A connect ({})",
+                                    config.meter_endpoint.bus_summary()
+                                ),
+                                e.to_string(),
+                            );
+                        }
+                    }
+                } else if config.meter_3458a_enabled
+                    && config.primary_dmm == crate::PrimaryReferenceDmm::Keithley182
+                {
+                    let k182_tgt = config
+                        .meter_endpoint
+                        .format_bus_target("Keithley 182", true);
+                    match self.hub.open_session_with_timeout(
+                        &k182_tgt,
+                        config.meter_endpoint.clone(),
+                        WriteGateMode::VerificationOutput {
+                            allow_hv_above_100v: false,
+                        },
+                        tmo,
+                    ) {
+                        Ok(mut sess) => {
+                            let _ = sess.clear();
+                            let mut k182 =
+                                pandora_instruments::Keithley182Driver::new(sess).with_timeout(tmo);
+                            match k182.initialize() {
+                                Ok(id) => {
+                                    meter_desc = Some(format!(
+                                        "{} {} (FW {})",
+                                        id.manufacturer, id.model, id.firmware
+                                    ));
+                                    let _ = self.ev_tx.send(EngineEvent::Keithley182State(
+                                        k182.live_state().clone(),
+                                    ));
+                                }
+                                Err(e) => {
+                                    let _ = self.ev_tx.send(EngineEvent::Keithley182State(
+                                        pandora_instruments::Keithley182LiveState::unknown(
+                                            e.to_string(),
+                                        ),
+                                    ));
+                                    self.emit_error(
+                                        &format!(
+                                            "Keithley 182 identify ({})",
+                                            config.meter_endpoint.bus_summary()
+                                        ),
+                                        e.to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = self.ev_tx.send(EngineEvent::Keithley182State(
+                                pandora_instruments::Keithley182LiveState::unknown(e.to_string()),
+                            ));
+                            self.emit_error(
+                                &format!(
+                                    "Keithley 182 connect ({})",
                                     config.meter_endpoint.bus_summary()
                                 ),
                                 e.to_string(),

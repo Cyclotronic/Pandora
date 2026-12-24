@@ -170,14 +170,17 @@ pub enum PrimaryReferenceDmm {
     Keithley2001,
     /// HP / Agilent / Keysight 34420A 7½-Digit NanoVolt / Micro-Ohm Meter.
     Hp34420a,
+    /// Keithley Model 182 / 182-M 6½-Digit Sensitive Digital Voltmeter (Nanovoltmeter).
+    Keithley182,
 }
 
 impl PrimaryReferenceDmm {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Hp3458A,
         Self::Datron1281,
         Self::Keithley2001,
         Self::Hp34420a,
+        Self::Keithley182,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -186,6 +189,7 @@ impl PrimaryReferenceDmm {
             Self::Datron1281 => "Datron 1281",
             Self::Keithley2001 => "Keithley 2001",
             Self::Hp34420a => "HP 34420A",
+            Self::Keithley182 => "Keithley 182",
         }
     }
 
@@ -195,6 +199,7 @@ impl PrimaryReferenceDmm {
             Self::Datron1281 => "1281",
             Self::Keithley2001 => "2001",
             Self::Hp34420a => "34420A",
+            Self::Keithley182 => "K182",
         }
     }
 }
@@ -1508,6 +1513,24 @@ pub struct RunConfiguration {
     /// HP / Agilent 34420A thermal EMF polarity reversal (`(+V - (-V)) / 2`).
     #[serde(default = "default_true")]
     pub hp34420a_polarity_reversal: bool,
+    /// Keithley 182 resolution (`Digits5_5` / `Digits6_5`).
+    #[serde(default)]
+    pub keithley182_resolution: pandora_instruments::Keithley182Resolution,
+    /// Keithley 182 integration rate (`S0`=3ms, `S1`=1 PLC, `S2`=100ms).
+    #[serde(default)]
+    pub keithley182_integration_rate: pandora_instruments::Keithley182IntegrationRate,
+    /// Keithley 182 analog low-pass filter (`O0`/`O1`).
+    #[serde(default)]
+    pub keithley182_analog_filter: bool,
+    /// Keithley 182 digital filter response (`P0`..`P3`).
+    #[serde(default)]
+    pub keithley182_digital_filter: pandora_instruments::Keithley182DigitalFilter,
+    /// Keithley 182 zero-point relative nulling (`Z0`/`Z1`).
+    #[serde(default)]
+    pub keithley182_rel_enabled: bool,
+    /// Keithley 182 thermal EMF polarity reversal (`(+V - (-V)) / 2`).
+    #[serde(default = "default_true")]
+    pub keithley182_polarity_reversal: bool,
     /// External Precision Low-Voltage Divider profile (Keithley Model 262 or Custom/DIY, < 100 mV Extended Calibration Mode).
     #[serde(default)]
     pub precision_divider: crate::divider::PrecisionDividerProfile,
@@ -1529,6 +1552,7 @@ impl RunConfiguration {
                 PrimaryReferenceDmm::Datron1281 => "Reference Meter (Datron 1281)",
                 PrimaryReferenceDmm::Keithley2001 => "Reference Meter (Keithley 2001)",
                 PrimaryReferenceDmm::Hp34420a => "Reference Meter (HP 34420A)",
+                PrimaryReferenceDmm::Keithley182 => "Reference Meter (Keithley 182)",
             };
             active.push((role, &self.meter_endpoint));
         }
@@ -1646,6 +1670,13 @@ impl Default for RunConfiguration {
             hp34420a_filter_type: pandora_instruments::Hp34420aFilterType::Both,
             hp34420a_zero_null_enabled: false,
             hp34420a_polarity_reversal: true,
+            keithley182_resolution: pandora_instruments::Keithley182Resolution::Digits6_5,
+            keithley182_integration_rate:
+                pandora_instruments::Keithley182IntegrationRate::Slow100ms,
+            keithley182_analog_filter: false,
+            keithley182_digital_filter: pandora_instruments::Keithley182DigitalFilter::Medium,
+            keithley182_rel_enabled: false,
+            keithley182_polarity_reversal: true,
             precision_divider: crate::divider::PrecisionDividerProfile::keithley_262_preset(),
         }
     }
@@ -2021,6 +2052,12 @@ pub enum ReadbackSource {
     /// The built-in simulator standing in for the HP / Agilent 34420A.
     #[serde(rename = "simulated_hp34420a")]
     SimulatedHp34420a,
+    /// Keithley Model 182 / 182-M nanovoltmeter on a real bus connection.
+    #[serde(rename = "keithley182")]
+    Keithley182,
+    /// The built-in simulator standing in for the Keithley Model 182 / 182-M.
+    #[serde(rename = "simulated_keithley182")]
+    SimulatedKeithley182,
 }
 
 /// Which instrument model or family played which role in one campaign run, as configured when the
@@ -2924,15 +2961,17 @@ pub enum LinearityRefMeter {
     Datron1281,
     Keithley2001,
     Hp34420a,
+    Keithley182,
 }
 
 impl LinearityRefMeter {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Hp3458A,
         Self::Fluke5790A,
         Self::Datron1281,
         Self::Keithley2001,
         Self::Hp34420a,
+        Self::Keithley182,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -2942,6 +2981,7 @@ impl LinearityRefMeter {
             Self::Datron1281 => "Datron 1281",
             Self::Keithley2001 => "Keithley 2001",
             Self::Hp34420a => "HP 34420A",
+            Self::Keithley182 => "Keithley 182",
         }
     }
 }
@@ -4181,6 +4221,7 @@ pub enum EngineEvent {
     Datron1281State(pandora_instruments::Datron1281LiveState),
     Keithley2001State(pandora_instruments::Keithley2001LiveState),
     Hp34420aState(pandora_instruments::Hp34420aLiveState),
+    Keithley182State(pandora_instruments::Keithley182LiveState),
     CampaignAborted {
         reason: String,
         auto_bundle_path: Option<PathBuf>,

@@ -340,6 +340,7 @@ pub struct SimBench {
     pub datron1281: SimDatron1281State,
     pub keithley2001: SimKeithley2001State,
     pub hp34420a: SimHp34420aState,
+    pub keithley182: SimKeithley182State,
 }
 
 impl Default for SimBench {
@@ -369,6 +370,7 @@ impl SimBench {
             datron1281: SimDatron1281State::new(seed ^ 0x1281_DDDD_8888_0029),
             keithley2001: SimKeithley2001State::new(seed ^ 0x2001_EEEE_9999_0037),
             hp34420a: SimHp34420aState::new(seed ^ 0x3442_0A0A_7777_0043),
+            keithley182: SimKeithley182State::new(seed ^ 0x0182_BBBB_6666_0051),
         }
     }
 
@@ -4478,8 +4480,23 @@ impl SimSession {
         self.target_name.to_ascii_uppercase().contains("34420")
     }
 
+    fn is_keithley182(&self) -> bool {
+        if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
+            let p = profile.to_ascii_uppercase();
+            if p.contains("182") && !p.contains("2182") {
+                return true;
+            }
+        }
+        let t = self.target_name.to_ascii_uppercase();
+        t.contains("182") && !t.contains("2182")
+    }
+
     fn is_datron(&self) -> bool {
-        if self.is_datron1281() || self.is_keithley2001() || self.is_hp34420a() {
+        if self.is_datron1281()
+            || self.is_keithley2001()
+            || self.is_hp34420a()
+            || self.is_keithley182()
+        {
             return false;
         }
         if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
@@ -4510,6 +4527,7 @@ impl SimSession {
             || self.is_datron1281()
             || self.is_keithley2001()
             || self.is_hp34420a()
+            || self.is_keithley182()
             || self.is_5790a()
         {
             return false;
@@ -4682,6 +4700,12 @@ impl GpibSession for SimSession {
                     .terminal_output()
                     .or_else(|| b.datron.terminal_output());
                 b.hp34420a.process_commands(cmd, src_val);
+            } else if self.is_keithley182() {
+                let src_val = b
+                    .calibrator
+                    .terminal_output()
+                    .or_else(|| b.datron.terminal_output());
+                b.keithley182.process_commands(cmd, src_val);
             } else if self.is_datron() {
                 b.datron.handle_command_chain(cmd);
             } else if self.is_5790a() {
@@ -4743,6 +4767,8 @@ impl GpibSession for SimSession {
                 b.keithley2001.tx_queue.pop_front()
             } else if self.is_hp34420a() {
                 b.hp34420a.tx_queue.pop_front()
+            } else if self.is_keithley182() {
+                b.keithley182.tx_queue.pop_front()
             } else if self.is_datron() {
                 b.datron.tx_queue.pop_front()
             } else if self.is_5790a() {
@@ -4811,6 +4837,12 @@ impl GpibSession for SimSession {
                 } else {
                     0x90
                 }
+            } else if self.is_keithley182() {
+                if b.keithley182.tx_queue.is_empty() {
+                    0x80
+                } else {
+                    0x90
+                }
             } else if self.is_datron() {
                 b.datron.stb_byte()
             } else if self.is_5790a() {
@@ -4852,6 +4884,8 @@ impl GpibSession for SimSession {
                 b.keithley2001.tx_queue.clear();
             } else if self.is_hp34420a() {
                 b.hp34420a.tx_queue.clear();
+            } else if self.is_keithley182() {
+                b.keithley182.tx_queue.clear();
             } else if self.is_datron() {
                 b.datron.clear_io();
             } else if self.is_5790a() {
@@ -4880,6 +4914,88 @@ impl GpibSession for SimSession {
             Duration::ZERO,
         );
         Ok(())
+    }
+}
+
+pub struct SimKeithley182State {
+    pub range_v: f64,
+    pub rel_enabled: bool,
+    pub rel_offset_v: f64,
+    pub last_raw_v: f64,
+    pub cal_constants: String,
+    pub stored_message: String,
+    pub error_word: String,
+    pub(crate) tx_queue: VecDeque<SimReply>,
+    pub rng: SimRng,
+}
+
+impl SimKeithley182State {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            range_v: 30.0,
+            rel_enabled: false,
+            rel_offset_v: 0.0,
+            last_raw_v: 0.0,
+            cal_constants: "CAL:R1=+1.000000,R2=+1.000000,R3=+1.000000,R4=+1.000000,R5=+1.000000"
+                .to_string(),
+            stored_message: "2026-01-15 SIM CAL".to_string(),
+            error_word: "000000000000".to_string(),
+            tx_queue: VecDeque::new(),
+            rng: SimRng::new(seed),
+        }
+    }
+
+    pub fn process_commands(&mut self, cmd: &str, source_val: Option<f64>) {
+        let trimmed = cmd.trim();
+        let up = trimmed.to_ascii_uppercase();
+        if up == "U0X" {
+            self.tx_queue
+                .push_back(SimReply::Message("182A020000000000000".to_string()));
+        } else if up == "U1X" {
+            let err = self.error_word.clone();
+            self.error_word = "000000000000".to_string();
+            self.tx_queue.push_back(SimReply::Message(err));
+        } else if up == "U2X" {
+            self.tx_queue
+                .push_back(SimReply::Message("A02".to_string()));
+        } else if up == "U11X" {
+            self.tx_queue
+                .push_back(SimReply::Message(self.cal_constants.clone()));
+        } else if up == "U14X" {
+            self.tx_queue
+                .push_back(SimReply::Message(self.stored_message.clone()));
+        } else if up == "X" {
+            let raw = source_val.unwrap_or(0.0) + self.rng.gauss(0.0, 1.5e-9);
+            self.last_raw_v = raw;
+            let val = if self.rel_enabled {
+                raw - self.rel_offset_v
+            } else {
+                raw
+            };
+            self.tx_queue.push_back(SimReply::Message(format!(
+                "NDCV{}",
+                fmt_sci_c(val, 6, true)
+            )));
+        } else {
+            if up.contains("R1") {
+                self.range_v = 3e-3;
+            } else if up.contains("R2") {
+                self.range_v = 30e-3;
+            } else if up.contains("R3") {
+                self.range_v = 300e-3;
+            } else if up.contains("R4") {
+                self.range_v = 3.0;
+            } else if up.contains("R5") {
+                self.range_v = 30.0;
+            }
+            if up.contains("Z1") {
+                self.rel_enabled = true;
+                self.rel_offset_v = self.last_raw_v;
+            } else if up.contains("Z0") {
+                self.rel_enabled = false;
+                self.rel_offset_v = 0.0;
+            }
+        }
     }
 }
 

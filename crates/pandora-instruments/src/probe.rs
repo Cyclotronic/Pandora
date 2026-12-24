@@ -22,6 +22,7 @@ pub enum InstrumentProbeKind {
     Datron4708,
     Hp3458A,
     Hp34420a,
+    Keithley182,
     Fluke5790A,
     Keithley2001,
     Keithley2002,
@@ -36,6 +37,7 @@ impl InstrumentProbeKind {
             Self::Datron4708 => "Datron 4708 / 4808",
             Self::Hp3458A => "HP / Agilent / Keysight 3458A",
             Self::Hp34420a => "HP / Agilent / Keysight 34420A",
+            Self::Keithley182 => "Keithley Model 182 / 182-M",
             Self::Fluke5790A => "Fluke 5790A / 5790B",
             Self::Keithley2001 => "Keithley Model 2001",
             Self::Keithley2002 => "Keithley Model 2002",
@@ -74,6 +76,13 @@ impl InstrumentProbeKind {
                 supports_cal_date: true,
                 supports_display_text: true,
                 max_display_chars: 12,
+            },
+            Self::Keithley182 => InstrumentProbeCapabilities {
+                id_query: "U0X",
+                supports_serial: false,
+                supports_cal_date: true,
+                supports_display_text: true,
+                max_display_chars: 16,
             },
             Self::Fluke5790A => InstrumentProbeCapabilities {
                 id_query: "*IDN?",
@@ -277,6 +286,7 @@ pub fn build_display_label_commands(
     let clean = sanitize_display_label(label, caps.max_display_chars)?;
     let cmds = match kind {
         InstrumentProbeKind::Hp3458A => vec![format!("DISP MSG,'{clean}'")],
+        InstrumentProbeKind::Keithley182 => vec![format!("A1,'{clean}'X")],
         InstrumentProbeKind::Keithley2002
         | InstrumentProbeKind::Smu(
             SmuFamily::Keithley2400 | SmuFamily::Keithley6430 | SmuFamily::KeithleyElectrometer,
@@ -297,6 +307,7 @@ pub fn build_display_restore_commands(kind: InstrumentProbeKind) -> Option<Vec<S
     }
     match kind {
         InstrumentProbeKind::Hp3458A => Some(vec!["DISP ON".to_string()]),
+        InstrumentProbeKind::Keithley182 => Some(vec!["A0X".to_string()]),
         InstrumentProbeKind::Keithley2002
         | InstrumentProbeKind::Smu(
             SmuFamily::Keithley2400 | SmuFamily::Keithley6430 | SmuFamily::KeithleyElectrometer,
@@ -573,6 +584,34 @@ pub fn validate_instrument_endpoint(
                 }
             }
         }
+        InstrumentProbeKind::Keithley182 => match session.query("U0X", t) {
+            Ok(raw) => {
+                let trimmed = raw.trim().to_string();
+                out.raw_id = trimmed.clone();
+                if let Ok(id) = crate::keithley182::parse_u0_status_reply(&trimmed) {
+                    out.model = Some(format!("{} {}", id.manufacturer, id.model));
+                } else {
+                    out.model = Some(trimmed);
+                }
+                if let Ok(fw) = session.query("U2X", t) {
+                    let fw_clean = fw.trim().to_string();
+                    if !fw_clean.is_empty() {
+                        out.firmware = Some(fw_clean);
+                    }
+                }
+                if let Ok(msg) = session.query("U14X", t) {
+                    let msg_clean = msg.trim().to_string();
+                    if !msg_clean.is_empty() {
+                        out.last_cal_date = Some(msg_clean);
+                    }
+                }
+                out.ok = true;
+            }
+            Err(e) => {
+                out.error = Some(format!("Keithley 182 U0X query failed: {e}"));
+                return out;
+            }
+        },
         InstrumentProbeKind::Smu(SmuFamily::Keithley237) => match session.query("U0X", t) {
             Ok(raw) => {
                 let trimmed = raw.trim().to_string();

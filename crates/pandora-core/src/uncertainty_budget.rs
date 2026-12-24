@@ -17,6 +17,7 @@ use pandora_instruments::datron4708::DatronModel;
 use pandora_instruments::hp34420a::{
     hp34420a_uncertainty_for_value, Hp34420aCalWindow, Hp34420aFunction,
 };
+use pandora_instruments::keithley182::{keithley182_uncertainty_for_value, Keithley182CalWindow};
 use pandora_instruments::keithley2001::{
     keithley2001_uncertainty_for_value, Keithley2001CalWindow, Keithley2001Function,
 };
@@ -50,16 +51,19 @@ pub enum ReferenceInstrumentKind {
     Datron1281,
     /// HP / Agilent / Keysight 34420A 7.5-digit NanoVolt / Micro-Ohm Meter (printed specs).
     Hp34420a,
+    /// Keithley Model 182 / 182-M 6.5-digit Sensitive Digital Voltmeter (printed specs).
+    Keithley182,
 }
 
 impl ReferenceInstrumentKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Hp3458A,
         Self::Fluke5790A,
         Self::Keithley2001,
         Self::Keithley2002,
         Self::Datron1281,
         Self::Hp34420a,
+        Self::Keithley182,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -70,6 +74,7 @@ impl ReferenceInstrumentKind {
             Self::Keithley2002 => "Keithley 2002",
             Self::Datron1281 => "Datron 1281",
             Self::Hp34420a => "HP 34420A",
+            Self::Keithley182 => "Keithley 182",
         }
     }
 }
@@ -546,6 +551,19 @@ pub fn evaluate_point_uncertainty(
                 hp34420a_uncertainty_for_value(hfn, pt.value, map_hp34420a_window(interval))
                     .map(|u| u.total_ppm)
             });
+            (lbl, ppm)
+        } else if budget.reference_instrument == ReferenceInstrumentKind::Keithley182 {
+            let lbl = "Keithley 182".to_string();
+            let ppm = if fc == "DCV" {
+                let win = match interval {
+                    CalInterval::Hours24 => Keithley182CalWindow::Hours24,
+                    CalInterval::Days90 => Keithley182CalWindow::Days90,
+                    CalInterval::Year1 | CalInterval::Years2 => Keithley182CalWindow::Year1,
+                };
+                keithley182_uncertainty_for_value(pt.value, win).map(|u| u.total_ppm)
+            } else {
+                None
+            };
             (lbl, ppm)
         } else if budget.reference_instrument == ReferenceInstrumentKind::Keithley2002 {
             let lbl = "Keithley 2002".to_string();

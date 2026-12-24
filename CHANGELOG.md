@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.102] - 2026-12-24
+
+### Added
+- **Keithley Model 182 / 182-M 6½-Digit Sensitive Digital Voltmeter (Nanovoltmeter) Support (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added standalone IEEE-488.1 Device-Dependent Command (DDC) driver (`pandora_instruments::keithley182`) covering all five DC voltage ranges (`3 mV` at 1 nV, `30 mV`, `300 mV`, `3 V`, and `30 V`, all `> 10 GΩ` input resistance) with strict enforcement of the `±40 V` peak HI-LO continuous input protection ceiling, `5½`/`6½`-digit resolution (`B0`/`B1`), `3 ms`/`1 PLC`/`100 ms` integration (`S0`/`S1`/`S2`), analog filter (`O0`/`O1`), digital filter (`P0`–`P3`), and overload detection (`ODCV` prefix and `±9.9E37` sentinel).
+  - Added zero-point relative nulling (`acquire_zero_point_null` via `Z0X`/`Z1X`), polarity-reversed thermal EMF cancellation (`compute_182_thermal_reversal`: `(+V − (−V)) / 2` and residual thermal EMF `(+V + (−V)) / 2`), front-panel VFD messaging (`A1,'<text>'X` / `A0X`), `U0X`/`U1X`/`U2X`/`U11X`/`U14X` status and constant queries, safe `30 V` (`R5`) parking, and BIPM/GUM-compliant **Adjustment** routines (Standard Digital Adjustment and Low-Level Comprehensive PCAL Adjustment with divider-assisted `3 mV`/`30 mV` polarity reversal and `L1X` NVRAM store, strictly gated behind `WriteGateMode::CalibrationUnlocked`).
+  - Added published Keithley Model 182 (`24 Hours`, `90 Days`, `1 Year`) DCV accuracy specification tables wired into the **Test Points Uncertainty Editor** and **Uncertainty Calculation PDF Report** (`ReferenceInstrumentKind::Keithley182`), plus embedded offline reference documentation (`all_reference_docs()`).
+  - Added deterministic `SimKeithley182State` simulator backend, GPIB bus scanner kind (`GpibScannedKind::Keithley182`), non-disruptive configuration probe (`InstrumentProbeKind::Keithley182`), and **Primary Reference DMM (`Keithley 182`)** + **Keithley 182 / 182-M Nanovoltmeter Controls** + automatic **External Precision Divider (`< 100 mV`)** integration in Bench Connection, Linearity, and AC Flatness panels.
+
 ## [0.6.101] - 2026-12-24
 
 ### Added

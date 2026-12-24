@@ -250,7 +250,8 @@ fn check_single_subcommand(
                 || prefix_allowed.iter().any(|p| uc.starts_with(p))
                 || is_safe_readonly_display_text(sub)
                 || is_safe_keithley_dmm_readonly(&uc)
-                || is_safe_hp34420a_readonly(&uc);
+                || is_safe_hp34420a_readonly(&uc)
+                || is_safe_keithley182_readonly(&uc);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -444,7 +445,9 @@ fn check_single_subcommand(
                 || is_safe_keithley_dmm_readonly(&uc)
                 || is_safe_keithley_dmm_config(&uc, base)
                 || is_safe_hp34420a_readonly(&uc)
-                || is_safe_hp34420a_config(&uc, base);
+                || is_safe_hp34420a_config(&uc, base)
+                || is_safe_keithley182_readonly(&uc)
+                || is_safe_keithley182_config(&uc);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -645,7 +648,9 @@ fn check_single_subcommand(
                 || is_safe_keithley_dmm_readonly(&uc)
                 || is_safe_keithley_dmm_config(&uc, base)
                 || is_safe_hp34420a_readonly(&uc)
-                || is_safe_hp34420a_config(&uc, base);
+                || is_safe_hp34420a_config(&uc, base)
+                || is_safe_keithley182_readonly(&uc)
+                || is_safe_keithley182_config(&uc);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -877,7 +882,10 @@ fn check_single_subcommand(
                 || is_keithley_dmm_cal_unlocked(&uc, base)
                 || is_safe_hp34420a_readonly(&uc)
                 || is_safe_hp34420a_config(&uc, base)
-                || is_hp34420a_cal_unlocked(&uc, base);
+                || is_hp34420a_cal_unlocked(&uc, base)
+                || is_safe_keithley182_readonly(&uc)
+                || is_safe_keithley182_config(&uc)
+                || is_keithley182_cal_unlocked(&uc);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -1079,6 +1087,52 @@ fn is_hp34420a_cal_unlocked(_uc: &str, base: &str) -> bool {
         base,
         "CAL:SEC:STAT" | "CAL:OUTP" | "CAL:VAL" | "CAL:STR" | ":CAL?"
     )
+}
+
+/// Returns `true` for read-only Keithley Model 182 IEEE-488.1 DDC queries permitted in every mode.
+fn is_safe_keithley182_readonly(uc: &str) -> bool {
+    matches!(uc, "U0X" | "U1X" | "U2X" | "U11X" | "U14X" | "X")
+}
+
+/// Returns `true` for non-destructive Keithley Model 182 DDC measurement configuration commands.
+/// Explicitly rejects calibration/adjustment tokens (`V`, `C`, `L`).
+fn is_safe_keithley182_config(uc: &str) -> bool {
+    if !uc.ends_with('X') || uc.len() < 2 {
+        return false;
+    }
+    if uc.starts_with("A1,'") && uc.ends_with("'X") {
+        return true;
+    }
+    if uc == "A0X" {
+        return true;
+    }
+    // Reject any adjustment / NVRAM mutation letters (`V`, `C`, `L`) in non-calibration modes.
+    let body = &uc[..uc.len() - 1];
+    if body.contains('V') || body.contains('C') || body.contains('L') {
+        return false;
+    }
+    body.chars().all(|c| {
+        matches!(
+            c,
+            'B' | 'F' | 'G' | 'J' | 'O' | 'P' | 'R' | 'S' | 'T' | 'Z' | '0'..='9'
+        )
+    })
+}
+
+/// Returns `true` for Keithley Model 182 adjustment commands (`V<val>X`, `C1...X`, `L1X`)
+/// allowed ONLY in `WriteGateMode::CalibrationUnlocked`.
+fn is_keithley182_cal_unlocked(uc: &str) -> bool {
+    if !uc.ends_with('X') || uc.len() < 2 {
+        return false;
+    }
+    let body = &uc[..uc.len() - 1];
+    if uc == "L0X" || uc == "L1X" {
+        return true;
+    }
+    (body.contains('V') || body.starts_with("C1") || body.starts_with("C2"))
+        && body
+            .chars()
+            .all(|c| matches!(c, 'C' | 'R' | 'V' | 'E' | '+' | '-' | '.' | '0'..='9'))
 }
 
 /// Checks whether `sub` is a strictly sanitized, non-disruptive front-panel display label

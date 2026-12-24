@@ -16,6 +16,7 @@ pub enum GpibScannedKind {
     Datron1281,
     Keithley2001,
     Hp34420a,
+    Keithley182,
     OtherScpi,
 }
 
