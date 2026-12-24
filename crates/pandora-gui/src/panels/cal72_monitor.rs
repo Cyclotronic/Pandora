@@ -3805,8 +3805,9 @@ impl Cal72MonitorPanel {
                                         if r_data.err_codes.is_empty() {
                                             ui.monospace(format!("OK{thp}"));
                                         } else {
+                                            let annotated = pandora_instruments::hp3458a::annotate_hp3458a_error_with_cal_constant(&r_data.err_codes);
                                             ui.label(
-                                                RichText::new(format!("ERR {}{thp}", r_data.err_codes))
+                                                RichText::new(format!("ERR {annotated}{thp}"))
                                                     .monospace()
                                                     .color(pal.bad),
                                             );
@@ -5083,7 +5084,8 @@ impl Cal72MonitorPanel {
                             if s.err_codes.is_empty() {
                                 ui.monospace("OK");
                             } else {
-                                ui.label(RichText::new(&s.err_codes).monospace().color(pal.bad));
+                                let annotated = pandora_instruments::hp3458a::annotate_hp3458a_error_with_cal_constant(&s.err_codes);
+                                ui.label(RichText::new(annotated).monospace().color(pal.bad));
                             }
                         });
                         row.col(|ui| {

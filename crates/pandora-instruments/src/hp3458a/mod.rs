@@ -4,6 +4,7 @@ use pandora_transport::{GpibSession, TransportError};
 use std::time::Duration;
 use thiserror::Error;
 
+mod cal_constants;
 mod capabilities;
 mod operations;
 mod protocol;
@@ -11,6 +12,7 @@ mod service;
 #[cfg(test)]
 mod tests;
 
+pub use cal_constants::*;
 pub use capabilities::*;
 pub use operations::*;
 pub use protocol::*;

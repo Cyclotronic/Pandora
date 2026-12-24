@@ -4,6 +4,21 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.100] - 2026-12-24
+
+### Added
+- **HP / Agilent / Keysight 3458A 253-Constant Calibration Table & Error Annotation (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added the complete 253-entry HP 3458A calibration constants reference table (`pandora_instruments::hp3458a::HP3458A_CAL_CONSTANTS`, `lookup_cal_constant`, `extract_cal_constant_id_from_error`, and `annotate_hp3458a_error_with_cal_constant`) covering constants `1..=253` with official constant/range names, derivation routines (`CAL`, `ACAL DCV`, `ACAL OHMS`, `ACAL AC`, `SCAL`), and probable hardware assemblies per the 3458A Calibration Manual (`03458-90017`) and Assembly-Level Repair Manual (`03458-90011`).
+  - Wired automatic constant-number decoding into `Pandora-3458A` error findings, Service footprint/self-test/fault-queue readouts, and stability-monitor error cells so `CAL VALUE OUT OF RANGE <id>` and `TEST VALUE OUT OF RANGE <id>` messages immediately identify the affected range and probable assembly.
+
+### Fixed
+- **HP 3458A Multi-Assembly Hardware Error Classification (`pandora-core`)**:
+  - Fixed `classify_hp3458a_error` so multi-assembly and non-A3 errors — including `CAL VALUE OUT OF RANGE`, `TEST VALUE OUT OF RANGE`, `TIMEOUT: UNABLE TO READ A/D`, `INTERNAL OVERLOAD`, `Isolator`, `Slave Test: Overload/Convergence/Interpolator`, and A1/A2 DAC convergence errors — are no longer misclassified as `Hp3458aErrorKind::A3HardwareFault`.
+  - Restricted `A3HardwareFault` strictly to A3-specific faults per the 3458A Assembly-Level Repair Manual (`03458-90011`, Table 9: `multislope rundown convergence`, `Interpolator Level Seek`, `Interpolator DAC Convergence`, `Reference Control Loop Failure`, `Slave Self Test`, `Slave Test: Gate Array`, `Unexpected Slave Processor Reset`), and added accurate multi-assembly probable-cause guidance in `diagnose_hp3458a_error_text`.
+- **Decoupled Column Resizing & Wider First Columns in 3458A Deep Analyzer Tables (`pandora-gui`)**:
+  - Scoped `theme::show_bidirectional_table` contents with a per-table `push_id` and isolated the `Cumulative Forecast Horizons (+1d to +1 Year)` and `Time to Consume 3458A Metrology Budgets (Point & 95% CI)` tables in `cal72_analyzer_ui.rs` so resizing vertical columns in one table no longer resizes the adjacent table.
+  - Increased the initial first-column widths (`160 px` for Forecast Horizons and `310 px` for Metrology Budgets) so row labels fit cleanly on a single line.
+
 ## [0.6.99] - 2026-12-24
 
 ### Changed

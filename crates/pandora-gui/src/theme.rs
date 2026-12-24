@@ -886,6 +886,7 @@ pub fn show_bidirectional_table<R>(
 ) -> egui::scroll_area::ScrollAreaOutput<R> {
     let max_scroll_h = bounded_table_scroll_height(ui, header_and_chrome_px, min_h, cap_h);
     let avail_w = ui.available_width();
+    let scope_id = ui.id().with(&id_salt);
     let mut area = egui::ScrollArea::horizontal()
         .id_salt(id_salt)
         .drag_to_scroll(false)
@@ -894,7 +895,10 @@ pub fn show_bidirectional_table<R>(
     if avail_w.is_finite() && avail_w > 1.0 {
         area = area.max_width(avail_w);
     }
-    area.show(ui, |ui| add_contents(ui, max_scroll_h))
+    area.show(ui, |ui| {
+        ui.push_id(scope_id, |ui| add_contents(ui, max_scroll_h))
+            .inner
+    })
 }
 
 /// Wraps a tabular `egui::Grid` (or non-`TableBuilder` data table) in a bounded 2D

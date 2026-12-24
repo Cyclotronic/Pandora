@@ -406,7 +406,11 @@ impl Service3458aPanel {
                         let errs = footprint
                             .errors
                             .iter()
-                            .map(|(c, m)| format!("{c}:{m}"))
+                            .map(|(c, m)| {
+                                pandora_instruments::hp3458a::annotate_hp3458a_error_with_cal_constant(
+                                    &format!("{c}:{m}"),
+                                )
+                            })
                             .collect::<Vec<_>>()
                             .join(" | ");
                         format!(
@@ -440,7 +444,11 @@ impl Service3458aPanel {
                     } else {
                         let err_s = errors
                             .iter()
-                            .map(|(c, m)| format!("{c}:{m}"))
+                            .map(|(c, m)| {
+                                pandora_instruments::hp3458a::annotate_hp3458a_error_with_cal_constant(
+                                    &format!("{c}:{m}"),
+                                )
+                            })
                             .collect::<Vec<_>>()
                             .join(" | ");
                         let aux_s = if auxerr_decoded.is_empty() {
@@ -2170,7 +2178,11 @@ impl Service3458aPanel {
                             aux.0,
                             aux.1.join("; "),
                             errs.iter()
-                                .map(|(c, m)| format!("{c}:{m}"))
+                                .map(|(c, m)| {
+                                    pandora_instruments::hp3458a::annotate_hp3458a_error_with_cal_constant(
+                                        &format!("{c}:{m}"),
+                                    )
+                                })
                                 .collect::<Vec<_>>()
                                 .join(" | ")
                         )

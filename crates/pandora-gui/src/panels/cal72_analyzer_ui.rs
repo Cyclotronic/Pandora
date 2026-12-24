@@ -3267,126 +3267,131 @@ impl Cal72AnalyzerPanel {
 
         ui.add_space(7.0);
         ui.columns(2, |cols| {
-            cols[0].label(RichText::new("Cumulative Forecast Horizons (+1d to +1 Year)").strong());
-            crate::theme::show_bidirectional_table(
-                &mut cols[0],
-                "deep_horizons_hscroll",
-                36.0,
-                80.0,
-                Some(240.0),
-                |ui, tbl_h| {
-                    TableBuilder::new(ui)
-                        .id_salt("deep_horizons_tbl")
-                        .striped(true)
-                        .resizable(true)
-                        .min_scrolled_height(80.0)
-                        .max_scroll_height(tbl_h)
-                        .column(Column::initial(132.0))
-                        .column(Column::initial(88.0))
-                        .column(Column::initial(92.0))
-                        .column(Column::initial(100.0))
-                        .column(Column::remainder().at_least(110.0))
-                        .header(24.0, |mut h| {
-                            for title in [
-                                "Horizon",
-                                "Δ From Now",
-                                "±95% Pred",
-                                "Worst w/ ±ΔT",
-                                &format!("Proj. {const_short}"),
-                            ] {
-                                h.col(|ui| {
-                                    ui.label(
-                                        RichText::new(title).strong().color(pal.text_secondary),
-                                    );
-                                });
-                            }
-                        })
-                        .body(|body| {
-                            body.rows(22.0, pr.horizons.len(), |mut row| {
-                                let r = &pr.horizons[row.index()];
-                                row.col(|ui| {
-                                    ui.label(RichText::new(&r.label).strong());
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(format!("{:+.2} ppm", r.delta_from_now_ppm));
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(format!("±{:.2} ppm", r.stat_ci95_ppm));
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(format!(
-                                        "±{:.2} ppm",
-                                        r.worst_case_with_temp_guard_ppm
-                                    ));
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(format!("{:.8}", r.projected_cal72));
+            cols[0].push_id("deep_horizons_col_scope_v2", |ui| {
+                ui.label(RichText::new("Cumulative Forecast Horizons (+1d to +1 Year)").strong());
+                crate::theme::show_bidirectional_table(
+                    ui,
+                    "deep_horizons_hscroll_v2",
+                    36.0,
+                    80.0,
+                    Some(240.0),
+                    |ui, tbl_h| {
+                        TableBuilder::new(ui)
+                            .id_salt("deep_horizons_tbl_v2")
+                            .striped(true)
+                            .resizable(true)
+                            .min_scrolled_height(80.0)
+                            .max_scroll_height(tbl_h)
+                            .column(Column::initial(160.0))
+                            .column(Column::initial(88.0))
+                            .column(Column::initial(92.0))
+                            .column(Column::initial(100.0))
+                            .column(Column::remainder().at_least(110.0))
+                            .header(24.0, |mut h| {
+                                for title in [
+                                    "Horizon",
+                                    "Δ From Now",
+                                    "±95% Pred",
+                                    "Worst w/ ±ΔT",
+                                    &format!("Proj. {const_short}"),
+                                ] {
+                                    h.col(|ui| {
+                                        ui.label(
+                                            RichText::new(title).strong().color(pal.text_secondary),
+                                        );
+                                    });
+                                }
+                            })
+                            .body(|body| {
+                                body.rows(22.0, pr.horizons.len(), |mut row| {
+                                    let r = &pr.horizons[row.index()];
+                                    row.col(|ui| {
+                                        ui.label(RichText::new(&r.label).strong());
+                                    });
+                                    row.col(|ui| {
+                                        ui.monospace(format!("{:+.2} ppm", r.delta_from_now_ppm));
+                                    });
+                                    row.col(|ui| {
+                                        ui.monospace(format!("±{:.2} ppm", r.stat_ci95_ppm));
+                                    });
+                                    row.col(|ui| {
+                                        ui.monospace(format!(
+                                            "±{:.2} ppm",
+                                            r.worst_case_with_temp_guard_ppm
+                                        ));
+                                    });
+                                    row.col(|ui| {
+                                        ui.monospace(format!("{:.8}", r.projected_cal72));
+                                    });
                                 });
                             });
-                        });
-                },
-            );
+                    },
+                );
+            });
 
-            cols[1].label(
-                RichText::new("Time to Consume 3458A Metrology Budgets (Point & 95% CI)").strong(),
-            );
-            crate::theme::show_bidirectional_table(
-                &mut cols[1],
-                "deep_budgets_hscroll",
-                36.0,
-                80.0,
-                Some(240.0),
-                |ui, tbl_h| {
-                    TableBuilder::new(ui)
-                        .id_salt("deep_budgets_tbl")
-                        .striped(true)
-                        .resizable(true)
-                        .min_scrolled_height(80.0)
-                        .max_scroll_height(tbl_h)
-                        .column(Column::initial(205.0))
-                        .column(Column::initial(64.0))
-                        .column(Column::initial(106.0))
-                        .column(Column::remainder().at_least(140.0))
-                        .header(24.0, |mut h| {
-                            for title in
-                                ["Metrology Budget", "Limit", "95% CI Range", "Hold Status"]
-                            {
-                                h.col(|ui| {
-                                    ui.label(
-                                        RichText::new(title).strong().color(pal.text_secondary),
-                                    );
-                                });
-                            }
-                        })
-                        .body(|body| {
-                            body.rows(22.0, pr.budgets.len(), |mut row| {
-                                let b = &pr.budgets[row.index()];
-                                row.col(|ui| {
-                                    ui.label(&b.budget_name);
-                                });
-                                row.col(|ui| {
-                                    ui.monospace(format!("±{:.2}", b.limit_ppm));
-                                });
-                                row.col(|ui| {
-                                    let ci_str = match (b.days_ci_low, b.days_ci_high) {
-                                        (Some(lo), Some(hi)) => format!("{lo:.1}..{hi:.1} d"),
-                                        (Some(lo), None) => format!("{lo:.1}..∞ d"),
-                                        _ => "∞".into(),
-                                    };
-                                    ui.monospace(ci_str);
-                                });
-                                row.col(|ui| {
-                                    let c = match b.days_to_reach {
-                                        Some(d) if d < 7.0 => pal.bad,
-                                        Some(d) if d < 30.0 => pal.weak,
-                                        _ => pal.good,
-                                    };
-                                    ui.label(RichText::new(&b.status_note).color(c).strong());
+            cols[1].push_id("deep_budgets_col_scope_v2", |ui| {
+                ui.label(
+                    RichText::new("Time to Consume 3458A Metrology Budgets (Point & 95% CI)")
+                        .strong(),
+                );
+                crate::theme::show_bidirectional_table(
+                    ui,
+                    "deep_budgets_hscroll_v2",
+                    36.0,
+                    80.0,
+                    Some(240.0),
+                    |ui, tbl_h| {
+                        TableBuilder::new(ui)
+                            .id_salt("deep_budgets_tbl_v2")
+                            .striped(true)
+                            .resizable(true)
+                            .min_scrolled_height(80.0)
+                            .max_scroll_height(tbl_h)
+                            .column(Column::initial(310.0))
+                            .column(Column::initial(64.0))
+                            .column(Column::initial(106.0))
+                            .column(Column::remainder().at_least(140.0))
+                            .header(24.0, |mut h| {
+                                for title in
+                                    ["Metrology Budget", "Limit", "95% CI Range", "Hold Status"]
+                                {
+                                    h.col(|ui| {
+                                        ui.label(
+                                            RichText::new(title).strong().color(pal.text_secondary),
+                                        );
+                                    });
+                                }
+                            })
+                            .body(|body| {
+                                body.rows(22.0, pr.budgets.len(), |mut row| {
+                                    let b = &pr.budgets[row.index()];
+                                    row.col(|ui| {
+                                        ui.label(&b.budget_name);
+                                    });
+                                    row.col(|ui| {
+                                        ui.monospace(format!("±{:.2}", b.limit_ppm));
+                                    });
+                                    row.col(|ui| {
+                                        let ci_str = match (b.days_ci_low, b.days_ci_high) {
+                                            (Some(lo), Some(hi)) => format!("{lo:.1}..{hi:.1} d"),
+                                            (Some(lo), None) => format!("{lo:.1}..∞ d"),
+                                            _ => "∞".into(),
+                                        };
+                                        ui.monospace(ci_str);
+                                    });
+                                    row.col(|ui| {
+                                        let c = match b.days_to_reach {
+                                            Some(d) if d < 7.0 => pal.bad,
+                                            Some(d) if d < 30.0 => pal.weak,
+                                            _ => pal.good,
+                                        };
+                                        ui.label(RichText::new(&b.status_note).color(c).strong());
+                                    });
                                 });
                             });
-                        });
-                },
-            );
+                    },
+                );
+            });
         });
     }
 

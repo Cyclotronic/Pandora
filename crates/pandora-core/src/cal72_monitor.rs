@@ -1395,16 +1395,20 @@ pub fn merge_slot_253_constants_dsv(samples: &mut [Cal72Sample], log_dir: &Path,
 /// numeric error codes, which are generic and overloaded across unrelated instrument subsystems.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Hp3458aErrorKind {
-    /// Confirmed A3 ADC / U180 hardware fault identified by explanatory text
-    /// (e.g. `multislope rundown convergence`, `CAL VALUE OUT OF RANGE` excluding A2/AC flatness,
-    /// `TIMEOUT: UNABLE TO READ A/D`, `INTERNAL OVERLOAD`).
+    /// Confirmed A3 A/D Converter & Inguard Logic hardware fault identified specifically by
+    /// explanatory text per the 3458A Assembly-Level Repair Manual (`03458-90011`, Table 9):
+    /// e.g. `multislope rundown convergence`, `Interpolator Level Seek`,
+    /// `Interpolator DAC Convergence`, `Reference Control Loop Failure`, `Slave Self Test`,
+    /// `Slave Test: Gate Array`, or `Unexpected Slave Processor Reset`.
     A3HardwareFault,
-    /// A5 NVRAM / calibration RAM / battery / checksum warning identified by explanatory text
-    /// (e.g. `SYSTEM ERROR -- Nonvolatile ram checksum`).
+    /// A5 Outguard Controller NVRAM / calibration RAM / battery / checksum warning identified by
+    /// explanatory text (e.g. `SYSTEM ERROR -- Nonvolatile ram checksum`).
     A5NvramWarning,
-    /// Non-A3 hardware/system warning identified by explanatory text
-    /// (e.g. `HARDWARE FAILURE -- FLATNESS DAC CONVERGENCE` on the A2 AC converter board,
-    /// or non-A3 `SYSTEM ERROR` / `HARDWARE FAILURE` messages).
+    /// Hardware/system warning that is either non-A3 (e.g. A1 DC Circuitry, A2 AC Converter,
+    /// A5 Outguard Controller) or multi-assembly (e.g. `CAL VALUE OUT OF RANGE <id>`,
+    /// `TEST VALUE OUT OF RANGE <id>`, `TIMEOUT: UNABLE TO READ A/D`, `INTERNAL OVERLOAD`,
+    /// `Isolator Does Not Respond`, `Slave Test: Overload/Convergence/Interpolator`) and must not
+    /// be blindly attributed exclusively to the A3 A/D board.
     NonA3HardwareWarning,
     /// Syntax, parameter, bare numeric code without explanatory text, or other non-hardware entry.
     Other,
@@ -1511,26 +1515,94 @@ impl Hp3458aErrorSummary {
                     self.clean_cycles_after_last_non_a3
                 )
             };
-            let raw_lower = raw.to_ascii_lowercase();
-            let board_hint = if raw_lower.contains("flatness")
-                || raw_lower.contains("dac convergence")
-                || raw_lower.contains("ac converter")
-                || raw_lower.contains("rms converter")
-                || raw_lower
-                    .split(|c: char| !c.is_ascii_alphanumeric())
-                    .any(|w| w == "a2")
-            {
-                ", A2 AC converter board — separate from A3 ADC health"
-            } else {
-                ", non-A3 subsystem"
-            };
+            let diag = diagnose_hp3458a_error_text(raw);
+            let annotated =
+                pandora_instruments::hp3458a::annotate_hp3458a_error_with_cal_constant(raw);
             out.push(format!(
-                "Non-A3 hardware/system warning ({} event(s), {status}{board_hint}): last at {ts_str} — \"{raw}\".",
+                "Hardware/system warning ({} event(s), {status}): last at {ts_str} — \"{annotated}\". {diag}",
                 self.non_a3_warning_count
             ));
         }
         out
     }
+}
+
+/// Returns an assembly-level probable-cause diagnostic sentence for an HP/Agilent/Keysight 3458A
+/// hardware/system error message, based on the 3458A Calibration Manual (`03458-90017`) and
+/// Assembly-Level Repair Manual (`03458-90011`, Chapter 4 & Table 9).
+pub fn diagnose_hp3458a_error_text(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+
+    if lower.contains("cal value out of range")
+        || lower.contains("test value out of range")
+        || lower.contains("invalid cal value")
+    {
+        if let Some(id) = pandora_instruments::hp3458a::extract_cal_constant_id_from_error(raw) {
+            if let Some(info) = pandora_instruments::hp3458a::lookup_cal_constant(id) {
+                return format!(
+                    "Affected calibration constant #{}: {} ({}). Probable assembly: {}. Verify inputs are disconnected and meter is warmed up (>=4 h); also check A4/A6 power supply rails and A5 CalRAM.",
+                    info.id, info.name, info.derived_from, info.probable_assembly
+                );
+            }
+        }
+        return "Multi-assembly calibration/test range fault: may originate from A1 (DC Circuitry), A2 (AC Converter), A3 (A/D Converter), A5 (CalRAM/NVRAM), A4/A6 (Power Supplies), A9 (DC Reference), or external leads / insufficient warm-up. Check power supply rails first and query ERRSTR?/AUXERR? for the specific constant ID.".to_string();
+    }
+
+    if lower.contains("unable to read a/d") || lower.contains("a/d timeout") {
+        return "Multi-assembly A/D communication timeout (not exclusively A3): check A4/A6 Inguard & Outguard power supply rails first, then the inguard/outguard optical isolation link (A3<->A5), A5 (Outguard Controller), and A3 (A/D Converter & Inguard Logic).".to_string();
+    }
+
+    if lower.contains("internal overload") || lower.contains("slave test: overload") {
+        return "Multi-assembly internal overload (not exclusively A3): verify no external signal/leads remain on terminals during ACAL/TEST, then check A1 (DC Circuitry), A2 (AC Converter), A3 (A/D Converter), and A4 (Inguard Power Supply) rails.".to_string();
+    }
+
+    if lower.contains("dc vos dac")
+        || lower.contains("precharge dac")
+        || lower.contains("slave test: dc board")
+    {
+        return "Probable assembly: A1 (DC Circuitry) — separate from A3 ADC health.".to_string();
+    }
+
+    if lower.contains("flatness")
+        || lower.contains("mc dac")
+        || lower.contains("level dac")
+        || lower.contains("ac vos dac")
+        || lower.contains("atten hf dac")
+        || lower.contains("ac amp hf dac")
+        || lower.contains("ac converter")
+        || lower.contains("rms converter")
+        || lower.contains("slave test: ac board")
+        || lower.contains("slave test: intr data")
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| w == "a2")
+    {
+        return "Probable assembly: A2 (AC Converter) — separate from A3 ADC health.".to_string();
+    }
+
+    if lower.contains("slave test: convergence")
+        || lower.contains("slave test: covergence")
+        || lower.contains("slave test: interpolator")
+    {
+        return "Multi-assembly self-test fault: probable cause is A1 (DC Circuitry) or A3 (A/D Converter & Inguard Logic); check A4/A6 power supply rails first.".to_string();
+    }
+
+    if lower.contains("isolator") {
+        return "Multi-assembly isolation-link fault: probable cause is A3 (A/D Converter & Inguard Logic) or A5 (Outguard Controller); check A4/A6 power supply rails first.".to_string();
+    }
+
+    if lower.contains("dtack")
+        || lower.contains("hpib")
+        || lower.contains("uart")
+        || lower.contains("timer")
+        || lower.contains("rom ")
+        || lower.contains("optional ram")
+    {
+        return "Probable assembly: A5 (Outguard Controller) — separate from A3 ADC health."
+            .to_string();
+    }
+
+    "Non-A3 or multi-assembly hardware/system warning — check A4/A6 power supply rails and run TEST / AUXERR? to isolate the affected assembly.".to_string()
 }
 
 /// Checks whether `s` begins with an integer error code (`digits` followed by `:`, `,`, whitespace, or end).
@@ -1646,11 +1718,38 @@ fn classify_hp3458a_error(message: &str) -> Hp3458aErrorKind {
             .any(|w| w == needle)
     };
 
-    // 2. Explicit A2 AC converter / flatness warnings (never misattributed to A3 ADC).
-    if msg.contains("flatness")
-        || msg.contains("dac convergence")
+    // 2. Explicit non-A3 / multi-assembly hardware warnings (never misattributed exclusively to A3 ADC).
+    // Per Keysight 3458A Assembly-Level Repair Manual (03458-90011, pp. 77-79):
+    // - CAL VALUE OUT OF RANGE / TEST VALUE OUT OF RANGE can implicate A1, A2, A3, A5, A4/A6, or A9.
+    // - TIMEOUT: UNABLE TO READ A/D can implicate A4/A6 power supplies, optical isolator, A5, or A3.
+    // - INTERNAL OVERLOAD can implicate external inputs, A1, A2, A3, or A4 power supply.
+    // - Slave Test: Overload/Convergence/Interpolator implicate both A1 and A3; Isolator implicates A3 or A5.
+    // - DC VOS / Precharge DAC implicate A1; Flatness/MC/Level/AC VOS/HF DACs implicate A2.
+    if msg.contains("cal value out of range")
+        || msg.contains("test value out of range")
+        || msg.contains("invalid cal value")
+        || msg.contains("unable to read a/d")
+        || msg.contains("a/d timeout")
+        || msg.contains("internal overload")
+        || msg.contains("slave test: overload")
+        || msg.contains("slave test: convergence")
+        || msg.contains("slave test: covergence")
+        || msg.contains("slave test: interpolator")
+        || msg.contains("slave test: dc board")
+        || msg.contains("slave test: ac board")
+        || msg.contains("slave test: intr data")
+        || msg.contains("isolator")
+        || msg.contains("dc vos dac")
+        || msg.contains("precharge dac")
+        || msg.contains("flatness")
+        || msg.contains("mc dac")
+        || msg.contains("level dac")
+        || msg.contains("ac vos dac")
+        || msg.contains("atten hf dac")
+        || msg.contains("ac amp hf dac")
         || msg.contains("ac converter")
         || msg.contains("rms converter")
+        || msg.contains("dtack")
         || has_word("a2")
     {
         return Hp3458aErrorKind::NonA3HardwareWarning;
@@ -1667,21 +1766,17 @@ fn classify_hp3458a_error(message: &str) -> Hp3458aErrorKind {
         && !msg.contains("non a3")
         && !msg.contains("non_a3");
 
-    // 3. Confirmed A3 ADC / U180 / multislope rundown / A/D timeout / CAL value out of range faults.
+    // 3. Confirmed A3 A/D Converter & Inguard Logic faults per 03458-90011 Table 9.
     if msg.contains("rundown")
         || msg.contains("multislope")
         || msg.contains("multi-slope")
-        || msg.contains("convergence")
-        || msg.contains("unable to read a/d")
-        || msg.contains("a/d timeout")
-        || msg.contains("a/d")
-        || msg.contains("adc")
-        || msg.contains("cal value out of range")
-        || msg.contains("internal overload")
+        || msg.contains("interpolator level seek")
+        || msg.contains("interpolator dac")
+        || msg.contains("reference control loop")
+        || msg.contains("slave self test")
+        || msg.contains("slave test: gate array")
+        || msg.contains("unexpected slave processor reset")
         || msg.contains("u180")
-        || msg.contains("integrator")
-        || msg.contains("balance")
-        || msg.contains("slope")
         || msg.contains("cal 72")
         || msg.contains("cal72")
         || msg.contains("cal? 72")
@@ -1729,13 +1824,15 @@ pub fn parse_hp3458a_err_codes(err_codes: &str) -> Vec<ParsedHp3458aError> {
         .collect()
 }
 
-/// Returns `true` if `err_codes` contains a confirmed HP 3458A A3 ADC / `CAL? 72` hardware fault
-/// based solely on explanatory error text (e.g. `multislope rundown convergence`,
-/// `CAL VALUE OUT OF RANGE`, `TIMEOUT: UNABLE TO READ A/D`, `INTERNAL OVERLOAD`).
+/// Returns `true` if `err_codes` contains a confirmed HP 3458A A3 A/D Converter & Inguard Logic
+/// hardware fault based solely on explanatory error text (e.g. `multislope rundown convergence`,
+/// `Interpolator Level Seek`, `Interpolator DAC Convergence`, `Reference Control Loop Failure`,
+/// `Slave Self Test`, `Slave Test: Gate Array`, `Unexpected Slave Processor Reset`).
 ///
-/// Explicitly ignores numeric error codes alone and does NOT trigger on
-/// `SYSTEM ERROR -- Nonvolatile ram checksum` (A5 NVRAM), `FLATNESS DAC CONVERGENCE` (A2 AC board),
-/// syntax/parameter errors, or bare numeric codes with no explanation.
+/// Explicitly ignores numeric error codes alone and does NOT misclassify multi-assembly or non-A3
+/// errors (`CAL VALUE OUT OF RANGE`, `TIMEOUT: UNABLE TO READ A/D`, `INTERNAL OVERLOAD`,
+/// `SYSTEM ERROR -- Nonvolatile ram checksum`, `FLATNESS DAC CONVERGENCE`, syntax/parameter errors,
+/// or bare numeric codes with no explanation) as A3-only faults.
 pub fn err_codes_have_a3_fault(err_codes: &str) -> bool {
     parse_hp3458a_err_codes(err_codes)
         .iter()
@@ -6365,19 +6462,63 @@ CAL? 176 = 39.56
             Hp3458aErrorKind::NonA3HardwareWarning
         );
 
-        // Full explanatory text for A3 hardware faults triggers A3HardwareFault regardless of code.
-        assert!(err_codes_have_a3_fault(
-            "205:HARDWARE FAILURE -- CAL VALUE OUT OF RANGE"
-        ));
-        assert!(err_codes_have_a3_fault(
-            "209:HARDWARE FAILURE -- TIMEOUT: UNABLE TO READ A/D"
-        ));
-        assert!(err_codes_have_a3_fault(
-            "HARDWARE FAILURE -- TIMEOUT: UNABLE TO READ A/D"
-        ));
-        assert!(err_codes_have_a3_fault(
-            "SYSTEM ERROR -- multislope rundown convergence"
-        ));
+        // Multi-assembly errors MUST NOT be misclassified as A3-only hardware faults.
+        for multi in [
+            "205:HARDWARE FAILURE -- CAL VALUE OUT OF RANGE",
+            "205:HARDWARE FAILURE -- CAL VALUE OUT OF RANGE 78",
+            "205:HARDWARE FAILURE -- CAL VALUE OUT OF RANGE 195",
+            "205:HARDWARE FAILURE -- TEST VALUE OUT OF RANGE 72",
+            "209:HARDWARE FAILURE -- TIMEOUT: UNABLE TO READ A/D",
+            "HARDWARE FAILURE -- TIMEOUT: UNABLE TO READ A/D",
+            "209:HARDWARE FAILURE -- INTERNAL OVERLOAD",
+            "204:HARDWARE FAILURE -- DC VOS DAC CONVERGENCE",
+            "204:HARDWARE FAILURE -- PRECHARGE DAC CONVERGENCE",
+            "200:HARDWARE FAILURE -- ISOLATOR DOES NOT RESPOND",
+            "202:HARDWARE FAILURE -- SLAVE TEST: CONVERGENCE",
+        ] {
+            assert!(
+                !err_codes_have_a3_fault(multi),
+                "multi-assembly/non-A3 error `{multi}` must NOT classify as A3HardwareFault"
+            );
+            assert_eq!(
+                parse_hp3458a_err_codes(multi)[0].kind,
+                Hp3458aErrorKind::NonA3HardwareWarning,
+                "expected NonA3HardwareWarning for `{multi}`"
+            );
+        }
+
+        // Confirmed A3-specific faults per 03458-90011 Table 9 still trigger A3HardwareFault.
+        for a3_specific in [
+            "SYSTEM ERROR -- multislope rundown convergence",
+            "204:HARDWARE FAILURE -- INTERPOLATOR LEVEL SEEK",
+            "204:HARDWARE FAILURE -- INTERPOLATOR DAC CONVERGENCE",
+            "204:HARDWARE FAILURE -- REFERENCE CONTROL LOOP FAILURE",
+            "202:HARDWARE FAILURE -- SLAVE TEST: GATE ARRAY",
+            "200:HARDWARE FAILURE -- UNEXPECTED SLAVE PROCESSOR RESET",
+        ] {
+            assert!(
+                err_codes_have_a3_fault(a3_specific),
+                "confirmed A3 fault `{a3_specific}` must classify as A3HardwareFault"
+            );
+        }
+
+        // CAL VALUE OUT OF RANGE xxx findings include the exact constant/range name & probable assembly.
+        let mut cal_oor = make_clean_cal72_session(16);
+        cal_oor.last_mut().unwrap().err_codes =
+            "205:HARDWARE FAILURE -- CAL VALUE OUT OF RANGE 78".to_string();
+        let ana_oor = analyze_slot("slot_oor", &cal_oor);
+        assert_ne!(ana_oor.verdict, U180HealthVerdict::CriticalHardwareFault);
+        assert_eq!(ana_oor.hardware_fault_count, 0);
+        assert!(
+            ana_oor.findings.iter().any(|f| {
+                f.contains("CAL #78")
+                    && f.contains("OHM gain 10 kΩ")
+                    && f.contains("ACAL OHMS")
+                    && f.contains("A1 (DC Circuitry)")
+            }),
+            "expected CAL #78 constant/range & A1 assembly in findings: {:?}",
+            ana_oor.findings
+        );
 
         // Never classify based on bare error code numbers with no explanatory text.
         for bare in ["114", "204", "205", "209", "0"] {
@@ -6472,7 +6613,7 @@ CAL? 176 = 39.56
         // Recurring A3 faults (2+ events) -> CriticalHardwareFault even if latest row is clean.
         let mut recurring = make_clean_cal72_session(16);
         recurring[1].err_codes = rundown.to_string();
-        recurring[5].err_codes = "205:HARDWARE FAILURE -- CAL VALUE OUT OF RANGE".to_string();
+        recurring[5].err_codes = "204:HARDWARE FAILURE -- INTERPOLATOR LEVEL SEEK".to_string();
         let ana_rec = analyze_slot("slot_err", &recurring);
         assert_eq!(ana_rec.verdict, U180HealthVerdict::CriticalHardwareFault);
         assert_eq!(ana_rec.hardware_fault_count, 2);
@@ -6480,7 +6621,7 @@ CAL? 176 = 39.56
             ana_rec
                 .findings
                 .iter()
-                .any(|f| f.contains("recurring") && f.contains("CAL VALUE OUT OF RANGE")),
+                .any(|f| f.contains("recurring") && f.contains("INTERPOLATOR LEVEL SEEK")),
             "expected recurring A3 fault finding: {:?}",
             ana_rec.findings
         );
