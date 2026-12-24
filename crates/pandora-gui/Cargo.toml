@@ -28,6 +28,10 @@ path = "src/bin/datron_cal.rs"
 name = "Pandora-PPA"
 path = "src/bin/characterization.rs"
 
+[[bin]]
+name = "Pandora-Gateway"
+path = "src/bin/gateway.rs"
+
 [dependencies]
 chrono.workspace = true
 serde.workspace = true

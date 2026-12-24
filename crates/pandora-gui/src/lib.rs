@@ -8,6 +8,7 @@ pub mod characterization;
 pub mod cli;
 pub mod file_dialog;
 pub mod formatting;
+pub mod gateway;
 pub mod grid;
 pub mod limits;
 pub mod linked_plot;

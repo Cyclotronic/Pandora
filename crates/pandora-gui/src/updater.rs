@@ -17,6 +17,9 @@ pub const APP_GIT_HASH: &str = env!("CAL5700_GIT_HASH");
 /// Published binary stem of the standalone parametric analyzer.
 pub const PPA_BIN_NAME: &str = "Pandora-PPA";
 
+/// Published binary stem of the standalone GPIB gateway workbench utility.
+pub const GATEWAY_BIN_NAME: &str = "Pandora-Gateway";
+
 pub const REPO_WEB_URL: &str = "https://github.com/Cyclotronic/Pandora";
 pub const RELEASES_WEB_URL: &str = "https://github.com/Cyclotronic/Pandora/releases";
 pub const LATEST_RELEASE_API_URL: &str =

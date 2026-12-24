@@ -1,8 +1,16 @@
 # Changelog
 
-All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA`) are documented in this file.
+All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, `Pandora-PPA`, and `Pandora-Gateway`) are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
+
+## [0.6.115] - 2026-12-24
+
+### Added
+- **Pandora Gateway Workbench (`Pandora-Gateway`) Standalone Utility (`pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added the new `Pandora-Gateway` binary built around an extensible multi-gateway profile abstraction (`GatewayProfileKind`: Agilent/Keysight E5810A, Standard VXI-11/VXI-11.2, and preview Prologix profiles) with explicit capability provenance (`standard-defined`, `firmware-present`, `wrapper-blocked`, `hardware-verified`, `failed/degraded`, `unknown`).
+  - Added 8 operator workspaces: **Connect & Overview** (direct IP/portmapper resolution with zero UPnP requirement and named profile persistence in `Pandora-Gateway.local.json`), **Instruments** (PAD/SAD selection and explicit operator-initiated NDAC listener discovery separating bus presence from documented ID queries), **I/O Console** (text/hex write/read/query, configurable termination/timeout, hex + decoded view, partial-reply preservation, STB/Trigger/Clear/Local/Remote/Lock/Unlock, and honest abort fallback), **GPIB Bus** (Bus Status LEDs and typed VXI-11.2 interface operations with bus-wide warnings), **E5810A Advanced** (opt-in VXI-11 introspection, packed selector 9, buffer/hint controls, and isolated SICL-LAN parallel poll, local lockout, and T1 timing keeping requested vs quantized readback separate), **Serial Terminal** (SICL-LAN `COM1` / `COM1,488` I/O, serial framing, modem lines, BREAK, and non-mutating status snapshots), **Gateway Health & Configuration** (strictly non-mutating HTTP/XML health polling and temperature/gap graphing, complete-form configuration diffing, explicit Save & Reboot confirmation, and A.01.10 UPnP/SSDP guidance), and **Records & Diagnostics** (transfer/capability journal with JSON, CSV, and Markdown report export supporting optional identity redaction).
+  - Added unified launch modes (`--gui`, `--tui`, `--headless` embedded HTTP Web UI with `X-Pandora-Request-Id` write-replay protection, `--sim`, and `--smoke`) plus a deterministic simulated E5810A bench and CI smoke coverage.
 
 ## [0.6.114] - 2026-12-24
 

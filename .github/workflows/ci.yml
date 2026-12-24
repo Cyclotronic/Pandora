@@ -67,6 +67,7 @@ jobs:
           cargo run -p pandora-gui --bin Pandora-Datron --locked -- --smoke
           cargo run -p pandora-gui --bin Pandora-3458A --locked -- --smoke
           cargo run -p pandora-gui --bin Pandora-PPA --locked -- --smoke
+          cargo run -p pandora-gui --bin Pandora-Gateway --locked -- --smoke
 
       - name: Build release binaries
         run: cargo build --release --locked -p pandora-gui --bins

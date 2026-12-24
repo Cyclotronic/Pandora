@@ -4,6 +4,7 @@
 
 pub mod e5810a;
 pub mod gate;
+pub mod gateway_http;
 pub mod hub;
 pub mod journal;
 pub mod lxi;
@@ -17,6 +18,7 @@ pub mod vxi11;
 
 pub use e5810a::*;
 pub use gate::*;
+pub use gateway_http::*;
 pub use hub::*;
 pub use journal::*;
 pub use lxi::*;

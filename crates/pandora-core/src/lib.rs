@@ -8,6 +8,7 @@ pub mod diagnostics;
 pub mod divider;
 pub mod engine;
 pub mod fluke57xx_specs;
+pub mod gateway;
 pub mod gum_mc;
 pub mod log_migration;
 pub mod manual_specs;
