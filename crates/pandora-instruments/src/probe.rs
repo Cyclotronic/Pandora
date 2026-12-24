@@ -180,9 +180,18 @@ impl InstrumentProbeKind {
                 supports_display_text: false,
                 max_display_chars: 0,
             },
-            Self::Smu(SmuFamily::Keithley237) => InstrumentProbeCapabilities {
-                id_query: "U0X",
-                supports_serial: false,
+            Self::Smu(SmuFamily::Keithley236 | SmuFamily::Keithley237 | SmuFamily::Keithley238) => {
+                InstrumentProbeCapabilities {
+                    id_query: "U0X",
+                    supports_serial: false,
+                    supports_cal_date: false,
+                    supports_display_text: false,
+                    max_display_chars: 0,
+                }
+            }
+            Self::Smu(SmuFamily::ExternalDmm) => InstrumentProbeCapabilities {
+                id_query: "*IDN?",
+                supports_serial: true,
                 supports_cal_date: false,
                 supports_display_text: false,
                 max_display_chars: 0,

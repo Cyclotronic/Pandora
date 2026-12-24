@@ -4,6 +4,27 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.116] - 2026-12-24
+
+### Added
+- **Keithley / Tektronix DMM6500 Driver & Full Pandora DMM Detector Suite in `Pandora-PPA` (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added typed SCPI driver `pandora_instruments::dmm6500` supporting DCV, ACV, DCI, ACI, 2W/4W Ohms, Capacitance, Temperature, Frequency, Period, Diode, Continuity, Ratio, NPLC (`0.0005..=15`), Auto-Zero, Offset Compensation, Hi-Z / 10 MΩ input impedance, and 10-channel scanner routing.
+  - Expanded `DeltaDetectorKind` and `SmuFamily::ExternalDmm` so all Pandora DMMs (HP 3458A, Fluke 8508A, Datron 1281/1271/4950, Keithley 2001/2002/2182A/182/DMM6500, HP 34420A, Fluke 5790A, Generic SCPI) are available as PPA detectors alongside SMUs.
+- **Zero-SMU Configurations & PPA Datalogger Workspace (`pandora-core`, `pandora-gui`)**:
+  - Added `PpaOperatingMode::Datalogger` and the dedicated **Datalogger** workspace modeled on `Pandora-3458A` (Combined All-Detectors Time-Series Chart with ppm/absolute toggle, Per-Channel Detail Chart with Mean line, GUM Type A Distribution Histogram, live KPI statistics, and CSV export) allowing both DMMs and SMUs to operate as detectors without sweeping parameters, including zero-SMU setups for manual or non-remote sources.
+- **Keithley 236 & Keithley 238 Source-Measure Unit Support (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added `SmuFamily::Keithley236` (±110 V / ±100 mA, 11 W) and `SmuFamily::Keithley238` (±110 V / ±1 A, two-tier SOA: ±1 A up to ±15 V and ±100 mA up to ±110 V) alongside `Keithley237` with shared IEEE-488.1 DDC command generation and per-model Safe Operating Area validation.
+- **Dual Parallel Thermal Control (`Thermal Control A` & `Thermal Control B`) & Extended Slope Algorithms (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Renamed `Thermal Sweep & TC` to **Thermal Control A** and added an independent second instance **Thermal Control B** for dual-chamber setups, each with a master **ACTIVE (Parallel Sync)** toggle so active thermal controllers operate coherently in parallel with VI-Tracer sweeps and Datalogger sampling.
+  - Added **Double Trapezoid** (`T1..T5`, durations `A..I` with base temperatures at start, middle, and end), **Static Point**, and **Step Point** (`T1` for `X` -> `T2` for `Y`) software-slope algorithms.
+  - Added `ThermalDurationUnit` switching all step, ramp, and hold durations across every algorithm between **Seconds**, **Minutes**, **Hours**, and **Samples**.
+  - Added full TEC temperature sensor parameter controls (type, sensor current, Callendar-Van Dusen / Steinhart-Hart calibration coefficients, offset/gain, resistance limits) and per-channel reference thermometer settings (`CH1..CH4` sensor type, current, calibration model & coefficients, and limits).
+
+### Changed
+- **Refactored `Hardware Setup` Workspace & High-Contrast Titles (`pandora-gui`)**:
+  - Renamed `Instrument & Modules` to **Hardware Setup**, moved it to the top of the `Pandora-PPA` page selector, and added one-click **+ Add DMM Detector** and **0-SMU Detector-Only Setup** controls.
+  - Audited and applied high-contrast `Palette::table_chart_title` coloring to remaining page and chart titles across `Pandora-PPA` and `Pandora-3458A`.
+
 ## [0.6.115] - 2026-12-24
 
 ### Added

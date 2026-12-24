@@ -799,31 +799,56 @@ impl Keithley6430Option {
     }
 }
 
-/// External nanovoltmeter / precision voltmeter detector for Delta-Mode low-resistance sweeps.
+/// External nanovoltmeter / precision DMM detector supported by PPA (both for Delta-Mode
+/// low-resistance sweeps and for standalone / zero-SMU Datalogger mode).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DeltaDetectorKind {
     #[default]
     Keithley2182A,
     Hp3458A,
+    Fluke8508A,
+    Datron1281,
+    Datron1271,
+    Datron4950,
     Keithley2001Or2002,
+    KeithleyDmm6500,
+    Keithley182,
+    Hp34420A,
+    Fluke5790A,
     GenericScpiVoltmeter,
 }
 
 impl DeltaDetectorKind {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 12] = [
         Self::Keithley2182A,
         Self::Hp3458A,
+        Self::Fluke8508A,
+        Self::Datron1281,
+        Self::Datron1271,
+        Self::Datron4950,
         Self::Keithley2001Or2002,
+        Self::KeithleyDmm6500,
+        Self::Keithley182,
+        Self::Hp34420A,
+        Self::Fluke5790A,
         Self::GenericScpiVoltmeter,
     ];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Keithley2182A => "Keithley 2182 / 2182A Nanovoltmeter (1 nV res)",
-            Self::Hp3458A => "HP / Agilent 3458A 8.5-Digit DMM",
-            Self::Keithley2001Or2002 => "Keithley 2001 / 2002 Precision DMM",
-            Self::GenericScpiVoltmeter => "Generic SCPI DC Voltmeter",
+            Self::Hp3458A => "HP / Agilent / Keysight 3458A 8.5-Digit DMM",
+            Self::Fluke8508A => "Fluke 8508A 8.5-Digit Reference Multimeter",
+            Self::Datron1281 => "Datron / Wavetek 1281 8.5-Digit DMM",
+            Self::Datron1271 => "Datron / Wavetek 1271 8.5-Digit DMM",
+            Self::Datron4950 => "Datron / Wavetek 4950 Multi-Function Transfer Standard",
+            Self::Keithley2001Or2002 => "Keithley 2001 / 2002 7.5/8.5-Digit Precision DMM",
+            Self::KeithleyDmm6500 => "Keithley / Tektronix DMM6500 6.5-Digit Touchscreen DMM",
+            Self::Keithley182 => "Keithley 182 Sensitive Digital Voltmeter (1 nV res)",
+            Self::Hp34420A => "HP / Agilent 34420A 7.5-Digit NanoVolt / Micro-Ohm Meter",
+            Self::Fluke5790A => "Fluke 5790A / 5790B AC Measurement Standard",
+            Self::GenericScpiVoltmeter => "Generic SCPI DC Voltmeter / DMM",
         }
     }
 
@@ -831,8 +856,16 @@ impl DeltaDetectorKind {
         match self {
             Self::Keithley2182A => "Keithley 2182A",
             Self::Hp3458A => "HP 3458A",
+            Self::Fluke8508A => "Fluke 8508A",
+            Self::Datron1281 => "Datron 1281",
+            Self::Datron1271 => "Datron 1271",
+            Self::Datron4950 => "Datron 4950",
             Self::Keithley2001Or2002 => "Keithley 2001/2002",
-            Self::GenericScpiVoltmeter => "SCPI Voltmeter",
+            Self::KeithleyDmm6500 => "Keithley DMM6500",
+            Self::Keithley182 => "Keithley 182",
+            Self::Hp34420A => "HP 34420A",
+            Self::Fluke5790A => "Fluke 5790A",
+            Self::GenericScpiVoltmeter => "SCPI DMM",
         }
     }
 
@@ -840,7 +873,15 @@ impl DeltaDetectorKind {
         match self {
             Self::Keithley2182A => 7,
             Self::Hp3458A => 22,
+            Self::Fluke8508A => 16,
+            Self::Datron1281 => 16,
+            Self::Datron1271 => 16,
+            Self::Datron4950 => 16,
             Self::Keithley2001Or2002 => 16,
+            Self::KeithleyDmm6500 => 16,
+            Self::Keithley182 => 7,
+            Self::Hp34420A => 23,
+            Self::Fluke5790A => 6,
             Self::GenericScpiVoltmeter => 20,
         }
     }
@@ -848,11 +889,12 @@ impl DeltaDetectorKind {
     pub const fn idn_command(self) -> &'static str {
         match self {
             Self::Hp3458A => "ID?",
+            Self::Keithley182 => "U0X",
             _ => "*IDN?",
         }
     }
 
-    /// Generates initialization commands for the external nanovoltmeter / voltmeter before a Delta-Mode sweep.
+    /// Generates initialization commands for the external nanovoltmeter / DMM before a Delta-Mode sweep.
     pub fn init_commands(self, channel: u8, nplc: f64) -> Vec<String> {
         let ch = channel.clamp(1, 2);
         let n = nplc.clamp(0.01, 50.0);
@@ -870,11 +912,32 @@ impl DeltaDetectorKind {
                 format!("NPLC {n:.3}"),
                 "TARM HOLD".to_string(),
             ],
+            Self::Fluke8508A => vec![
+                "DCV AUTO,RESL7,FAST_OFF".to_string(),
+                "TRG_SRCE EXT".to_string(),
+            ],
+            Self::Datron1281 | Self::Datron1271 | Self::Datron4950 => {
+                vec!["DCV AUTO,RESL7".to_string(), "TRG_SRCE EXT".to_string()]
+            }
             Self::Keithley2001Or2002 => vec![
                 ":SENS:FUNC 'VOLT:DC'".to_string(),
                 format!(":SENS:VOLT:DC:NPLC {n:.3}"),
                 ":SENS:VOLT:DC:RANG:AUTO ON".to_string(),
             ],
+            Self::KeithleyDmm6500 => vec![
+                ":SENS:FUNC \"VOLT:DC\"".to_string(),
+                format!(":SENS:VOLT:DC:NPLC {:.4}", n.clamp(0.0005, 15.0)),
+                ":SENS:VOLT:DC:RANG:AUTO ON".to_string(),
+                ":SENS:VOLT:DC:AZER ON".to_string(),
+                ":SENS:VOLT:DC:INP AUTO".to_string(),
+            ],
+            Self::Keithley182 => vec!["R0S2N1X".to_string()],
+            Self::Hp34420A => vec![
+                ":CONF:VOLT:DC AUTO".to_string(),
+                format!(":SENS:VOLT:DC:NPLC {:.3}", n.clamp(0.02, 200.0)),
+                format!(":ROUT:TERM FRON{ch}"),
+            ],
+            Self::Fluke5790A => vec!["INPUT INPUT1".to_string(), "RANGE AUTO".to_string()],
             Self::GenericScpiVoltmeter => vec![":CONF:VOLT:DC AUTO".to_string()],
         }
     }
@@ -882,9 +945,14 @@ impl DeltaDetectorKind {
     /// Single triggered voltage reading query for the external detector.
     pub const fn measure_voltage_query(self) -> &'static str {
         match self {
-            Self::Keithley2182A => ":READ?",
+            Self::Keithley2182A
+            | Self::Keithley2001Or2002
+            | Self::KeithleyDmm6500
+            | Self::Hp34420A => ":READ?",
             Self::Hp3458A => "TARM SGL",
-            Self::Keithley2001Or2002 => ":READ?",
+            Self::Fluke8508A | Self::Datron1281 | Self::Datron1271 | Self::Datron4950 => "X?",
+            Self::Keithley182 => "X",
+            Self::Fluke5790A => "VAL?",
             Self::GenericScpiVoltmeter => ":MEAS:VOLT:DC?",
         }
     }

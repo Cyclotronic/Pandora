@@ -270,9 +270,31 @@ impl PpaInstrumentRole {
     }
 }
 
+/// Top-level operating mode for Pandora Parametric Analyzer (PPA).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PpaOperatingMode {
+    /// Parametric I-V / Delta-Mode sweep mode (requires at least one SMU source).
+    #[default]
+    Sweep,
+    /// Multi-channel Datalogger mode without sweeping (supports DMM-only 0-SMU and SMU+DMM setups).
+    Datalogger,
+}
+
+impl PpaOperatingMode {
+    pub const ALL: [Self; 2] = [Self::Sweep, Self::Datalogger];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sweep => "Parametric Sweep (SMU)",
+            Self::Datalogger => "Datalogger (No Sweep / 0-SMU OK)",
+        }
+    }
+}
+
 /// Independent instrument instance managed by the PPA multi-instrument engine (up to 32 instances).
 /// Instances may share the same instrument model on different interface buses or use completely
-/// different SMU / electrometer drivers altogether.
+/// different SMU / electrometer / precision DMM detector drivers altogether.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PpaInstrumentInstance {
     pub id: u32,
@@ -293,10 +315,29 @@ pub struct PpaInstrumentInstance {
     pub electrometer_model: KeithleyElectrometerModel,
     #[serde(default)]
     pub k6430_option: Keithley6430Option,
+    /// External precision DMM model when `family == SmuFamily::ExternalDmm`.
+    #[serde(default)]
+    pub detector_kind: DeltaDetectorKind,
+    /// Measurement function when used as a detector in PPA Datalogger mode.
+    #[serde(default)]
+    pub datalog_function: crate::datalogger::DatalogFunction,
+    /// Integration NPLC when used as a detector in PPA Datalogger mode.
+    #[serde(default = "default_datalog_nplc")]
+    pub datalog_nplc: f64,
+    /// Fixed range (or `None` = AUTO) when used as a detector in PPA Datalogger mode.
+    #[serde(default)]
+    pub datalog_range: Option<f64>,
+    /// Include this instrument (SMU or DMM) as a detector channel in PPA Datalogger mode.
+    #[serde(default = "default_true")]
+    pub datalog_enabled: bool,
     #[serde(default)]
     pub interlock_state: SmuInterlockState,
     #[serde(default)]
     pub last_idn: Option<String>,
+}
+
+fn default_datalog_nplc() -> f64 {
+    1.0
 }
 
 fn default_true() -> bool {
@@ -331,6 +372,11 @@ impl PpaInstrumentInstance {
             k2600_series: Keithley2600SeriesConfig::default(),
             electrometer_model: KeithleyElectrometerModel::default(),
             k6430_option: Keithley6430Option::default(),
+            detector_kind: DeltaDetectorKind::default(),
+            datalog_function: crate::datalogger::DatalogFunction::DcVolts,
+            datalog_nplc: 1.0,
+            datalog_range: None,
+            datalog_enabled: true,
             interlock_state: SmuInterlockState::ClosedReady,
             last_idn: None,
         }
@@ -375,6 +421,7 @@ impl PpaInstrumentInstance {
             SmuFamily::KeithleyElectrometer => {
                 format!("Keithley {}", self.electrometer_model.short_code())
             }
+            SmuFamily::ExternalDmm => self.detector_kind.short_label().to_string(),
             other => other.short_label().to_string(),
         }
     }
@@ -541,6 +588,12 @@ pub struct ViTracerConfig {
     /// Optional startup full-screen window mode preference.
     #[serde(default)]
     pub start_fullscreen: bool,
+    /// PPA operating mode (`Sweep` vs `Datalogger` without sweeping parameters).
+    #[serde(default)]
+    pub operating_mode: PpaOperatingMode,
+    /// Active DMM model when `family == SmuFamily::ExternalDmm`.
+    #[serde(default)]
+    pub detector_kind: DeltaDetectorKind,
 }
 
 /// Default TCP port for the `Pandora-PPA` embedded HTTP/JSON Web UI.
@@ -607,6 +660,7 @@ impl ViTracerConfig {
             SmuFamily::KeithleyElectrometer => {
                 format!("Keithley {}", self.electrometer_model.short_code())
             }
+            SmuFamily::ExternalDmm => self.detector_kind.short_label().to_string(),
             other => other.short_label().to_string(),
         }
     }
@@ -820,7 +874,41 @@ impl ViTracerConfig {
             ui_zoom: 1.0,
             dark_theme: true,
             start_fullscreen: false,
+            operating_mode: if family.is_smu() {
+                PpaOperatingMode::Sweep
+            } else {
+                PpaOperatingMode::Datalogger
+            },
+            detector_kind: DeltaDetectorKind::default(),
         }
+    }
+
+    /// Creates a zero-SMU detector-only preset for manual/non-remote source datalogging.
+    pub fn zero_smu_dmm_preset(detector: DeltaDetectorKind) -> Self {
+        let mut cfg = Self::preset_for(SmuFamily::ExternalDmm, ViTestTopology::TwoTerminalResistor);
+        cfg.operating_mode = PpaOperatingMode::Datalogger;
+        cfg.detector_kind = detector;
+        cfg.endpoint = EndpointConfig::Simulated {
+            profile: detector.short_label().to_string(),
+            pad: detector.default_gpib_pad(),
+        };
+        if let Some(inst) = cfg.instruments.first_mut() {
+            inst.alias = format!("DMM-1 ({})", detector.short_label());
+            inst.role = PpaInstrumentRole::ExternalDetector;
+            inst.detector_kind = detector;
+            inst.endpoint = cfg.endpoint.clone();
+        }
+        cfg
+    }
+
+    /// Returns `true` if at least one enabled instrument in the rack is an SMU source.
+    pub fn has_any_smu(&self) -> bool {
+        if self.instruments.is_empty() {
+            return self.family.is_smu();
+        }
+        self.instruments
+            .iter()
+            .any(|i| i.enabled && i.family.is_smu())
     }
 
     /// Ensures at least one instrument instance exists (migrating single-instrument configs
@@ -915,6 +1003,7 @@ impl ViTracerConfig {
             self.k2600_series = inst.k2600_series;
             self.electrometer_model = inst.electrometer_model;
             self.k6430_option = inst.k6430_option;
+            self.detector_kind = inst.detector_kind;
             self.interlock_state = inst.interlock_state;
         }
     }
@@ -931,6 +1020,7 @@ impl ViTracerConfig {
             inst.k2600_series = self.k2600_series.clone();
             inst.electrometer_model = self.electrometer_model;
             inst.k6430_option = self.k6430_option;
+            inst.detector_kind = self.detector_kind;
             inst.interlock_state = self.interlock_state;
         }
     }
@@ -1048,6 +1138,18 @@ impl ViTracerConfig {
         for conflict in self.duplicate_endpoint_conflicts() {
             issues.push(ViValidationIssue::error(conflict.message));
         }
+        if !self.family.is_smu() || self.operating_mode == PpaOperatingMode::Datalogger {
+            if self.instruments.iter().all(|i| !i.enabled) {
+                issues.push(ViValidationIssue::error(
+                    "Enable at least one detector (DMM or SMU) in Hardware Setup to run Datalogger mode.",
+                ));
+            } else if !self.has_any_smu() {
+                issues.push(ViValidationIssue::warning(
+                    "Zero-SMU configuration active (DMM detector-only). Use Datalogger workspace for manual/non-remote sources.",
+                ));
+            }
+            return issues;
+        }
         let channels = self.active_channels();
         let Some(p_ch) = channels
             .iter()
@@ -1069,10 +1171,21 @@ impl ViTracerConfig {
             SmuSourceMode::Voltage => self.primary.compliance_limit.abs(),
             SmuSourceMode::Current => self.primary.start.abs().max(self.primary.stop.abs()),
         };
-        let soa_res = if self.family == SmuFamily::Keithley237 {
-            pandora_instruments::smu::keithley237::validate_k237_soa(peak_v, peak_i)
-        } else {
-            p_ch.envelope.validate_operating_point(peak_v, peak_i)
+        let soa_res = match self.family {
+            SmuFamily::Keithley236 => {
+                pandora_instruments::smu::keithley237::capabilities::validate_k236_soa(
+                    peak_v, peak_i,
+                )
+            }
+            SmuFamily::Keithley237 => {
+                pandora_instruments::smu::keithley237::validate_k237_soa(peak_v, peak_i)
+            }
+            SmuFamily::Keithley238 => {
+                pandora_instruments::smu::keithley237::capabilities::validate_k238_soa(
+                    peak_v, peak_i,
+                )
+            }
+            _ => p_ch.envelope.validate_operating_point(peak_v, peak_i),
         };
         if let Err(msg) = soa_res {
             issues.push(ViValidationIssue::error(format!(
@@ -2604,7 +2717,9 @@ fn execute_sweep(
                             .map(|(v, i)| {
                                 (v, i, i.abs() >= cfg.primary.compliance_limit.abs() * 0.995)
                             }),
-                        SmuFamily::Keithley237 => {
+                        SmuFamily::Keithley236
+                        | SmuFamily::Keithley237
+                        | SmuFamily::Keithley238 => {
                             pandora_instruments::smu::keithley237::parse_g5_reading(
                                 &reply,
                                 cfg.primary.source_mode,
@@ -2613,15 +2728,15 @@ fn execute_sweep(
                         }
                         SmuFamily::KeysightU2722A
                         | SmuFamily::Hp4142B
-                        | SmuFamily::KeithleyElectrometer => {
-                            SmuProtocol::parse_single_scpi_reading(&reply).map(|i| {
+                        | SmuFamily::KeithleyElectrometer
+                        | SmuFamily::ExternalDmm => SmuProtocol::parse_single_scpi_reading(&reply)
+                            .map(|i| {
                                 (
                                     level,
                                     i,
                                     i.abs() >= cfg.primary.compliance_limit.abs() * 0.995,
                                 )
-                            })
-                        }
+                            }),
                     };
                     let (vm, im, comp) = match parsed_reading {
                         Ok(vals) => vals,

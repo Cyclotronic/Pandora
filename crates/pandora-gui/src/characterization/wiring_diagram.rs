@@ -10,7 +10,10 @@ use pandora_instruments::smu::{SmuFamily, SmuSenseMode};
 /// Draws an interactive, topology-specific instrument-to-DUT wiring diagram and safety checklist.
 pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Palette) {
     ui.horizontal(|ui| {
-        ui.heading("Test-Specific Connection & Wiring Diagram");
+        ui.heading(
+            egui::RichText::new("Test-Specific Connection & Wiring Diagram")
+                .color(pal.table_chart_title),
+        );
         ui.add_space(12.0);
         ui.label(
             egui::RichText::new(format!(
@@ -195,7 +198,9 @@ pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Pale
             SmuFamily::Keithley2600Series
                 | SmuFamily::Keithley6430
                 | SmuFamily::KeithleyElectrometer
+                | SmuFamily::Keithley236
                 | SmuFamily::Keithley237
+                | SmuFamily::Keithley238
                 | SmuFamily::Hp4142B
         ) {
             "TRIAX GUARD (Inner Shield)"
@@ -298,7 +303,9 @@ pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Pale
                 cfg.family,
                 SmuFamily::Keithley2600Series
                     | SmuFamily::KeithleyElectrometer
+                    | SmuFamily::Keithley236
                     | SmuFamily::Keithley237
+                    | SmuFamily::Keithley238
                     | SmuFamily::Hp4142B
             ) {
                 ui.label(
@@ -380,8 +387,11 @@ fn channel_terminal_prefix(cfg: &ViTracerConfig, ch: u8) -> String {
         SmuFamily::KeithleyElectrometer => {
             format!("{} (Triax)", cfg.electrometer_model.short_code())
         }
+        SmuFamily::Keithley236 => "CH1 (Triax ±110V)".to_string(),
         SmuFamily::Keithley237 => "CH1 (Triax HV)".to_string(),
+        SmuFamily::Keithley238 => "CH1 (Triax HC)".to_string(),
         SmuFamily::KeysightU2722A => format!("CH{ch} (@{ch})"),
+        SmuFamily::ExternalDmm => format!("DMM ({})", cfg.detector_kind.short_label()),
     }
 }
 

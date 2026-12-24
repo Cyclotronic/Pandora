@@ -10,10 +10,14 @@ use eframe::egui::{self, Color32, RichText};
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, Points};
 use pandora_core::thermal_sweep::{
     analyze_thermal_sweep, export_thermal_dsv, spawn_thermal_sweep_worker,
-    write_thermal_tc_pdf_report, ThermalSlopeShape, ThermalSweepChannels, ThermalSweepCommand,
-    ThermalSweepConfig, ThermalSweepEvent, ThermalSweepSample, ThermalTcAnalysis,
+    write_thermal_tc_pdf_report, ThermalDurationUnit, ThermalLiveSyncSnapshot, ThermalSlopeShape,
+    ThermalSweepChannels, ThermalSweepCommand, ThermalSweepConfig, ThermalSweepEvent,
+    ThermalSweepSample, ThermalTcAnalysis,
 };
-use pandora_instruments::thermal::{TecControllerKind, ThermalReferenceSensor};
+use pandora_instruments::thermal::{
+    Arroyo5300SensorType, Keithley2510Transducer, TecControllerKind, ThermalReferenceSensor,
+    ThermometerCalModel, ThermometerSensorType,
+};
 use pandora_transport::{resolve_app_path, EndpointConfig, LxiTerminator};
 use std::sync::atomic::Ordering;
 
@@ -46,8 +50,9 @@ impl ThermalEndpointMode {
     }
 }
 
-/// Interactive UI state for the `Thermal Sweep & TC` workspace inside `Pandora-PPA`.
+/// Interactive UI state for a `Thermal Control A` or `Thermal Control B` workspace inside `Pandora-PPA`.
 pub struct ThermalSweepUiState {
+    pub id_salt: String,
     pub config: ThermalSweepConfig,
     pub samples: Vec<ThermalSweepSample>,
     pub analysis: Option<ThermalTcAnalysis>,
@@ -55,6 +60,7 @@ pub struct ThermalSweepUiState {
     pub status: String,
     pub last_error: Option<String>,
     pub last_export_msg: Option<String>,
+    selected_f1529_ch_cfg: usize,
     tec_ep_mode: ThermalEndpointMode,
     tec_host: String,
     tec_pad: u8,
@@ -69,26 +75,79 @@ pub struct ThermalSweepUiState {
 
 impl ThermalSweepUiState {
     pub fn new() -> Self {
+        Self::new_instance("thermal_a", ThermalSweepConfig::default())
+    }
+
+    pub fn new_channel_b() -> Self {
+        Self::new_instance("thermal_b", ThermalSweepConfig::default_channel_b())
+    }
+
+    pub fn new_instance(id_salt: &str, config: ThermalSweepConfig) -> Self {
+        let tec_pad = config.controller.default_gpib_pad();
+        let f1529_pad = if id_salt == "thermal_b" { 18 } else { 17 };
+        let title = config.channel_name.clone();
         Self {
-            config: ThermalSweepConfig::default(),
+            id_salt: id_salt.to_string(),
+            config,
             samples: Vec::new(),
             analysis: None,
             running: false,
-            status: "STANDBY — Configure TEC controller, software slope profile, and reference sensor, then Start Thermal Sweep."
-                .to_string(),
+            status: format!(
+                "{title} STANDBY — Activate for parallel co-execution or click Start Thermal Sweep."
+            ),
             last_error: None,
             last_export_msg: None,
+            selected_f1529_ch_cfg: 0,
             tec_ep_mode: ThermalEndpointMode::Simulated,
             tec_host: "192.0.2.25".to_string(),
-            tec_pad: 25,
+            tec_pad,
             tec_port: 5025,
-            tec_visa: "GPIB0::25::INSTR".to_string(),
+            tec_visa: format!("GPIB0::{tec_pad}::INSTR"),
             f1529_ep_mode: ThermalEndpointMode::Simulated,
             f1529_host: "192.0.2.25".to_string(),
-            f1529_pad: 17,
-            f1529_visa: "GPIB0::17::INSTR".to_string(),
+            f1529_pad,
+            f1529_visa: format!("GPIB0::{f1529_pad}::INSTR"),
             channels: spawn_thermal_sweep_worker(),
         }
+    }
+
+    /// Returns the live telemetry snapshot for coherent parallel logging in VI-Tracer & Datalogger.
+    pub fn live_sync_snapshot(&self) -> ThermalLiveSyncSnapshot {
+        let last = self.samples.last();
+        ThermalLiveSyncSnapshot {
+            active: self.config.active,
+            running: self.running,
+            channel_label: self.config.channel_name.clone(),
+            sv_temp_c: last
+                .map(|s| s.sv_temp_c)
+                .or_else(|| self.config.active.then_some(self.config.profile.sv_start_c)),
+            pv_temp_c: last.map(|s| s.pv_temp_c),
+            ref_temp_c: last.map(|s| s.temperature_for(self.config.reference_sensor)),
+            tec_current_a: last.map(|s| s.tec_current_a),
+            phase: last.map(|s| s.phase),
+        }
+    }
+
+    /// Starts the thermal controller worker if activated and not already running.
+    pub fn start_if_active_and_idle(&mut self) {
+        if self.config.active && !self.running {
+            self.start_sweep();
+        }
+    }
+
+    pub fn start_sweep(&mut self) {
+        self.sync_endpoints_into_config();
+        self.samples.clear();
+        self.analysis = None;
+        self.last_error = None;
+        self.last_export_msg = None;
+        self.running = true;
+        let _ = self
+            .channels
+            .cmd_tx
+            .send(ThermalSweepCommand::StartSweep(Box::new(
+                self.config.clone(),
+            )));
     }
 
     pub fn recompute_analysis(&mut self) {
@@ -204,21 +263,50 @@ impl ThermalSweepUiState {
 
     pub fn draw(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         egui::ScrollArea::vertical().show(ui, |ui| {
-            // Header + Action Bar
+            // Header + Master Active Toggle + Action Bar
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new("Thermal Sweep & TC Characterization")
+                    RichText::new(format!("{} — Sweep & TC Control", self.config.channel_name))
                         .strong()
                         .size(16.0)
-                        .color(pal.cyan),
+                        .color(pal.table_chart_title),
                 );
+                ui.separator();
+
+                let is_active = self.config.active;
+                let active_color = if is_active {
+                    pal.pass
+                } else {
+                    pal.text_muted
+                };
+                if ui
+                    .checkbox(
+                        &mut self.config.active,
+                        RichText::new(if is_active {
+                            "● ACTIVE (Parallel Sync ON)"
+                        } else {
+                            "○ Inactive (Standby)"
+                        })
+                        .strong()
+                        .color(active_color),
+                    )
+                    .on_hover_text(
+                        "When activated, this thermal controller runs coherently in parallel with VI-Tracer sweeps and Datalogger sampling.",
+                    )
+                    .changed()
+                    && !self.config.active
+                    && self.running
+                {
+                    self.emergency_off();
+                }
+
                 ui.separator();
 
                 let start_btn = egui::Button::new(
                     RichText::new(if self.running {
                         "⏳ Sweeping..."
                     } else {
-                        "▶ Start Thermal Sweep"
+                        "▶ Start Thermal Control"
                     })
                     .strong()
                     .color(Color32::WHITE),
@@ -229,18 +317,8 @@ impl ThermalSweepUiState {
                     Color32::from_rgb(16, 128, 96)
                 });
                 if ui.add_enabled(!self.running, start_btn).clicked() {
-                    self.sync_endpoints_into_config();
-                    self.samples.clear();
-                    self.analysis = None;
-                    self.last_error = None;
-                    self.last_export_msg = None;
-                    self.running = true;
-                    let _ = self
-                        .channels
-                        .cmd_tx
-                        .send(ThermalSweepCommand::StartSweep(Box::new(
-                            self.config.clone(),
-                        )));
+                    self.config.active = true;
+                    self.start_sweep();
                 }
 
                 if ui
@@ -329,7 +407,7 @@ impl ThermalSweepUiState {
                             .strong()
                             .color(pal.cyan),
                     );
-                    egui::ComboBox::from_id_salt("thermal_tec_kind")
+                    egui::ComboBox::from_id_salt(format!("{}_tec_kind", self.id_salt))
                         .selected_text(self.config.controller.short_label())
                         .show_ui(ui, |ui| {
                             for kind in TecControllerKind::ALL {
@@ -345,7 +423,7 @@ impl ThermalSweepUiState {
                                 }
                             }
                         });
-                    egui::ComboBox::from_id_salt("thermal_tec_ep")
+                    egui::ComboBox::from_id_salt(format!("{}_tec_ep", self.id_salt))
                         .selected_text(self.tec_ep_mode.label())
                         .show_ui(ui, |ui| {
                             for m in ThermalEndpointMode::ALL {
@@ -438,6 +516,268 @@ impl ThermalSweepUiState {
                                 .suffix(" V"),
                         );
                     });
+                    ui.separator();
+                    egui::CollapsingHeader::new(
+                        RichText::new("TEC Temperature Sensor & Calibration")
+                            .strong()
+                            .size(11.5),
+                    )
+                    .id_salt(format!("{}_tec_sensor_cfg", self.id_salt))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        match self.config.controller {
+                            TecControllerKind::Keithley2510 => {
+                                let is_rtd = matches!(
+                                    self.config.keithley2510_transducer,
+                                    Keithley2510Transducer::Rtd { .. }
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.label("Type:");
+                                    if ui.selectable_label(is_rtd, "RTD (PT100/1000)").clicked()
+                                        && !is_rtd
+                                    {
+                                        self.config.keithley2510_transducer =
+                                            Keithley2510Transducer::default();
+                                    }
+                                    if ui.selectable_label(!is_rtd, "Thermistor (NTC)").clicked()
+                                        && is_rtd
+                                    {
+                                        self.config.keithley2510_transducer =
+                                            Keithley2510Transducer::ysi44006_10k();
+                                    }
+                                });
+                                match &mut self.config.keithley2510_transducer {
+                                    Keithley2510Transducer::Rtd {
+                                        range_ohms,
+                                        current_a,
+                                        alpha,
+                                        beta,
+                                        delta,
+                                        four_wire,
+                                    } => {
+                                        ui.horizontal(|ui| {
+                                            ui.label("Range:");
+                                            ui.add(
+                                                egui::DragValue::new(range_ohms)
+                                                    .range(10.0..=100_000.0)
+                                                    .suffix(" Ω"),
+                                            );
+                                            let mut curr_ma = *current_a * 1e3;
+                                            ui.label("I_sens:");
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(&mut curr_ma)
+                                                        .range(0.001..=10.0)
+                                                        .speed(0.01)
+                                                        .suffix(" mA"),
+                                                )
+                                                .changed()
+                                            {
+                                                *current_a = curr_ma * 1e-3;
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label("α:");
+                                            ui.add(
+                                                egui::DragValue::new(alpha)
+                                                    .speed(1e-5)
+                                                    .fixed_decimals(5),
+                                            );
+                                            ui.label("β:");
+                                            ui.add(
+                                                egui::DragValue::new(beta)
+                                                    .speed(1e-4)
+                                                    .fixed_decimals(5),
+                                            );
+                                            ui.label("δ:");
+                                            ui.add(
+                                                egui::DragValue::new(delta)
+                                                    .speed(1e-4)
+                                                    .fixed_decimals(5),
+                                            );
+                                        });
+                                        ui.checkbox(four_wire, "4-Wire Remote Sense");
+                                    }
+                                    Keithley2510Transducer::Thermistor {
+                                        range_ohms,
+                                        current_a,
+                                        steinhart_a,
+                                        steinhart_b,
+                                        steinhart_c,
+                                        four_wire,
+                                    } => {
+                                        ui.horizontal(|ui| {
+                                            ui.label("Range:");
+                                            ui.add(
+                                                egui::DragValue::new(range_ohms)
+                                                    .range(100.0..=1_000_000.0)
+                                                    .suffix(" Ω"),
+                                            );
+                                            let mut curr_ua = *current_a * 1e6;
+                                            ui.label("I_sens:");
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(&mut curr_ua)
+                                                        .range(1.0..=1000.0)
+                                                        .speed(1.0)
+                                                        .suffix(" µA"),
+                                                )
+                                                .changed()
+                                            {
+                                                *current_a = curr_ua * 1e-6;
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label("A:");
+                                            ui.add(
+                                                egui::DragValue::new(steinhart_a)
+                                                    .speed(1e-6)
+                                                    .fixed_decimals(7),
+                                            );
+                                            ui.label("B:");
+                                            ui.add(
+                                                egui::DragValue::new(steinhart_b)
+                                                    .speed(1e-7)
+                                                    .fixed_decimals(7),
+                                            );
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label("C:");
+                                            ui.add(
+                                                egui::DragValue::new(steinhart_c)
+                                                    .speed(1e-9)
+                                                    .fixed_decimals(9),
+                                            );
+                                            ui.checkbox(four_wire, "4-Wire");
+                                        });
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label("Offset:");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut self.config.keithley2510_config.sensor_cal_offset_c,
+                                        )
+                                        .speed(0.01)
+                                        .suffix(" °C"),
+                                    );
+                                    ui.label("Gain:");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut self.config.keithley2510_config.sensor_cal_gain,
+                                        )
+                                        .range(0.5..=2.0)
+                                        .speed(0.001),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("R_min:");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut self.config.keithley2510_config.sensor_min_ohms,
+                                        )
+                                        .range(0.0..=1_000_000.0)
+                                        .suffix(" Ω"),
+                                    );
+                                    ui.label("R_max:");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut self.config.keithley2510_config.sensor_max_ohms,
+                                        )
+                                        .range(1.0..=10_000_000.0)
+                                        .suffix(" Ω"),
+                                    );
+                                });
+                            }
+                            TecControllerKind::Arroyo5300 => {
+                                egui::ComboBox::from_id_salt(format!(
+                                    "{}_arroyo_sensor",
+                                    self.id_salt
+                                ))
+                                .selected_text(self.config.arroyo_sensor.label())
+                                .show_ui(ui, |ui| {
+                                    for st in Arroyo5300SensorType::ALL {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.config.arroyo_sensor,
+                                                st,
+                                                st.label(),
+                                            )
+                                            .changed()
+                                        {
+                                            self.config.arroyo_config.sensor = st;
+                                        }
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("I_sens:");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut self.config.arroyo_config.sensor_current_ua,
+                                        )
+                                        .range(1.0..=1000.0)
+                                        .suffix(" µA"),
+                                    );
+                                    ui.label("Offset:");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut self.config.arroyo_config.cal_offset_c,
+                                        )
+                                        .speed(0.01)
+                                        .suffix(" °C"),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("A:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.config.arroyo_config.cal_a)
+                                            .speed(1e-6)
+                                            .fixed_decimals(7),
+                                    );
+                                    ui.label("B:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.config.arroyo_config.cal_b)
+                                            .speed(1e-7)
+                                            .fixed_decimals(7),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("C:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.config.arroyo_config.cal_c)
+                                            .speed(1e-9)
+                                            .fixed_decimals(9),
+                                    );
+                                    ui.label("Gain:");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut self.config.arroyo_config.cal_gain,
+                                        )
+                                        .range(0.5..=2.0)
+                                        .speed(0.001),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Lim Lo:");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut self.config.arroyo_config.sensor_min_limit,
+                                        )
+                                        .range(0.0..=1_000_000.0)
+                                        .suffix(" Ω"),
+                                    );
+                                    ui.label("Hi:");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut self.config.arroyo_config.sensor_max_limit,
+                                        )
+                                        .range(1.0..=10_000_000.0)
+                                        .suffix(" Ω"),
+                                    );
+                                });
+                            }
+                        }
+                    });
                 });
 
                 // Column 2: Thermometers & Selectable Reference Sensor
@@ -457,16 +797,120 @@ impl ThermalSweepUiState {
                             for (ch, enabled) in
                                 self.config.fluke1529_channels.iter_mut().enumerate()
                             {
-                                ui.checkbox(enabled, format!("CH{}", ch + 1));
+                                if ui.checkbox(enabled, format!("CH{}", ch + 1)).changed() {
+                                    self.config.fluke1529_channel_configs[ch].enabled = *enabled;
+                                }
                             }
                         });
-                        egui::ComboBox::from_id_salt("thermal_f1529_ep")
+                        egui::ComboBox::from_id_salt(format!("{}_f1529_ep", self.id_salt))
                             .selected_text(self.f1529_ep_mode.label())
                             .show_ui(ui, |ui| {
                                 for m in ThermalEndpointMode::ALL {
                                     ui.selectable_value(&mut self.f1529_ep_mode, m, m.label());
                                 }
                             });
+                        egui::CollapsingHeader::new(
+                            RichText::new("Per-Channel Sensor & Cal Settings (CH1..CH4)")
+                                .strong()
+                                .size(11.5),
+                        )
+                        .id_salt(format!("{}_f1529_ch_cfg", self.id_salt))
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for ch in 0..4 {
+                                    ui.selectable_value(
+                                        &mut self.selected_f1529_ch_cfg,
+                                        ch,
+                                        format!("CH{}", ch + 1),
+                                    );
+                                }
+                            });
+                            let ch_idx = self.selected_f1529_ch_cfg.min(3);
+                            let ch_cfg = &mut self.config.fluke1529_channel_configs[ch_idx];
+                            ui.horizontal(|ui| {
+                                ui.label("Label:");
+                                ui.text_edit_singleline(&mut ch_cfg.label);
+                            });
+                            egui::ComboBox::from_id_salt(format!(
+                                "{}_f1529_stype_{ch_idx}",
+                                self.id_salt
+                            ))
+                            .selected_text(ch_cfg.sensor_type.label())
+                            .show_ui(ui, |ui| {
+                                for st in ThermometerSensorType::ALL {
+                                    ui.selectable_value(&mut ch_cfg.sensor_type, st, st.label());
+                                }
+                            });
+                            egui::ComboBox::from_id_salt(format!(
+                                "{}_f1529_cmod_{ch_idx}",
+                                self.id_salt
+                            ))
+                            .selected_text(ch_cfg.cal_model.label())
+                            .show_ui(ui, |ui| {
+                                for cm in ThermometerCalModel::ALL {
+                                    ui.selectable_value(&mut ch_cfg.cal_model, cm, cm.label());
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("I_sens:");
+                                ui.add(
+                                    egui::DragValue::new(&mut ch_cfg.sensor_current_ma)
+                                        .range(0.01..=10.0)
+                                        .speed(0.05)
+                                        .suffix(" mA"),
+                                );
+                                ui.label("R0:");
+                                ui.add(
+                                    egui::DragValue::new(&mut ch_cfg.r0_ohms)
+                                        .range(1.0..=100_000.0)
+                                        .speed(0.1)
+                                        .suffix(" Ω"),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("a:");
+                                ui.add(
+                                    egui::DragValue::new(&mut ch_cfg.coeff_a)
+                                        .speed(1e-5)
+                                        .fixed_decimals(6),
+                                );
+                                ui.label("b:");
+                                ui.add(
+                                    egui::DragValue::new(&mut ch_cfg.coeff_b)
+                                        .speed(1e-7)
+                                        .fixed_decimals(7),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("c:");
+                                ui.add(
+                                    egui::DragValue::new(&mut ch_cfg.coeff_c)
+                                        .speed(1e-8)
+                                        .fixed_decimals(8),
+                                );
+                                ui.label("Off:");
+                                ui.add(
+                                    egui::DragValue::new(&mut ch_cfg.offset_c)
+                                        .speed(0.005)
+                                        .suffix(" °C"),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Lim Lo:");
+                                ui.add(
+                                    egui::DragValue::new(&mut ch_cfg.low_limit_c)
+                                        .range(-200.0..=200.0)
+                                        .suffix(" °C"),
+                                );
+                                ui.label("Hi:");
+                                ui.add(
+                                    egui::DragValue::new(&mut ch_cfg.high_limit_c)
+                                        .range(-100.0..=500.0)
+                                        .suffix(" °C"),
+                                );
+                            });
+                        });
                     }
                     ui.checkbox(
                         &mut self.config.ambient_thp_enabled,
@@ -479,7 +923,7 @@ impl ThermalSweepUiState {
                             .size(11.5),
                     );
                     let mut tc_dirty = false;
-                    egui::ComboBox::from_id_salt("thermal_ref_sensor")
+                    egui::ComboBox::from_id_salt(format!("{}_ref_sensor", self.id_salt))
                         .selected_text(self.config.reference_sensor.label())
                         .show_ui(ui, |ui| {
                             for s in ThermalReferenceSensor::ALL {
@@ -524,14 +968,14 @@ impl ThermalSweepUiState {
                     });
                 });
 
-                // Column 3: Software-Slope Profile (teckit)
+                // Column 3: Software-Slope Profile (6 algorithms + Time/Samples duration unit)
                 cols[2].group(|ui| {
                     ui.label(
                         RichText::new("3. Software-Slope Profile (Host Setpoints)")
                             .strong()
                             .color(pal.cyan),
                     );
-                    egui::ComboBox::from_id_salt("thermal_slope_shape")
+                    egui::ComboBox::from_id_salt(format!("{}_slope_shape", self.id_salt))
                         .selected_text(self.config.profile.shape.label())
                         .show_ui(ui, |ui| {
                             for sh in ThermalSlopeShape::ALL {
@@ -539,77 +983,256 @@ impl ThermalSweepUiState {
                             }
                         });
                     ui.horizontal(|ui| {
-                        ui.label("Start:");
-                        ui.add(
-                            egui::DragValue::new(&mut self.config.profile.sv_start_c)
-                                .range(-30.0..=120.0)
-                                .speed(0.1)
-                                .suffix(" °C"),
-                        );
-                        ui.label("Peak:");
-                        ui.add(
-                            egui::DragValue::new(&mut self.config.profile.peak_temp_c)
-                                .range(-30.0..=120.0)
-                                .speed(0.1)
-                                .suffix(" °C"),
-                        );
-                        ui.label("End:");
-                        ui.add(
-                            egui::DragValue::new(&mut self.config.profile.sv_end_c)
-                                .range(-30.0..=120.0)
-                                .speed(0.1)
-                                .suffix(" °C"),
-                        );
+                        ui.label("Duration Units:");
+                        egui::ComboBox::from_id_salt(format!("{}_dur_unit", self.id_salt))
+                            .selected_text(self.config.profile.duration_unit.label())
+                            .show_ui(ui, |ui| {
+                                for u in ThermalDurationUnit::ALL {
+                                    ui.selectable_value(
+                                        &mut self.config.profile.duration_unit,
+                                        u,
+                                        u.label(),
+                                    );
+                                }
+                            });
                     });
-                    if self.config.profile.shape == ThermalSlopeShape::XdevsCycle {
-                        ui.horizontal(|ui| {
-                            ui.label("Min Temp:");
-                            ui.add(
-                                egui::DragValue::new(&mut self.config.profile.min_temp_c)
-                                    .range(-30.0..=120.0)
-                                    .speed(0.1)
-                                    .suffix(" °C"),
-                            );
-                        });
+                    let unit_sfx = self.config.profile.duration_unit.suffix();
+                    let dur_max = match self.config.profile.duration_unit {
+                        ThermalDurationUnit::Hours => 168.0,
+                        ThermalDurationUnit::Minutes => 10_000.0,
+                        ThermalDurationUnit::Seconds => 600_000.0,
+                        ThermalDurationUnit::Samples => 500_000.0,
+                    };
+                    match self.config.profile.shape {
+                        ThermalSlopeShape::StaticPoint => {
+                            ui.horizontal(|ui| {
+                                ui.label("Static T1:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.sv_start_c)
+                                        .range(-30.0..=120.0)
+                                        .speed(0.1)
+                                        .suffix(" °C"),
+                                );
+                                ui.label(format!("Hold ({unit_sfx}):"));
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.time_start_h)
+                                        .range(0.0..=dur_max)
+                                        .speed(0.5),
+                                );
+                            });
+                        }
+                        ThermalSlopeShape::StepPoint => {
+                            ui.horizontal(|ui| {
+                                ui.label("T1:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.sv_start_c)
+                                        .range(-30.0..=120.0)
+                                        .speed(0.1)
+                                        .suffix(" °C"),
+                                );
+                                ui.label(format!("X ({unit_sfx}):"));
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.time_start_h)
+                                        .range(0.0..=dur_max)
+                                        .speed(0.5),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("T2:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.peak_temp_c)
+                                        .range(-30.0..=120.0)
+                                        .speed(0.1)
+                                        .suffix(" °C"),
+                                );
+                                ui.label(format!("Y ({unit_sfx}):"));
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.time_hold_h)
+                                        .range(0.0..=dur_max)
+                                        .speed(0.5),
+                                );
+                            });
+                        }
+                        ThermalSlopeShape::DoubleTrapezoid => {
+                            ui.horizontal(|ui| {
+                                ui.label("T1:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.sv_start_c)
+                                        .range(-30.0..=120.0)
+                                        .speed(0.1)
+                                        .suffix("°C"),
+                                );
+                                ui.label("T2:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.peak_temp_c)
+                                        .range(-30.0..=120.0)
+                                        .speed(0.1)
+                                        .suffix("°C"),
+                                );
+                                ui.label("T3:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.t3_base2_c)
+                                        .range(-30.0..=120.0)
+                                        .speed(0.1)
+                                        .suffix("°C"),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("T4:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.t4_peak2_c)
+                                        .range(-30.0..=120.0)
+                                        .speed(0.1)
+                                        .suffix("°C"),
+                                );
+                                ui.label("T5:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.t5_base3_c)
+                                        .range(-30.0..=120.0)
+                                        .speed(0.1)
+                                        .suffix("°C"),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(format!("A({unit_sfx}):"));
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.time_start_h)
+                                        .range(0.0..=dur_max)
+                                        .speed(0.1),
+                                );
+                                ui.label("B:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.slope_pos_h)
+                                        .range(0.05..=dur_max)
+                                        .speed(0.1),
+                                );
+                                ui.label("C:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.time_hold_h)
+                                        .range(0.0..=dur_max)
+                                        .speed(0.1),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("D:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.slope_neg_h)
+                                        .range(0.05..=dur_max)
+                                        .speed(0.1),
+                                );
+                                ui.label("E:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.dt_hold_base2_e)
+                                        .range(0.0..=dur_max)
+                                        .speed(0.1),
+                                );
+                                ui.label("F:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.dt_ramp_up2_f)
+                                        .range(0.05..=dur_max)
+                                        .speed(0.1),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("G:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.dt_hold_peak2_g)
+                                        .range(0.0..=dur_max)
+                                        .speed(0.1),
+                                );
+                                ui.label("H:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.dt_ramp_down2_h)
+                                        .range(0.05..=dur_max)
+                                        .speed(0.1),
+                                );
+                                ui.label("I:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.time_end_h)
+                                        .range(0.0..=dur_max)
+                                        .speed(0.1),
+                                );
+                            });
+                        }
+                        ThermalSlopeShape::SimpleRamp
+                        | ThermalSlopeShape::LymexStep
+                        | ThermalSlopeShape::XdevsCycle => {
+                            ui.horizontal(|ui| {
+                                ui.label("Start:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.sv_start_c)
+                                        .range(-30.0..=120.0)
+                                        .speed(0.1)
+                                        .suffix(" °C"),
+                                );
+                                ui.label("Peak:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.peak_temp_c)
+                                        .range(-30.0..=120.0)
+                                        .speed(0.1)
+                                        .suffix(" °C"),
+                                );
+                                ui.label("End:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.sv_end_c)
+                                        .range(-30.0..=120.0)
+                                        .speed(0.1)
+                                        .suffix(" °C"),
+                                );
+                            });
+                            if self.config.profile.shape == ThermalSlopeShape::XdevsCycle {
+                                ui.horizontal(|ui| {
+                                    ui.label("Min Temp:");
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.config.profile.min_temp_c)
+                                            .range(-30.0..=120.0)
+                                            .speed(0.1)
+                                            .suffix(" °C"),
+                                    );
+                                });
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(format!("Start({unit_sfx}):"));
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.time_start_h)
+                                        .range(0.0..=dur_max)
+                                        .speed(0.1),
+                                );
+                                ui.label("Ramp+:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.slope_pos_h)
+                                        .range(0.05..=dur_max)
+                                        .speed(0.1),
+                                );
+                                ui.label("Hold:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.time_hold_h)
+                                        .range(0.0..=dur_max)
+                                        .speed(0.1),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Ramp-:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.slope_neg_h)
+                                        .range(0.05..=dur_max)
+                                        .speed(0.1),
+                                );
+                                ui.label("End:");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.config.profile.time_end_h)
+                                        .range(0.0..=dur_max)
+                                        .speed(0.1),
+                                );
+                            });
+                        }
                     }
                     ui.horizontal(|ui| {
-                        ui.label("Start h:");
-                        ui.add(
-                            egui::DragValue::new(&mut self.config.profile.time_start_h)
-                                .range(0.0..=48.0)
-                                .speed(0.1),
-                        );
-                        ui.label("Ramp+ h:");
-                        ui.add(
-                            egui::DragValue::new(&mut self.config.profile.slope_pos_h)
-                                .range(0.05..=72.0)
-                                .speed(0.1),
-                        );
-                        ui.label("Hold h:");
-                        ui.add(
-                            egui::DragValue::new(&mut self.config.profile.time_hold_h)
-                                .range(0.0..=48.0)
-                                .speed(0.1),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Ramp- h:");
-                        ui.add(
-                            egui::DragValue::new(&mut self.config.profile.slope_neg_h)
-                                .range(0.05..=72.0)
-                                .speed(0.1),
-                        );
-                        ui.label("End h:");
-                        ui.add(
-                            egui::DragValue::new(&mut self.config.profile.time_end_h)
-                                .range(0.0..=48.0)
-                                .speed(0.1),
-                        );
-                        ui.label("dt(s):");
+                        ui.label("Sample dt(s):");
                         ui.add(
                             egui::DragValue::new(&mut self.config.profile.sample_period_s)
-                                .range(1.0..=600.0)
-                                .speed(1.0),
+                                .range(0.5..=600.0)
+                                .speed(0.5),
                         );
                     });
                     let rate_h = self.config.profile.nominal_ramp_rate_c_per_hour();
@@ -692,7 +1315,7 @@ impl ThermalSweepUiState {
                             .color(pal.table_chart_title),
                     );
                     let preview = self.config.profile.preview_trajectory(120);
-                    Plot::new("thermal_time_series_plot")
+                    Plot::new(format!("{}_time_series_plot", self.id_salt))
                         .height(plot_h)
                         .legend(Legend::default())
                         .x_axis_label("Elapsed Time (hours)")
@@ -757,7 +1380,7 @@ impl ThermalSweepUiState {
                             .size(12.5)
                             .color(pal.table_chart_title),
                     );
-                    Plot::new("thermal_tc_curve_plot")
+                    Plot::new(format!("{}_tc_curve_plot", self.id_salt))
                         .height(plot_h)
                         .legend(Legend::default())
                         .x_axis_label(format!(

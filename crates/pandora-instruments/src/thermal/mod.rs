@@ -267,11 +267,48 @@ impl Keithley2510Transducer {
 }
 
 /// Configuration for the Keithley 2510 / 2510-AT TEC SourceMeter driver.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Keithley2510Config {
     pub transducer: Keithley2510Transducer,
     pub pid: TecPidParams,
     pub limits: TecSafetyLimits,
+    /// Optional user calibration offset (°C) applied to sensor readout.
+    #[serde(default)]
+    pub sensor_cal_offset_c: f64,
+    /// Optional user calibration scale gain (default `1.0`).
+    #[serde(default = "default_one")]
+    pub sensor_cal_gain: f64,
+    /// Sensor resistance low/high fault limits (Ohms).
+    #[serde(default = "default_sensor_min_ohm")]
+    pub sensor_min_ohms: f64,
+    #[serde(default = "default_sensor_max_ohm")]
+    pub sensor_max_ohms: f64,
+}
+
+fn default_one() -> f64 {
+    1.0
+}
+
+fn default_sensor_min_ohm() -> f64 {
+    10.0
+}
+
+fn default_sensor_max_ohm() -> f64 {
+    100_000.0
+}
+
+impl Default for Keithley2510Config {
+    fn default() -> Self {
+        Self {
+            transducer: Keithley2510Transducer::default(),
+            pid: TecPidParams::default(),
+            limits: TecSafetyLimits::default(),
+            sensor_cal_offset_c: 0.0,
+            sensor_cal_gain: 1.0,
+            sensor_min_ohms: 10.0,
+            sensor_max_ohms: 100_000.0,
+        }
+    }
 }
 
 /// Typed SCPI driver for the **Keithley 2510 / 2510-AT TEC SourceMeter**.
@@ -468,6 +505,17 @@ pub enum Arroyo5300SensorType {
 }
 
 impl Arroyo5300SensorType {
+    pub const ALL: [Self; 4] = [Self::Thermistor, Self::Lm335, Self::Ad590, Self::Rtd];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Thermistor => "Thermistor (NTC)",
+            Self::Lm335 => "LM335 IC Sensor",
+            Self::Ad590 => "AD590 IC Sensor",
+            Self::Rtd => "Platinum RTD",
+        }
+    }
+
     pub const fn scpi_code(self) -> u8 {
         match self {
             Self::Thermistor => 1,
@@ -484,6 +532,39 @@ pub struct Arroyo5300Config {
     pub sensor: Arroyo5300SensorType,
     pub pid: TecPidParams,
     pub limits: TecSafetyLimits,
+    /// Sensor excitation current in microamps (`10.0` or `100.0` µA on Arroyo 5300).
+    #[serde(default = "default_arroyo_sensor_ua")]
+    pub sensor_current_ua: f64,
+    /// Steinhart-Hart / RTD calibration coefficients (`TEC:CONST a,b,c`).
+    #[serde(default = "default_sh_a")]
+    pub cal_a: f64,
+    #[serde(default = "default_sh_b")]
+    pub cal_b: f64,
+    #[serde(default = "default_sh_c")]
+    pub cal_c: f64,
+    /// Optional linear offset (°C) and gain (`1.0`).
+    #[serde(default)]
+    pub cal_offset_c: f64,
+    #[serde(default = "default_one")]
+    pub cal_gain: f64,
+    /// Sensor resistance / voltage protection limits.
+    #[serde(default = "default_sensor_min_ohm")]
+    pub sensor_min_limit: f64,
+    #[serde(default = "default_sensor_max_ohm")]
+    pub sensor_max_limit: f64,
+}
+
+fn default_arroyo_sensor_ua() -> f64 {
+    100.0
+}
+fn default_sh_a() -> f64 {
+    1.129241e-3
+}
+fn default_sh_b() -> f64 {
+    2.341077e-4
+}
+fn default_sh_c() -> f64 {
+    8.775468e-8
 }
 
 impl Default for Arroyo5300Config {
@@ -496,6 +577,14 @@ impl Default for Arroyo5300Config {
                 kd: 0.0,
             },
             limits: TecSafetyLimits::default(),
+            sensor_current_ua: 100.0,
+            cal_a: default_sh_a(),
+            cal_b: default_sh_b(),
+            cal_c: default_sh_c(),
+            cal_offset_c: 0.0,
+            cal_gain: 1.0,
+            sensor_min_limit: 10.0,
+            sensor_max_limit: 100_000.0,
         }
     }
 }
@@ -531,6 +620,18 @@ impl<'a> Arroyo5300Driver<'a> {
             &format!("TEC:SENSOR {}", self.config.sensor.scpi_code()),
             self.timeout,
         )?;
+        if self.config.cal_a.is_finite()
+            && self.config.cal_b.is_finite()
+            && self.config.cal_c.is_finite()
+        {
+            self.session.write(
+                &format!(
+                    "TEC:CONST {:.6e},{:.6e},{:.6e}",
+                    self.config.cal_a, self.config.cal_b, self.config.cal_c
+                ),
+                self.timeout,
+            )?;
+        }
         self.apply_pid(self.config.pid)?;
         self.apply_limits(self.config.limits)?;
         Ok(())
@@ -605,6 +706,134 @@ impl<'a> Arroyo5300Driver<'a> {
             tec_voltage_v,
             output_enabled: true,
         })
+    }
+}
+
+/// Sensor probe type for a reference thermometer channel (e.g., Fluke / Hart 1529 Chub-E4).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ThermometerSensorType {
+    #[default]
+    PrtRtd,
+    SprtIts90,
+    ThermistorNtc,
+    Thermocouple,
+}
+
+impl ThermometerSensorType {
+    pub const ALL: [Self; 4] = [
+        Self::PrtRtd,
+        Self::SprtIts90,
+        Self::ThermistorNtc,
+        Self::Thermocouple,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PrtRtd => "PRT / RTD (PT100/PT1000)",
+            Self::SprtIts90 => "SPRT (ITS-90)",
+            Self::ThermistorNtc => "Thermistor (NTC)",
+            Self::Thermocouple => "Thermocouple (K/J/T/S)",
+        }
+    }
+}
+
+/// Calibration polynomial model for a reference thermometer channel.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ThermometerCalModel {
+    #[default]
+    Its90,
+    CallendarVanDusen,
+    SteinhartHart,
+    LinearOffsetGain,
+}
+
+impl ThermometerCalModel {
+    pub const ALL: [Self; 4] = [
+        Self::Its90,
+        Self::CallendarVanDusen,
+        Self::SteinhartHart,
+        Self::LinearOffsetGain,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Its90 => "ITS-90 (Rtpw, a4/b4)",
+            Self::CallendarVanDusen => "Callendar-Van Dusen (R0, α, β, δ)",
+            Self::SteinhartHart => "Steinhart-Hart (A, B, C)",
+            Self::LinearOffsetGain => "Linear (Offset + Gain)",
+        }
+    }
+}
+
+/// Per-channel sensor, excitation, calibration coefficients, and limits for a reference thermometer
+/// (Fluke 1529 Chub-E4 channels 1..=4).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ThermometerChannelConfig {
+    pub channel: u8,
+    pub enabled: bool,
+    pub label: String,
+    pub sensor_type: ThermometerSensorType,
+    /// Sensor excitation current in mA (e.g. `1.0` mA for PT100, `0.1` mA for PT1000/thermistor).
+    pub sensor_current_ma: f64,
+    pub cal_model: ThermometerCalModel,
+    /// Nominal ice-point resistance R0 / Rtpw (Ohms).
+    pub r0_ohms: f64,
+    /// Calibration coefficients (α/A/a4, β/B/b4, δ/C/c4, offset °C, gain).
+    pub coeff_a: f64,
+    pub coeff_b: f64,
+    pub coeff_c: f64,
+    pub offset_c: f64,
+    pub gain: f64,
+    /// Per-channel temperature alarm/validity limits (°C).
+    pub low_limit_c: f64,
+    pub high_limit_c: f64,
+}
+
+impl ThermometerChannelConfig {
+    pub fn default_for_channel(ch: u8) -> Self {
+        let (enabled, label) = match ch {
+            1 => (true, "DUT Block PRT".to_string()),
+            2 => (true, "Chamber Air PRT".to_string()),
+            3 => (false, "Heatsink PRT".to_string()),
+            _ => (false, "Lab Reference PRT".to_string()),
+        };
+        Self {
+            channel: ch.clamp(1, 4),
+            enabled,
+            label,
+            sensor_type: ThermometerSensorType::PrtRtd,
+            sensor_current_ma: 1.0,
+            cal_model: ThermometerCalModel::Its90,
+            r0_ohms: 100.0,
+            coeff_a: 3.9083e-3,
+            coeff_b: -5.775e-7,
+            coeff_c: 0.0,
+            offset_c: 0.0,
+            gain: 1.0,
+            low_limit_c: -50.0,
+            high_limit_c: 150.0,
+        }
+    }
+
+    pub fn default_four_channels() -> [Self; 4] {
+        [
+            Self::default_for_channel(1),
+            Self::default_for_channel(2),
+            Self::default_for_channel(3),
+            Self::default_for_channel(4),
+        ]
+    }
+
+    /// Applies user offset/gain calibration to a raw channel reading (°C).
+    pub fn apply_user_cal(&self, raw_c: f64) -> f64 {
+        raw_c * self.gain + self.offset_c
+    }
+
+    /// Checks whether a temperature reading falls within the channel's configured limits.
+    pub fn within_limits(&self, temp_c: f64) -> bool {
+        temp_c.is_finite() && temp_c >= self.low_limit_c && temp_c <= self.high_limit_c
     }
 }
 

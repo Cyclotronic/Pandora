@@ -456,7 +456,7 @@ impl Cal72MonitorPanel {
             app.cal72_log_dir_text.trim(),
         ));
 
-        ui.heading("Session & Data Import");
+        ui.heading(RichText::new("Session & Data Import").color(pal.table_chart_title));
         ui.label(
             RichText::new(
                 "Reload saved 3458A stability CSV histories, archive and start a fresh Day-0 session, or import external DMM logs for analysis.",
@@ -676,7 +676,10 @@ impl Cal72MonitorPanel {
             ui.set_width(ui.available_width());
 
             ui.horizontal_wrapped(|ui| {
-                ui.heading("Meters, Parallel ACAL Schedule & I/O Timeouts");
+                ui.heading(
+            RichText::new("Meters, Parallel ACAL Schedule & I/O Timeouts")
+                .color(pal.table_chart_title),
+        );
             });
             ui.add_space(6.0);
 

@@ -8,6 +8,7 @@ pub mod datron1271;
 pub mod datron1281;
 pub mod datron4708;
 pub mod datron4950;
+pub mod dmm6500;
 pub mod fluke5700;
 pub mod fluke5790a;
 pub mod fluke8508a;

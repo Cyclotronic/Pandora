@@ -25,7 +25,7 @@ use pandora_transport::{GpibSession, TransportError, WriteGateMode};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-/// Supported SMU, Electrometer, and SourceMeter families for Pandora Parametric Analyzer (PPA).
+/// Supported SMU, Electrometer, SourceMeter, and External DMM Detector families for Pandora Parametric Analyzer (PPA).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SmuFamily {
@@ -36,20 +36,31 @@ pub enum SmuFamily {
     Hp4142B,
     Keithley6430,
     KeithleyElectrometer,
+    Keithley236,
     Keithley237,
+    Keithley238,
     KeysightU2722A,
+    /// Standalone precision DMM / nanovoltmeter acting as a detector or datalogger channel (supports 0-SMU configs).
+    ExternalDmm,
 }
 
 impl SmuFamily {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::Keithley2400,
         Self::Keithley2600Series,
         Self::Hp4142B,
         Self::Keithley6430,
         Self::KeithleyElectrometer,
+        Self::Keithley236,
         Self::Keithley237,
+        Self::Keithley238,
         Self::KeysightU2722A,
+        Self::ExternalDmm,
     ];
+
+    pub const fn is_smu(self) -> bool {
+        !matches!(self, Self::ExternalDmm)
+    }
 
     pub const fn display_name(self) -> &'static str {
         match self {
@@ -62,8 +73,13 @@ impl SmuFamily {
             Self::KeithleyElectrometer => {
                 "Keithley Electrometers & Picoammeters (6517 / 6485 / 6487 / 487)"
             }
+            Self::Keithley236 => "Keithley 236 Source-Measure Unit (±110 V / ±100 mA)",
             Self::Keithley237 => "Keithley 237 High-Voltage SMU (±1100 V / ±100 mA)",
+            Self::Keithley238 => "Keithley 238 High-Current SMU (±110 V / ±1 A)",
             Self::KeysightU2722A => "Keysight / Agilent U2722A 3-Ch USB Modular SMU",
+            Self::ExternalDmm => {
+                "External Precision DMM / Nanovoltmeter Detector (No SMU Required)"
+            }
         }
     }
 
@@ -74,8 +90,11 @@ impl SmuFamily {
             Self::Hp4142B => "HP 4142B",
             Self::Keithley6430 => "Keithley 6430",
             Self::KeithleyElectrometer => "Keithley 6517/648x/487",
+            Self::Keithley236 => "Keithley 236",
             Self::Keithley237 => "Keithley 237",
+            Self::Keithley238 => "Keithley 238",
             Self::KeysightU2722A => "Keysight U2722A",
+            Self::ExternalDmm => "External DMM Detector",
         }
     }
 
@@ -84,10 +103,13 @@ impl SmuFamily {
             Self::Keithley2400
             | Self::KeysightU2722A
             | Self::Keithley6430
-            | Self::KeithleyElectrometer => SmuCommandDialect::Scpi,
+            | Self::KeithleyElectrometer
+            | Self::ExternalDmm => SmuCommandDialect::Scpi,
             Self::Hp4142B => SmuCommandDialect::Hp4142Native,
             Self::Keithley2600Series => SmuCommandDialect::TspLua,
-            Self::Keithley237 => SmuCommandDialect::Keithley23xDdc,
+            Self::Keithley236 | Self::Keithley237 | Self::Keithley238 => {
+                SmuCommandDialect::Keithley23xDdc
+            }
         }
     }
 
@@ -98,8 +120,9 @@ impl SmuFamily {
             Self::Hp4142B => 17,
             Self::Keithley6430 => 24,
             Self::KeithleyElectrometer => 27,
-            Self::Keithley237 => 16,
+            Self::Keithley236 | Self::Keithley237 | Self::Keithley238 => 16,
             Self::KeysightU2722A => 1,
+            Self::ExternalDmm => 22,
         }
     }
 
@@ -110,8 +133,9 @@ impl SmuFamily {
             Self::Hp4142B => "GPIB0::17::INSTR",
             Self::Keithley6430 => "GPIB0::24::INSTR",
             Self::KeithleyElectrometer => "GPIB0::27::INSTR",
-            Self::Keithley237 => "GPIB0::16::INSTR",
+            Self::Keithley236 | Self::Keithley237 | Self::Keithley238 => "GPIB0::16::INSTR",
             Self::KeysightU2722A => "USB0::0x0957::0x4118::MY00000001::0::INSTR",
+            Self::ExternalDmm => "GPIB0::22::INSTR",
         }
     }
 
@@ -148,7 +172,7 @@ impl SmuFamily {
                 communication_md: include_str!("docs/electrometers/communication.md"),
                 service_md: include_str!("docs/electrometers/service.md"),
             },
-            Self::Keithley237 => SmuReferenceDocs {
+            Self::Keithley236 | Self::Keithley237 | Self::Keithley238 => SmuReferenceDocs {
                 family: self,
                 operation_md: include_str!("docs/keithley237/operation.md"),
                 communication_md: include_str!("docs/keithley237/communication.md"),
@@ -159,6 +183,12 @@ impl SmuFamily {
                 operation_md: include_str!("docs/u2722a/operation.md"),
                 communication_md: include_str!("docs/u2722a/communication.md"),
                 service_md: include_str!("docs/u2722a/service.md"),
+            },
+            Self::ExternalDmm => SmuReferenceDocs {
+                family: self,
+                operation_md: include_str!("docs/keithley2400/operation.md"),
+                communication_md: include_str!("docs/keithley2400/communication.md"),
+                service_md: include_str!("docs/keithley2400/service.md"),
             },
         }
     }
@@ -171,7 +201,28 @@ impl SmuFamily {
             Self::Hp4142B => Hp4142SlotConfig::default_rack().active_channels(),
             Self::Keithley6430 => vec![Keithley6430Option::default().channel_spec()],
             Self::KeithleyElectrometer => vec![KeithleyElectrometerModel::default().channel_spec()],
+            Self::Keithley236 => vec![keithley237::capabilities::k236_channel_spec()],
             Self::Keithley237 => vec![keithley237::default_channel_spec()],
+            Self::Keithley238 => vec![keithley237::capabilities::k238_channel_spec()],
+            Self::ExternalDmm => vec![SmuChannelSpec {
+                channel_id: 1,
+                label: "DMM Input CH1 (Measure Only)".to_string(),
+                module_label: "External Precision DMM Detector".to_string(),
+                envelope: SmuEnvelope {
+                    max_voltage_v: 1000.0,
+                    max_current_a: 10.0,
+                    max_power_w: 0.0,
+                    min_current_resolution_a: 1e-12,
+                    four_quadrant: false,
+                    supports_4w_kelvin: true,
+                    supports_guard: true,
+                    supports_triax: false,
+                    supports_pulse: false,
+                    hv_interlock_threshold_v: None,
+                    nplc_min: 0.0005,
+                    nplc_max: 100.0,
+                },
+            }],
             Self::KeysightU2722A => (1..=3)
                 .map(|ch| SmuChannelSpec {
                     channel_id: ch,
@@ -601,8 +652,9 @@ impl SmuProtocol {
             | SmuFamily::Keithley6430
             | SmuFamily::KeithleyElectrometer
             | SmuFamily::Hp4142B
-            | SmuFamily::Keithley2600Series => "*IDN?",
-            SmuFamily::Keithley237 => "U0X",
+            | SmuFamily::Keithley2600Series
+            | SmuFamily::ExternalDmm => "*IDN?",
+            SmuFamily::Keithley236 | SmuFamily::Keithley237 | SmuFamily::Keithley238 => "U0X",
         }
     }
 
@@ -630,8 +682,11 @@ impl SmuProtocol {
                 "smua.source.output = 0".to_string(),
                 "smub.source.output = 0".to_string(),
             ],
-            SmuFamily::Keithley237 => vec!["N0X".to_string()],
+            SmuFamily::Keithley236 | SmuFamily::Keithley237 | SmuFamily::Keithley238 => {
+                vec!["N0X".to_string()]
+            }
             SmuFamily::KeysightU2722A => vec!["OUTP OFF, (@1:3)".to_string()],
+            SmuFamily::ExternalDmm => Vec::new(),
         }
     }
 
@@ -661,9 +716,12 @@ impl SmuProtocol {
             SmuFamily::Keithley2400
             | SmuFamily::Keithley6430
             | SmuFamily::KeithleyElectrometer
-            | SmuFamily::KeysightU2722A => vec!["*RST".to_string(), "*CLS".to_string()],
+            | SmuFamily::KeysightU2722A
+            | SmuFamily::ExternalDmm => vec!["*RST".to_string(), "*CLS".to_string()],
             SmuFamily::Keithley2600Series => vec!["reset()".to_string()],
-            SmuFamily::Keithley237 => vec!["J0X".to_string()],
+            SmuFamily::Keithley236 | SmuFamily::Keithley237 | SmuFamily::Keithley238 => {
+                vec!["J0X".to_string()]
+            }
             SmuFamily::Hp4142B => vec![
                 "DZ".to_string(),
                 "*RST".to_string(),
@@ -806,8 +864,11 @@ impl SmuProtocol {
                     }
                 }
             }
-            SmuFamily::Keithley237 => {
+            SmuFamily::Keithley236 | SmuFamily::Keithley237 | SmuFamily::Keithley238 => {
                 cmds.extend(keithley237::build_dc_step_commands(cfg));
+            }
+            SmuFamily::ExternalDmm => {
+                cmds.push(":CONF:VOLT:DC AUTO".to_string());
             }
             SmuFamily::KeysightU2722A => {
                 let ch = cfg.channel_id.clamp(1, 3);
@@ -880,7 +941,10 @@ impl SmuProtocol {
                     }
                 }
             }
-            SmuFamily::Keithley237 => format!("B{:.6E},0,0X", cfg.source_level),
+            SmuFamily::Keithley236 | SmuFamily::Keithley237 | SmuFamily::Keithley238 => {
+                format!("B{:.6E},0,0X", cfg.source_level)
+            }
+            SmuFamily::ExternalDmm => "*OPC?".to_string(),
             SmuFamily::KeysightU2722A => {
                 let ch = cfg.channel_id.clamp(1, 3);
                 match cfg.source_mode {
@@ -956,8 +1020,11 @@ impl SmuProtocol {
                     "smua.source.output = smua.OUTPUT_ON".to_string()
                 }
             }
-            SmuFamily::Keithley237 => "N1X".to_string(),
+            SmuFamily::Keithley236 | SmuFamily::Keithley237 | SmuFamily::Keithley238 => {
+                "N1X".to_string()
+            }
             SmuFamily::KeysightU2722A => format!("OUTP ON, (@{})", channel_id.clamp(1, 3)),
+            SmuFamily::ExternalDmm => "*OPC?".to_string(),
         }
     }
 
@@ -975,8 +1042,11 @@ impl SmuProtocol {
                     "print(smua.measure.iv())".to_string()
                 }
             }
-            SmuFamily::Keithley237 => "H0X".to_string(),
+            SmuFamily::Keithley236 | SmuFamily::Keithley237 | SmuFamily::Keithley238 => {
+                "H0X".to_string()
+            }
             SmuFamily::KeysightU2722A => format!("MEAS:CURR? (@{})", channel_id.clamp(1, 3)),
+            SmuFamily::ExternalDmm => ":READ?".to_string(),
         }
     }
 

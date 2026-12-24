@@ -15,6 +15,7 @@ use pandora_instruments::thermal::{
     Arroyo5300Config, Arroyo5300Driver, Arroyo5300SensorType, Fluke1529Driver, Fluke1529Reading,
     Keithley2510Config, Keithley2510Driver, Keithley2510Transducer, SimThermalChamber,
     TecControllerKind, TecPidParams, TecSafetyLimits, ThermalReferenceSensor,
+    ThermometerChannelConfig,
 };
 use pandora_transport::{EndpointConfig, TransportHub, WriteGateMode};
 use printpdf::path::{PaintMode, WindingOrder};
@@ -32,7 +33,52 @@ const DEJAVU_SANS_TTF: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
 const DEJAVU_SANS_BOLD_TTF: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
 const DEJAVU_SANS_MONO_TTF: &[u8] = include_bytes!("../assets/DejaVuSansMono.ttf");
 
-/// Temperature ramp profile shape modeled on `teckit`.
+/// Unit used to interpret all step, hold, and ramp durations in a thermal sweep profile.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ThermalDurationUnit {
+    Seconds,
+    Minutes,
+    #[default]
+    Hours,
+    /// Number of discrete samples per step (converted via `samples * sample_period_s`).
+    Samples,
+}
+
+impl ThermalDurationUnit {
+    pub const ALL: [Self; 4] = [Self::Seconds, Self::Minutes, Self::Hours, Self::Samples];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Seconds => "Seconds (s)",
+            Self::Minutes => "Minutes (min)",
+            Self::Hours => "Hours (h)",
+            Self::Samples => "Samples (pts)",
+        }
+    }
+
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Self::Seconds => "s",
+            Self::Minutes => "min",
+            Self::Hours => "h",
+            Self::Samples => "pts",
+        }
+    }
+
+    /// Converts a duration value in `self` units into seconds given `sample_period_s`.
+    pub fn to_seconds(self, value: f64, sample_period_s: f64) -> f64 {
+        let v = value.max(0.0);
+        match self {
+            Self::Seconds => v,
+            Self::Minutes => v * 60.0,
+            Self::Hours => v * 3600.0,
+            Self::Samples => v * sample_period_s.max(0.5),
+        }
+    }
+}
+
+/// Temperature ramp profile shape modeled on `teckit` + extended PPA algorithms.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ThermalSlopeShape {
@@ -43,16 +89,32 @@ pub enum ThermalSlopeShape {
     LymexStep,
     /// Full bipolar `xdevs_step` cycle: Base -> Min -> Max -> Base.
     XdevsCycle,
+    /// Two trapezoids with base temperatures at beginning, middle, and end (T1..T5, durations A..I).
+    DoubleTrapezoid,
+    /// Static constant temperature setpoint held steady for the entire experiment.
+    StaticPoint,
+    /// Step from T1 (for X duration) immediately to T2 (for Y duration).
+    StepPoint,
 }
 
 impl ThermalSlopeShape {
-    pub const ALL: [Self; 3] = [Self::SimpleRamp, Self::LymexStep, Self::XdevsCycle];
+    pub const ALL: [Self; 6] = [
+        Self::SimpleRamp,
+        Self::LymexStep,
+        Self::XdevsCycle,
+        Self::DoubleTrapezoid,
+        Self::StaticPoint,
+        Self::StepPoint,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::SimpleRamp => "Simple Trapezoid Ramp",
             Self::LymexStep => "Lymex Mid-Ramp Dwell",
-            Self::XdevsCycle => "Bipolar Cycle (Base -> Min -> Max -> Base)",
+            Self::XdevsCycle => "Bipolar Cycle (Base → Min → Max → Base)",
+            Self::DoubleTrapezoid => "Double Trapezoid (Base1 → Peak1 → Base2 → Peak2 → Base3)",
+            Self::StaticPoint => "Static Point (Constant Temperature)",
+            Self::StepPoint => "Step Point (T1 for X → T2 for Y)",
         }
     }
 }
@@ -69,6 +131,11 @@ pub enum ThermalPhase {
     RampDown,
     DwellDown,
     MinHold,
+    Base2Hold,
+    Peak2Hold,
+    StaticHold,
+    Step1Hold,
+    Step2Hold,
     EndHold,
     Complete,
 }
@@ -83,6 +150,11 @@ impl ThermalPhase {
             Self::RampDown => "RAMP_DOWN",
             Self::DwellDown => "DWELL_DOWN",
             Self::MinHold => "MIN_HOLD",
+            Self::Base2Hold => "BASE2_HOLD",
+            Self::Peak2Hold => "PEAK2_HOLD",
+            Self::StaticHold => "STATIC_HOLD",
+            Self::Step1Hold => "STEP1_HOLD",
+            Self::Step2Hold => "STEP2_HOLD",
             Self::EndHold => "END_HOLD",
             Self::Complete => "COMPLETE",
         }
@@ -97,30 +169,70 @@ impl ThermalPhase {
     }
 }
 
+fn default_t3_base2() -> f64 {
+    23.0
+}
+fn default_t4_peak2() -> f64 {
+    38.0
+}
+fn default_t5_base3() -> f64 {
+    23.0
+}
+fn default_seg_hold() -> f64 {
+    0.5
+}
+fn default_seg_ramp() -> f64 {
+    1.5
+}
+
 /// Host-calculated software-slope temperature profile parameters.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ThermalSweepProfile {
     pub shape: ThermalSlopeShape,
-    /// Start temperature in °C (`sv_start` / `base_temp`).
+    /// Unit for all duration parameters (`Seconds`, `Minutes`, `Hours`, or `Samples`).
+    #[serde(default)]
+    pub duration_unit: ThermalDurationUnit,
+    /// Start / Base1 temperature in °C (`sv_start` / `T1`).
     pub sv_start_c: f64,
-    /// Peak (maximum) temperature in °C (`peak_temp` / `max_temp`).
+    /// Peak / Peak1 / Step T2 temperature in °C (`peak_temp` / `T2`).
     pub peak_temp_c: f64,
-    /// Minimum temperature in °C (used for `XdevsCycle`; ignored in `SimpleRamp`/`LymexStep`).
+    /// Minimum temperature in °C (used for `XdevsCycle`).
     pub min_temp_c: f64,
     /// End temperature in °C (`sv_end`).
     pub sv_end_c: f64,
-    /// Initial hold duration in hours (`time_start`).
+    /// Middle Base2 temperature T3 in °C (`DoubleTrapezoid`).
+    #[serde(default = "default_t3_base2")]
+    pub t3_base2_c: f64,
+    /// Second trapezoid peak T4 in °C (`DoubleTrapezoid`).
+    #[serde(default = "default_t4_peak2")]
+    pub t4_peak2_c: f64,
+    /// Final Base3 temperature T5 in °C (`DoubleTrapezoid`).
+    #[serde(default = "default_t5_base3")]
+    pub t5_base3_c: f64,
+    /// Initial hold duration (`time_start` / `A` / Step `X` / Static duration) in `duration_unit`.
     pub time_start_h: f64,
-    /// Positive ramp duration in hours (`slope_pos`).
+    /// Positive ramp duration (`slope_pos` / `B`) in `duration_unit`.
     pub slope_pos_h: f64,
-    /// Negative ramp duration in hours (`slope_neg`).
+    /// Negative ramp duration (`slope_neg` / `D`) in `duration_unit`.
     pub slope_neg_h: f64,
-    /// Mid-ramp dwell duration in hours (`time_dwell`, used in `LymexStep`).
+    /// Mid-ramp dwell duration (`time_dwell`, used in `LymexStep`) in `duration_unit`.
     pub time_dwell_h: f64,
-    /// Peak (and min in `XdevsCycle`) hold duration in hours (`time_hold`).
+    /// Peak hold duration (`time_hold` / `C` / Step `Y`) in `duration_unit`.
     pub time_hold_h: f64,
-    /// Final hold duration in hours (`time_end`).
+    /// Final hold duration (`time_end` / `I`) in `duration_unit`.
     pub time_end_h: f64,
+    /// Double-Trapezoid middle Base2 hold duration `E` in `duration_unit`.
+    #[serde(default = "default_seg_hold")]
+    pub dt_hold_base2_e: f64,
+    /// Double-Trapezoid second ramp-up (T3 -> T4) duration `F` in `duration_unit`.
+    #[serde(default = "default_seg_ramp")]
+    pub dt_ramp_up2_f: f64,
+    /// Double-Trapezoid second peak (T4) hold duration `G` in `duration_unit`.
+    #[serde(default = "default_seg_hold")]
+    pub dt_hold_peak2_g: f64,
+    /// Double-Trapezoid second ramp-down (T4 -> T5) duration `H` in `duration_unit`.
+    #[serde(default = "default_seg_ramp")]
+    pub dt_ramp_down2_h: f64,
     /// Sample interval (`tps`, seconds per point).
     pub sample_period_s: f64,
 }
@@ -129,40 +241,61 @@ impl Default for ThermalSweepProfile {
     fn default() -> Self {
         Self {
             shape: ThermalSlopeShape::SimpleRamp,
+            duration_unit: ThermalDurationUnit::Hours,
             sv_start_c: 18.0,
             peak_temp_c: 33.0,
             min_temp_c: 18.0,
             sv_end_c: 18.0,
+            t3_base2_c: 23.0,
+            t4_peak2_c: 38.0,
+            t5_base3_c: 23.0,
             time_start_h: 0.5,
             slope_pos_h: 2.5,
             slope_neg_h: 2.5,
             time_dwell_h: 0.5,
             time_hold_h: 1.0,
             time_end_h: 0.5,
+            dt_hold_base2_e: 0.5,
+            dt_ramp_up2_f: 2.0,
+            dt_hold_peak2_g: 1.0,
+            dt_ramp_down2_h: 2.0,
             sample_period_s: 30.0,
         }
     }
 }
 
 impl ThermalSweepProfile {
+    fn seg_s(&self, v: f64, min_s: f64) -> f64 {
+        self.duration_unit
+            .to_seconds(v, self.sample_period_s)
+            .max(min_s)
+    }
+
     /// Total sweep duration in seconds.
     pub fn total_duration_s(&self) -> f64 {
-        let s = 3600.0;
-        let t_start = self.time_start_h.max(0.0) * s;
-        let t_pos = self.slope_pos_h.max(0.001) * s;
-        let t_neg = self.slope_neg_h.max(0.001) * s;
-        let t_hold = self.time_hold_h.max(0.0) * s;
-        let t_end = self.time_end_h.max(0.0) * s;
+        let t_start = self.seg_s(self.time_start_h, 0.0);
+        let t_pos = self.seg_s(self.slope_pos_h, 0.5);
+        let t_neg = self.seg_s(self.slope_neg_h, 0.5);
+        let t_hold = self.seg_s(self.time_hold_h, 0.0);
+        let t_end = self.seg_s(self.time_end_h, 0.0);
         match self.shape {
             ThermalSlopeShape::SimpleRamp => t_start + t_pos + t_hold + t_neg + t_end,
             ThermalSlopeShape::LymexStep => {
-                let t_dwell = self.time_dwell_h.max(0.0) * s;
+                let t_dwell = self.seg_s(self.time_dwell_h, 0.0);
                 t_start + t_pos + t_dwell + t_hold + t_neg + t_dwell + t_end
             }
             ThermalSlopeShape::XdevsCycle => {
-                // Base hold -> ramp to min -> min hold -> ramp min..max -> max hold -> ramp max..base -> end hold
                 t_start + 0.5 * t_neg + t_hold + t_pos + t_hold + 0.5 * t_neg + t_end
             }
+            ThermalSlopeShape::DoubleTrapezoid => {
+                let t_e = self.seg_s(self.dt_hold_base2_e, 0.0);
+                let t_f = self.seg_s(self.dt_ramp_up2_f, 0.5);
+                let t_g = self.seg_s(self.dt_hold_peak2_g, 0.0);
+                let t_h = self.seg_s(self.dt_ramp_down2_h, 0.5);
+                t_start + t_pos + t_hold + t_neg + t_e + t_f + t_g + t_h + t_end
+            }
+            ThermalSlopeShape::StaticPoint => t_start.max(self.sample_period_s.max(1.0)),
+            ThermalSlopeShape::StepPoint => (t_start + t_hold).max(self.sample_period_s.max(1.0)),
         }
     }
 
@@ -174,24 +307,31 @@ impl ThermalSweepProfile {
 
     /// Nominal positive ramp rate in °C / hour.
     pub fn nominal_ramp_rate_c_per_hour(&self) -> f64 {
-        let dt_c = match self.shape {
-            ThermalSlopeShape::XdevsCycle => (self.peak_temp_c - self.min_temp_c).abs(),
-            ThermalSlopeShape::SimpleRamp | ThermalSlopeShape::LymexStep => {
-                (self.peak_temp_c - self.sv_start_c).abs()
+        match self.shape {
+            ThermalSlopeShape::StaticPoint | ThermalSlopeShape::StepPoint => 0.0,
+            ThermalSlopeShape::XdevsCycle => {
+                let dt_c = (self.peak_temp_c - self.min_temp_c).abs();
+                let hrs = (self.seg_s(self.slope_pos_h, 0.5) / 3600.0).max(1e-4);
+                dt_c / hrs
             }
-        };
-        dt_c / self.slope_pos_h.max(1e-4)
+            ThermalSlopeShape::SimpleRamp
+            | ThermalSlopeShape::LymexStep
+            | ThermalSlopeShape::DoubleTrapezoid => {
+                let dt_c = (self.peak_temp_c - self.sv_start_c).abs();
+                let hrs = (self.seg_s(self.slope_pos_h, 0.5) / 3600.0).max(1e-4);
+                dt_c / hrs
+            }
+        }
     }
 
     /// Host-calculated software setpoint `(sv_temp_c, phase)` at `elapsed_s` seconds.
     pub fn evaluate_at(&self, elapsed_s: f64) -> (f64, ThermalPhase) {
         let t = elapsed_s.max(0.0);
-        let s = 3600.0;
-        let t_start = self.time_start_h.max(0.0) * s;
-        let t_pos = self.slope_pos_h.max(0.001) * s;
-        let t_neg = self.slope_neg_h.max(0.001) * s;
-        let t_hold = self.time_hold_h.max(0.0) * s;
-        let t_end = self.time_end_h.max(0.0) * s;
+        let t_start = self.seg_s(self.time_start_h, 0.0);
+        let t_pos = self.seg_s(self.slope_pos_h, 0.5);
+        let t_neg = self.seg_s(self.slope_neg_h, 0.5);
+        let t_hold = self.seg_s(self.time_hold_h, 0.0);
+        let t_end = self.seg_s(self.time_end_h, 0.0);
 
         match self.shape {
             ThermalSlopeShape::SimpleRamp => {
@@ -223,7 +363,7 @@ impl ThermalSweepProfile {
                 }
             }
             ThermalSlopeShape::LymexStep => {
-                let t_dwell = self.time_dwell_h.max(0.0) * s;
+                let t_dwell = self.seg_s(self.time_dwell_h, 0.0);
                 let half_pos = 0.5 * t_pos;
                 let half_neg = 0.5 * t_neg;
                 let mid_up = 0.5 * (self.sv_start_c + self.peak_temp_c);
@@ -315,6 +455,79 @@ impl ThermalSweepProfile {
                     (self.sv_end_c, ThermalPhase::Complete)
                 }
             }
+            ThermalSlopeShape::DoubleTrapezoid => {
+                // T1 (A) -> Ramp T2 (B) -> Hold T2 (C) -> Ramp T3 (D) -> Hold T3 (E)
+                // -> Ramp T4 (F) -> Hold T4 (G) -> Ramp T5 (H) -> Hold T5 (I)
+                let t_a = t_start;
+                let t_b = t_pos;
+                let t_c = t_hold;
+                let t_d = t_neg;
+                let t_e = self.seg_s(self.dt_hold_base2_e, 0.0);
+                let t_f = self.seg_s(self.dt_ramp_up2_f, 0.5);
+                let t_g = self.seg_s(self.dt_hold_peak2_g, 0.0);
+                let t_h = self.seg_s(self.dt_ramp_down2_h, 0.5);
+                let t_i = t_end;
+
+                let e0 = t_a;
+                let e1 = e0 + t_b;
+                let e2 = e1 + t_c;
+                let e3 = e2 + t_d;
+                let e4 = e3 + t_e;
+                let e5 = e4 + t_f;
+                let e6 = e5 + t_g;
+                let e7 = e6 + t_h;
+                let e8 = e7 + t_i;
+
+                let t1 = self.sv_start_c;
+                let t2 = self.peak_temp_c;
+                let t3 = self.t3_base2_c;
+                let t4 = self.t4_peak2_c;
+                let t5 = self.t5_base3_c;
+
+                if t <= e0 {
+                    (t1, ThermalPhase::StartHold)
+                } else if t < e1 {
+                    let u = (t - e0) / t_b;
+                    (t1 + (t2 - t1) * u, ThermalPhase::RampUp)
+                } else if t < e2 {
+                    (t2, ThermalPhase::PeakHold)
+                } else if t < e3 {
+                    let u = (t - e2) / t_d;
+                    (t2 + (t3 - t2) * u, ThermalPhase::RampDown)
+                } else if t < e4 {
+                    (t3, ThermalPhase::Base2Hold)
+                } else if t < e5 {
+                    let u = (t - e4) / t_f;
+                    (t3 + (t4 - t3) * u, ThermalPhase::RampUp)
+                } else if t < e6 {
+                    (t4, ThermalPhase::Peak2Hold)
+                } else if t < e7 {
+                    let u = (t - e6) / t_h;
+                    (t4 + (t5 - t4) * u, ThermalPhase::RampDown)
+                } else if t < e8 {
+                    (t5, ThermalPhase::EndHold)
+                } else {
+                    (t5, ThermalPhase::Complete)
+                }
+            }
+            ThermalSlopeShape::StaticPoint => {
+                if t < self.total_duration_s() {
+                    (self.sv_start_c, ThermalPhase::StaticHold)
+                } else {
+                    (self.sv_start_c, ThermalPhase::Complete)
+                }
+            }
+            ThermalSlopeShape::StepPoint => {
+                let e0 = t_start;
+                let e1 = e0 + t_hold;
+                if t < e0 {
+                    (self.sv_start_c, ThermalPhase::Step1Hold)
+                } else if t < e1 {
+                    (self.peak_temp_c, ThermalPhase::Step2Hold)
+                } else {
+                    (self.peak_temp_c, ThermalPhase::Complete)
+                }
+            }
         }
     }
 
@@ -332,18 +545,53 @@ impl ThermalSweepProfile {
     }
 }
 
-/// Complete configuration for a Pandora-PPA Thermal Sweep & TC experiment.
+/// Live snapshot of an activated Thermal Control instance (A or B) for coherent parallel
+/// synchronization with VI-Tracer sweeps and PPA Datalogger sampling.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ThermalLiveSyncSnapshot {
+    pub active: bool,
+    pub running: bool,
+    pub channel_label: String,
+    pub sv_temp_c: Option<f64>,
+    pub pv_temp_c: Option<f64>,
+    pub ref_temp_c: Option<f64>,
+    pub tec_current_a: Option<f64>,
+    pub phase: Option<ThermalPhase>,
+}
+
+fn default_channel_name() -> String {
+    "Thermal Control A".to_string()
+}
+
+fn default_f1529_channel_configs() -> [ThermometerChannelConfig; 4] {
+    ThermometerChannelConfig::default_four_channels()
+}
+
+/// Complete configuration for a Pandora-PPA Thermal Control instance (`Thermal Control A` / `B`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ThermalSweepConfig {
+    /// Master activation toggle: when `true`, this Thermal Control instance operates in parallel
+    /// and coherently with VI-Tracer sweeps and PPA Datalogger sampling.
+    #[serde(default)]
+    pub active: bool,
+    /// Instance label (`"Thermal Control A"` or `"Thermal Control B"`).
+    #[serde(default = "default_channel_name")]
+    pub channel_name: String,
     pub controller: TecControllerKind,
     pub tec_endpoint: EndpointConfig,
     pub pid: TecPidParams,
     pub limits: TecSafetyLimits,
     pub keithley2510_transducer: Keithley2510Transducer,
+    #[serde(default)]
+    pub keithley2510_config: Keithley2510Config,
     pub arroyo_sensor: Arroyo5300SensorType,
+    #[serde(default)]
+    pub arroyo_config: Arroyo5300Config,
     pub fluke1529_enabled: bool,
     pub fluke1529_endpoint: EndpointConfig,
     pub fluke1529_channels: [bool; 4],
+    #[serde(default = "default_f1529_channel_configs")]
+    pub fluke1529_channel_configs: [ThermometerChannelConfig; 4],
     pub ambient_thp_enabled: bool,
     pub reference_sensor: ThermalReferenceSensor,
     pub profile: ThermalSweepProfile,
@@ -365,6 +613,8 @@ pub struct ThermalSweepConfig {
 impl Default for ThermalSweepConfig {
     fn default() -> Self {
         Self {
+            active: false,
+            channel_name: default_channel_name(),
             controller: TecControllerKind::Keithley2510,
             tec_endpoint: EndpointConfig::Simulated {
                 profile: "keithley2510".into(),
@@ -373,13 +623,16 @@ impl Default for ThermalSweepConfig {
             pid: TecPidParams::default(),
             limits: TecSafetyLimits::default(),
             keithley2510_transducer: Keithley2510Transducer::default(),
+            keithley2510_config: Keithley2510Config::default(),
             arroyo_sensor: Arroyo5300SensorType::Thermistor,
+            arroyo_config: Arroyo5300Config::default(),
             fluke1529_enabled: true,
             fluke1529_endpoint: EndpointConfig::Simulated {
                 profile: "fluke1529".into(),
                 pad: 17,
             },
             fluke1529_channels: [true, true, false, false],
+            fluke1529_channel_configs: ThermometerChannelConfig::default_four_channels(),
             ambient_thp_enabled: true,
             reference_sensor: ThermalReferenceSensor::Fluke1529Ch1,
             profile: ThermalSweepProfile::default(),
@@ -392,6 +645,26 @@ impl Default for ThermalSweepConfig {
             sim_alpha_ppm_per_c: -0.45,
             sim_beta_ppm_per_c2: -0.018,
             sim_drift_ppm_per_h: 0.01,
+        }
+    }
+}
+
+impl ThermalSweepConfig {
+    /// Default configuration for the independent second chamber (`Thermal Control B`).
+    pub fn default_channel_b() -> Self {
+        Self {
+            active: false,
+            channel_name: "Thermal Control B".to_string(),
+            controller: TecControllerKind::Arroyo5300,
+            tec_endpoint: EndpointConfig::Simulated {
+                profile: "arroyo5300".into(),
+                pad: 15,
+            },
+            fluke1529_endpoint: EndpointConfig::Simulated {
+                profile: "fluke1529".into(),
+                pad: 18,
+            },
+            ..Self::default()
         }
     }
 }
@@ -1346,27 +1619,21 @@ fn run_thermal_sweep(
 
     let init_res = match cfg.controller {
         TecControllerKind::Keithley2510 => {
-            let mut drv = Keithley2510Driver::new(
-                tec_sess.as_mut(),
-                Keithley2510Config {
-                    transducer: cfg.keithley2510_transducer,
-                    pid: cfg.pid,
-                    limits: cfg.limits,
-                },
-            );
+            let mut kcfg = cfg.keithley2510_config.clone();
+            kcfg.transducer = cfg.keithley2510_transducer;
+            kcfg.pid = cfg.pid;
+            kcfg.limits = cfg.limits;
+            let mut drv = Keithley2510Driver::new(tec_sess.as_mut(), kcfg);
             drv.initialize()
                 .and_then(|_| drv.set_temperature(cfg.profile.sv_start_c))
                 .and_then(|_| drv.set_output(true))
         }
         TecControllerKind::Arroyo5300 => {
-            let mut drv = Arroyo5300Driver::new(
-                tec_sess.as_mut(),
-                Arroyo5300Config {
-                    sensor: cfg.arroyo_sensor,
-                    pid: cfg.pid,
-                    limits: cfg.limits,
-                },
-            );
+            let mut acfg = cfg.arroyo_config.clone();
+            acfg.sensor = cfg.arroyo_sensor;
+            acfg.pid = cfg.pid;
+            acfg.limits = cfg.limits;
+            let mut drv = Arroyo5300Driver::new(tec_sess.as_mut(), acfg);
             drv.initialize()
                 .and_then(|_| drv.set_temperature(cfg.profile.sv_start_c))
                 .and_then(|_| drv.set_output(true))
@@ -1392,26 +1659,20 @@ fn run_thermal_sweep(
         let (sv_temp_c, phase) = cfg.profile.evaluate_at(elapsed_s);
         let read_res = match cfg.controller {
             TecControllerKind::Keithley2510 => {
-                let mut drv = Keithley2510Driver::new(
-                    tec_sess.as_mut(),
-                    Keithley2510Config {
-                        transducer: cfg.keithley2510_transducer,
-                        pid: cfg.pid,
-                        limits: cfg.limits,
-                    },
-                );
+                let mut kcfg = cfg.keithley2510_config.clone();
+                kcfg.transducer = cfg.keithley2510_transducer;
+                kcfg.pid = cfg.pid;
+                kcfg.limits = cfg.limits;
+                let mut drv = Keithley2510Driver::new(tec_sess.as_mut(), kcfg);
                 drv.set_temperature(sv_temp_c)
                     .and_then(|_| drv.read_telemetry(sv_temp_c))
             }
             TecControllerKind::Arroyo5300 => {
-                let mut drv = Arroyo5300Driver::new(
-                    tec_sess.as_mut(),
-                    Arroyo5300Config {
-                        sensor: cfg.arroyo_sensor,
-                        pid: cfg.pid,
-                        limits: cfg.limits,
-                    },
-                );
+                let mut acfg = cfg.arroyo_config.clone();
+                acfg.sensor = cfg.arroyo_sensor;
+                acfg.pid = cfg.pid;
+                acfg.limits = cfg.limits;
+                let mut drv = Arroyo5300Driver::new(tec_sess.as_mut(), acfg);
                 drv.set_temperature(sv_temp_c)
                     .and_then(|_| drv.read_telemetry(sv_temp_c))
             }
@@ -1503,6 +1764,7 @@ mod tests {
             time_hold_h: 1.0,
             time_end_h: 1.0,
             sample_period_s: 60.0,
+            ..Default::default()
         };
         assert_eq!(p.evaluate_at(1800.0), (18.0, ThermalPhase::StartHold));
         let (mid_up, ph_up) = p.evaluate_at(2.0 * 3600.0);
@@ -1541,6 +1803,7 @@ mod tests {
             time_hold_h: 0.5,
             time_end_h: 0.25,
             sample_period_s: 60.0,
+            ..Default::default()
         };
         let mut sim = SimThermalChamber::new(TecControllerKind::Keithley2510, 18.0);
         sim.dut_nominal = 10.0;
@@ -1610,5 +1873,68 @@ mod tests {
         let pdf_bytes = std::fs::read(&pdf_path).expect("read PDF");
         assert!(pdf_bytes.starts_with(b"%PDF-"));
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn double_trapezoid_static_step_and_duration_units_evaluate_accurately() {
+        // Double Trapezoid in Minutes: A=10, B=20, C=10, D=20, E=10, F=20, G=10, H=20, I=10 => 130 min = 7800 s
+        let dt = ThermalSweepProfile {
+            shape: ThermalSlopeShape::DoubleTrapezoid,
+            duration_unit: ThermalDurationUnit::Minutes,
+            sv_start_c: 20.0,  // T1
+            peak_temp_c: 30.0, // T2
+            t3_base2_c: 22.0,  // T3
+            t4_peak2_c: 40.0,  // T4
+            t5_base3_c: 24.0,  // T5
+            time_start_h: 10.0,
+            slope_pos_h: 20.0,
+            time_hold_h: 10.0,
+            slope_neg_h: 20.0,
+            dt_hold_base2_e: 10.0,
+            dt_ramp_up2_f: 20.0,
+            dt_hold_peak2_g: 10.0,
+            dt_ramp_down2_h: 20.0,
+            time_end_h: 10.0,
+            sample_period_s: 10.0,
+            ..Default::default()
+        };
+        assert!((dt.total_duration_s() - 7800.0).abs() < 1e-6);
+        assert_eq!(dt.evaluate_at(5.0 * 60.0), (20.0, ThermalPhase::StartHold));
+        let (mid_b, ph_b) = dt.evaluate_at(20.0 * 60.0);
+        assert_eq!(ph_b, ThermalPhase::RampUp);
+        assert!((mid_b - 25.0).abs() < 1e-6);
+        assert_eq!(dt.evaluate_at(35.0 * 60.0), (30.0, ThermalPhase::PeakHold));
+        assert_eq!(dt.evaluate_at(65.0 * 60.0), (22.0, ThermalPhase::Base2Hold));
+        assert_eq!(dt.evaluate_at(95.0 * 60.0), (40.0, ThermalPhase::Peak2Hold));
+        assert_eq!(dt.evaluate_at(125.0 * 60.0), (24.0, ThermalPhase::EndHold));
+
+        // Static Point in Samples (50 samples * 2.0 s = 100 s)
+        let st = ThermalSweepProfile {
+            shape: ThermalSlopeShape::StaticPoint,
+            duration_unit: ThermalDurationUnit::Samples,
+            sv_start_c: 25.5,
+            time_start_h: 50.0,
+            sample_period_s: 2.0,
+            ..Default::default()
+        };
+        assert!((st.total_duration_s() - 100.0).abs() < 1e-6);
+        assert_eq!(st.evaluate_at(40.0), (25.5, ThermalPhase::StaticHold));
+
+        // Step Point in Seconds: T1=20C for 30s, then T2=35C for 45s
+        let step = ThermalSweepProfile {
+            shape: ThermalSlopeShape::StepPoint,
+            duration_unit: ThermalDurationUnit::Seconds,
+            sv_start_c: 20.0,
+            peak_temp_c: 35.0,
+            time_start_h: 30.0,
+            time_hold_h: 45.0,
+            sample_period_s: 1.0,
+            ..Default::default()
+        };
+        assert!((step.total_duration_s() - 75.0).abs() < 1e-6);
+        assert_eq!(step.evaluate_at(10.0), (20.0, ThermalPhase::Step1Hold));
+        assert_eq!(step.evaluate_at(30.0), (35.0, ThermalPhase::Step2Hold));
+        assert_eq!(step.evaluate_at(74.0), (35.0, ThermalPhase::Step2Hold));
+        assert_eq!(step.evaluate_at(76.0), (35.0, ThermalPhase::Complete));
     }
 }

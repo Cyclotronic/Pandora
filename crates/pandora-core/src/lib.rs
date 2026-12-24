@@ -13,6 +13,7 @@ pub mod gum_mc;
 pub mod log_migration;
 pub mod manual_specs;
 pub mod mcp;
+pub mod ppa_datalogger;
 pub mod pps;
 pub mod protocol;
 pub mod raw_data;

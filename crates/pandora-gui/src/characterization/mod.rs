@@ -11,6 +11,7 @@
 pub mod markdown_view;
 pub mod multi_vi;
 pub mod ppa_cli_tui;
+pub mod ppa_datalogger_ui;
 pub mod ppa_web;
 pub mod thermal_sweep_ui;
 pub mod wiring_diagram;
@@ -49,9 +50,11 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharWorkspace {
+    HardwareSetup,
     ViTracer,
-    ThermalSweep,
-    InstrumentModules,
+    Datalogger,
+    ThermalControlA,
+    ThermalControlB,
     ChannelMapping,
     WiringConnections,
     DataTable,
@@ -61,10 +64,12 @@ pub enum CharWorkspace {
 }
 
 impl CharWorkspace {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
+        Self::HardwareSetup,
         Self::ViTracer,
-        Self::ThermalSweep,
-        Self::InstrumentModules,
+        Self::Datalogger,
+        Self::ThermalControlA,
+        Self::ThermalControlB,
         Self::ChannelMapping,
         Self::WiringConnections,
         Self::DataTable,
@@ -75,9 +80,11 @@ impl CharWorkspace {
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::HardwareSetup => "Hardware Setup",
             Self::ViTracer => "VI-Tracer",
-            Self::ThermalSweep => "Thermal Sweep & TC",
-            Self::InstrumentModules => "Instrument & Modules",
+            Self::Datalogger => "Datalogger",
+            Self::ThermalControlA => "Thermal Control A",
+            Self::ThermalControlB => "Thermal Control B",
             Self::ChannelMapping => "Channel Mapping & Rewiring",
             Self::WiringConnections => "Wiring & Connections",
             Self::DataTable => "Data Table & Export",
@@ -138,11 +145,15 @@ pub struct CharacterizationApp {
     pub service_history: Vec<PpaServiceResult>,
     pub add_inst_family: SmuFamily,
     pub add_inst_role: PpaInstrumentRole,
+    pub add_dmm_kind: DeltaDetectorKind,
     pub doc_family: SmuFamily,
     pub doc_tab: DocTab,
     pub about_modal_open: bool,
     pub lab_config_ui: crate::panels::lab_config::LabConfigUiState,
-    pub thermal_sweep_ui: thermal_sweep_ui::ThermalSweepUiState,
+    pub thermal_control_a: thermal_sweep_ui::ThermalSweepUiState,
+    pub thermal_control_b: thermal_sweep_ui::ThermalSweepUiState,
+    pub datalogger_ui: ppa_datalogger_ui::PpaDataloggerUiState,
+    pub thermal_sync: pandora_core::ppa_datalogger::SharedThermalSync,
     /// Result of the operator-initiated "Check for Updates" query (never run automatically).
     pub update_check_state: Arc<Mutex<UpdateUiState>>,
     // Endpoint editing buffers
@@ -199,6 +210,7 @@ impl CharacterizationApp {
             ThemeMode::Light
         };
         let channels = spawn_vi_tracer_worker();
+        let thermal_sync = pandora_core::ppa_datalogger::SharedThermalSync::default();
         let mut app = Self {
             doc_family: config.family,
             endpoint_kind: EndpointKindUi::Simulated,
@@ -261,10 +273,14 @@ impl CharacterizationApp {
             service_history: Vec::new(),
             add_inst_family: SmuFamily::Keithley2400,
             add_inst_role: PpaInstrumentRole::SecondaryStep,
+            add_dmm_kind: DeltaDetectorKind::KeithleyDmm6500,
             doc_tab: DocTab::Operation,
             about_modal_open: false,
             lab_config_ui: crate::panels::lab_config::LabConfigUiState::default(),
-            thermal_sweep_ui: thermal_sweep_ui::ThermalSweepUiState::new(),
+            thermal_control_a: thermal_sweep_ui::ThermalSweepUiState::new(),
+            thermal_control_b: thermal_sweep_ui::ThermalSweepUiState::new_channel_b(),
+            datalogger_ui: ppa_datalogger_ui::PpaDataloggerUiState::new(thermal_sync.clone()),
+            thermal_sync,
             update_check_state: Arc::new(Mutex::new(UpdateUiState::Idle)),
             channels,
         };
@@ -784,7 +800,15 @@ impl CharacterizationApp {
     pub fn update_ui(&mut self, ctx: &egui::Context) {
         self.config.ensure_default_instrument();
         self.drain_events();
-        self.thermal_sweep_ui.poll_events(ctx);
+        self.thermal_control_a.poll_events(ctx);
+        self.thermal_control_b.poll_events(ctx);
+        if let Ok(mut a) = self.thermal_sync.channel_a.lock() {
+            *a = self.thermal_control_a.live_sync_snapshot();
+        }
+        if let Ok(mut b) = self.thermal_sync.channel_b.lock() {
+            *b = self.thermal_control_b.live_sync_snapshot();
+        }
+        self.datalogger_ui.poll_events(ctx);
 
         // Global shortcuts matching 57xx / 3458A: Ctrl+Wheel UI Scale, F11 Full-Screen, Ctrl+B Panels
         let mut wheel_zoom_delta = 0.0_f32;
@@ -873,6 +897,8 @@ impl CharacterizationApp {
                         .clicked()
                     {
                         self.save_local_config();
+                        self.thermal_control_a.start_if_active_and_idle();
+                        self.thermal_control_b.start_if_active_and_idle();
                         let _ = self
                             .channels
                             .cmd_tx
@@ -904,7 +930,9 @@ impl CharacterizationApp {
                     {
                         self.channels.emergency_stop.store(true, Ordering::SeqCst);
                         self.running = false;
-                        self.thermal_sweep_ui.emergency_off();
+                        self.thermal_control_a.emergency_off();
+        self.thermal_control_b.emergency_off();
+        self.datalogger_ui.stop();
                         let targets: Vec<_> = self
                             .config
                             .active_instruments()
@@ -1286,9 +1314,19 @@ impl CharacterizationApp {
                     .inner_margin(egui::Margin::same(12)),
             )
             .show(ctx, |ui| match self.workspace {
+                CharWorkspace::HardwareSetup => self.draw_instrument_workspace(ui, &pal),
                 CharWorkspace::ViTracer => self.draw_vi_tracer_workspace(ui, ctx, &pal),
-                CharWorkspace::ThermalSweep => self.thermal_sweep_ui.draw(ui, &pal),
-                CharWorkspace::InstrumentModules => self.draw_instrument_workspace(ui, &pal),
+                CharWorkspace::Datalogger => {
+                    let mut start_thermal = false;
+                    self.datalogger_ui
+                        .draw(ui, &mut self.config, &pal, &mut start_thermal);
+                    if start_thermal {
+                        self.thermal_control_a.start_if_active_and_idle();
+                        self.thermal_control_b.start_if_active_and_idle();
+                    }
+                }
+                CharWorkspace::ThermalControlA => self.thermal_control_a.draw(ui, &pal),
+                CharWorkspace::ThermalControlB => self.thermal_control_b.draw(ui, &pal),
                 CharWorkspace::ChannelMapping => self.draw_channel_mapping_workspace(ui, &pal),
                 CharWorkspace::WiringConnections => {
                     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1326,7 +1364,7 @@ impl CharacterizationApp {
                 .resizable(false)
                 .default_width(540.0)
                 .show(ctx, |ui| {
-                    ui.heading("Credits & Acknowledgements");
+                    ui.heading(RichText::new("Credits & Acknowledgements").color(pal.table_chart_title));
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
@@ -1658,9 +1696,75 @@ impl CharacterizationApp {
         self.config.ensure_default_instrument();
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading(
-                RichText::new("Instrument Rack & Modular Slot Manager")
+                RichText::new("Hardware Setup — Multi-Instrument Rack & Detectors")
                     .color(pal.table_chart_title),
             );
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("PPA Function Mode:").strong());
+                for m in pandora_core::vi_tracer::PpaOperatingMode::ALL {
+                    if ui
+                        .selectable_value(&mut self.config.operating_mode, m, m.label())
+                        .changed()
+                    {
+                        self.save_local_config();
+                    }
+                }
+                ui.separator();
+                egui::ComboBox::from_id_salt("ppa_quick_add_dmm_kind")
+                    .selected_text(self.add_dmm_kind.short_label())
+                    .width(165.0)
+                    .show_ui(ui, |ui| {
+                        for dmm in DeltaDetectorKind::ALL {
+                            ui.selectable_value(&mut self.add_dmm_kind, dmm, dmm.label());
+                        }
+                    });
+                if ui
+                    .add_enabled(
+                        self.config.instruments.len() < MAX_PPA_INSTRUMENTS,
+                        egui::Button::new(RichText::new("+ Add DMM Detector").strong()),
+                    )
+                    .clicked()
+                {
+                    let count = self.config.instruments.len();
+                    let pad = ((self.add_dmm_kind.default_gpib_pad() as usize + count) % 30)
+                        .max(1) as u8;
+                    let ep = EndpointConfig::Simulated {
+                        profile: self.add_dmm_kind.short_label().to_string(),
+                        pad,
+                    };
+                    if let Ok(new_idx) = self.config.add_instrument_instance(
+                        SmuFamily::ExternalDmm,
+                        PpaInstrumentRole::ExternalDetector,
+                        ep,
+                        Some(format!("DMM-{} ({})", count + 1, self.add_dmm_kind.short_label())),
+                    ) {
+                        if let Some(inst) = self.config.instruments.get_mut(new_idx) {
+                            inst.detector_kind = self.add_dmm_kind;
+                        }
+                        self.select_instrument(new_idx);
+                        self.status_banner = format!(
+                            "Added DMM detector {} to Hardware Setup.",
+                            self.add_dmm_kind.short_label()
+                        );
+                    }
+                }
+                if ui
+                    .button("0-SMU Detector-Only Setup")
+                    .on_hover_text(
+                        "Configure PPA without any SMU (for manual or non-remote excitation sources + Datalogger mode)",
+                    )
+                    .clicked()
+                {
+                    self.config = ViTracerConfig::zero_smu_dmm_preset(self.add_dmm_kind);
+                    self.sync_endpoint_buffers_from_config();
+                    self.save_local_config();
+                    self.workspace = CharWorkspace::Datalogger;
+                    self.status_banner = format!(
+                        "Loaded 0-SMU Detector-Only setup ({}).",
+                        self.add_dmm_kind.short_label()
+                    );
+                }
+            });
             ui.add_space(6.0);
 
             // Multi-Instrument Instance Manager (up to 32 independent instruments: same model on
@@ -2566,7 +2670,10 @@ impl CharacterizationApp {
     fn draw_channel_mapping_workspace(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Virtual Channel Mapping & Slot Rewiring");
+                ui.heading(
+            RichText::new("Virtual Channel Mapping & Slot Rewiring")
+                .color(pal.table_chart_title),
+        );
                 ui.add_space(12.0);
                 ui.label(
                     RichText::new(format!(
@@ -4104,7 +4211,10 @@ impl CharacterizationApp {
     }
 
     fn draw_reference_docs_workspace(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        ui.heading("Offline Instrument Reference Documentation");
+        ui.heading(
+            RichText::new("Offline Instrument Reference Documentation")
+                .color(pal.table_chart_title),
+        );
         ui.label(
             RichText::new(
                 "Embedded per-family operation, communication, and service guides (zero HTTP listener, zero instrument traffic).",

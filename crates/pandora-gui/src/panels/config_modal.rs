@@ -791,7 +791,9 @@ impl ConfigModal {
             .show(ctx, |ui| {
                 ui.set_min_width(ABOUT_W);
                 ui.set_max_width(ABOUT_W);
-                ui.heading("Credits & Acknowledgements");
+                ui.heading(
+                    RichText::new("Credits & Acknowledgements").color(pal.table_chart_title),
+                );
                 Frame::NONE
                     .fill(pal.card_alt_bg)
                     .stroke(Stroke::new(1.0_f32, pal.border))
@@ -839,7 +841,9 @@ impl ConfigModal {
                         });
                     });
                 ui.add_space(8.0);
-                ui.heading("Uncertainty Engine & References");
+                ui.heading(
+                    RichText::new("Uncertainty Engine & References").color(pal.table_chart_title),
+                );
                 ui.label("Uncertainty propagation implements JCGM 100:2008 (GUM) and JCGM 101:2008 (Monte Carlo) natively in Rust under the MIT license, and exports standalone .yaml measurement projects for Sandia SunCAL (https://sandialabs.github.io/suncal/, https://pypi.org/project/suncal/).");
                 ui.label("Sandia SunCAL — Copyright National Technology & Engineering Solutions of Sandia, LLC (NTESS), distributed separately under the GNU General Public License v3.0 (GPLv3). Pandora communicates strictly via local .yaml project files and unmodified external 'suncalf' CLI invocation; no SunCAL code, imports, or runtime patches are included in this MIT binary.");
                 ui.add_space(4.0);
