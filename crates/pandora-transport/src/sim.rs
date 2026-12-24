@@ -5477,12 +5477,12 @@ mod tests {
         assert!(cal.query("OUT?", t).unwrap().ends_with(",V,1.0000E+03"));
 
         // Omitting frequency retains 1000 Hz -> 1 mA AC!
-        cal.write("OUT 1 MA", t).unwrap();
+        cal.write("OUT 1.00000000E-03 A", t).unwrap();
         assert_eq!(cal.query("RANGE?", t).unwrap(), "AC2_2MA");
         assert!(cal.query("OUT?", t).unwrap().ends_with(",A,1.0000E+03"));
 
         // Explicit 0 HZ returns cleanly to DC current
-        cal.write("OUT 1 MA, 0 HZ", t).unwrap();
+        cal.write("OUT 1.00000000E-03 A, 0 HZ", t).unwrap();
         assert_eq!(cal.query("RANGE?", t).unwrap(), "DC2_2MA");
         assert!(cal.query("OUT?", t).unwrap().ends_with(",A,0.0000E+00"));
     }
@@ -5544,7 +5544,8 @@ mod tests {
         assert!(u_zero.contains(",V,365"), "got {u_zero}");
 
         // Shape 2: AC2_2MV -> PCT
-        cal.write("OUT 2 MV, 1000 HZ", t).unwrap();
+        cal.write("OUT 2.00000000E-03 V, 1.000000E+03 HZ", t)
+            .unwrap();
         let u_pct = cal.query("UNCERT?", t).unwrap();
         assert!(u_pct.contains(",PCT,365"), "got {u_pct}");
 

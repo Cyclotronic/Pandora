@@ -55,6 +55,10 @@ fn check_single_subcommand(
     }
 
     let uc = trimmed_sub.to_uppercase();
+    let raw_tokens: Vec<&str> = trimmed_sub
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .collect();
     let tokens: Vec<&str> = uc
         .split(|c: char| c.is_whitespace() || c == ',')
         .filter(|s| !s.is_empty())
@@ -140,7 +144,7 @@ fn check_single_subcommand(
             reason: format!("`{base}` is blocked to protect HP 3458A input limits"),
         });
     }
-    check_3458a_input_envelope(&uc, &tokens, full_cmd, mode)?;
+    check_3458a_input_envelope(&uc, &tokens, &raw_tokens, full_cmd, mode)?;
 
     match mode {
         WriteGateMode::ReadOnly => {
@@ -359,7 +363,7 @@ fn check_single_subcommand(
                     reason: format!("`{base}` is blocked in VerificationOutput mode"),
                 });
             }
-            if !allow_hv_above_100v && commands_high_voltage(&uc, &tokens) {
+            if !allow_hv_above_100v && commands_high_voltage(&uc, &raw_tokens) {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
                     mode,
@@ -481,7 +485,7 @@ fn check_single_subcommand(
                     reason: format!("`{base}` is blocked in ExtendedStandardOutput mode"),
                 });
             }
-            if !allow_hv_above_100v && commands_high_voltage(&uc, &tokens) {
+            if !allow_hv_above_100v && commands_high_voltage(&uc, &raw_tokens) {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
                     mode,
@@ -704,7 +708,7 @@ fn check_single_subcommand(
                     reason: format!("`{base}` is not in the CalibrationUnlocked allowlist"),
                 });
             }
-            if !allow_hv_above_100v && commands_high_voltage(&uc, &tokens) {
+            if !allow_hv_above_100v && commands_high_voltage(&uc, &raw_tokens) {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
                     mode,
@@ -723,7 +727,7 @@ fn check_single_subcommand(
                     reason: format!("`{base}` is blocked in interactive console mode"),
                 });
             }
-            if !allow_hv_above_100v && commands_high_voltage(&uc, &tokens) {
+            if !allow_hv_above_100v && commands_high_voltage(&uc, &raw_tokens) {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
                     mode,
@@ -752,7 +756,8 @@ fn check_single_subcommand(
                 });
             }
             if !allow_hv_above_100v
-                && (commands_high_voltage(&uc, &tokens) || smu_commands_high_voltage(&uc, &tokens))
+                && (commands_high_voltage(&uc, &raw_tokens)
+                    || smu_commands_high_voltage(&uc, &tokens, &raw_tokens))
             {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -803,15 +808,36 @@ fn is_smu_emergency_off(uc: &str) -> bool {
 /// Detects SMU voltage force / sweep / compliance-level commands that exceed 100 V magnitude
 /// across Keithley 2400 (`:SOUR:VOLT:LEV`), HP 4142B (`DV ch,rng,val`, `WV ch,mode,rng,start,stop,...`),
 /// Keithley 2602/2635A (`smua.source.levelv = val`), and Keysight U2722A (`SOUR:VOLT val`).
-fn smu_commands_high_voltage(uc: &str, tokens: &[&str]) -> bool {
+fn smu_commands_high_voltage(uc: &str, tokens: &[&str], raw_tokens: &[&str]) -> bool {
     let base = tokens.first().copied().unwrap_or("");
     // SCPI voltage source commands (`:SOUR:VOLT:LEV 150`, `SOUR:VOLT 150`, `:SOUR:VOLT:STOP 200`, etc.)
     if base.starts_with(":SOUR:VOLT") || base.starts_with("SOUR:VOLT") {
-        for tok in tokens.iter().skip(1) {
-            if let Ok(v) = tok.parse::<f64>() {
+        let mut idx = 1usize;
+        while idx < raw_tokens.len() {
+            let tok = raw_tokens[idx];
+            if let Some((num, unit)) = split_glued_number_unit(tok) {
+                if let Some(ParsedQty::Volts(v)) = parse_unit_scale(num, unit) {
+                    if !v.is_finite() || v.abs() > 100.0 {
+                        return true;
+                    }
+                }
+                idx += 1;
+            } else if let Ok(v) = tok.parse::<f64>() {
+                if let Some(&next_u) = raw_tokens.get(idx + 1) {
+                    if let Some(ParsedQty::Volts(volts)) = parse_unit_scale(v, next_u) {
+                        if !volts.is_finite() || volts.abs() > 100.0 {
+                            return true;
+                        }
+                        idx += 2;
+                        continue;
+                    }
+                }
                 if v.is_finite() && v.abs() > 100.0 {
                     return true;
                 }
+                idx += 1;
+            } else {
+                idx += 1;
             }
         }
     }
@@ -876,80 +902,52 @@ fn smu_commands_high_voltage(uc: &str, tokens: &[&str]) -> bool {
     false
 }
 
-/// Detects whether an `OUT` or `CAL_RNG` command programs > 100 V magnitude (including `-1000 V`,
-/// `1000V`, `0.2 KV`, `0.001 MAV`, unitless `OUT 1000` / `OUT 1000, 0 HZ`, or `DC220V` / `DC1100V`
-/// / `AC220V` / `AC1100V` range tokens).
-fn commands_high_voltage(uc: &str, tokens: &[&str]) -> bool {
-    let base = tokens.first().copied().unwrap_or("");
+/// Detects whether an `OUT` or `CAL_RNG` command programs > 100 V magnitude across all
+/// voltage units (case-sensitive SI prefixes: `mV` = 1e-3 V, `MV` = 1e6 V, `uV` = 1e-6 V,
+/// `nV` = 1e-9 V, `kV` = 1e3 V, `GV` = 1e9 V, `V` = 1 V, glued or spaced, positive or negative,
+/// unitless `OUT 1000` / `OUT 1000, 0 HZ`, or `DC220V` / `DC1100V` / `AC220V` / `AC1100V` / `750V`
+/// range tokens).
+fn commands_high_voltage(uc: &str, raw_tokens: &[&str]) -> bool {
+    let base = raw_tokens
+        .first()
+        .map(|t| t.to_ascii_uppercase())
+        .unwrap_or_default();
     if base != "OUT" && base != "CAL_RNG" {
         return false;
     }
     if uc.contains("220V") || uc.contains("1100V") || uc.contains("750V") {
         return true;
     }
-    for (idx, tok) in tokens.iter().enumerate().skip(1) {
-        if let Some(num_str) = tok.strip_suffix("MAV") {
-            if let Ok(v) = num_str.parse::<f64>() {
-                if (v.abs() * 1e6) > 100.0 {
+    let mut idx = 1usize;
+    while idx < raw_tokens.len() {
+        let tok = raw_tokens[idx];
+        if let Some((num, unit)) = split_glued_number_unit(tok) {
+            if let Some(ParsedQty::Volts(v)) = parse_unit_scale(num, unit) {
+                if !v.is_finite() || v.abs() > 100.0 {
                     return true;
                 }
             }
-        } else if let Some(num_str) = tok.strip_suffix("KV") {
-            if let Ok(v) = num_str.parse::<f64>() {
-                if (v.abs() * 1000.0) > 100.0 {
-                    return true;
-                }
-            }
-        } else if let Some(num_str) = tok.strip_suffix('V') {
-            // Exclude MV and UV
-            if !num_str.ends_with('M') && !num_str.ends_with('U') {
-                if let Ok(v) = num_str.parse::<f64>() {
-                    if v.abs() > 100.0 {
-                        return true;
+            idx += 1;
+        } else if let Ok(num) = tok.parse::<f64>() {
+            if let Some(&next_u) = raw_tokens.get(idx + 1) {
+                if let Some(q) = parse_unit_scale(num, next_u) {
+                    if let ParsedQty::Volts(v) = q {
+                        if !v.is_finite() || v.abs() > 100.0 {
+                            return true;
+                        }
                     }
+                    idx += 2;
+                    continue;
                 }
-            }
-        } else if let Ok(v) = tok.parse::<f64>() {
-            let next_unit = tokens.get(idx + 1).copied().unwrap_or("");
-            if next_unit == "V" && v.abs() > 100.0 {
-                return true;
-            }
-            if next_unit == "KV" && (v.abs() * 1000.0) > 100.0 {
-                return true;
-            }
-            if next_unit == "MAV" && (v.abs() * 1e6) > 100.0 {
-                return true;
             }
             // Unitless primary `OUT <val>` (e.g. `OUT 1000` or `OUT 1000, 0 HZ`) defaults to
             // the calibrator's active unit (which may be Volts), so > 100 must be gated.
-            if base == "OUT" && idx == 1 && v.abs() > 100.0 {
-                let known_non_hv_unit = matches!(
-                    next_unit,
-                    "MV" | "UV"
-                        | "OHM"
-                        | "KOHM"
-                        | "MOHM"
-                        | "UOHM"
-                        | "MMOHM"
-                        | "MAOHM"
-                        | "KMOHM"
-                        | "MAMOHM"
-                        | "A"
-                        | "MA"
-                        | "UA"
-                        | "KA"
-                        | "MAA"
-                        | "DBM"
-                        | "MDBM"
-                        | "UDBM"
-                        | "HZ"
-                        | "KHZ"
-                        | "MHZ"
-                );
-                if !known_non_hv_unit {
-                    return true;
-                }
+            if base == "OUT" && idx == 1 && (!num.is_finite() || num.abs() > 100.0) {
+                return true;
             }
+            idx += 1;
+        } else {
+            idx += 1;
         }
     }
     false
@@ -982,41 +980,60 @@ enum ParsedQty {
     Dbm,
 }
 
+/// Parses a quantity with a case-sensitive SI engineering prefix:
+/// - Lowercase `m` is milli (`1e-3`): `mV`, `mA`, `mOHM`, `mHz`.
+/// - Uppercase `M` is Mega (`1e6`): `MV`, `MA`, `MOHM`, `MHZ` (never silently treated as milli).
+/// - `n` = nano (`1e-9`), `u`/`µ`/`μ` = micro (`1e-6`), `k`/`K` = kilo (`1e3`), `G` = giga (`1e9`).
 fn parse_unit_scale(num: f64, unit: &str) -> Option<ParsedQty> {
     match unit {
-        "UV" => Some(ParsedQty::Volts(num * 1e-6)),
-        "MV" => Some(ParsedQty::Volts(num * 1e-3)),
-        "V" => Some(ParsedQty::Volts(num)),
-        "KV" => Some(ParsedQty::Volts(num * 1e3)),
-        "MAV" => Some(ParsedQty::Volts(num * 1e6)),
-        "UA" => Some(ParsedQty::Amps(num * 1e-6)),
-        "MA" => Some(ParsedQty::Amps(num * 1e-3)),
-        "A" => Some(ParsedQty::Amps(num)),
-        "KA" => Some(ParsedQty::Amps(num * 1e3)),
-        "MAA" => Some(ParsedQty::Amps(num * 1e6)),
-        "UOHM" => Some(ParsedQty::Ohms(num * 1e-6)),
-        "MMOHM" | "MILLIOHM" => Some(ParsedQty::Ohms(num * 1e-3)),
-        "OHM" => Some(ParsedQty::Ohms(num)),
-        "KOHM" => Some(ParsedQty::Ohms(num * 1e3)),
-        "MOHM" | "MAOHM" => Some(ParsedQty::Ohms(num * 1e6)),
-        "GOHM" | "KMOHM" => Some(ParsedQty::Ohms(num * 1e9)),
-        "HZ" => Some(ParsedQty::Hz(num)),
-        "KHZ" => Some(ParsedQty::Hz(num * 1e3)),
-        "MHZ" | "MAHZ" => Some(ParsedQty::Hz(num * 1e6)),
-        "DBM" | "MDBM" | "UDBM" => Some(ParsedQty::Dbm),
+        // Volts
+        "nV" | "nv" | "NV" => Some(ParsedQty::Volts(num * 1e-9)),
+        "uV" | "uv" | "UV" | "µV" | "μV" => Some(ParsedQty::Volts(num * 1e-6)),
+        "mV" | "mv" => Some(ParsedQty::Volts(num * 1e-3)),
+        "V" | "v" => Some(ParsedQty::Volts(num)),
+        "kV" | "kv" | "KV" => Some(ParsedQty::Volts(num * 1e3)),
+        "MV" | "MAV" | "MaV" | "mav" => Some(ParsedQty::Volts(num * 1e6)),
+        "GV" | "gv" => Some(ParsedQty::Volts(num * 1e9)),
+        // Amps
+        "nA" | "na" | "NA" => Some(ParsedQty::Amps(num * 1e-9)),
+        "uA" | "ua" | "UA" | "µA" | "μA" => Some(ParsedQty::Amps(num * 1e-6)),
+        "mA" | "ma" => Some(ParsedQty::Amps(num * 1e-3)),
+        "A" | "a" => Some(ParsedQty::Amps(num)),
+        "kA" | "ka" | "KA" => Some(ParsedQty::Amps(num * 1e3)),
+        "MA" | "MAA" | "MaA" | "maa" => Some(ParsedQty::Amps(num * 1e6)),
+        // Ohms
+        "uOHM" | "uohm" | "UOHM" | "µOHM" | "μOHM" => Some(ParsedQty::Ohms(num * 1e-6)),
+        "mOHM" | "mohm" | "MMOHM" | "MILLIOHM" | "milliohm" => Some(ParsedQty::Ohms(num * 1e-3)),
+        "OHM" | "Ohm" | "ohm" | "OHMS" | "ohms" => Some(ParsedQty::Ohms(num)),
+        "kOHM" | "kOhm" | "kohm" | "KOHM" => Some(ParsedQty::Ohms(num * 1e3)),
+        "MOHM" | "MOhm" | "MAOHM" | "maohm" => Some(ParsedQty::Ohms(num * 1e6)),
+        "GOHM" | "GOhm" | "gohm" | "KMOHM" | "kmohm" => Some(ParsedQty::Ohms(num * 1e9)),
+        // Frequency (Hz)
+        "mHZ" | "mHz" | "mhz" => Some(ParsedQty::Hz(num * 1e-3)),
+        "HZ" | "Hz" | "hz" => Some(ParsedQty::Hz(num)),
+        "kHZ" | "kHz" | "khz" | "KHZ" => Some(ParsedQty::Hz(num * 1e3)),
+        "MHZ" | "MHz" | "MAHZ" | "mahz" => Some(ParsedQty::Hz(num * 1e6)),
+        "GHZ" | "GHz" | "ghz" => Some(ParsedQty::Hz(num * 1e9)),
+        // Power (dBm — prohibited on 3458A bench)
+        "DBM" | "dBm" | "dbm" | "MDBM" | "mDBM" | "mdbm" | "UDBM" | "uDBM" | "udbm" => {
+            Some(ParsedQty::Dbm)
+        }
         _ => None,
     }
 }
 
 fn split_glued_number_unit(tok: &str) -> Option<(f64, &str)> {
-    // Find longest trailing ASCII alphabetic suffix (`KOHM`, `MV`, `HZ`, etc.) that is NOT
+    // Find longest trailing alphabetic suffix (`kOHM`, `mV`, `MV`, `µV`, `HZ`, etc.) that is NOT
     // scientific notation `E` followed by digits/sign.
-    let bytes = tok.as_bytes();
-    let mut split_at = bytes.len();
-    while split_at > 0 && bytes[split_at - 1].is_ascii_alphabetic() {
-        split_at -= 1;
+    let mut split_at = tok.len();
+    for (idx, ch) in tok.char_indices().rev() {
+        if ch.is_alphabetic() {
+            split_at = idx;
+        } else {
+            break;
+        }
     }
-    if split_at == 0 || split_at == bytes.len() {
+    if split_at == 0 || split_at == tok.len() {
         return None;
     }
     let num_part = &tok[..split_at];
@@ -1028,6 +1045,7 @@ fn split_glued_number_unit(tok: &str) -> Option<(f64, &str)> {
 fn check_3458a_input_envelope(
     _uc: &str,
     tokens: &[&str],
+    raw_tokens: &[&str],
     full_cmd: &str,
     mode: WriteGateMode,
 ) -> Result<(), TransportError> {
@@ -1099,21 +1117,67 @@ fn check_3458a_input_envelope(
         }
         "LIMIT" => {
             let mut num_limits = 0;
-            for &tok in tokens.iter().skip(1) {
-                if tok == "V"
-                    || tok == "A"
-                    || tok == "MA"
-                    || tok == "UA"
-                    || tok == "MV"
-                    || tok == "UV"
-                {
-                    continue;
-                }
-                if let Ok(v) = tok.parse::<f64>() {
+            let mut idx = 1usize;
+            while idx < raw_tokens.len() {
+                let tok = raw_tokens[idx];
+                if let Some((num, u)) = split_glued_number_unit(tok) {
+                    if !num.is_finite() {
+                        return refuse("`LIMIT` value must be finite".into());
+                    }
+                    match parse_unit_scale(num, u) {
+                        Some(ParsedQty::Volts(v)) if v.abs() > 1100.0 => {
+                            return refuse(format!(
+                                "LIMIT `{tok}` ({v} V) exceeds absolute hardware boundaries"
+                            ));
+                        }
+                        Some(ParsedQty::Amps(a)) if a.abs() > 11.0 => {
+                            return refuse(format!(
+                                "LIMIT `{tok}` ({a} A) exceeds absolute hardware boundaries"
+                            ));
+                        }
+                        Some(ParsedQty::Volts(_) | ParsedQty::Amps(_)) => {
+                            num_limits += 1;
+                        }
+                        _ => {
+                            return refuse(format!("Unrecognized `LIMIT` unit in `{tok}`"));
+                        }
+                    }
+                    idx += 1;
+                } else if let Ok(v) = tok.parse::<f64>() {
+                    if !v.is_finite() {
+                        return refuse("`LIMIT` value must be finite".into());
+                    }
+                    if let Some(&next_u) = raw_tokens.get(idx + 1) {
+                        if let Some(q) = parse_unit_scale(v, next_u) {
+                            match q {
+                                ParsedQty::Volts(volts) if volts.abs() > 1100.0 => {
+                                    return refuse(format!(
+                                        "LIMIT `{v} {next_u}` ({volts} V) exceeds absolute hardware boundaries"
+                                    ));
+                                }
+                                ParsedQty::Amps(amps) if amps.abs() > 11.0 => {
+                                    return refuse(format!(
+                                        "LIMIT `{v} {next_u}` ({amps} A) exceeds absolute hardware boundaries"
+                                    ));
+                                }
+                                ParsedQty::Volts(_) | ParsedQty::Amps(_) => {
+                                    num_limits += 1;
+                                    idx += 2;
+                                    continue;
+                                }
+                                _ => {
+                                    return refuse(format!("Unsupported `LIMIT` unit `{next_u}`"));
+                                }
+                            }
+                        }
+                    }
                     if v.abs() > 1100.0 {
                         return refuse(format!("LIMIT `{v}` exceeds absolute hardware boundaries"));
                     }
                     num_limits += 1;
+                    idx += 1;
+                } else {
+                    idx += 1;
                 }
             }
             if num_limits > 2 {
@@ -1140,7 +1204,7 @@ fn check_3458a_input_envelope(
             if matches!(arg1, "NULL" | "STORE") {
                 return Ok(());
             }
-            let Some(val_tok) = tokens.get(2).copied() else {
+            let Some(val_tok) = raw_tokens.get(2).copied() else {
                 return refuse("`CAL_RNG` missing calibration value".into());
             };
             let parsed_qty = if let Some((num, u)) = split_glued_number_unit(val_tok) {
@@ -1152,7 +1216,7 @@ fn check_3458a_input_envelope(
                 if !num.is_finite() {
                     return refuse("`CAL_RNG` value must be finite".into());
                 }
-                if let Some(u_tok) = tokens.get(3).copied() {
+                if let Some(u_tok) = raw_tokens.get(3).copied() {
                     parse_unit_scale(num, u_tok)
                 } else if arg1.starts_with("OHM") {
                     Some(ParsedQty::Ohms(num))
@@ -1213,9 +1277,10 @@ fn check_3458a_input_envelope(
             let mut bare_numbers: Vec<f64> = Vec::new();
 
             let mut idx = 1usize;
-            while idx < tokens.len() {
-                let tok = tokens[idx];
-                if matches!(tok, "DBM" | "MDBM" | "UDBM") {
+            while idx < raw_tokens.len() {
+                let tok = raw_tokens[idx];
+                let tok_uc = tokens[idx];
+                if matches!(tok_uc, "DBM" | "MDBM" | "UDBM") {
                     return refuse("`DBM` output units are prohibited on 3458A bench".into());
                 }
                 if let Some((num, u)) = split_glued_number_unit(tok) {
@@ -1263,7 +1328,7 @@ fn check_3458a_input_envelope(
                     if !num.is_finite() {
                         return refuse("`OUT` numeric argument must be finite".into());
                     }
-                    if let Some(&next_u) = tokens.get(idx + 1) {
+                    if let Some(&next_u) = raw_tokens.get(idx + 1) {
                         if let Some(q) = parse_unit_scale(num, next_u) {
                             match q {
                                 ParsedQty::Volts(v) => {
@@ -2065,7 +2130,9 @@ mod tests {
         };
 
         assert!(check_gate("OUT 100 V, 0 HZ; OPER", low).is_ok());
-        assert!(check_gate("OUT 220 MV, 1000 HZ", low).is_ok());
+        assert!(check_gate("OUT 220 mV, 1000 HZ", low).is_ok());
+        assert!(check_gate("OUT 2.20000000E-01 V, 1.000000E+03 HZ", low).is_ok());
+        assert!(check_gate("OUT 100000 mV, 0 HZ", low).is_ok());
         assert!(check_gate("OUT 1000 OHM", low).is_ok());
         assert!(check_gate("OUT 1000 V, 0 HZ", low).is_err());
         assert!(check_gate("OUT 1000", low).is_err());
@@ -2073,17 +2140,77 @@ mod tests {
         assert!(check_gate("OUT 0.001 MAV, 0 HZ", low).is_err());
         assert!(check_gate("OUT -250 V, 0 HZ", low).is_err());
         assert!(check_gate("OUT 750V, 1000HZ", low).is_err());
+        assert!(check_gate("OUT 1.005E+02 V, 0 HZ", low).is_err());
         assert!(check_gate("OUT -1000 V, 0 HZ", high).is_ok());
         assert!(check_gate("CAL_TEMP? CAL", WriteGateMode::ReadOnly).is_ok());
         assert!(check_gate("CAL_TEMP? ZERO", WriteGateMode::ReadOnly).is_err());
         assert!(check_gate("CAL_SLST?", WriteGateMode::ReadOnly).is_err());
         assert!(check_gate("CAL_SLST? CAL", WriteGateMode::ReadOnly).is_ok());
 
+        // Case-sensitive SI prefix & unit-conversion HV interlock checks:
+        // - Uppercase `MV` is Megavolts (1e6 V) and must NEVER be treated as millivolts.
+        // - Lowercase `mV` (1e-3 V), `uV`/`UV` (1e-6 V), and `nV`/`NV` (1e-9 V) must be
+        //   converted to volts before comparing against the 100 V interlock threshold.
+        let locked_modes = [
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: false,
+            },
+            WriteGateMode::ExtendedStandardOutput {
+                allow_hv_above_100v: false,
+            },
+            WriteGateMode::CalibrationUnlocked {
+                allow_hv_above_100v: false,
+            },
+            WriteGateMode::InteractiveConsole {
+                allow_hv_above_100v: false,
+            },
+        ];
+        let hv_bypass_cases = [
+            "OUT 100500 MV, 0 HZ",
+            "OUT 500000 MV, 0 HZ",
+            "OUT 100500MV, 0 HZ",
+            "OUT 220 MV, 1000 HZ",
+            "OUT 100500 mV, 0 HZ",
+            "OUT 100500mV, 0 HZ",
+            "OUT -100500 mV, 0 HZ",
+            "OUT 500000 mV, 0 HZ",
+            "OUT 500000mV",
+            "OUT 200000000 uV, 0 HZ",
+            "OUT 200000000UV",
+            "OUT 200000000000 nV, 0 HZ",
+        ];
+        for mode in locked_modes {
+            for cmd in hv_bypass_cases {
+                assert!(
+                    check_gate(cmd, mode).is_err(),
+                    "Expected HV interlock refusal for `{cmd}` in {mode:?}"
+                );
+            }
+        }
+        // Uppercase `MV` (Megavolts) exceeds hardware limits even with HV unlocked.
+        assert!(check_gate("OUT 100500 MV, 0 HZ", high).is_err());
+        assert!(check_gate("OUT 220 MV, 1000 HZ", high).is_err());
+        assert!(check_gate("LIMIT 100500 MV", low).is_err());
+        // Lowercase `mV` > 100 V is permitted once HV is explicitly unlocked (within 1000 V ceiling).
+        assert!(check_gate("OUT 100500 mV, 0 HZ", high).is_ok());
+        assert!(check_gate("OUT 500000 mV, 0 HZ", high).is_ok());
+
+        // SMU SCPI voltage source commands must also convert prefixed voltage units to volts.
+        let smu_low = WriteGateMode::SmuCharacterization {
+            allow_hv_above_100v: false,
+        };
+        assert!(check_gate(":SOUR:VOLT:LEV 100500 mV", smu_low).is_err());
+        assert!(check_gate(":SOUR:VOLT:LEV 100500mV", smu_low).is_err());
+        assert!(check_gate(":SOUR:VOLT:LEV 100500 MV", smu_low).is_err());
+        assert!(check_gate(":SOUR:VOLT:LEV 220 mV", smu_low).is_ok());
+
         let cal_no_hv = WriteGateMode::CalibrationUnlocked {
             allow_hv_above_100v: false,
         };
         assert!(check_gate("CAL_RNG DC220V, 100V; OPER", cal_no_hv).is_err());
         assert!(check_gate("CAL_RNG DC1100V, 1000V; OPER", cal_no_hv).is_err());
+        assert!(check_gate("CAL_RNG DC11V, 100500 mV; OPER", cal_no_hv).is_err());
+        assert!(check_gate("CAL_RNG DC11V, 100500MV; OPER", cal_no_hv).is_err());
         assert!(check_gate("CAL_RNG DC11V, 10V; OPER", cal_no_hv).is_ok());
     }
 

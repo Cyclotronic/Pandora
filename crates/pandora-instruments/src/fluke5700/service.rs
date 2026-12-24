@@ -1304,19 +1304,22 @@ impl Fluke5700Driver {
         } else {
             unit.trim()
         };
-        // Documented CAL_RNG unit tokens only (PN 601622 p. 5-21; PN 601655 p. 3; 5730A p. 6-20).
-        // `OHMS` and `GOHM` are not valid CAL_RNG units.
-        let (base_unit, si_value) = match eff_unit.to_ascii_uppercase().as_str() {
-            "V" => ("V", cal_value),
-            "MV" => ("V", cal_value * 1e-3),
-            "UV" => ("V", cal_value * 1e-6),
-            "KV" => ("V", cal_value * 1e3),
-            "A" => ("A", cal_value),
-            "MA" => ("A", cal_value * 1e-3),
-            "UA" => ("A", cal_value * 1e-6),
-            "OHM" => ("OHM", cal_value),
-            "KOHM" => ("OHM", cal_value * 1e3),
-            "MOHM" => ("OHM", cal_value * 1e6),
+        // Documented CAL_RNG unit tokens with strict case-sensitive SI prefix scaling
+        // (`m` = milli 1e-3, `M` = Mega 1e6). `OHMS` and `GOHM` are not valid CAL_RNG units.
+        let (base_unit, si_value) = match eff_unit {
+            "V" | "v" => ("V", cal_value),
+            "mV" | "mv" => ("V", cal_value * 1e-3),
+            "uV" | "uv" | "UV" => ("V", cal_value * 1e-6),
+            "kV" | "kv" | "KV" => ("V", cal_value * 1e3),
+            "MV" | "MAV" => ("V", cal_value * 1e6),
+            "A" | "a" => ("A", cal_value),
+            "mA" | "ma" => ("A", cal_value * 1e-3),
+            "uA" | "ua" | "UA" => ("A", cal_value * 1e-6),
+            "MA" | "MAA" => ("A", cal_value * 1e6),
+            "OHM" | "Ohm" | "ohm" => ("OHM", cal_value),
+            "mOHM" | "mohm" => ("OHM", cal_value * 1e-3),
+            "kOHM" | "kOhm" | "kohm" | "KOHM" => ("OHM", cal_value * 1e3),
+            "MOHM" | "MOhm" => ("OHM", cal_value * 1e6),
             other => {
                 return Err(FlukeError::Safety(format!(
                     "Unsupported CAL_RNG unit `{other}` for range `{range_token}`"
@@ -1358,7 +1361,8 @@ impl Fluke5700Driver {
         self.sess_mut()?.write("RCOMP OFF; *WAI", t)?;
         self.sess_mut()?.write("EXTSENSE OFF; *WAI", t)?;
 
-        let cal_cmd = format!("CAL_RNG {range_token}, {cal_value}{unit}; *WAI");
+        let si_exp = crate::units::format_nr3(si_value, 8);
+        let cal_cmd = format!("CAL_RNG {range_token}, {si_exp} {base_unit}; *WAI");
         self.sess_mut()?.write(&cal_cmd, t_sw)?;
 
         let read_range = self.sess_mut()?.query("RANGE?", t_sw)?.trim().to_string();

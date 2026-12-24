@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.91] - 2026-12-23
+
+### Fixed
+- **High-Voltage (>100 V) Interlock Unit Conversion & Case-Sensitive SI Prefix Handling (`pandora-transport`)**:
+  - Closed a critical high-voltage interlock bypass in `WriteGate` (`commands_high_voltage`, `smu_commands_high_voltage`, and `check_3458a_input_envelope`) where voltage values written with millivolt/microvolt/nanovolt prefixes (e.g. `OUT 100500 mV, 0 HZ`, `OUT 500000mV`, `OUT 200000000 uV`) skipped conversion to volts and bypassed the `> 100 V` interlock in locked guard modes.
+  - Enforced strict case-sensitive SI engineering prefix scaling across `OUT`, `CAL_RNG`, `LIMIT`, and SMU `:SOUR:VOLT` guard checks: lowercase `m` (`mV`, `mA`, `mOHM`) scales by `1e-3` (milli), while uppercase `M` (`MV`, `MA`, `MOHM`, `MHZ`) scales by `1e6` (Mega) and is never silently interpreted as milli.
+- **Canonical Exponent Notation for Output Programming Commands (`pandora-instruments`)**:
+  - Updated `format_out` and Fluke 57xx `CAL_RNG` command formatting to normalize values to base SI units (`V`, `A`, `OHM`, `HZ`) using canonical IEEE 488.2 NR3 exponent notation (`format_nr3`, e.g. `OUT 2.20000000E-01 V, 1.000000E+03 HZ`) instead of engineering-prefix unit shortcuts.
+
 ## [0.6.90] - 2026-12-23
 
 ### Changed

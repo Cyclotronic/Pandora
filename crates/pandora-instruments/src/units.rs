@@ -168,14 +168,59 @@ pub fn parse_opt(opt: &str) -> Vec<String> {
         .collect()
 }
 
+/// Formats a finite floating-point quantity in canonical IEEE 488.2 NR3 scientific/exponent
+/// notation (e.g. `1.00000000E+01`, `2.20000000E-01`, `0.00000000E+00`).
+pub fn format_nr3(value: f64, frac_digits: usize) -> String {
+    let v = if value == 0.0 { 0.0 } else { value };
+    let raw = format!("{v:.frac_digits$E}");
+    if let Some((mant, exp_str)) = raw.split_once('E') {
+        if let Ok(exp) = exp_str.parse::<i32>() {
+            let sign = if exp < 0 { '-' } else { '+' };
+            return format!("{mant}E{sign}{:02}", exp.abs());
+        }
+    }
+    raw
+}
+
+/// Converts a value and case-sensitive SI unit token into `(si_value, base_unit)` so
+/// programming commands always use base SI units (`V`, `A`, `OHM`) with exponent notation
+/// rather than ambiguous engineering prefixes.
+fn normalize_to_base_si(value: f64, unit: &str) -> (f64, &str) {
+    match unit.trim() {
+        "nV" | "nv" => (value * 1e-9, "V"),
+        "uV" | "uv" | "µV" | "μV" => (value * 1e-6, "V"),
+        "mV" | "mv" => (value * 1e-3, "V"),
+        "V" | "v" => (value, "V"),
+        "kV" | "kv" | "KV" => (value * 1e3, "V"),
+        "MV" | "MAV" => (value * 1e6, "V"),
+        "nA" | "na" => (value * 1e-9, "A"),
+        "uA" | "ua" | "µA" | "μA" => (value * 1e-6, "A"),
+        "mA" | "ma" => (value * 1e-3, "A"),
+        "A" | "a" => (value, "A"),
+        "kA" | "ka" | "KA" => (value * 1e3, "A"),
+        "MA" | "MAA" => (value * 1e6, "A"),
+        "uOHM" | "uohm" | "µOHM" | "μOHM" => (value * 1e-6, "OHM"),
+        "mOHM" | "mohm" => (value * 1e-3, "OHM"),
+        "OHM" | "Ohm" | "ohm" | "OHMS" | "ohms" => (value, "OHM"),
+        "kOHM" | "kOhm" | "kohm" | "KOHM" => (value * 1e3, "OHM"),
+        "MOHM" | "MOhm" => (value * 1e6, "OHM"),
+        "GOHM" | "GOhm" | "gohm" => (value * 1e9, "OHM"),
+        other => (value, other),
+    }
+}
+
+/// Formats a Fluke 57xx `OUT` programming command using canonical exponent notation and base
+/// SI units (`V`, `A`, `OHM`, `HZ`), never engineering-prefix unit shortcuts.
 pub fn format_out(value: f64, unit: &str, freq: f64) -> String {
-    let u = unit.to_uppercase();
-    if freq == 0.0 && (u == "V" || u == "A" || u == "MV" || u == "MA" || u == "UV" || u == "UA") {
-        format!("OUT {} {}, 0 HZ", value, unit)
+    let (si_val, base_unit) = normalize_to_base_si(value, unit);
+    let val_str = format_nr3(si_val, 8);
+    if freq == 0.0 && matches!(base_unit, "V" | "A") {
+        format!("OUT {val_str} {base_unit}, 0 HZ")
     } else if freq > 0.0 {
-        format!("OUT {} {}, {} HZ", value, unit, freq)
+        let freq_str = format_nr3(freq, 6);
+        format!("OUT {val_str} {base_unit}, {freq_str} HZ")
     } else {
-        format!("OUT {} {}", value, unit)
+        format!("OUT {val_str} {base_unit}")
     }
 }
 
@@ -224,6 +269,21 @@ mod tests {
     #[test]
     fn test_parse_opt() {
         assert_eq!(parse_opt("\"WIDEBAND\",\"0\""), vec!["WIDEBAND"]);
+    }
+
+    #[test]
+    fn test_format_out_uses_exponent_notation_and_case_sensitive_si_base_units() {
+        assert_eq!(format_out(10.0, "V", 0.0), "OUT 1.00000000E+01 V, 0 HZ");
+        assert_eq!(format_out(0.0, "V", 0.0), "OUT 0.00000000E+00 V, 0 HZ");
+        assert_eq!(format_out(-0.0, "V", 0.0), "OUT 0.00000000E+00 V, 0 HZ");
+        assert_eq!(
+            format_out(220.0, "mV", 1000.0),
+            "OUT 2.20000000E-01 V, 1.000000E+03 HZ"
+        );
+        assert_eq!(format_out(1.0, "mA", 0.0), "OUT 1.00000000E-03 A, 0 HZ");
+        assert_eq!(format_out(10.0, "kOHM", 0.0), "OUT 1.00000000E+04 OHM");
+        // Uppercase `MV` is Megavolts (1e6 V), never millivolts.
+        assert_eq!(format_out(1.0, "MV", 0.0), "OUT 1.00000000E+06 V, 0 HZ");
     }
 }
 
