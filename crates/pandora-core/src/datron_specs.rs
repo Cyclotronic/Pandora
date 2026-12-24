@@ -978,15 +978,17 @@ pub fn generate_datron_verification_table_for_profile(
     // Every range groups `0 V` (DMM 0.1 V) + `+ / -` polarities on that same range!
     // ------------------------------------------------------------------------
     if has_dcv {
+        // DCV verification always uses 2-wire Local Sense (`S0=`, `remote_sense = false`) across
+        // all 8 Datron 4708/4808 ranges (`R1..R8`); 4-wire Kelvin sense is reserved for 4W Ohms.
         let dcv_ranges: &[(u8, &str, f64, bool, f64, f64)] = &[
             // (range_code, label, fs_v, rem_sense, base_dmm_range, overrange_190_dmm_range)
             (1, "100 µV", 100.0e-6, false, 0.1, 0.1),
             (2, "1 mV", 1.0e-3, false, 0.1, 0.1),
             (3, "10 mV", 10.0e-3, false, 0.1, 0.1),
             (4, "100 mV", 100.0e-3, false, 0.1, 1.0),
-            (5, "1 V", 1.0, true, 1.0, 10.0),
-            (6, "10 V", 10.0, true, 10.0, 100.0),
-            (7, "100 V", 100.0, true, 100.0, 1000.0),
+            (5, "1 V", 1.0, false, 1.0, 10.0),
+            (6, "10 V", 10.0, false, 10.0, 100.0),
+            (7, "100 V", 100.0, false, 100.0, 1000.0),
             // RS2 High Voltage (`1000 V` `R8`): 3458A SENSE HI/LO are rated <= 200 V pk and
             // unplugged in Lead Setup RS2, so Datron MUST use `S0=` 2-wire Local Sense.
             (8, "1000 V", 1000.0, false, 1000.0, 1000.0),
@@ -2094,19 +2096,16 @@ mod tests {
             .iter()
             .any(|p| p.lead_setup == DatronLeadSetup::Rs3CurrentTerminals));
 
-        // Verify low-voltage DCV ranges R1 (100 µV), R2 (1 mV), R3 (10 mV), R4 (100 mV) use S0 local sense
-        for (rc, expected_v) in [(1u8, 100.0e-6), (2, 1.0e-3), (3, 10.0e-3), (4, 100.0e-3)] {
-            let low_pt = ver
-                .iter()
-                .find(|p| {
-                    p.cal_function == CalFunction::DcVolts
-                        && p.range_code == rc
-                        && (p.nominal_value - expected_v).abs() < 1e-12
-                })
-                .unwrap_or_else(|| panic!("Missing Datron DCV range R{rc} ({expected_v} V)"));
+        // Verify ALL DCV verification ranges (`R1..R8`) enforce S0= 2-wire local sense
+        for pt in ver
+            .iter()
+            .filter(|p| p.cal_function == CalFunction::DcVolts)
+        {
             assert!(
-                !low_pt.remote_sense,
-                "Datron DCV R{rc} must enforce S0= local sense"
+                !pt.remote_sense && !pt.output_request.remote_sense,
+                "Datron DCV R{} point {} must enforce S0= 2-wire local sense",
+                pt.range_code,
+                pt.point_id
             );
         }
 

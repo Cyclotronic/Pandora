@@ -4,6 +4,22 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.99] - 2026-12-24
+
+### Changed
+- **Datron 4708 / 4808 Alternate 5790A ACV Protocol (`pandora-core`)**:
+  - Replaced both the `"5790A ACV"` and `"5790A Granular ACV"` built-in test point matrices for Datron 4708 / 4808 with the updated 1,069-point envelope-verified protocol (`R2` `1 mV` through `R8` `1000 V`, `10 Hz .. 1 MHz`, locked Fluke 5790A ranges `2.2 mV .. 1000 V`) via `pandora_core::protocol::datron_5790a_acv_points()`.
+
+### Fixed
+- **AC Flatness 2D Surface & PDF Export Across Multiple Runs (`pandora-core`, `pandora-gui`)**:
+  - Updated `write_ac_flatness_pdf_report` (both Page 1 Deviation vs Frequency and Page 2 2D Interpolated Surface) and the live GUI 2D Flatness chart in `Pandora-Datron` and `Pandora-57xx` to span all measured records from past runs and reruns rather than clamping to the last sweep's configured `Start..Stop` amplitude and frequency bounds.
+  - Grouped Page 1 amplitude traces by canonical programmed amplitude instead of `amp_index` so reruns with different amplitude lists never cross-connect.
+- **2-Wire Local Sense (`S0=`) for DCV Verification & Flatness (`pandora-core`)**:
+  - Enforced 2-wire Local Sense (`S0=`, `remote_sense = false`) across all Datron 4708 / 4808 DCV verification ranges (`R1..R8`), editable/custom DCV verification points, and Datron DCV flatness/linearity sweeps (matching Fluke 57xx `EXTSENSE OFF` DCV behavior).
+- **2-Wire Wiring Map for ACV & DCV Tests (`pandora-core`, `pandora-gui`)**:
+  - Updated Datron 4708 / 4808 verification and autocal wiring gates (`engine.rs`) and `infer_datron_diagram_setup` (`modals.rs`) so ACV, DCV, and 2W Ohms display the 2-wire local-sense wiring diagram (`OUTPUT HI/LO + GUARD`, `SENSE HI/LO` open) rather than 4-wire Kelvin resistance wiring.
+  - Updated Fluke 57xx `required_dmm_wiring_group` so ACV tests always display 2-wire voltage wiring (`DmmVoltageLeads` for `<= 200 V pk`, `DmmHighVoltage2WireLeads` for `> 200 V pk`) when starting tests, regardless of active multi-wire harness selection.
+
 ## [0.6.98] - 2026-12-24
 
 ### Added

@@ -1364,11 +1364,9 @@ impl AcFlatnessPanel {
                 .freq_start_hz
                 .max(self.sweep.freq_stop_hz)
                 .max(f_lo + 10.0);
-            if self.plot_mode != 0 {
-                for r in &self.records {
-                    f_lo = f_lo.min(r.programmed_freq_hz.max(1.0));
-                    f_hi = f_hi.max(r.programmed_freq_hz.max(1.0));
-                }
+            for r in &self.records {
+                f_lo = f_lo.min(r.programmed_freq_hz.max(1.0));
+                f_hi = f_hi.max(r.programmed_freq_hz.max(1.0));
             }
             let x_bounds = if self.plot_mode == 0 {
                 if is_log_x {
@@ -1420,8 +1418,12 @@ impl AcFlatnessPanel {
             };
 
             let y_bounds = if self.plot_mode == 0 {
-                let a_lo = self.sweep.amp_start.min(self.sweep.amp_stop);
+                let mut a_lo = self.sweep.amp_start.min(self.sweep.amp_stop);
                 let mut a_hi = self.sweep.amp_start.max(self.sweep.amp_stop);
+                for r in &self.records {
+                    a_lo = a_lo.min(r.programmed_amplitude);
+                    a_hi = a_hi.max(r.programmed_amplitude);
+                }
                 if (a_hi - a_lo).abs() < 1e-12 {
                     a_hi = a_lo + 0.1;
                 }

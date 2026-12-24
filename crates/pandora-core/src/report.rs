@@ -3062,12 +3062,18 @@ pub fn write_ac_flatness_pdf_report(
         let ph = y_top - y_bot;
         draw_filled_rect(&l, x_left, y_bot, pw, ph, rgb(0.995, 0.997, 1.0));
 
-        // Match X-axis frequency scale directly to configured Start C .. Stop D.
+        // Span X-axis frequency scale across configured Start C .. Stop D AND all measured
+        // records (including past runs / reruns) so no historical datapoints are clipped or clamped.
         let mut f_min_cfg = sweep.freq_start_hz.min(sweep.freq_stop_hz).max(1.0);
         let mut f_max_cfg = sweep
             .freq_start_hz
             .max(sweep.freq_stop_hz)
             .max(f_min_cfg * 1.05);
+        for r in records {
+            let f = r.programmed_freq_hz.max(1.0);
+            f_min_cfg = f_min_cfg.min(f);
+            f_max_cfg = f_max_cfg.max(f);
+        }
         if (f_max_cfg - f_min_cfg).abs() < 1e-6 {
             f_min_cfg = (f_min_cfg * 0.9).max(1.0);
             f_max_cfg = f_max_cfg * 1.1 + 1.0;
@@ -3205,17 +3211,22 @@ pub fn write_ac_flatness_pdf_report(
             rgb(0.80, 0.16, 0.24),
             rgb(0.06, 0.56, 0.62),
         ];
-        // Connect datapoints per amplitude trace with a dashed approximation line before markers
-        let mut by_amp: std::collections::BTreeMap<usize, Vec<&AcFlatnessPointRecord>> =
+        // Connect datapoints per distinct programmed amplitude (across all runs / reruns)
+        // with a dashed approximation line before markers so past runs never collide on amp_index.
+        let mut by_amp: std::collections::BTreeMap<i64, Vec<&AcFlatnessPointRecord>> =
             std::collections::BTreeMap::new();
         for r in records {
             if !r.is_reference_point {
-                by_amp.entry(r.amp_index).or_default().push(r);
+                let amp_key = (r.programmed_amplitude.abs() * 1e9).round() as i64;
+                by_amp.entry(amp_key).or_default().push(r);
             }
         }
-        for (amp_idx, mut pts) in by_amp {
+        let mut amp_color_idx: std::collections::BTreeMap<i64, usize> =
+            std::collections::BTreeMap::new();
+        for (color_slot, (amp_key, mut pts)) in by_amp.into_iter().enumerate() {
+            amp_color_idx.insert(amp_key, color_slot);
             pts.sort_by(|a, b| a.programmed_freq_hz.total_cmp(&b.programmed_freq_hz));
-            let col = palette[amp_idx % palette.len()].clone();
+            let col = palette[color_slot % palette.len()].clone();
             for pair in pts.windows(2) {
                 let x0 = map_x(pair[0].programmed_freq_hz);
                 let y0 = map_y(pair[0].error_ppm);
@@ -3225,10 +3236,12 @@ pub fn write_ac_flatness_pdf_report(
             }
         }
         for r in records {
+            let amp_key = (r.programmed_amplitude.abs() * 1e9).round() as i64;
             let col = if r.is_reference_point {
                 rgb(0.10, 0.10, 0.12)
             } else {
-                palette[r.amp_index % palette.len()].clone()
+                let slot = amp_color_idx.get(&amp_key).copied().unwrap_or(r.amp_index);
+                palette[slot % palette.len()].clone()
             };
             let xp = map_x(r.programmed_freq_hz);
             let yp = map_y(r.error_ppm);
@@ -3266,9 +3279,15 @@ pub fn write_ac_flatness_pdf_report(
         let sph = sy_top - sy_bot;
         draw_filled_rect(&ls, sx_left, sy_bot, spw, sph, rgb(0.96, 0.97, 0.99));
 
-        // Strictly match Y scale to Start A .. Stop B and X scale to Start C .. Stop D
+        // Span Y scale across configured Start A .. Stop B AND all measured records (past runs +
+        // reruns) so interpolation, markers, and scale coloring use every measured point.
         let mut a_min = sweep.amp_start.min(sweep.amp_stop).abs();
         let mut a_max = sweep.amp_start.max(sweep.amp_stop).abs();
+        for r in records {
+            let a = r.programmed_amplitude.abs();
+            a_min = a_min.min(a);
+            a_max = a_max.max(a);
+        }
         if (a_max - a_min).abs() < 1e-12 {
             a_min = (a_min * 0.9).max(0.0);
             a_max = a_max * 1.1 + 1e-6;
@@ -5030,6 +5049,77 @@ mod tests {
             let _ = std::fs::copy(&flat_pdf, ad.join("ac_flatness.pdf"));
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ac_flatness_pdf_spans_all_past_runs_beyond_last_sweep_config() {
+        let dir = std::env::temp_dir().join(format!(
+            "cal5700_flat_multirun_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(2)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        // Last run config only covers 5..10 V and 1 kHz..10 kHz
+        let sweep = AcFlatnessSweepConfig {
+            amp_start: 5.0,
+            amp_stop: 10.0,
+            freq_start_hz: 1_000.0,
+            freq_stop_hz: 10_000.0,
+            ..Default::default()
+        };
+
+        let make_pt =
+            |idx: usize, amp_idx: usize, amp: f64, freq: f64, err_ppm: f64| AcFlatnessPointRecord {
+                point_index: idx,
+                amp_index: amp_idx,
+                freq_index: 0,
+                completed_at: Utc::now(),
+                function: "ACV".into(),
+                range_token: "R6".into(),
+                programmed_amplitude: amp,
+                unit: "V".into(),
+                programmed_freq_hz: freq,
+                measured_freq_hz: Some(freq),
+                measured_mean: amp * (1.0 + err_ppm * 1e-6),
+                measured_median: amp * (1.0 + err_ppm * 1e-6),
+                abs_error: amp * err_ppm * 1e-6,
+                error_ppm: err_ppm,
+                error_pct: err_ppm / 10_000.0,
+                error_db: 0.0,
+                flatness_vs_ref_ppm: Some(err_ppm),
+                stdev_ppm: 1.0,
+                ref_uncert_ppm: Some(15.0),
+                uut_spec_ppm: Some(50.0),
+                pct_of_spec: Some(err_ppm.abs() / 50.0 * 100.0),
+                kept_samples: 5,
+                discarded_samples: 1,
+                meter_temp_c: None,
+                env_temp_c: Some(23.0),
+                env_rh_pct: Some(45.0),
+                env_pressure_hpa: Some(1013.0),
+                raw_readings: Vec::new(),
+                discarded_readings: Vec::new(),
+                is_reference_point: false,
+                annotation: None,
+            };
+        // Past run had 1.0 V @ 100 Hz and 20.0 V @ 100 kHz; last run has 5.0 V @ 1 kHz (same amp_index=0)
+        let recs = vec![
+            make_pt(0, 0, 1.0, 100.0, -35.0),
+            make_pt(1, 1, 20.0, 100_000.0, 42.0),
+            make_pt(2, 0, 5.0, 1_000.0, 5.0),
+            make_pt(3, 1, 10.0, 10_000.0, 12.0),
+        ];
+        let pdf = write_ac_flatness_pdf_report(
+            &sweep,
+            &recs,
+            "Datron 4808 SN 0000100",
+            "Fluke 5790A SN 0000100",
+            &dir.join("ac_flatness_multirun.pdf"),
+        )
+        .unwrap();
+        let bytes = std::fs::read(&pdf).unwrap();
+        assert!(bytes.starts_with(b"%PDF-"));
+        assert!(String::from_utf8_lossy(&bytes).contains("%%EOF"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -328,13 +328,13 @@ fn required_dmm_wiring_group(
             external_shunt_ohms: active_shunt_ohms,
         };
     }
-    // High-voltage AC (> 200 V pk) breaks out to the HV 2-wire wiring group so SENSE HI/LO
-    // are disconnected; DCV stays on the selected unified harness per the v0.5.2 harness policy
-    // (relying on calibrator `EXTSENSE OFF` internal relays for > 200 V DC).
-    if func_code == "ACV"
-        && max_mag.abs() * std::f64::consts::SQRT_2 > HP3458A_SENSE_MAX_PEAK_VOLTS + 1e-6
-    {
-        return WiringGroup::DmmHighVoltage2WireLeads;
+    // ACV never uses 4-wire sense leads: > 200 V pk requires HV 2-wire leads (SENSE unplugged),
+    // and <= 200 V pk always shows 2-wire voltage leads (`DmmVoltageLeads`) regardless of harness.
+    if func_code == "ACV" {
+        if max_mag.abs() * std::f64::consts::SQRT_2 > HP3458A_SENSE_MAX_PEAK_VOLTS + 1e-6 {
+            return WiringGroup::DmmHighVoltage2WireLeads;
+        }
+        return WiringGroup::DmmVoltageLeads;
     }
     match harness {
         CableHarnessMode::Pentahose5Wire => WiringGroup::DmmPentahose5Wire,
@@ -9813,7 +9813,7 @@ impl EngineWorker {
                             1
                         },
                         nominal,
-                        fs > 0.11 && fs <= 200.0,
+                        false,
                         true,
                     ),
                     other => {
@@ -11757,8 +11757,26 @@ impl EngineWorker {
                                     &id.firmware_v3,
                                 )));
                     }
+                    let row_uses_4w = matches!(
+                        row.request,
+                        pandora_instruments::datron4708::DatronAutocalStepRequest::ZeroPrecal {
+                            function: pandora_instruments::datron4708::DatronFunction::Resistance,
+                            remote_sense: true,
+                            ..
+                        } | pandora_instruments::datron4708::DatronAutocalStepRequest::GainCalibrate {
+                            function: pandora_instruments::datron4708::DatronFunction::Resistance,
+                            remote_sense: true,
+                            ..
+                        }
+                    );
                     let grp = match row.lead_setup {
-                        DatronLeadSetup::Rs1KelvinSense => WiringGroup::DmmResistance4WLeads,
+                        DatronLeadSetup::Rs1KelvinSense => {
+                            if row_uses_4w {
+                                WiringGroup::DmmResistance4WLeads
+                            } else {
+                                WiringGroup::DmmVoltageLeads
+                            }
+                        }
                         DatronLeadSetup::Rs2HighVoltage => WiringGroup::DmmHighVoltage2WireLeads,
                         DatronLeadSetup::Rs3CurrentTerminals => WiringGroup::DmmCurrentLeads {
                             external_shunt_ohms: None,
@@ -11898,14 +11916,9 @@ impl EngineWorker {
                 5
             };
 
-            // ACV defaults to 2-wire Local Sense (`S0=`, `remote_sense = false`); user can override
-            // per-point via `sense_mode` in Test Points Editor (driver still enforces hardware S1 range safety).
-            let default_remote_sense = match cal_function {
-                CalFunction::DcVolts => (5..=7).contains(&range_code) && cp.value.abs() <= 200.0,
-                CalFunction::AcVolts => false,
-                CalFunction::Resistance4W => true,
-                _ => false,
-            };
+            // DCV and ACV both default to 2-wire Local Sense (`S0=`, `remote_sense = false`);
+            // 4-wire Kelvin sense (`S1=`) is only used by default for 4W Resistance.
+            let default_remote_sense = matches!(cal_function, CalFunction::Resistance4W);
             let remote_sense = match cp.sense_mode {
                 crate::protocol::SenseModeChoice::Auto => default_remote_sense,
                 crate::protocol::SenseModeChoice::TwoWire => false,
@@ -12182,7 +12195,7 @@ impl EngineWorker {
                 })
                 .collect();
             let mut prev_datron_kept_live = false;
-            let mut active_lead: Option<DatronLeadSetup> = None;
+            let mut active_lead: Option<(DatronLeadSetup, WiringGroup)> = None;
             let mut skipped_lead: Option<DatronLeadSetup> = None;
             let mut hv_unlocked_in_run = config.allow_hv_above_100v;
             let mut hv_declined_in_run = false;
@@ -12387,7 +12400,20 @@ impl EngineWorker {
                 if skipped_lead.is_some_and(|l| l != pt.lead_setup) {
                     skipped_lead = None;
                 }
-                if active_lead != Some(pt.lead_setup) {
+                let grp = match pt.lead_setup {
+                    DatronLeadSetup::Rs1KelvinSense => {
+                        if pt.cal_function == CalFunction::Resistance4W && pt.remote_sense {
+                            WiringGroup::DmmResistance4WLeads
+                        } else {
+                            WiringGroup::DmmVoltageLeads
+                        }
+                    }
+                    DatronLeadSetup::Rs2HighVoltage => WiringGroup::DmmHighVoltage2WireLeads,
+                    DatronLeadSetup::Rs3CurrentTerminals => WiringGroup::DmmCurrentLeads {
+                        external_shunt_ohms: None,
+                    },
+                };
+                if active_lead != Some((pt.lead_setup, grp)) {
                     let standby_confirmed = datron.standby().is_ok();
                     if standby_confirmed {
                         let _ =
@@ -12397,18 +12423,10 @@ impl EngineWorker {
                                     &id.firmware_v3,
                                 )));
                     }
-                    let grp = match pt.lead_setup {
-                        DatronLeadSetup::Rs1KelvinSense => {
-                            if fc == "OHM2W" {
-                                WiringGroup::DmmVoltageLeads
-                            } else {
-                                WiringGroup::DmmResistance4WLeads
-                            }
-                        }
-                        DatronLeadSetup::Rs2HighVoltage => WiringGroup::DmmHighVoltage2WireLeads,
-                        DatronLeadSetup::Rs3CurrentTerminals => WiringGroup::DmmCurrentLeads {
-                            external_shunt_ohms: None,
-                        },
+                    let wiring_instructions = if grp == WiringGroup::DmmVoltageLeads {
+                        "Connect 2-wire shielded leads (S0= Local Sense): Datron OUTPUT HI -> meter INPUT HI, Datron OUTPUT LO -> meter INPUT LO, Guard -> GUARD (leave 4-wire SENSE HI/LO open).".to_string()
+                    } else {
+                        pt.lead_setup.operator_prompt().to_string()
                     };
                     match self.await_meter_only_gate(
                         OperatorGate::WiringChange {
@@ -12418,7 +12436,7 @@ impl EngineWorker {
                                 target_model.display_name(),
                                 pt.lead_setup.code()
                             ),
-                            instructions: pt.lead_setup.operator_prompt().to_string(),
+                            instructions: wiring_instructions,
                         },
                         auto_gate,
                         self.gate_context(GateCalibrator::Datron, standby_confirmed),
@@ -12444,7 +12462,7 @@ impl EngineWorker {
                             skipped_pts += 1;
                             continue;
                         }
-                        _ => active_lead = Some(pt.lead_setup),
+                        _ => active_lead = Some((pt.lead_setup, grp)),
                     }
                 }
 
@@ -16745,10 +16763,14 @@ mod tests {
                 WiringGroup::DmmHexahose6Wire,
             ),
         ] {
-            // <= 200 V peak DCV/ACV, all OHM ranges, and <= 1.05 A DCI/ACI share one harness group
+            // DCV, all OHM ranges, and <= 1.05 A DCI/ACI share one harness group; ACV never uses
+            // 4-wire sense leads so it always shows 2-wire voltage leads (`<= 200 V pk`) or HV 2W.
             assert_eq!(required_dmm_wiring_group(mode, "DCV", 100.0, None), unified);
             assert_eq!(required_dmm_wiring_group(mode, "DCV", 200.0, None), unified);
-            assert_eq!(required_dmm_wiring_group(mode, "ACV", 100.0, None), unified); // 141.4 V pk <= 200 V pk
+            assert_eq!(
+                required_dmm_wiring_group(mode, "ACV", 100.0, None),
+                WiringGroup::DmmVoltageLeads
+            ); // ACV always uses 2-wire wiring (never 4-wire)
             assert_eq!(required_dmm_wiring_group(mode, "OHM", 100e6, None), unified);
             assert_eq!(required_dmm_wiring_group(mode, "DCI", 1.0, None), unified);
             assert_eq!(required_dmm_wiring_group(mode, "ACI", 1.0, None), unified);

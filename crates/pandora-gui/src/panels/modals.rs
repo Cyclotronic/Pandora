@@ -1289,6 +1289,7 @@ fn infer_datron_diagram_setup(
         WiringGroup::DmmHighVoltage2WireLeads => DatronDiagramSetup::Rs2HighVoltage {
             use_5790a: i_up.contains("5790A"),
         },
+        WiringGroup::DmmVoltageLeads => DatronDiagramSetup::Rs1TwoWire,
         WiringGroup::DmmResistance4WLeads => DatronDiagramSetup::Rs1Ohm4W,
         WiringGroup::DmmHighResistance2WGuarded => DatronDiagramSetup::Rs1TwoWire,
         _ => {

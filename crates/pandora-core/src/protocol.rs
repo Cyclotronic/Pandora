@@ -4370,14 +4370,113 @@ pub const F5790_ACV_RANGES: [f64; 46] = [
     1000.0, 1000.0, 1000.0, 1000.00,
 ];
 
-/// Generates the specification-validated 46-amplitude × 27-frequency Fluke 5790A ACV test matrix,
-/// filtering every `(amplitude, locked_5790a_range, frequency)` tuple against both the Fluke 5790A
-/// input/range/V·Hz specification envelope and the active calibrator family's source envelope.
+/// Canonical 25-frequency grid for the Datron 4708/4808 `R3 2 mV @ 7 mV` 5790A ACV sub-group
+/// (omits `300 kHz` and `700 kHz` from [`F5790_ACV_FREQS`]).
+const DATRON_5790_R3_2MV_7MV_FREQS: [f64; 25] = [
+    10.0, 15.0, 20.0, 40.0, 50.0, 60.0, 100.0, 200.0, 400.0, 1e3, 2e3, 3e3, 4e3, 5e3, 6.25e3, 8e3,
+    10e3, 15e3, 20e3, 30e3, 50e3, 100e3, 200e3, 500e3, 1e6,
+];
+
+/// Generates the Datron 4708 / 4808 + Fluke 5790A alternate ACV verification protocol
+/// (`1069` points spanning `R2` `1 mV` through `R8` `1000 V`, `10 Hz .. 1 MHz`, locked 5790A
+/// ranges `2.2 mV .. 1000 V`, 2-wire `S0=` local sense).
+pub fn datron_5790a_acv_points() -> Vec<EditableTestPoint> {
+    let freqs_all: &[f64] = &F5790_ACV_FREQS; // 27 freqs: 10 Hz .. 1 MHz
+    let freqs_r3_2mv_7mv: &[f64] = &DATRON_5790_R3_2MV_7MV_FREQS; // 25 freqs
+    let freqs_10_to_100k: &[f64] = &F5790_ACV_FREQS[..22]; // 22 freqs: 10 Hz .. 100 kHz
+    let freqs_10_to_30k: &[f64] = &F5790_ACV_FREQS[..20]; // 20 freqs: 10 Hz .. 30 kHz
+    let freqs_20_to_30k: &[f64] = &F5790_ACV_FREQS[2..20]; // 18 freqs: 20 Hz .. 30 kHz
+    let freqs_40_to_30k: &[f64] = &F5790_ACV_FREQS[3..20]; // 17 freqs: 40 Hz .. 30 kHz
+
+    // (cal_range, value_v, meter_5790a_range_v, freqs_hz)
+    let groups: &[(&str, f64, f64, &[f64])] = &[
+        ("R2", 0.001, 0.0022, freqs_all),
+        ("R3", 0.002, 0.0022, freqs_all),
+        ("R3", 0.002, 0.007, freqs_r3_2mv_7mv),
+        ("R3", 0.006, 0.007, freqs_10_to_100k),
+        ("R3", 0.01, 0.022, freqs_all),
+        ("R3", 0.019, 0.022, freqs_all),
+        ("R4", 0.02, 0.022, freqs_all),
+        ("R4", 0.02, 0.07, freqs_all),
+        ("R4", 0.03, 0.07, freqs_all),
+        ("R4", 0.06, 0.07, freqs_all),
+        ("R4", 0.06, 0.22, freqs_all),
+        ("R4", 0.1, 0.22, freqs_all),
+        ("R4", 0.19, 0.22, freqs_all),
+        ("R5", 0.2, 0.22, freqs_all),
+        ("R5", 0.21, 0.22, freqs_all),
+        ("R5", 0.21, 0.7, freqs_all),
+        ("R5", 0.3, 0.7, freqs_all),
+        ("R5", 0.6, 0.7, freqs_all),
+        ("R5", 0.6, 2.2, freqs_all),
+        ("R5", 1.0, 2.2, freqs_all),
+        ("R5", 1.9, 2.2, freqs_all),
+        ("R6", 2.1, 2.2, freqs_all),
+        ("R6", 2.1, 7.0, freqs_all),
+        ("R6", 3.0, 7.0, freqs_all),
+        ("R6", 6.0, 7.0, freqs_all),
+        ("R6", 6.0, 22.0, freqs_all),
+        ("R6", 10.0, 22.0, freqs_all),
+        ("R6", 19.0, 22.0, freqs_all),
+        ("R7", 21.0, 22.0, freqs_all),
+        ("R7", 21.0, 70.0, freqs_10_to_100k),
+        ("R7", 30.0, 70.0, freqs_10_to_100k),
+        ("R7", 60.0, 70.0, freqs_10_to_100k),
+        ("R7", 60.0, 220.0, freqs_10_to_100k),
+        ("R7", 100.0, 220.0, freqs_10_to_100k),
+        ("R7", 190.0, 220.0, freqs_10_to_100k),
+        ("R8", 200.0, 220.0, freqs_10_to_30k),
+        ("R8", 210.0, 220.0, freqs_10_to_30k),
+        ("R8", 210.0, 700.0, freqs_20_to_30k),
+        ("R8", 300.0, 700.0, freqs_20_to_30k),
+        ("R8", 600.0, 700.0, freqs_40_to_30k),
+        ("R8", 600.0, 1000.0, freqs_40_to_30k),
+        ("R8", 700.0, 1000.0, freqs_40_to_30k),
+        ("R8", 750.0, 1000.0, freqs_40_to_30k),
+        ("R8", 1000.0, 1000.0, freqs_40_to_30k),
+    ];
+
+    let mut out = Vec::with_capacity(1069);
+    for &(range_token, amp, rng5790, freqs) in groups {
+        for &freq in freqs {
+            out.push(EditableTestPoint {
+                enabled: true,
+                function: "ACV".to_string(),
+                range_token: range_token.to_string(),
+                value: amp,
+                unit: "V".to_string(),
+                freq_hz: freq,
+                range_lock_from: None,
+                custom_ref_uncert_ppm: None,
+                dmm_range_override: Some(rng5790),
+                samples_override: None,
+                reject_override: None,
+                nplc_override: None,
+                aper_override: None,
+                soak_delay_secs: None,
+                detector_override: PointDetectorChoice::Fluke5790A,
+                max_retries: default_point_retries(),
+                gate_before: None,
+                parallel_triggers: Vec::new(),
+                sense_mode: SenseModeChoice::Auto,
+            });
+        }
+    }
+    out
+}
+
+/// Generates the specification-validated Fluke 5790A ACV test matrix.
+/// For Datron 4708 / 4808, returns the canonical 1069-point envelope-verified protocol
+/// ([`datron_5790a_acv_points`]); for Fluke 57xx, filters every `(amplitude, locked_5790a_range,
+/// frequency)` tuple against both the Fluke 5790A and 57xx/5725A specification envelopes.
 pub fn fluke_5790a_alternate_acv_points(
     family: CalibratorFamily,
     has_5725a: bool,
     _use_input1: bool,
 ) -> Vec<EditableTestPoint> {
+    if family.is_datron() {
+        return datron_5790a_acv_points();
+    }
     let mut out = Vec::with_capacity(720);
     for i in 0..F5790_ACV_AMPS.len() {
         let amp = F5790_ACV_AMPS[i];
@@ -4500,6 +4599,9 @@ pub fn fluke_5790a_granular_acv_points(
     family: CalibratorFamily,
     has_5725a: bool,
 ) -> Vec<EditableTestPoint> {
+    if is_datron || family.is_datron() {
+        return datron_5790a_acv_points();
+    }
     // (nominal_v, meter_5790a_range_v, fluke_tok, datron_tok, freqs_hz)
     let specs: &[(f64, f64, &str, &str, &[f64])] = &[
         (
@@ -6189,13 +6291,25 @@ mod tests {
             .iter()
             .any(|p| (p.value - 750.0).abs() < 1e-9 && p.freq_hz > 100e3));
 
-        // 3. Datron 4808 envelope: R3..R8 tokens, <=100 kHz on <10 mV, <=30 kHz on >=200 V
+        // 3. Datron 4708/4808 canonical 1069-point 5790A ACV protocol (R2..R8, 1 mV..1000 V)
         let datron_pts =
             fluke_5790a_alternate_acv_points(CalibratorFamily::Datron4808, false, true);
+        let datron_gran =
+            fluke_5790a_granular_acv_points(true, CalibratorFamily::Datron4808, false);
+        assert_eq!(datron_pts.len(), 1069);
+        assert_eq!(datron_gran.len(), 1069);
         assert!(datron_pts.iter().all(|p| p.range_token.starts_with('R')));
-        assert!(!datron_pts
+        assert_eq!(
+            datron_pts.iter().filter(|p| p.range_token == "R2").count(),
+            27
+        );
+        assert_eq!(
+            datron_pts.iter().filter(|p| p.range_token == "R8").count(),
+            161
+        );
+        assert!(datron_pts
             .iter()
-            .any(|p| p.value < 10e-3 && p.freq_hz > 100e3));
+            .any(|p| p.range_token == "R2" && (p.value - 0.001).abs() < 1e-12));
         assert!(datron_pts
             .iter()
             .any(|p| (p.value - 10.0).abs() < 1e-9 && (p.freq_hz - 1e6).abs() < 1e-3));
@@ -6205,6 +6319,9 @@ mod tests {
         assert!(!datron_pts
             .iter()
             .any(|p| p.value >= 200.0 && p.freq_hz > 30e3));
+        assert!(!datron_pts
+            .iter()
+            .any(|p| p.value >= 600.0 && p.freq_hz < 40.0));
     }
 
     #[test]
