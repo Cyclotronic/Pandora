@@ -129,6 +129,8 @@ fn readback_source_3458a(config: &RunConfiguration) -> ReadbackSource {
         (crate::PrimaryReferenceDmm::Datron1271, false) => ReadbackSource::Datron1271,
         (crate::PrimaryReferenceDmm::Datron1281, true) => ReadbackSource::SimulatedDatron1281,
         (crate::PrimaryReferenceDmm::Datron1281, false) => ReadbackSource::Datron1281,
+        (crate::PrimaryReferenceDmm::Fluke8508a, true) => ReadbackSource::SimulatedFluke8508a,
+        (crate::PrimaryReferenceDmm::Fluke8508a, false) => ReadbackSource::Fluke8508a,
         (crate::PrimaryReferenceDmm::Keithley2001, true) => ReadbackSource::SimulatedKeithley2001,
         (crate::PrimaryReferenceDmm::Keithley2001, false) => ReadbackSource::Keithley2001,
         (crate::PrimaryReferenceDmm::Hp34420a, true) => ReadbackSource::SimulatedHp34420a,
@@ -1569,6 +1571,64 @@ impl EngineWorker {
                             self.emit_error(
                                 &format!(
                                     "Datron 1271 connect ({})",
+                                    config.meter_endpoint.bus_summary()
+                                ),
+                                e.to_string(),
+                            );
+                        }
+                    }
+                } else if config.meter_3458a_enabled
+                    && config.primary_dmm == crate::PrimaryReferenceDmm::Fluke8508a
+                {
+                    let f8508_tgt = config.meter_endpoint.format_bus_target("Fluke 8508A", true);
+                    match self.hub.open_session_with_timeout(
+                        &f8508_tgt,
+                        config.meter_endpoint.clone(),
+                        WriteGateMode::VerificationOutput {
+                            allow_hv_above_100v: false,
+                        },
+                        tmo,
+                    ) {
+                        Ok(mut sess) => {
+                            let _ = sess.clear();
+                            let mut f8508 = pandora_instruments::Fluke8508aDriver::new(sess)
+                                .with_io_timeout(tmo);
+                            match f8508.sync_live_state() {
+                                Ok(_) => {
+                                    let _ =
+                                        f8508.set_input_terminal(config.fluke8508a_input_terminal);
+                                    let st = f8508.live_state().clone();
+                                    meter_desc = Some(format!(
+                                        "{} {} ({}, {})",
+                                        st.identity.manufacturer,
+                                        st.identity.model,
+                                        st.identity.firmware,
+                                        st.input_terminal.label()
+                                    ));
+                                    let _ = self.ev_tx.send(EngineEvent::Fluke8508aState(st));
+                                }
+                                Err(e) => {
+                                    f8508.mark_state_unknown(e.to_string());
+                                    let _ = self.ev_tx.send(EngineEvent::Fluke8508aState(
+                                        f8508.live_state().clone(),
+                                    ));
+                                    self.emit_error(
+                                        &format!(
+                                            "Fluke 8508A identify ({})",
+                                            config.meter_endpoint.bus_summary()
+                                        ),
+                                        e.to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = self.ev_tx.send(EngineEvent::Fluke8508aState(
+                                pandora_instruments::Fluke8508aLiveState::unknown(e.to_string()),
+                            ));
+                            self.emit_error(
+                                &format!(
+                                    "Fluke 8508A connect ({})",
                                     config.meter_endpoint.bus_summary()
                                 ),
                                 e.to_string(),

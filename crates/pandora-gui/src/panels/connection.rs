@@ -861,6 +861,8 @@ impl ConnectionPanel {
                             == pandora_core::PrimaryReferenceDmm::Datron1271;
                         let is_1281 = app.config.primary_dmm
                             == pandora_core::PrimaryReferenceDmm::Datron1281;
+                        let is_8508a = app.config.primary_dmm
+                            == pandora_core::PrimaryReferenceDmm::Fluke8508a;
                         let is_2001 = app.config.primary_dmm
                             == pandora_core::PrimaryReferenceDmm::Keithley2001;
                         let is_34420a = app.config.primary_dmm
@@ -875,6 +877,9 @@ impl ConnectionPanel {
                             }
                             pandora_core::PrimaryReferenceDmm::Datron1281 => {
                                 pandora_instruments::InstrumentProbeKind::Datron1281
+                            }
+                            pandora_core::PrimaryReferenceDmm::Fluke8508a => {
+                                pandora_instruments::InstrumentProbeKind::Fluke8508a
                             }
                             pandora_core::PrimaryReferenceDmm::Keithley2001 => {
                                 pandora_instruments::InstrumentProbeKind::Keithley2001
@@ -910,6 +915,11 @@ impl ConnectionPanel {
                                         app.meter_ep_form.sim_profile = "datron1281".to_string();
                                         app.config.uncertainty_budget.reference_instrument =
                                             pandora_core::uncertainty_budget::ReferenceInstrumentKind::Datron1281;
+                                    }
+                                    pandora_core::PrimaryReferenceDmm::Fluke8508a => {
+                                        app.meter_ep_form.sim_profile = "fluke8508a".to_string();
+                                        app.config.uncertainty_budget.reference_instrument =
+                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Fluke8508a;
                                     }
                                     pandora_core::PrimaryReferenceDmm::Keithley2001 => {
                                         app.meter_ep_form.sim_profile = "keithley2001".to_string();
@@ -948,6 +958,8 @@ impl ConnectionPanel {
                                 "Datron / Wavetek 1271 (IEEE-488.2 • High-Res ACV & Front/Rear)"
                             } else if is_1281 {
                                 "Datron / Wavetek 1281 (IEEE-488.2 • High-Res ACV & Rear/Ratio)"
+                            } else if is_8508a {
+                                "Fluke 8508A (IEEE-488.2 • 8½-Digit Reference DMM, High-Res ACV & Opt 01 Ratio)"
                             } else if is_2001 {
                                 "Keithley Model 2001 (7½-Digit SCPI • B-FW 1801 Preamp)"
                             } else if is_34420a {
@@ -977,6 +989,8 @@ impl ConnectionPanel {
                                     "Enable Datron 1271 Reference Meter"
                                 } else if is_1281 {
                                     "Enable Datron 1281 Reference Meter"
+                                } else if is_8508a {
+                                    "Enable Fluke 8508A Reference Meter"
                                 } else if is_2001 {
                                     "Enable Keithley 2001 Reference Meter"
                                 } else if is_34420a {
@@ -992,6 +1006,8 @@ impl ConnectionPanel {
                             &mut app.config.user_tags.meter_3458a,
                             if is_1281 {
                                 "e.g. Primary Datron 1281"
+                            } else if is_8508a {
+                                "e.g. Primary Fluke 8508A-01"
                             } else if is_2001 {
                                 "e.g. Keithley 2001 (B17 + 1801)"
                             } else if is_34420a {
@@ -1143,6 +1159,129 @@ impl ConnectionPanel {
                                             )
                                             .changed()
                                         {
+                                            meta_changed = true;
+                                        }
+                                    });
+                                });
+                        }
+                        if is_8508a && app.config.meter_3458a_enabled {
+                            ui.add_space(4.0);
+                            egui::Frame::group(ui.style())
+                                .fill(pal.card_bg)
+                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("Fluke 8508A Advanced Controls")
+                                            .strong()
+                                            .size(12.0),
+                                    );
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("Input Routing:");
+                                        egui::ComboBox::from_id_salt("f8508a_input_term")
+                                            .selected_text(
+                                                app.config.fluke8508a_input_terminal.label(),
+                                            )
+                                            .width(165.0)
+                                            .show_ui(ui, |ui| {
+                                                for term in pandora_instruments::Fluke8508aInputTerminal::ALL {
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut app.config.fluke8508a_input_terminal,
+                                                            term,
+                                                            term.label(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        meta_changed = true;
+                                                    }
+                                                }
+                                            });
+                                        ui.label("Resolution:");
+                                        egui::ComboBox::from_id_salt("f8508a_resl")
+                                            .selected_text(
+                                                app.config.fluke8508a_resolution.short_label(),
+                                            )
+                                            .width(72.0)
+                                            .show_ui(ui, |ui| {
+                                                for res in pandora_instruments::Fluke8508aResolution::ALL {
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut app.config.fluke8508a_resolution,
+                                                            res,
+                                                            res.label(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        meta_changed = true;
+                                                    }
+                                                }
+                                            });
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .checkbox(
+                                                &mut app.config.fluke8508a_acv_hires,
+                                                "High-Res ACV (6½d, FAST_OFF)",
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                        egui::ComboBox::from_id_salt("f8508a_ac_coup")
+                                            .selected_text(
+                                                app.config.fluke8508a_acv_coupling.command_token(),
+                                            )
+                                            .width(72.0)
+                                            .show_ui(ui, |ui| {
+                                                for c in pandora_instruments::Fluke8508aCoupling::ALL {
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut app.config.fluke8508a_acv_coupling,
+                                                            c,
+                                                            c.label(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        meta_changed = true;
+                                                    }
+                                                }
+                                            });
+                                        egui::ComboBox::from_id_salt("f8508a_ac_filt")
+                                            .selected_text(app.config.fluke8508a_acv_filter.label())
+                                            .width(120.0)
+                                            .show_ui(ui, |ui| {
+                                                for f in pandora_instruments::Fluke8508aAcFilterBand::ALL {
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut app.config.fluke8508a_acv_filter,
+                                                            f,
+                                                            f.label(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        meta_changed = true;
+                                                    }
+                                                }
+                                            });
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .checkbox(
+                                                &mut app.config.fluke8508a_true_ohms,
+                                                "True-Ohms",
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                        let mut ext_grd = app.config.fluke8508a_guard_mode
+                                            == pandora_instruments::Fluke8508aGuardMode::External;
+                                        if ui.checkbox(&mut ext_grd, "Ext Guard").changed() {
+                                            app.config.fluke8508a_guard_mode = if ext_grd {
+                                                pandora_instruments::Fluke8508aGuardMode::External
+                                            } else {
+                                                pandora_instruments::Fluke8508aGuardMode::Internal
+                                            };
                                             meta_changed = true;
                                         }
                                     });
@@ -1880,6 +2019,9 @@ impl ConnectionPanel {
                         }
                         pandora_core::PrimaryReferenceDmm::Datron1281 => {
                             pandora_instruments::InstrumentProbeKind::Datron1281
+                        }
+                        pandora_core::PrimaryReferenceDmm::Fluke8508a => {
+                            pandora_instruments::InstrumentProbeKind::Fluke8508a
                         }
                         pandora_core::PrimaryReferenceDmm::Keithley2001 => {
                             pandora_instruments::InstrumentProbeKind::Keithley2001

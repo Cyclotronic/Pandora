@@ -339,6 +339,7 @@ pub struct SimBench {
     pub fluke5790a: Sim5790AState,
     pub datron1271: SimDatron1271State,
     pub datron1281: SimDatron1281State,
+    pub fluke8508a: SimFluke8508aState,
     pub keithley2001: SimKeithley2001State,
     pub hp34420a: SimHp34420aState,
     pub keithley182: SimKeithley182State,
@@ -371,6 +372,7 @@ impl SimBench {
             fluke5790a: Sim5790AState::new(),
             datron1271: SimDatron1271State::new(seed ^ 0x1271_CCCC_7777_0019),
             datron1281: SimDatron1281State::new(seed ^ 0x1281_DDDD_8888_0029),
+            fluke8508a: SimFluke8508aState::new(seed ^ 0x8508_AAAA_4444_0071),
             keithley2001: SimKeithley2001State::new(seed ^ 0x2001_EEEE_9999_0037),
             hp34420a: SimHp34420aState::new(seed ^ 0x3442_0A0A_7777_0043),
             keithley182: SimKeithley182State::new(seed ^ 0x0182_BBBB_6666_0051),
@@ -4416,8 +4418,8 @@ impl SimSession {
             monitor: monitor.into(),
             desync_suspected: false,
         };
-        if sess.is_datron1271() || sess.is_datron1281() {
-            // Datron 1271 / 1281 reference DMM simulator — no calibrator model override needed.
+        if sess.is_datron1271() || sess.is_datron1281() || sess.is_fluke8508a() {
+            // Datron 1271 / 1281 / Fluke 8508A reference DMM simulator — no calibrator model override needed.
         } else if sess.is_keithley2001() {
             if let EndpointConfig::Simulated { ref profile, .. } = sess.endpoint {
                 let up = profile.to_ascii_uppercase();
@@ -4475,6 +4477,15 @@ impl SimSession {
         self.target_name.to_ascii_uppercase().contains("1281")
     }
 
+    fn is_fluke8508a(&self) -> bool {
+        if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
+            if profile.to_ascii_uppercase().contains("8508") {
+                return true;
+            }
+        }
+        self.target_name.to_ascii_uppercase().contains("8508")
+    }
+
     fn is_keithley2001(&self) -> bool {
         if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
             if profile.to_ascii_uppercase().contains("2001") {
@@ -4516,6 +4527,7 @@ impl SimSession {
     fn is_datron(&self) -> bool {
         if self.is_datron1271()
             || self.is_datron1281()
+            || self.is_fluke8508a()
             || self.is_keithley2001()
             || self.is_hp34420a()
             || self.is_keithley182()
@@ -4550,6 +4562,7 @@ impl SimSession {
         if self.is_datron()
             || self.is_datron1271()
             || self.is_datron1281()
+            || self.is_fluke8508a()
             || self.is_keithley2001()
             || self.is_hp34420a()
             || self.is_keithley182()
@@ -4720,6 +4733,15 @@ impl GpibSession for SimSession {
                     (None, 0.0)
                 };
                 b.datron1281.process_commands(cmd, src_val, src_freq);
+            } else if self.is_fluke8508a() {
+                let (src_val, src_freq) = if let Some(cv) = b.calibrator.terminal_output() {
+                    (Some(cv), b.calibrator.freq_hz)
+                } else if let Some(dv) = b.datron.terminal_output() {
+                    (Some(dv), b.datron.freq_hz)
+                } else {
+                    (None, 0.0)
+                };
+                b.fluke8508a.process_commands(cmd, src_val, src_freq);
             } else if self.is_keithley2001() {
                 let (src_val, src_freq) = if let Some(cv) = b.calibrator.terminal_output() {
                     (Some(cv), b.calibrator.freq_hz)
@@ -4806,6 +4828,8 @@ impl GpibSession for SimSession {
                 b.datron1271.tx_queue.pop_front()
             } else if self.is_datron1281() {
                 b.datron1281.tx_queue.pop_front()
+            } else if self.is_fluke8508a() {
+                b.fluke8508a.tx_queue.pop_front()
             } else if self.is_keithley2001() {
                 b.keithley2001.tx_queue.pop_front()
             } else if self.is_hp34420a() {
@@ -4876,6 +4900,12 @@ impl GpibSession for SimSession {
                 } else {
                     0x90
                 }
+            } else if self.is_fluke8508a() {
+                if b.fluke8508a.tx_queue.is_empty() {
+                    0x80
+                } else {
+                    0x90
+                }
             } else if self.is_keithley2001() {
                 if b.keithley2001.tx_queue.is_empty() {
                     0x80
@@ -4939,6 +4969,8 @@ impl GpibSession for SimSession {
                 b.datron1271.tx_queue.clear();
             } else if self.is_datron1281() {
                 b.datron1281.tx_queue.clear();
+            } else if self.is_fluke8508a() {
+                b.fluke8508a.tx_queue.clear();
             } else if self.is_keithley2001() {
                 b.keithley2001.tx_queue.clear();
             } else if self.is_hp34420a() {
@@ -5459,6 +5491,143 @@ impl SimKeithley2001State {
                 };
                 self.tx_queue
                     .push_back(SimReply::Message(fmt_sci_c(val, 8, true)));
+            }
+        }
+    }
+}
+
+pub struct SimFluke8508aState {
+    pub active_function: String,
+    pub range_val: f64,
+    pub resolution: u8,
+    pub acv_hires: bool,
+    pub acv_coupling: String,
+    pub acv_filter: String,
+    pub input_terminal: String,
+    pub rear_ratio_ref: f64,
+    pub guard_external: bool,
+    pub errors: VecDeque<(i32, String)>,
+    pub rng: SimRng,
+    pub(crate) tx_queue: VecDeque<SimReply>,
+}
+
+impl SimFluke8508aState {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            active_function: "DCV".to_string(),
+            range_val: 20.0,
+            resolution: 8,
+            acv_hires: true,
+            acv_coupling: "ACCP".to_string(),
+            acv_filter: "FILT40".to_string(),
+            input_terminal: "FRONT".to_string(),
+            rear_ratio_ref: 10.0,
+            guard_external: false,
+            errors: VecDeque::new(),
+            rng: SimRng::new(seed),
+            tx_queue: VecDeque::new(),
+        }
+    }
+
+    pub fn process_commands(
+        &mut self,
+        cmd_chain: &str,
+        source_val: Option<f64>,
+        source_freq_hz: f64,
+    ) {
+        for raw_sub in cmd_chain.split(';') {
+            let sub = raw_sub.trim();
+            if sub.is_empty() {
+                continue;
+            }
+            let up = sub.to_ascii_uppercase();
+            if up == "*IDN?" {
+                self.tx_queue
+                    .push_back(SimReply::Message("FLUKE,8508A,SIM008508,2.04".to_string()));
+            } else if up == "*OPT?" {
+                self.tx_queue.push_back(SimReply::Message("01".to_string()));
+            } else if up == "*TST?" {
+                self.tx_queue.push_back(SimReply::Message("0".to_string()));
+            } else if up == "*CLS" {
+                self.errors.clear();
+            } else if up == "ERR?" {
+                if let Some((code, msg)) = self.errors.pop_front() {
+                    self.tx_queue
+                        .push_back(SimReply::Message(format!("{code},\"{msg}\"")));
+                } else {
+                    self.tx_queue
+                        .push_back(SimReply::Message("0,\"No error\"".to_string()));
+                }
+            } else if up == "INPUT?" {
+                self.tx_queue
+                    .push_back(SimReply::Message(self.input_terminal.clone()));
+            } else if let Some(arg) = up.strip_prefix("INPUT ") {
+                self.input_terminal = arg.trim().to_string();
+            } else if up == "RDG?" || up == "X?" {
+                let base = source_val.unwrap_or(0.0);
+                let val = if self.input_terminal == "OFF" {
+                    0.0
+                } else if self.input_terminal == "RATIO" {
+                    let denom = if self.rear_ratio_ref.abs() > 1e-12 {
+                        self.rear_ratio_ref
+                    } else {
+                        1.0
+                    };
+                    (base / denom) + self.rng.gauss(0.0, 2e-7)
+                } else if self.active_function == "ACV" || self.active_function == "ACI" {
+                    let mag = if source_freq_hz > 0.0 || self.acv_coupling == "DCCP" {
+                        base.abs()
+                    } else {
+                        0.0
+                    };
+                    let noise = if self.acv_hires { 3e-6 } else { 1.5e-5 };
+                    mag * (1.0 + self.rng.gauss(0.0, noise))
+                } else {
+                    let noise = match self.resolution {
+                        8 => 3e-7,
+                        7 => 1.0e-6,
+                        _ => 4e-6,
+                    };
+                    base + self.rng.gauss(0.0, (base.abs() * noise).max(1e-8))
+                };
+                self.tx_queue
+                    .push_back(SimReply::Message(fmt_sci_c(val, 8, true)));
+            } else if up.starts_with("DCV")
+                || up.starts_with("ACV")
+                || up.starts_with("OHMS")
+                || up.starts_with("TRUE_OHMS")
+                || up.starts_with("LOI_OHMS")
+                || up.starts_with("HV_OHMS")
+                || up.starts_with("DCI")
+                || up.starts_with("ACI")
+                || up.starts_with("PRT")
+            {
+                let mut tokens = up
+                    .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                    .filter(|s| !s.is_empty());
+                if let Some(root) = tokens.next() {
+                    self.active_function = root.to_string();
+                }
+                for tok in tokens {
+                    if let Ok(r) = tok.parse::<f64>() {
+                        if r > 0.0 {
+                            self.range_val = r;
+                        }
+                    } else if let Some(d) =
+                        tok.strip_prefix("RESL").and_then(|s| s.parse::<u8>().ok())
+                    {
+                        self.resolution = d;
+                    } else if tok == "ACCP" || tok == "DCCP" {
+                        self.acv_coupling = tok.to_string();
+                    } else if tok.starts_with("FILT") && tok != "FILT_ON" && tok != "FILT_OFF" {
+                        self.acv_filter = tok.to_string();
+                    } else if tok == "EXT_GRD" {
+                        self.guard_external = true;
+                    } else if tok == "INT_GRD" {
+                        self.guard_external = false;
+                    }
+                }
+                self.acv_hires = self.active_function == "ACV" && self.resolution >= 6;
             }
         }
     }

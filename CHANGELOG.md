@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.105] - 2026-12-24
+
+### Added
+- **Fluke 8508A 8½-Digit Reference Multimeter Support (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added standalone IEEE-488.2 driver (`pandora_instruments::fluke8508a`) covering 2-series ranges for `DCV` (`200 mV`–`1000 V`, up to `±1050 V`), `ACV` (`200 mV`–`1000 V`, `1050 V rms` / `2×10^7 V·Hz`), 2W/4W `OHMS`, `TRUE_OHMS` (current-reversal offset compensation up to `20 kΩ`), `LOI_OHMS`, `HV_OHMS` (`2 Ω`–`20 GΩ`), `DCI` and `ACI` (`200 µA`–`20 A`), and `PRT` (Platinum Resistance Thermometer), with `*OPT?` Option 01 decoding, resolution (`RESL5`..`RESL8`), guard (`INT_GRD` / `EXT_GRD`), `*TST?` self-test, and safe `1000 V` DCV parking.
+  - Added **High-Resolution ACV** support (`RESL6` 6½-digit resolution with `FAST_OFF`, selectable AC/DC coupling `ACCP`/`DCCP`, and selectable or frequency-adaptive analog bandwidth filtering `FILT100`/`FILT40`/`FILT10`/`FILT1`) and **Option 01 Front / Rear / Ratio Input Routing** (`INPUT FRONT`, `INPUT REAR`, `INPUT RATIO`, `INPUT OFF`).
+  - Added printed Fluke 8508A accuracy specification tables (`24 Hours`, `90 Days`, `1 Year`) wired into the **Test Points Uncertainty Editor** and **Uncertainty Calculation PDF Report** (`ReferenceInstrumentKind::Fluke8508a`), plus embedded offline reference documentation (`all_reference_docs()`).
+  - Added deterministic `SimFluke8508aState` simulator backend, GPIB bus scanner identification (`GpibScannedKind::Fluke8508a`), non-disruptive configuration probe (`InstrumentProbeKind::Fluke8508a`), and **Primary Reference DMM (`Fluke 8508A`)** + **Fluke 8508A Advanced Controls** in Bench Connection, Linearity, and AC Flatness panels across `Pandora-57xx` and `Pandora-Datron`.
+
 ## [0.6.104] - 2026-12-24
 
 ### Added

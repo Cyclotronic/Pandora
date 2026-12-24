@@ -569,6 +569,7 @@ pub struct Cal5700App {
     pub meter_5790a_state: Option<Fluke5790ALiveState>,
     pub meter_1271_state: Option<pandora_instruments::Datron1271LiveState>,
     pub meter_1281_state: Option<pandora_instruments::Datron1281LiveState>,
+    pub meter_8508a_state: Option<pandora_instruments::Fluke8508aLiveState>,
     pub meter_2001_state: Option<pandora_instruments::Keithley2001LiveState>,
     pub meter_34420a_state: Option<pandora_instruments::Hp34420aLiveState>,
     pub meter_182_state: Option<pandora_instruments::Keithley182LiveState>,
@@ -1201,6 +1202,7 @@ impl Cal5700App {
             meter_5790a_state: None,
             meter_1271_state: None,
             meter_1281_state: None,
+            meter_8508a_state: None,
             meter_2001_state: None,
             meter_34420a_state: None,
             meter_182_state: None,
@@ -6437,6 +6439,9 @@ impl Cal5700App {
             EngineEvent::Datron1281State(s) => {
                 self.meter_1281_state = Some(s);
             }
+            EngineEvent::Fluke8508aState(s) => {
+                self.meter_8508a_state = Some(s);
+            }
             EngineEvent::Keithley2001State(s) => {
                 if !s.preamp_1801_firmware_supported {
                     self.config.keithley2001_preamp_1801 = false;
@@ -6457,6 +6462,7 @@ impl Cal5700App {
                 self.meter_state = None;
                 self.meter_1271_state = None;
                 self.meter_1281_state = None;
+                self.meter_8508a_state = None;
                 self.meter_2001_state = None;
                 self.meter_34420a_state = None;
                 self.meter_182_state = None;

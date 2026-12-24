@@ -17,6 +17,9 @@ use pandora_instruments::datron1281::{
     datron1281_uncertainty_for_value, Datron1281CalWindow, Datron1281Function,
 };
 use pandora_instruments::datron4708::DatronModel;
+use pandora_instruments::fluke8508a::{
+    fluke8508a_uncertainty_for_value, Fluke8508aCalWindow, Fluke8508aFunction,
+};
 use pandora_instruments::hp34420a::{
     hp34420a_uncertainty_for_value, Hp34420aCalWindow, Hp34420aFunction,
 };
@@ -58,6 +61,8 @@ pub enum ReferenceInstrumentKind {
     Datron1271,
     /// Datron / Wavetek Model 1281 8.5-digit Standards Lab DMM (printed specs).
     Datron1281,
+    /// Fluke 8508A 8.5-digit Reference Multimeter (printed specs).
+    Fluke8508a,
     /// HP / Agilent / Keysight 34420A 7.5-digit NanoVolt / Micro-Ohm Meter (printed specs).
     Hp34420a,
     /// Keithley Model 182 / 182-M 6.5-digit Sensitive Digital Voltmeter (printed specs).
@@ -69,13 +74,14 @@ pub enum ReferenceInstrumentKind {
 }
 
 impl ReferenceInstrumentKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Hp3458A,
         Self::Fluke5790A,
         Self::Keithley2001,
         Self::Keithley2002,
         Self::Datron1271,
         Self::Datron1281,
+        Self::Fluke8508a,
         Self::Hp34420a,
         Self::Keithley182,
         Self::Keithley2182,
@@ -90,6 +96,7 @@ impl ReferenceInstrumentKind {
             Self::Keithley2002 => "Keithley 2002",
             Self::Datron1271 => "Datron 1271",
             Self::Datron1281 => "Datron 1281",
+            Self::Fluke8508a => "Fluke 8508A",
             Self::Hp34420a => "HP 34420A",
             Self::Keithley182 => "Keithley 182",
             Self::Keithley2182 => "Keithley 2182",
@@ -324,6 +331,30 @@ fn map_datron1281_window(interval: CalInterval) -> Datron1281CalWindow {
         CalInterval::Hours24 => Datron1281CalWindow::Hours24,
         CalInterval::Days90 => Datron1281CalWindow::Days90,
         CalInterval::Year1 | CalInterval::Years2 => Datron1281CalWindow::Year1,
+    }
+}
+
+fn map_fluke8508a_function(func: &str, true_ohms: bool) -> Option<Fluke8508aFunction> {
+    match func.to_ascii_uppercase().as_str() {
+        "DCV" => Some(Fluke8508aFunction::DcVolts),
+        "ACV" | "WBV" | "WB" => Some(Fluke8508aFunction::AcVolts),
+        "DCI" => Some(Fluke8508aFunction::DcCurrent),
+        "ACI" => Some(Fluke8508aFunction::AcCurrent),
+        "OHM" | "OHMF" | "RES4W" => Some(if true_ohms {
+            Fluke8508aFunction::TrueOhms
+        } else {
+            Fluke8508aFunction::Resistance4W
+        }),
+        "OHM2W" | "RES2W" => Some(Fluke8508aFunction::Resistance2W),
+        _ => None,
+    }
+}
+
+fn map_fluke8508a_window(interval: CalInterval) -> Fluke8508aCalWindow {
+    match interval {
+        CalInterval::Hours24 => Fluke8508aCalWindow::Hours24,
+        CalInterval::Days90 => Fluke8508aCalWindow::Days90,
+        CalInterval::Year1 | CalInterval::Years2 => Fluke8508aCalWindow::Year1,
     }
 }
 
@@ -577,6 +608,24 @@ pub fn evaluate_point_uncertainty(
                     pt.value,
                     freq_opt,
                     map_datron1281_window(interval),
+                    pt.dmm_range_override,
+                )
+                .and_then(|u| u.ppm_uncertainty)
+            });
+            (lbl, ppm)
+        } else if budget.reference_instrument == ReferenceInstrumentKind::Fluke8508a {
+            let lbl = "Fluke 8508A".to_string();
+            let ppm = map_fluke8508a_function(&fc, cfg.fluke8508a_true_ohms).and_then(|ffn| {
+                let freq_opt = if matches!(fc.as_str(), "ACV" | "ACI" | "WBV" | "WB") {
+                    Some(pt.freq_hz.max(1.0))
+                } else {
+                    None
+                };
+                fluke8508a_uncertainty_for_value(
+                    ffn,
+                    pt.value,
+                    freq_opt,
+                    map_fluke8508a_window(interval),
                     pt.dmm_range_override,
                 )
                 .and_then(|u| u.ppm_uncertainty)
