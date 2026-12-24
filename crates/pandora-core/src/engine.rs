@@ -3014,13 +3014,21 @@ impl EngineWorker {
                                 };
                                 let mut summary = CalCheckSummary::from(exec);
                                 summary.history_csv_path = csv_opt.clone();
+                                for (fc, fm) in &summary.faults {
+                                    self.log(LogLevel::Warn, format!("CAL_CHK fault {fc}: {fm}"));
+                                }
                                 self.log(
-                                    LogLevel::Success,
+                                    if summary.faults.is_empty() {
+                                        LogLevel::Success
+                                    } else {
+                                        LogLevel::Warn
+                                    },
                                     format!(
-                                        "Completed CAL_CHK on {} SN {} ({} shift entries; CSV: {:?})",
+                                        "Completed CAL_CHK on {} SN {} ({} shift entries, {} faults; CSV: {:?})",
                                         summary.model,
                                         summary.serial,
                                         summary.shifts.len(),
+                                        summary.faults.len(),
                                         csv_opt
                                     ),
                                 );
@@ -4189,7 +4197,6 @@ impl EngineWorker {
         self.last_calibrator_ep = Some(config.calibrator_endpoint.clone());
         self.last_config = config.clone();
         let tmo = config.io_timeout();
-        let is_sim = matches!(config.calibrator_endpoint, EndpointConfig::Simulated { .. });
         let cal_tgt = config
             .calibrator_endpoint
             .format_bus_target(config.calibrator_family.short_label(), false);
@@ -4283,9 +4290,7 @@ impl EngineWorker {
                 let stop_abort = self.emergency_stop.clone();
                 let stop_halt = self.emergency_stop.clone();
                 let cmd_rx_halt = self.cmd_rx.clone();
-                let auto_confirm = is_sim && config.auto_confirm_gates_in_sim;
                 let mut last_logged_substate = String::new();
-                let next_gate_id = &mut self.next_gate_id;
 
                 let diag_res = fluke.execute_diagnostics_monitored(
                     scope,
@@ -4315,15 +4320,14 @@ impl EngineWorker {
                         });
                     },
                     |step_faults, substate| {
-                        let _ = ev_tx_halt.send(EngineEvent::Log {
-                            timestamp: Utc::now(),
-                            level: LogLevel::Warn,
-                            message: format!(
-                                "Self-Diagnostics fault pause at '{substate}': {step_faults:?}"
-                            ),
-                        });
-                        if auto_confirm {
-                            return true;
+                        for (fc, fm) in step_faults {
+                            let _ = ev_tx_halt.send(EngineEvent::Log {
+                                timestamp: Utc::now(),
+                                level: LogLevel::Warn,
+                                message: format!(
+                                    "Self-Diagnostics fault at '{substate}' (continuing): [{fc}] {fm}"
+                                ),
+                            });
                         }
                         while let Ok(stale) = cmd_rx_halt.try_recv() {
                             if matches!(
@@ -4334,44 +4338,7 @@ impl EngineWorker {
                                 return false;
                             }
                         }
-                        *next_gate_id = next_gate_id.wrapping_add(1).max(1);
-                        let expected_gate_id = *next_gate_id;
-                        let _ = ev_tx_halt.send(EngineEvent::GatePending {
-                            gate_id: expected_gate_id,
-                            gate: OperatorGate::DiagnosticFaultHalt {
-                                substate: substate.to_string(),
-                                faults: step_faults.to_vec(),
-                            },
-                            context: GateContext {
-                                calibrator: GateCalibrator::Fluke57xx,
-                                standby_confirmed: true,
-                                simulated: is_sim,
-                            },
-                        });
-                        loop {
-                            if stop_halt.load(Ordering::SeqCst) {
-                                return false;
-                            }
-                            if let Ok(cmd) = cmd_rx_halt.recv_timeout(Duration::from_millis(100)) {
-                                match cmd {
-                                    EngineCommand::ResolveGate { gate_id, decision }
-                                        if gate_id == expected_gate_id =>
-                                    {
-                                        return matches!(
-                                            decision,
-                                            GateDecision::Proceed
-                                                | GateDecision::ProceedWithHarness(_)
-                                                | GateDecision::RunAcalThenProceed
-                                        );
-                                    }
-                                    EngineCommand::EmergencyStandby | EngineCommand::Shutdown => {
-                                        stop_halt.store(true, Ordering::SeqCst);
-                                        return false;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
+                        !stop_halt.load(Ordering::SeqCst)
                     },
                 );
 
@@ -4436,6 +4403,9 @@ impl EngineWorker {
                                 message: Some(msg),
                             });
                         }
+                        for (fc, fm) in &faults {
+                            self.log(LogLevel::Warn, format!("Self-Diagnostics fault {fc}: {fm}"));
+                        }
                         self.log(
                             if status_code == 0 && faults.is_empty() {
                                 LogLevel::Success
@@ -4443,8 +4413,9 @@ impl EngineWorker {
                                 LogLevel::Warn
                             },
                             format!(
-                                "Completed Self-Diagnostics ({}, DIAGFLT CONT): code={status_code}, faults={faults:?}",
-                                scope.diag_scpi_cmd()
+                                "Completed Self-Diagnostics ({}, DIAGFLT CONT): code={status_code}, {} fault(s)",
+                                scope.diag_scpi_cmd(),
+                                faults.len()
                             ),
                         );
                         let _ = self.ev_tx.send(EngineEvent::SelfTestCompleted {
@@ -10610,6 +10581,13 @@ impl EngineWorker {
         let tmo = config.io_timeout();
         let func_up = sweep.function.trim().to_ascii_uppercase();
         let is_wbv = sweep.is_wideband();
+        if is_wbv && !use_5790a {
+            return Err((
+                Vec::new(),
+                "Wideband (WBV) flatness test only supports Fluke 5790A / 5790B AC Measurement Standards (Option 03 WBND); additional DMMs are not supported."
+                    .to_string(),
+            ));
+        }
         let cal_func = if func_up == "ACI" {
             CalFunction::AcCurrent
         } else if is_wbv {
@@ -21698,6 +21676,60 @@ mod tests {
         assert!(
             summary.contains(&expected_counts),
             "closing summary `{summary}` must contain `{expected_counts}`"
+        );
+    }
+
+    #[test]
+    fn wideband_flatness_rejects_non_5790a_reference_dmm() {
+        let cfg = RunConfiguration {
+            meter_5790a_endpoint: Some(EndpointConfig::Simulated {
+                profile: "fluke5790a".to_string(),
+                pad: 6,
+            }),
+            ..RunConfiguration::default()
+        };
+        let sweep = AcFlatnessSweepConfig {
+            ref_meter: LinearityRefMeter::Hp3458A,
+            ..AcFlatnessSweepConfig::default_wbv()
+        };
+
+        let ch = spawn_engine();
+        ch.cmd_tx
+            .send(EngineCommand::StartAcFlatnessSweep { config: cfg, sweep })
+            .unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut rejected_msg = None;
+        let mut saw_aborted = false;
+        while std::time::Instant::now() < deadline {
+            match ch.event_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(EngineEvent::Log {
+                    level: LogLevel::Warn,
+                    message,
+                    ..
+                }) if message.contains("AC Flatness sweep stopped:") => {
+                    rejected_msg = Some(message);
+                }
+                Ok(EngineEvent::AcFlatnessSweepCompleted { aborted, .. }) => {
+                    assert!(
+                        aborted,
+                        "Wideband (WBV) sweep must abort for non-5790A DMMs"
+                    );
+                    saw_aborted = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        assert!(
+            saw_aborted,
+            "expected AcFlatnessSweepCompleted(aborted=true)"
+        );
+        let msg = rejected_msg.expect("expected Warn log for non-5790A WBV sweep");
+        assert!(
+            msg.contains("5790A") && msg.contains("Wideband"),
+            "expected clear 5790A-only Wideband error, got: {msg}"
         );
     }
 }

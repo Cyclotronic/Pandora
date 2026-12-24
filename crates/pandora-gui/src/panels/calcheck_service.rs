@@ -2502,81 +2502,96 @@ impl LinearitySweepPanel {
                 }
                 ui.separator();
 
-                // Reference Meter Selector (#9: HP 3458A vs Fluke 5790A when DCV / ACV / ACI)
+                // Reference Meter Selector (#9: Primary Reference DMM vs Fluke 5790A when DCV / ACV / ACI)
                 ui.label(RichText::new("Reference Meter:").strong());
                 if can_use_5790a {
-                    for rm in LinearityRefMeter::ALL {
-                        let enabled = match rm {
-                            LinearityRefMeter::Hp3458A => {
-                                config.meter_3458a_enabled
-                                    && config.primary_dmm
-                                        == pandora_core::PrimaryReferenceDmm::Hp3458A
+                    egui::ComboBox::from_id_salt("lin_ref_meter_sel")
+                        .selected_text(self.sweep.ref_meter.label())
+                        .width(180.0)
+                        .show_ui(ui, |ui| {
+                            for rm in LinearityRefMeter::ALL {
+                                let enabled = match rm {
+                                    LinearityRefMeter::Hp3458A => {
+                                        config.meter_3458a_enabled
+                                            && config.primary_dmm
+                                                == pandora_core::PrimaryReferenceDmm::Hp3458A
+                                    }
+                                    LinearityRefMeter::Datron1271 => {
+                                        config.meter_3458a_enabled
+                                            && config.primary_dmm
+                                                == pandora_core::PrimaryReferenceDmm::Datron1271
+                                    }
+                                    LinearityRefMeter::Datron1281 => {
+                                        config.meter_3458a_enabled
+                                            && config.primary_dmm
+                                                == pandora_core::PrimaryReferenceDmm::Datron1281
+                                    }
+                                    LinearityRefMeter::Datron4950 => {
+                                        config.meter_3458a_enabled
+                                            && config.primary_dmm
+                                                == pandora_core::PrimaryReferenceDmm::Datron4950
+                                    }
+                                    LinearityRefMeter::Fluke8508a => {
+                                        config.meter_3458a_enabled
+                                            && config.primary_dmm
+                                                == pandora_core::PrimaryReferenceDmm::Fluke8508a
+                                    }
+                                    LinearityRefMeter::Keithley2001 => {
+                                        config.meter_3458a_enabled
+                                            && config.primary_dmm
+                                                == pandora_core::PrimaryReferenceDmm::Keithley2001
+                                    }
+                                    LinearityRefMeter::Keithley2002 => {
+                                        config.meter_3458a_enabled
+                                            && config.primary_dmm
+                                                == pandora_core::PrimaryReferenceDmm::Keithley2002
+                                    }
+                                    LinearityRefMeter::Hp34420a => {
+                                        config.meter_3458a_enabled
+                                            && config.primary_dmm
+                                                == pandora_core::PrimaryReferenceDmm::Hp34420a
+                                    }
+                                    LinearityRefMeter::Keithley182 => {
+                                        config.meter_3458a_enabled
+                                            && config.primary_dmm
+                                                == pandora_core::PrimaryReferenceDmm::Keithley182
+                                    }
+                                    LinearityRefMeter::Keithley2182 => {
+                                        config.meter_3458a_enabled
+                                            && config.primary_dmm
+                                                == pandora_core::PrimaryReferenceDmm::Keithley2182
+                                    }
+                                    LinearityRefMeter::Fluke5790A => {
+                                        config.meter_5790a_endpoint.is_some()
+                                    }
+                                };
+                                let hover = if rm == LinearityRefMeter::Fluke5790A {
+                                    "Fluke 5790A / 5790B is disabled in '1. Bench Connection'"
+                                } else {
+                                    "Select this instrument as Primary DMM in '1. Bench Connection'"
+                                };
+                                if ui
+                                    .add_enabled(
+                                        enabled,
+                                        egui::Button::new(rm.label())
+                                            .selected(self.sweep.ref_meter == rm),
+                                    )
+                                    .on_disabled_hover_text(hover)
+                                    .clicked()
+                                    && self.sweep.ref_meter != rm
+                                {
+                                    self.sweep.ref_meter = rm;
+                                    self.sweep.dmm_range_override = None;
+                                }
                             }
-                            LinearityRefMeter::Datron1271 => {
-                                config.meter_3458a_enabled
-                                    && config.primary_dmm
-                                        == pandora_core::PrimaryReferenceDmm::Datron1271
-                            }
-                            LinearityRefMeter::Datron1281 => {
-                                config.meter_3458a_enabled
-                                    && config.primary_dmm
-                                        == pandora_core::PrimaryReferenceDmm::Datron1281
-                            }
-                            LinearityRefMeter::Datron4950 => {
-                                config.meter_3458a_enabled
-                                    && config.primary_dmm
-                                        == pandora_core::PrimaryReferenceDmm::Datron4950
-                            }
-                            LinearityRefMeter::Fluke8508a => {
-                                config.meter_3458a_enabled
-                                    && config.primary_dmm
-                                        == pandora_core::PrimaryReferenceDmm::Fluke8508a
-                            }
-                            LinearityRefMeter::Keithley2001 => {
-                                config.meter_3458a_enabled
-                                    && config.primary_dmm
-                                        == pandora_core::PrimaryReferenceDmm::Keithley2001
-                            }
-                            LinearityRefMeter::Keithley2002 => {
-                                config.meter_3458a_enabled
-                                    && config.primary_dmm
-                                        == pandora_core::PrimaryReferenceDmm::Keithley2002
-                            }
-                            LinearityRefMeter::Hp34420a => {
-                                config.meter_3458a_enabled
-                                    && config.primary_dmm
-                                        == pandora_core::PrimaryReferenceDmm::Hp34420a
-                            }
-                            LinearityRefMeter::Keithley182 => {
-                                config.meter_3458a_enabled
-                                    && config.primary_dmm
-                                        == pandora_core::PrimaryReferenceDmm::Keithley182
-                            }
-                            LinearityRefMeter::Keithley2182 => {
-                                config.meter_3458a_enabled
-                                    && config.primary_dmm
-                                        == pandora_core::PrimaryReferenceDmm::Keithley2182
-                            }
-                            LinearityRefMeter::Fluke5790A => config.meter_5790a_endpoint.is_some(),
-                        };
-                        if ui
-                            .add_enabled(
-                                enabled,
-                                egui::Button::new(rm.label())
-                                    .selected(self.sweep.ref_meter == rm),
-                            )
-                            .on_disabled_hover_text(
-                                "HP 3458A is disabled in '1. Bench Connection'",
-                            )
-                            .clicked()
-                            && self.sweep.ref_meter != rm
-                        {
-                            self.sweep.ref_meter = rm;
-                            self.sweep.dmm_range_override = None;
-                        }
-                    }
+                        });
                 } else {
-                    draw_pill(ui, "HP 3458A", pal.accent_fg(), pal.accent_soft_bg);
+                    draw_pill(
+                        ui,
+                        config.primary_dmm.label(),
+                        pal.accent_fg(),
+                        pal.accent_soft_bg,
+                    );
                 }
 
                 ui.separator();

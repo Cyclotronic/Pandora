@@ -910,9 +910,18 @@ impl ConnectionPanel {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("Primary DMM:").strong().size(12.0));
                             let prev_dmm = app.config.primary_dmm;
-                            for dmm in pandora_core::PrimaryReferenceDmm::ALL {
-                                ui.selectable_value(&mut app.config.primary_dmm, dmm, dmm.label());
-                            }
+                            egui::ComboBox::from_id_salt("bench_primary_dmm_sel")
+                                .selected_text(app.config.primary_dmm.label())
+                                .width(210.0)
+                                .show_ui(ui, |ui| {
+                                    for dmm in pandora_core::PrimaryReferenceDmm::ALL {
+                                        ui.selectable_value(
+                                            &mut app.config.primary_dmm,
+                                            dmm,
+                                            dmm.label(),
+                                        );
+                                    }
+                                });
                             if app.config.primary_dmm != prev_dmm {
                                 meta_changed = true;
                                 match app.config.primary_dmm {

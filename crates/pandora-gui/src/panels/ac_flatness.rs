@@ -531,21 +531,45 @@ impl AcFlatnessPanel {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Function:").strong());
-                for f in ["ACV", "ACI"] {
-                    let active = self.sweep.function.eq_ignore_ascii_case(f);
-                    if ui.selectable_label(active, f).clicked() && !active {
-                        self.apply_function_defaults(f);
+                if is_wbv {
+                    draw_pill(ui, "WBV (Wideband ACV)", pal.accent_fg(), pal.accent_soft_bg);
+                } else {
+                    for f in ["ACV", "ACI"] {
+                        let active = self.sweep.function.eq_ignore_ascii_case(f);
+                        if ui.selectable_label(active, f).clicked() && !active {
+                            self.apply_function_defaults(f);
+                        }
                     }
                 }
                 ui.separator();
 
                 ui.label(RichText::new("Reference Meter:").strong());
-                for rm in LinearityRefMeter::ALL {
-                    let active = self.sweep.ref_meter == rm;
-                    if ui.selectable_label(active, rm.label()).clicked() && !active {
-                        self.sweep.ref_meter = rm;
-                        self.sweep.dmm_range_override = None;
-                    }
+                if is_wbv {
+                    let resp = ui.scope(|ui| {
+                        draw_pill(
+                            ui,
+                            "Fluke 5790A / 5790B (WBND)",
+                            pal.accent_fg(),
+                            pal.accent_soft_bg,
+                        );
+                    });
+                    resp.response.on_hover_text(
+                        "Wideband (WBV) flatness test only supports Fluke 5790A / 5790B AC Measurement Standards (Option 03 WBND); additional DMMs are not supported.",
+                    );
+                } else {
+                    egui::ComboBox::from_id_salt((id_pfx, "ref_meter_sel"))
+                        .selected_text(self.sweep.ref_meter.label())
+                        .width(180.0)
+                        .show_ui(ui, |ui| {
+                            for rm in LinearityRefMeter::ALL {
+                                if ui
+                                    .selectable_value(&mut self.sweep.ref_meter, rm, rm.label())
+                                    .changed()
+                                {
+                                    self.sweep.dmm_range_override = None;
+                                }
+                            }
+                        });
                 }
                 ui.separator();
 

@@ -3372,7 +3372,10 @@ fn handle_http_connection(
             {
                 let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
                 if sw.is_wideband() {
-                    g.wbv_config = sw;
+                    let mut wbv = sw;
+                    wbv.ref_meter = LinearityRefMeter::Fluke5790A;
+                    wbv.meter_5790a_input = pandora_core::Meter5790AInputChoice::Wbnd;
+                    g.wbv_config = wbv;
                     g.web_wbv_dirty = true;
                 } else {
                     g.ac_flatness_config = sw;
@@ -3389,8 +3392,10 @@ fn handle_http_connection(
                 serde_json::from_slice::<pandora_core::AcFlatnessSweepConfig>(body_bytes).ok();
             let (cfg, sweep) = {
                 let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
-                let sw = sweep_opt.unwrap_or_else(|| g.ac_flatness_config.clone());
+                let mut sw = sweep_opt.unwrap_or_else(|| g.ac_flatness_config.clone());
                 if sw.is_wideband() {
+                    sw.ref_meter = LinearityRefMeter::Fluke5790A;
+                    sw.meter_5790a_input = pandora_core::Meter5790AInputChoice::Wbnd;
                     g.wbv_config = sw.clone();
                     if sw.keep_data_on_reruns {
                         g.wbv_rerun_base_len = g.wbv_records.len();

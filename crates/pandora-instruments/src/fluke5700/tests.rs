@@ -1085,3 +1085,49 @@ fn parse_cal_slst_parses_count_ranges_and_seven_float_rows() {
     // Truncated range list must be rejected.
     assert!(parse_cal_slst("3\nDC11V\n").is_err());
 }
+
+#[test]
+fn cal_check_monitored_arms_diagflt_cont_drains_mid_run_faults_and_restores_diagflt() {
+    use pandora_transport::{BusDirection, BusMonitor, SimBench, SimSession};
+
+    let bench = std::sync::Arc::new(parking_lot::Mutex::new(SimBench::new()));
+    bench.lock().calibrator.diagflt_mode = "HALT".to_string();
+    let monitor = BusMonitor::new();
+    let rx = monitor.subscribe();
+    let ep = EndpointConfig::Simulated {
+        profile: "5720A".to_string(),
+        pad: 9,
+    };
+    let gate = WriteGateMode::VerificationOutput {
+        allow_hv_above_100v: false,
+    };
+    let sess = SimSession::with_monitor("fluke5720a", ep, gate, bench.clone(), 9, monitor.clone());
+    let mut drv = Fluke5700Driver::new(Box::new(sess));
+    drv.identify().unwrap();
+
+    while rx.try_recv().is_ok() {}
+    let exec = drv
+        .execute_cal_check_monitored(false, || false, |_el, _tot| {})
+        .expect("CAL_CHK monitored should complete cleanly");
+
+    let mut tx_cmds = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if ev.direction == BusDirection::Tx {
+            tx_cmds.push(ev.payload);
+        }
+    }
+    assert!(
+        tx_cmds.contains(&"DIAGFLT CONT".to_string())
+            && tx_cmds.contains(&"CAL_CHK; *OPC".to_string()),
+        "expected DIAGFLT CONT and CAL_CHK; *OPC in {tx_cmds:?}"
+    );
+    assert!(
+        tx_cmds.contains(&"DIAGFLT HALT".to_string()),
+        "expected prior DIAGFLT HALT to be restored in {tx_cmds:?}"
+    );
+    assert_eq!(bench.lock().calibrator.diagflt_mode, "HALT");
+    assert!(
+        !exec.shifts.is_empty(),
+        "CAL_RPT? CHECK shifts should be parsed"
+    );
+}

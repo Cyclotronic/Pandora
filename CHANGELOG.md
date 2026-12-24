@@ -4,6 +4,22 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.109] - 2026-12-24
+
+### Changed
+- **Reference DMM Drop-Down Selection Boxes (`pandora-gui`)**:
+  - Replaced the horizontal rows of Reference DMM buttons with compact drop-down combo boxes (matching the Fluke 5790A/5790B model selector) across **Bench Connection** (`Primary DMM`), **Linearity** (`Reference Meter`), and **DUT AC Flatness** (`Reference Meter`) in `Pandora-57xx` and `Pandora-Datron`, reducing toolbar clutter.
+  - Updated the non-5790A Linearity pill (e.g., resistance sweeps) to reflect the active configured Primary Reference DMM label instead of a hardcoded HP 3458A label.
+
+### Fixed
+- **Wideband (WBV) Flatness Restricted to Fluke 5790A / 5790B Standards (`pandora-gui`, `pandora-core`)**:
+  - Locked the **DUT WBV Test** (Option 03 Wideband ACV) workspace UI to `WBV (Wideband ACV)` and `Fluke 5790A / 5790B (WBND)` only, hiding unsupported additional DMMs and `ACV`/`ACI` function buttons.
+  - Enforced the Fluke 5790A/5790B-only requirement in the core AC Flatness sweep engine and web API endpoints so wideband sweeps cannot be started against unsupported DMMs.
+- **Continue Across Faults in Fluke 57xx Self-Diagnostics & CalCheck (`pandora-instruments`, `pandora-core`)**:
+  - Updated `Fluke5700Driver::execute_cal_check_monitored` (`CAL_CHK`) to arm `DIAGFLT CONT` (and restore the prior `DIAGFLT` posture on exit), drain mid-run `EAV` (`0x08`) faults continuously so the 16-slot FIFO never overflows, and auto-resume (`DIAG CONT`) if the instrument pauses on a fault.
+  - Updated `RunSelfTest` (`*TST?` + `DIAG`) so mid-run fault pauses no longer block on an operator halt dialog, instead logging every fault (`code` and `EXPLAIN?` text) immediately and automatically continuing through all remaining diagnostic steps (unless operator-aborted).
+  - Logged every individual fault from both `CAL_CHK` and Self-Diagnostics into the application log history and Fault Queue Viewer so operators see the complete fault list after completion.
+
 ## [0.6.108] - 2026-12-24
 
 ### Added

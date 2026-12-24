@@ -381,44 +381,95 @@ impl Fluke5700Driver {
 
         let t = self.cmd_timeout();
         let t_sw = self.post_switch_timeout();
-        self.sess_mut()?.write("*CLS", t)?;
-        self.sess_mut()?.write("*ESE 1", t)?;
-        self.sess_mut()?.write("CAL_CHK; *OPC", t)?;
 
-        let start = std::time::Instant::now();
-        loop {
-            if should_abort() {
-                let _ = self.sess_mut()?.clear();
-                return Err(FlukeError::Cancelled);
-            }
+        // Save prior DIAGFLT posture and arm DIAGFLT CONT so CalCheck continues past any
+        // fault instead of halting/aborting on the first fault.
+        let saved_diagflt = self
+            .sess_mut()?
+            .query("DIAGFLT?", t)
+            .ok()
+            .map(|s| s.trim().trim_matches('"').trim().to_ascii_uppercase())
+            .filter(|s| matches!(s.as_str(), "HALT" | "ABORT" | "CONT"))
+            .unwrap_or_else(|| "ABORT".to_string());
+        let _ = self.sess_mut()?.write("DIAGFLT CONT", t);
 
-            let elapsed = start.elapsed().as_secs();
-            if elapsed > max_secs {
-                let _ = self.sess_mut()?.clear();
-                return Err(FlukeError::Transport(
-                    pandora_transport::TransportError::Timeout(Duration::from_secs(max_secs)),
-                ));
-            }
-            on_progress(elapsed, max_secs);
+        let mut all_faults: Vec<(u16, String)> = Vec::new();
+        let poll_res: Result<(), FlukeError> = (|| {
+            self.sess_mut()?.write("*CLS", t)?;
+            self.sess_mut()?.write("*ESE 1", t)?;
+            self.sess_mut()?.write("CAL_CHK; *OPC", t)?;
 
-            // Out-of-band IEEE-488.1 Serial Poll (`SPOLL`): never interrupts `CAL_CHK`.
-            // Wait specifically for `ESB` (`0x20`, latched by `*OPC` -> `ESR` bit 0 via `*ESE 1`)
-            // so mid-run range shift faults (`EAV` `0x08`) do not terminate polling prematurely.
-            let stb = match self.sess_mut()?.read_stb() {
-                Ok(v) => v,
-                Err(e) => {
+            let start = std::time::Instant::now();
+            let mut auto_continues: usize = 0;
+            loop {
+                if should_abort() {
                     let _ = self.sess_mut()?.clear();
-                    return Err(FlukeError::Transport(e));
+                    return Err(FlukeError::Cancelled);
                 }
-            };
-            if (stb & 0x20) != 0 {
-                break;
-            }
-            std::thread::sleep(poll_interval);
-        }
 
-        let _ = self.sess_mut()?.query("*ESR?", t);
-        let faults = self.drain_faults()?;
+                let elapsed = start.elapsed().as_secs();
+                if elapsed > max_secs {
+                    let _ = self.sess_mut()?.clear();
+                    return Err(FlukeError::Transport(
+                        pandora_transport::TransportError::Timeout(Duration::from_secs(max_secs)),
+                    ));
+                }
+                on_progress(elapsed, max_secs);
+
+                // Out-of-band IEEE-488.1 Serial Poll (`SPOLL`): never interrupts `CAL_CHK`.
+                // Wait specifically for `ESB` (`0x20`, latched by `*OPC` -> `ESR` bit 0 via `*ESE 1`)
+                // so mid-run faults (`EAV` `0x08`) are drained into history without stopping the test.
+                let stb = match self.sess_mut()?.read_stb() {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = self.sess_mut()?.clear();
+                        return Err(FlukeError::Transport(e));
+                    }
+                };
+                if (stb & 0x20) != 0 {
+                    let _ = self.sess_mut()?.query("*ESR?", t);
+                    break;
+                }
+                if (stb & 0x08) != 0 {
+                    let step_faults = match self.drain_faults() {
+                        Ok(f) => f,
+                        Err(FlukeError::Transport(e)) => {
+                            let _ = self.sess_mut()?.clear();
+                            return Err(FlukeError::Transport(e));
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    all_faults.extend(step_faults);
+                    // If the calibrator paused on a fault despite DIAGFLT CONT, resume automatically.
+                    if let Ok(state_raw) = self.sess_mut()?.query("STATE?", t_sw) {
+                        let (gross, _substate) = parse_state_reply(&state_raw);
+                        if gross == 2 {
+                            if auto_continues < 64 {
+                                auto_continues += 1;
+                                self.sess_mut()?.write("*CLS", t)?;
+                                self.sess_mut()?.write("*ESE 1", t)?;
+                                self.sess_mut()?.write("DIAG CONT; *OPC", t)?;
+                            } else {
+                                let _ = self.sess_mut()?.clear();
+                                break;
+                            }
+                        }
+                    }
+                }
+                std::thread::sleep(poll_interval);
+            }
+            Ok(())
+        })();
+
+        // Always restore the prior DIAGFLT posture on every exit path.
+        if let Ok(s) = self.sess_mut() {
+            let _ = s.write(&format!("DIAGFLT {saved_diagflt}"), t);
+        }
+        poll_res?;
+
+        if let Ok(trailing) = self.drain_faults() {
+            all_faults.extend(trailing);
+        }
 
         let cal_date = self
             .sess_mut()?
@@ -445,12 +496,11 @@ impl Fluke5700Driver {
             .and_then(|s| s.trim().parse::<f64>().ok())
             .unwrap_or(f64::NAN);
 
-        let mut faults = faults;
         let rpt_check = self
             .sess_mut()?
             .query("CAL_RPT? CHECK", t_sw.max(Duration::from_secs(60)))?;
         if let Ok(extra_faults) = self.drain_faults() {
-            faults.extend(extra_faults);
+            all_faults.extend(extra_faults);
         }
 
         let cleaned_report = clean_cal_rpt_text(&rpt_check);
@@ -480,7 +530,7 @@ impl Fluke5700Driver {
             cal_temp_c,
             raw_report: cleaned_report,
             shifts,
-            faults,
+            faults: all_faults,
         })
     }
 
@@ -875,6 +925,7 @@ impl Fluke5700Driver {
             self.sess_mut()?.write("*ESE 1", t)?;
             self.sess_mut()?.write(&format!("{diag_cmd}; *OPC"), t)?;
 
+            let mut auto_continues: usize = 0;
             loop {
                 if should_abort() {
                     let _ = self.sess_mut()?.clear();
@@ -924,7 +975,8 @@ impl Fluke5700Driver {
                                 substate.as_str()
                             };
                             on_progress(elapsed, est_total_secs, step_desc);
-                            if on_fault_halt(&step_faults, step_desc) {
+                            if auto_continues < 64 && on_fault_halt(&step_faults, step_desc) {
+                                auto_continues += 1;
                                 self.sess_mut()?.write("*CLS", t)?;
                                 self.sess_mut()?.write("*ESE 1", t)?;
                                 self.sess_mut()?.write("DIAG CONT; *OPC", t)?;
