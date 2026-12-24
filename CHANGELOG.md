@@ -4,6 +4,17 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.92] - 2026-12-23
+
+### Added
+- **Web Console Host-App Control & Workspace Parity (`pandora-gui`)**:
+  - **1. Bench Connection & Instrument Configuration (`/api/bench/config`, `/api/bench/precheck`, `/api/bench/scan-visa`)**: Added full interactive instrument setup cards in the Web Console for the Source Calibrator (Fluke 5700A/5720A/5730A or Datron 4708/4808 + installed options), HP 3458A Reference DMM (enable, Option 002), and Fluke 5790A/5790B AC Measurement Standard (enable, model), with per-instrument User Tags, full transport backend configuration (Host VISA, Prologix Ethernet/USB, VXI-11 LAN, Simulated Bench, LXI Raw TCP, LXI VXI-11), Host VISA discovery, and Bench Precheck reporting.
+  - **Lab Configuration Modal (`/api/lab-config`)**: Added topbar and sidebar `Lab Config` controls exposing laboratory identity (name, operator, location, facility notes), environmental sensor topology (Disabled, Manual Ambient Fallback, Combined THP TCP/HTTP, Separate Channels), manual T/RH/P fallback values, and opt-in outdoor weather toggle with bidirectional host sync.
+  - **2. Calibration Settings Control Bar & Function Suites**: Added host-parity Basic Calibration and Extended Calibration mode cards, dedicated `Start Basic Calibration` and `Start Extended Calibration` action buttons, Function Suite quick-select presets (`All Available`, `DCV + OHM`, `DC Only`, `AC Only`, `Ohms Only`, `Current Only`, `Clear`), Spec Interval (`24h`/`90d`/`1yr`), 3458A Reference Tier, `OCOMP` mode, and Current Post selection.
+  - **5. Adjustments Workspace (`/api/adjustments/unlock`)**: Added the password-locked Instrument Adjustments page with constant-time unlock/lock verification, 3 NVM adjustment mode selectors, backup & write-readiness status, certified external artifact inputs (`732B +10 V/-10 V`, `742A 10 kOhm/1 Ohm`), and strict HTTP `403` enforcement when adjustments are locked.
+  - **8. Service & Backups Workspace (`/api/service/backup-calibrator`, `/api/service/backup-meter`, `/api/service/reset-range-constants`, `/api/service/manual-query`)**: Added SHA-256 Calibrator EEPROM/Store backup, HP 3458A `CAL?` + optional 2 KB `U132` NVRAM dump, unlock-gated `FORMAT RNG` reset, and a read-only SCPI/GPIB diagnostic query console.
+  - **Enhanced Top Instrument Status Bezels**: Upgraded the Web Console top instrument status deck to display full host-app telemetry including calibrator front-panel annunciator tiles (`SENSE`, `GUARD`, `CUR POST`, `BOOST 5725A`, `CAL SW` / Datron `FUNCTION`, `SENSE`, `GUARD`, `CAL KEY`, `OUTPUT`), active range lock state, live uncertainty, cal temp/fault status, HP 3458A range/temp/Opt 002/certainty, and a dedicated 3rd bezel card for Fluke 5790A/B when enabled or online.
+
 ## [0.6.91] - 2026-12-23
 
 ### Fixed

@@ -15,10 +15,10 @@ use crate::updater::{
 };
 use crate::AppFlavor;
 use chrono::{DateTime, Utc};
-use pandora_core::manual_specs::VerificationPointProfile;
+use pandora_core::manual_specs::{CalInterval, Meter3458ARefTier, VerificationPointProfile};
 use pandora_core::protocol::{
-    CaptureStageMode, EditableTestPoint, Meter5790ADfiltMode, Meter5790ADfiltRestart,
-    Meter5790AInputChoice, MAX_POINT_RETRIES,
+    CaptureStageMode, CurrentPostChoice, EditableTestPoint, InstrumentUserTags,
+    Meter5790ADfiltMode, Meter5790ADfiltRestart, Meter5790AInputChoice, MAX_POINT_RETRIES,
 };
 use pandora_core::report::{
     export_results_csv, export_results_json_with_plans, generate_stage_pdf_report,
@@ -33,13 +33,16 @@ use pandora_core::{
     AnalysisWindowMode, AnalysisWindowSpec, CableHarnessMode, Cal72MonitorConfig, Cal72Sample,
     Cal72SlotAnalysis, CalibrationPhase, EngineChannels, EngineCommand, EngineEvent,
     ExternalLogFormat, GateDecision, LinearityPointRecord, LinearityRefMeter, LinearitySweepConfig,
-    LogLevel, OperatorGate, RangePointResult, RunConfiguration, SamplesToSettleConfig,
-    WebSecurityConfig, CAL72_CSV_HEADER, DEFAULT_WEB_PORT,
+    LogLevel, OperationMode, OperatorGate, RangePointResult, RunConfiguration,
+    SamplesToSettleConfig, WebSecurityConfig, ADJUSTMENT_UNLOCK_PASSWORD, CAL72_CSV_HEADER,
+    DEFAULT_WEB_PORT,
 };
+use pandora_environmentals::LabConfiguration;
 use pandora_instruments::{
     CalibratorLiveState, Fluke5790ALiveState, Fluke5790Model, GpibScanHit, Meter3458ALiveState,
+    MeterOcompMode,
 };
-use pandora_transport::{BusEvent, DiscoveredResource};
+use pandora_transport::{BusEvent, DiscoveredResource, EndpointConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::RandomState;
 use std::collections::VecDeque;
@@ -209,6 +212,8 @@ pub struct SharedWebSnapshot {
     pub gpib_scan_hits: Vec<GpibScanHit>,
     pub precheck_summary: Option<(bool, Vec<String>)>,
     pub last_manual_reply: Option<Result<String, String>>,
+    pub last_cal_backup_path: Option<PathBuf>,
+    pub last_meter_backup_path: Option<PathBuf>,
     pub mcp_config_dirty: bool,
     pub web_ac_flatness_dirty: bool,
     pub web_wbv_dirty: bool,
@@ -315,6 +320,8 @@ impl SharedWebSnapshot {
             gpib_scan_hits: Vec::new(),
             precheck_summary: None,
             last_manual_reply: None,
+            last_cal_backup_path: None,
+            last_meter_backup_path: None,
             mcp_config_dirty: false,
             web_ac_flatness_dirty: false,
             web_wbv_dirty: false,
@@ -707,6 +714,12 @@ impl SharedWebSnapshot {
             }
             EngineEvent::ManualQueryReply { reply, .. } => {
                 self.last_manual_reply = Some(reply.clone());
+            }
+            EngineEvent::CalibratorBackupSaved { path, .. } => {
+                self.last_cal_backup_path = Some(path.clone());
+            }
+            EngineEvent::MeterBackupSaved { json_path, .. } => {
+                self.last_meter_backup_path = Some(json_path.clone());
             }
             _ => {}
         }
@@ -1136,6 +1149,27 @@ struct ApiSlotResponse<'a> {
 #[derive(Serialize)]
 struct WebRunConfigView<'a> {
     calibrator_family: pandora_core::CalibratorFamily,
+    calibrator_endpoint: &'a EndpointConfig,
+    meter_endpoint: &'a EndpointConfig,
+    meter_5790a_endpoint: &'a Option<EndpointConfig>,
+    user_tags: &'a InstrumentUserTags,
+    operation_mode: OperationMode,
+    ref_spec_interval: CalInterval,
+    meter_has_opt002: bool,
+    meter_ref_tier: Meter3458ARefTier,
+    meter_ocomp_mode: MeterOcompMode,
+    current_post: CurrentPostChoice,
+    datron_opt_20_acv: bool,
+    datron_opt_30_hv_1000v: bool,
+    datron_opt_40_current: bool,
+    datron_opt_50_resistance: bool,
+    datron_opt_60_current_10a: bool,
+    datron_opt_70_wideband: bool,
+    artifact_10v_pos: f64,
+    artifact_10v_neg: f64,
+    artifact_10k_ohm: f64,
+    artifact_1_ohm: f64,
+    lab_config: &'a LabConfiguration,
     nplc: f64,
     ac_aperture_secs: f64,
     readings_per_point: usize,
@@ -1176,6 +1210,11 @@ struct ApiStateResponse<'a> {
     calibrator_state: &'a Option<CalibratorLiveState>,
     meter_state: &'a Option<Meter3458ALiveState>,
     meter_5790a_state: &'a Option<Fluke5790ALiveState>,
+    discovered_visa: &'a [DiscoveredResource],
+    precheck_summary: &'a Option<(bool, Vec<String>)>,
+    last_manual_reply: Option<serde_json::Value>,
+    last_cal_backup_path: Option<String>,
+    last_meter_backup_path: Option<String>,
     phase_title: &'a str,
     phase_progress: f32,
     phase_running: bool,
@@ -1663,6 +1702,20 @@ fn handle_http_connection(
                 calibrator_state: &g.calibrator_state,
                 meter_state: &g.meter_state,
                 meter_5790a_state: &g.meter_5790a_state,
+                discovered_visa: &g.discovered_visa,
+                precheck_summary: &g.precheck_summary,
+                last_manual_reply: g.last_manual_reply.as_ref().map(|res| match res {
+                    Ok(v) => serde_json::json!({"ok": true, "reply": v}),
+                    Err(e) => serde_json::json!({"ok": false, "error": e}),
+                }),
+                last_cal_backup_path: g
+                    .last_cal_backup_path
+                    .as_ref()
+                    .map(|p| p.display().to_string()),
+                last_meter_backup_path: g
+                    .last_meter_backup_path
+                    .as_ref()
+                    .map(|p| p.display().to_string()),
                 phase_title: &g.phase_status.1,
                 phase_progress: g.phase_status.2,
                 phase_running: g.phase_status.3,
@@ -1675,6 +1728,27 @@ fn handle_http_connection(
                 cable_harness: g.run_config.cable_harness,
                 run_config: WebRunConfigView {
                     calibrator_family: g.run_config.calibrator_family,
+                    calibrator_endpoint: &g.run_config.calibrator_endpoint,
+                    meter_endpoint: &g.run_config.meter_endpoint,
+                    meter_5790a_endpoint: &g.run_config.meter_5790a_endpoint,
+                    user_tags: &g.run_config.user_tags,
+                    operation_mode: g.run_config.operation_mode,
+                    ref_spec_interval: g.run_config.ref_spec_interval,
+                    meter_has_opt002: g.run_config.meter_has_opt002,
+                    meter_ref_tier: g.run_config.meter_ref_tier,
+                    meter_ocomp_mode: g.run_config.meter_ocomp_mode,
+                    current_post: g.run_config.current_post,
+                    datron_opt_20_acv: g.run_config.datron_opt_20_acv,
+                    datron_opt_30_hv_1000v: g.run_config.datron_opt_30_hv_1000v,
+                    datron_opt_40_current: g.run_config.datron_opt_40_current,
+                    datron_opt_50_resistance: g.run_config.datron_opt_50_resistance,
+                    datron_opt_60_current_10a: g.run_config.datron_opt_60_current_10a,
+                    datron_opt_70_wideband: g.run_config.datron_opt_70_wideband,
+                    artifact_10v_pos: g.run_config.artifact_10v_pos,
+                    artifact_10v_neg: g.run_config.artifact_10v_neg,
+                    artifact_10k_ohm: g.run_config.artifact_10k_ohm,
+                    artifact_1_ohm: g.run_config.artifact_1_ohm,
+                    lab_config: &g.run_config.lab_config,
                     nplc: g.run_config.nplc,
                     ac_aperture_secs: g.run_config.ac_aperture_secs,
                     readings_per_point: g.run_config.readings_per_point,
@@ -2155,9 +2229,332 @@ fn handle_http_connection(
                 .send(EngineCommand::DisconnectBench { config: cfg });
             write_ok_with_seq(&mut stream, seq)
         }
+        ("POST", "/api/bench/config") => {
+            #[derive(Deserialize, Default)]
+            struct BenchConfigReq {
+                calibrator_family: Option<pandora_core::CalibratorFamily>,
+                calibrator_endpoint: Option<EndpointConfig>,
+                meter_endpoint: Option<EndpointConfig>,
+                meter_3458a_enabled: Option<bool>,
+                meter_has_opt002: Option<bool>,
+                meter_5790a_enabled: Option<bool>,
+                meter_5790a_endpoint: Option<EndpointConfig>,
+                fluke_5790_model: Option<Fluke5790Model>,
+                user_tags: Option<InstrumentUserTags>,
+                datron_opt_20_acv: Option<bool>,
+                datron_opt_30_hv_1000v: Option<bool>,
+                datron_opt_40_current: Option<bool>,
+                datron_opt_50_resistance: Option<bool>,
+                datron_opt_60_current_10a: Option<bool>,
+                datron_opt_70_wideband: Option<bool>,
+            }
+            let Ok(req) = serde_json::from_slice::<BenchConfigReq>(body_bytes) else {
+                return write_json(&mut stream, 400, r#"{"error":"Invalid bench config JSON"}"#);
+            };
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
+            {
+                let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+                if let Some(fam) = req.calibrator_family {
+                    let allowed = match g.app_flavor {
+                        AppFlavor::Datron4708 => fam.is_datron(),
+                        AppFlavor::Cal57xx => !fam.is_datron(),
+                        AppFlavor::Study3458a => true,
+                    };
+                    if allowed {
+                        g.run_config.calibrator_family = fam;
+                    }
+                }
+                if let Some(ep) = req.calibrator_endpoint {
+                    g.run_config.calibrator_endpoint = ep;
+                }
+                if let Some(ep) = req.meter_endpoint {
+                    g.run_config.meter_endpoint = ep;
+                }
+                if let Some(v) = req.meter_3458a_enabled {
+                    g.run_config.meter_3458a_enabled = v;
+                }
+                if let Some(v) = req.meter_has_opt002 {
+                    g.run_config.meter_has_opt002 = v;
+                }
+                if let Some(m) = req.fluke_5790_model {
+                    g.run_config.fluke_5790_model = m;
+                }
+                if let Some(en) = req.meter_5790a_enabled {
+                    if en {
+                        if let Some(ep) = req.meter_5790a_endpoint {
+                            g.run_config.meter_5790a_endpoint = Some(ep);
+                        } else if g.run_config.meter_5790a_endpoint.is_none() {
+                            let is_sim = matches!(
+                                g.run_config.calibrator_endpoint,
+                                EndpointConfig::Simulated { .. }
+                            );
+                            g.run_config.meter_5790a_endpoint = Some(if is_sim {
+                                EndpointConfig::Simulated {
+                                    profile: "Sim5790A".to_string(),
+                                    pad: 6,
+                                }
+                            } else {
+                                EndpointConfig::Visa {
+                                    resource: "GPIB0::6::INSTR".to_string(),
+                                }
+                            });
+                        }
+                    } else {
+                        g.run_config.meter_5790a_endpoint = None;
+                        g.run_config.use_5790a_for_acv = false;
+                        g.run_config.use_5790a_for_aci = false;
+                    }
+                } else if let Some(ep) = req.meter_5790a_endpoint {
+                    g.run_config.meter_5790a_endpoint = Some(ep);
+                }
+                if let Some(tags) = req.user_tags {
+                    g.run_config.user_tags = tags;
+                }
+                if let Some(v) = req.datron_opt_20_acv {
+                    g.run_config.datron_opt_20_acv = v;
+                }
+                if let Some(v) = req.datron_opt_30_hv_1000v {
+                    g.run_config.datron_opt_30_hv_1000v = v;
+                }
+                if let Some(v) = req.datron_opt_40_current {
+                    g.run_config.datron_opt_40_current = v;
+                }
+                if let Some(v) = req.datron_opt_50_resistance {
+                    g.run_config.datron_opt_50_resistance = v;
+                }
+                if let Some(v) = req.datron_opt_60_current_10a {
+                    g.run_config.datron_opt_60_current_10a = v;
+                }
+                if let Some(v) = req.datron_opt_70_wideband {
+                    g.run_config.datron_opt_70_wideband = v;
+                }
+                g.mcp_config_dirty = true;
+            }
+            write_ok_with_seq(&mut stream, seq)
+        }
+        ("POST", "/api/bench/scan-visa") => {
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
+            let _ = channels.cmd_tx.send(EngineCommand::ScanVisaResources);
+            write_ok_with_seq(&mut stream, seq)
+        }
+        ("POST", "/api/bench/precheck") => {
+            let cfg = shared
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .run_config
+                .clone();
+            if let Err(reason) = cfg.validate_unique_endpoints() {
+                let err = serde_json::json!({"ok": false, "error": reason});
+                return write_json(&mut stream, 400, &err.to_string());
+            }
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
+            let _ = channels
+                .cmd_tx
+                .send(EngineCommand::PrecheckBench { config: cfg });
+            write_ok_with_seq(&mut stream, seq)
+        }
+        ("POST", "/api/lab-config") => {
+            let Ok(lc) = serde_json::from_slice::<LabConfiguration>(body_bytes) else {
+                return write_json(&mut stream, 400, r#"{"error":"Invalid lab config JSON"}"#);
+            };
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
+            {
+                let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+                g.run_config.lab_config = lc;
+                g.mcp_config_dirty = true;
+            }
+            write_ok_with_seq(&mut stream, seq)
+        }
+        ("POST", "/api/adjustments/unlock") => {
+            #[derive(Deserialize, Default)]
+            struct AdjUnlockReq {
+                #[serde(default)]
+                password: String,
+                #[serde(default)]
+                lock: bool,
+            }
+            let Ok(req) = serde_json::from_slice::<AdjUnlockReq>(body_bytes) else {
+                return write_json(&mut stream, 400, r#"{"error":"Invalid unlock JSON"}"#);
+            };
+            if !req.lock
+                && !constant_time_eq(
+                    req.password.as_bytes(),
+                    ADJUSTMENT_UNLOCK_PASSWORD.as_bytes(),
+                )
+            {
+                return write_json(
+                    &mut stream,
+                    403,
+                    r#"{"ok":false,"error":"Incorrect adjustment unlock password."}"#,
+                );
+            }
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
+            let unlocked = {
+                let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+                g.run_config.adjustments_unlocked = !req.lock;
+                g.mcp_config_dirty = true;
+                g.run_config.adjustments_unlocked
+            };
+            let body = serde_json::json!({
+                "ok": true,
+                "control_seq": seq,
+                "adjustments_unlocked": unlocked,
+            });
+            write_json(&mut stream, 200, &body.to_string())
+        }
+        ("POST", "/api/service/backup-calibrator") => {
+            let cfg = shared
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .run_config
+                .clone();
+            if let Err(reason) = cfg.validate_unique_endpoints() {
+                let err = serde_json::json!({"ok": false, "error": reason});
+                return write_json(&mut stream, 400, &err.to_string());
+            }
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
+            let _ = channels
+                .cmd_tx
+                .send(EngineCommand::CaptureCalibratorBackup { config: cfg });
+            write_ok_with_seq(&mut stream, seq)
+        }
+        ("POST", "/api/service/backup-meter") => {
+            #[derive(Deserialize, Default)]
+            struct MeterBackupReq {
+                #[serde(default)]
+                include_u132_nvram: bool,
+            }
+            let req = serde_json::from_slice::<MeterBackupReq>(body_bytes).unwrap_or_default();
+            let cfg = shared
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .run_config
+                .clone();
+            if let Err(reason) = cfg.validate_unique_endpoints() {
+                let err = serde_json::json!({"ok": false, "error": reason});
+                return write_json(&mut stream, 400, &err.to_string());
+            }
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
+            let _ = channels
+                .cmd_tx
+                .send(EngineCommand::CaptureMeter3458ABackup {
+                    config: cfg,
+                    include_u132_nvram: req.include_u132_nvram,
+                });
+            write_ok_with_seq(&mut stream, seq)
+        }
+        ("POST", "/api/service/reset-range-constants") => {
+            #[derive(Deserialize, Default)]
+            struct ResetRngReq {
+                #[serde(default)]
+                confirm: bool,
+            }
+            let req = serde_json::from_slice::<ResetRngReq>(body_bytes).unwrap_or_default();
+            if !req.confirm {
+                return write_json(
+                    &mut stream,
+                    400,
+                    r#"{"error":"Explicit confirm:true required for FORMAT RNG"}"#,
+                );
+            }
+            let (cfg, unlocked, is_datron) = {
+                let g = shared.read().unwrap_or_else(|e| e.into_inner());
+                (
+                    g.run_config.clone(),
+                    g.run_config.adjustments_unlocked,
+                    g.run_config.calibrator_family.is_datron(),
+                )
+            };
+            if is_datron {
+                return write_json(
+                    &mut stream,
+                    400,
+                    r#"{"error":"FORMAT RNG applies to Fluke 57xx calibrators only"}"#,
+                );
+            }
+            if !unlocked {
+                return write_json(
+                    &mut stream,
+                    403,
+                    r#"{"error":"Adjustments must be unlocked before running FORMAT RNG"}"#,
+                );
+            }
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
+            let _ = channels
+                .cmd_tx
+                .send(EngineCommand::ResetRangeConstants { config: cfg });
+            write_ok_with_seq(&mut stream, seq)
+        }
+        ("POST", "/api/service/manual-query") => {
+            #[derive(Deserialize)]
+            struct ManualQueryReq {
+                #[serde(default)]
+                target: String,
+                query: String,
+            }
+            let Ok(req) = serde_json::from_slice::<ManualQueryReq>(body_bytes) else {
+                return write_json(&mut stream, 400, r#"{"error":"Invalid query JSON"}"#);
+            };
+            let q_trimmed = req.query.trim().to_string();
+            if q_trimmed.is_empty() {
+                return write_json(
+                    &mut stream,
+                    400,
+                    r#"{"error":"Query string cannot be empty"}"#,
+                );
+            }
+            let cfg = shared
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .run_config
+                .clone();
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
+            let target_is_meter = req.target.eq_ignore_ascii_case("meter")
+                || req.target.eq_ignore_ascii_case("3458a");
+            let _ = channels.cmd_tx.send(EngineCommand::ManualReadOnlyQuery {
+                config: cfg,
+                target_is_meter,
+                query: q_trimmed,
+            });
+            write_ok_with_seq(&mut stream, seq)
+        }
         ("POST", "/api/config/update") => {
             #[derive(Deserialize, Default)]
             struct ConfigUpdateReq {
+                operation_mode: Option<OperationMode>,
+                calibrator_family: Option<pandora_core::CalibratorFamily>,
+                ref_spec_interval: Option<CalInterval>,
+                meter_ref_tier: Option<Meter3458ARefTier>,
+                meter_ocomp_mode: Option<MeterOcompMode>,
+                current_post: Option<CurrentPostChoice>,
+                datron_opt_20_acv: Option<bool>,
+                datron_opt_30_hv_1000v: Option<bool>,
+                datron_opt_40_current: Option<bool>,
+                datron_opt_50_resistance: Option<bool>,
+                datron_opt_60_current_10a: Option<bool>,
+                datron_opt_70_wideband: Option<bool>,
+                artifact_10v_pos: Option<f64>,
+                artifact_10v_neg: Option<f64>,
+                artifact_10k_ohm: Option<f64>,
+                artifact_1_ohm: Option<f64>,
                 nplc: Option<f64>,
                 ac_aperture_secs: Option<f64>,
                 readings_per_point: Option<usize>,
@@ -2191,6 +2588,64 @@ fn handle_http_connection(
             };
             {
                 let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+                if let Some(mode) = req.operation_mode {
+                    g.run_config.operation_mode = mode;
+                    g.run_config.perform_adjustment = mode.writes_nvm();
+                }
+                if let Some(fam) = req.calibrator_family {
+                    let allowed = match g.app_flavor {
+                        AppFlavor::Datron4708 => fam.is_datron(),
+                        AppFlavor::Cal57xx => !fam.is_datron(),
+                        AppFlavor::Study3458a => true,
+                    };
+                    if allowed {
+                        g.run_config.calibrator_family = fam;
+                    }
+                }
+                if let Some(iv) = req.ref_spec_interval {
+                    g.run_config.ref_spec_interval = iv;
+                }
+                if let Some(tier) = req.meter_ref_tier {
+                    g.run_config.meter_ref_tier = tier;
+                }
+                if let Some(oc) = req.meter_ocomp_mode {
+                    g.run_config.meter_ocomp_mode = oc;
+                }
+                if let Some(cp) = req.current_post {
+                    g.run_config.current_post = cp;
+                }
+                if let Some(v) = req.datron_opt_20_acv {
+                    g.run_config.datron_opt_20_acv = v;
+                }
+                if let Some(v) = req.datron_opt_30_hv_1000v {
+                    g.run_config.datron_opt_30_hv_1000v = v;
+                }
+                if let Some(v) = req.datron_opt_40_current {
+                    g.run_config.datron_opt_40_current = v;
+                }
+                if let Some(v) = req.datron_opt_50_resistance {
+                    g.run_config.datron_opt_50_resistance = v;
+                }
+                if let Some(v) = req.datron_opt_60_current_10a {
+                    g.run_config.datron_opt_60_current_10a = v;
+                }
+                if let Some(v) = req.datron_opt_70_wideband {
+                    g.run_config.datron_opt_70_wideband = v;
+                }
+                if g.run_config.adjustments_unlocked {
+                    if let Some(v) = req.artifact_10v_pos.filter(|x| x.is_finite() && *x > 0.0) {
+                        g.run_config.artifact_10v_pos = v;
+                    }
+                    if let Some(v) = req.artifact_10v_neg.filter(|x| x.is_finite() && *x < 0.0) {
+                        g.run_config.artifact_10v_neg = v;
+                    }
+                    if let Some(v) = req.artifact_10k_ohm.filter(|x| x.is_finite() && *x > 0.0) {
+                        g.run_config.artifact_10k_ohm = v;
+                    }
+                    if let Some(v) = req.artifact_1_ohm.filter(|x| x.is_finite() && *x > 0.0) {
+                        g.run_config.artifact_1_ohm = v;
+                    }
+                }
                 if let Some(v) = req.nplc.filter(|x| x.is_finite()) {
                     g.run_config.nplc = v.clamp(0.001, 1000.0);
                 }
@@ -2663,26 +3118,55 @@ fn handle_http_connection(
             write_json(&mut stream, 200, &body.to_string())
         }
         ("POST", "/api/campaign/start") => {
+            #[derive(Deserialize, Default)]
+            struct CampaignStartReq {
+                operation_mode: Option<OperationMode>,
+            }
+            let req = serde_json::from_slice::<CampaignStartReq>(body_bytes).unwrap_or_default();
             {
                 let g = shared.read().unwrap_or_else(|e| e.into_inner());
                 if let Err(reason) = g.run_config.validate_unique_endpoints() {
                     let err = serde_json::json!({"ok": false, "error": reason});
                     return write_json(&mut stream, 400, &err.to_string());
                 }
+                let eff_mode = req.operation_mode.unwrap_or(g.run_config.operation_mode);
+                if eff_mode.writes_nvm() && !g.run_config.adjustments_unlocked {
+                    return write_json(
+                        &mut stream,
+                        403,
+                        r#"{"ok":false,"error":"Adjustments are locked — enter the adjustment unlock password first"}"#,
+                    );
+                }
             }
             let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
                 return Ok(());
             };
-            let cfg = {
+            let (cfg, phases) = {
                 let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
-                g.completed_results.clear();
-                g.completed_results_epoch = g.completed_results_epoch.wrapping_add(1).max(1);
-                g.web_results_dirty = true;
+                let eff_mode = req.operation_mode.unwrap_or(g.run_config.operation_mode);
+                g.run_config.operation_mode = eff_mode;
+                g.run_config.perform_adjustment = eff_mode.writes_nvm();
+                g.mcp_config_dirty = true;
                 g.campaign_paused = false;
-                g.phase_status = (None, "Starting calibration campaign".into(), 0.0, true);
-                g.run_config.clone()
+                let phases = match eff_mode {
+                    OperationMode::BasicCalibration | OperationMode::ExtendedCalibration => {
+                        vec![CalibrationPhase::PerformanceVerification]
+                    }
+                    OperationMode::ArtifactAdjustment57xx => vec![
+                        CalibrationPhase::ZeroCalibration,
+                        CalibrationPhase::ExternalArtifactCal,
+                    ],
+                    OperationMode::FullRangeAdjustment57xx => vec![
+                        CalibrationPhase::ZeroCalibration,
+                        CalibrationPhase::RangeAdjustment,
+                    ],
+                    OperationMode::ArtifactAdjustment3458A => {
+                        vec![CalibrationPhase::Meter3458AArtifactCal]
+                    }
+                };
+                g.phase_status = (None, format!("Starting {}", eff_mode.title()), 0.0, true);
+                (g.run_config.clone(), phases)
             };
-            let phases = vec![CalibrationPhase::PerformanceVerification];
             let _ = channels.cmd_tx.send(EngineCommand::StartCampaign {
                 config: cfg,
                 phases,
@@ -5755,6 +6239,207 @@ mod tests {
                 gate_id: 13,
                 decision: GateDecision::AbortToStandby
             })
+        ));
+
+        srv.stop();
+    }
+
+    #[test]
+    fn web_ui_phase2_bench_lab_suites_adjustments_service_and_bezel_parity() {
+        // 1. UI HTML parity markers for all Phase 2 host-app workspaces & controls
+        assert!(WEB_UI_HTML.contains("id=\"btn-lab-config\""));
+        assert!(WEB_UI_HTML.contains("id=\"lab-config-modal\""));
+        assert!(WEB_UI_HTML.contains("1. Bench Connection &amp; Instrument Configuration"));
+        assert!(WEB_UI_HTML.contains("Start Basic Calibration"));
+        assert!(WEB_UI_HTML.contains("Start Extended Calibration"));
+        assert!(WEB_UI_HTML.contains("applyFnSuitePreset('all')"));
+        assert!(WEB_UI_HTML.contains("5. Instrument Adjustments (NVM Write Procedures)"));
+        assert!(WEB_UI_HTML.contains("8. Service, Calibration Vault &amp; Backups"));
+        assert!(WEB_UI_HTML.contains("bezel-tiles"));
+        assert!(WEB_UI_HTML.contains("bezel-digits-5790"));
+
+        let (mut srv, shared, cmd_rx) = spawn_unlocked_test_server();
+        let addr = srv.bound_addr.clone();
+
+        // 2. Bench Connection configuration update
+        let seq = seq_of(&shared);
+        let bench_body = serde_json::json!({
+            "calibrator_family": "fluke5730_a",
+            "meter_has_opt002": true,
+            "meter_5790a_enabled": true,
+            "user_tags": {
+                "calibrator": "Primary 5730A",
+                "meter_3458a": "Ref 3458A-1",
+                "meter_5790a": "AC Std 5790A",
+                "thp_sensor": ""
+            }
+        })
+        .to_string();
+        let (c_bc, b_bc) =
+            raw_http_call_seq(&addr, "/api/bench/config", None, Some(seq), &bench_body);
+        assert_eq!(c_bc, 200, "{b_bc}");
+        {
+            let g = shared.read().unwrap();
+            assert_eq!(
+                g.run_config.calibrator_family,
+                pandora_core::CalibratorFamily::Fluke5730A
+            );
+            assert!(g.run_config.meter_has_opt002);
+            assert!(g.run_config.meter_5790a_endpoint.is_some());
+            assert_eq!(g.run_config.user_tags.calibrator, "Primary 5730A");
+            assert!(g.mcp_config_dirty);
+        }
+
+        // 3. Bench precheck & VISA scan dispatch
+        let seq = seq_of(&shared);
+        let (c_pre, _) = raw_http_call_seq(&addr, "/api/bench/precheck", None, Some(seq), "{}");
+        assert_eq!(c_pre, 200);
+        assert!(matches!(
+            cmd_rx(200),
+            Some(EngineCommand::PrecheckBench { .. })
+        ));
+
+        let seq = seq_of(&shared);
+        let (c_visa, _) = raw_http_call_seq(&addr, "/api/bench/scan-visa", None, Some(seq), "{}");
+        assert_eq!(c_visa, 200);
+        assert!(matches!(
+            cmd_rx(200),
+            Some(EngineCommand::ScanVisaResources)
+        ));
+
+        // 4. Lab Config update reflected in /api/state
+        let seq = seq_of(&shared);
+        let mut lc = LabConfiguration::default();
+        lc.identity.lab_name = "Primary Standards Lab".into();
+        lc.identity.operator_name = "Metrologist A".into();
+        let lc_json = serde_json::to_string(&lc).unwrap();
+        let (c_lc, b_lc) = raw_http_call_seq(&addr, "/api/lab-config", None, Some(seq), &lc_json);
+        assert_eq!(c_lc, 200, "{b_lc}");
+        let (st_c, st_b) = raw_http_call(&addr, "GET", "/api/state", None, "");
+        assert_eq!(st_c, 200);
+        let st_v: serde_json::Value = serde_json::from_str(&st_b).unwrap();
+        assert_eq!(
+            st_v["run_config"]["lab_config"]["identity"]["lab_name"],
+            "Primary Standards Lab"
+        );
+
+        // 5. Read-only Basic & Extended Calibration start cleanly; NVM adjustment blocked when locked
+        let seq = seq_of(&shared);
+        let (c_ext, b_ext) = raw_http_call_seq(
+            &addr,
+            "/api/campaign/start",
+            None,
+            Some(seq),
+            r#"{"operation_mode":"extended_calibration"}"#,
+        );
+        assert_eq!(c_ext, 200, "{b_ext}");
+        assert!(matches!(
+            cmd_rx(200),
+            Some(EngineCommand::StartCampaign { phases, .. })
+                if phases == vec![CalibrationPhase::PerformanceVerification]
+        ));
+
+        let seq = seq_of(&shared);
+        let (c_adj_blk, b_adj_blk) = raw_http_call_seq(
+            &addr,
+            "/api/campaign/start",
+            None,
+            Some(seq),
+            r#"{"operation_mode":"artifact_adjustment57xx"}"#,
+        );
+        assert_eq!(c_adj_blk, 403, "{b_adj_blk}");
+        assert!(cmd_rx(100).is_none());
+
+        // 6. Adjustments password unlock gate + FORMAT RNG gate
+        let seq = seq_of(&shared);
+        let (c_bad_pw, _) = raw_http_call_seq(
+            &addr,
+            "/api/adjustments/unlock",
+            None,
+            Some(seq),
+            r#"{"password":"wrong-password"}"#,
+        );
+        assert_eq!(c_bad_pw, 403);
+        assert!(!shared.read().unwrap().run_config.adjustments_unlocked);
+
+        let (c_rng_blk, _) = raw_http_call_seq(
+            &addr,
+            "/api/service/reset-range-constants",
+            None,
+            Some(seq),
+            r#"{"confirm":true}"#,
+        );
+        assert_eq!(c_rng_blk, 403);
+
+        let ok_pw = serde_json::json!({"password": ADJUSTMENT_UNLOCK_PASSWORD}).to_string();
+        let (c_ok_pw, b_ok_pw) =
+            raw_http_call_seq(&addr, "/api/adjustments/unlock", None, Some(seq), &ok_pw);
+        assert_eq!(c_ok_pw, 200, "{b_ok_pw}");
+        assert!(shared.read().unwrap().run_config.adjustments_unlocked);
+
+        let seq = seq_of(&shared);
+        let (c_adj_ok, b_adj_ok) = raw_http_call_seq(
+            &addr,
+            "/api/campaign/start",
+            None,
+            Some(seq),
+            r#"{"operation_mode":"artifact_adjustment57xx"}"#,
+        );
+        assert_eq!(c_adj_ok, 200, "{b_adj_ok}");
+        assert!(matches!(
+            cmd_rx(200),
+            Some(EngineCommand::StartCampaign { phases, .. })
+                if phases == vec![CalibrationPhase::ZeroCalibration, CalibrationPhase::ExternalArtifactCal]
+        ));
+
+        // 7. Service backups & read-only manual query
+        let seq = seq_of(&shared);
+        let (c_bkp1, _) = raw_http_call_seq(
+            &addr,
+            "/api/service/backup-calibrator",
+            None,
+            Some(seq),
+            "{}",
+        );
+        assert_eq!(c_bkp1, 200);
+        assert!(matches!(
+            cmd_rx(200),
+            Some(EngineCommand::CaptureCalibratorBackup { .. })
+        ));
+
+        let seq = seq_of(&shared);
+        let (c_bkp2, _) = raw_http_call_seq(
+            &addr,
+            "/api/service/backup-meter",
+            None,
+            Some(seq),
+            r#"{"include_u132_nvram":true}"#,
+        );
+        assert_eq!(c_bkp2, 200);
+        assert!(matches!(
+            cmd_rx(200),
+            Some(EngineCommand::CaptureMeter3458ABackup {
+                include_u132_nvram: true,
+                ..
+            })
+        ));
+
+        let seq = seq_of(&shared);
+        let (c_mq, _) = raw_http_call_seq(
+            &addr,
+            "/api/service/manual-query",
+            None,
+            Some(seq),
+            r#"{"target":"meter","query":"TEMP?"}"#,
+        );
+        assert_eq!(c_mq, 200);
+        assert!(matches!(
+            cmd_rx(200),
+            Some(EngineCommand::ManualReadOnlyQuery {
+                target_is_meter: true,
+                ref query,
+                ..
+            }) if query == "TEMP?"
         ));
 
         srv.stop();

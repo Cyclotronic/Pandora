@@ -167,14 +167,35 @@
   .kpi-val { font-size: 19px; font-weight: 800; margin: 3px 0; }
   .kpi-sub { font-size: 11.5px; color: var(--fg-muted); }
 
-  .bezel-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-  @media (max-width: 900px) { .bezel-grid { grid-template-columns: 1fr; } }
+  .bezel-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
   .bezel {
     background: #06090f; border: 1px solid #384a66; border-radius: 9px;
-    padding: 12px 16px; color: #cbd5e1;
+    padding: 11px 14px; color: #cbd5e1;
   }
-  .bezel-digits-src { font-size: 26px; font-weight: 800; color: #fbbf24; margin: 4px 0; }
-  .bezel-digits-dmm { font-size: 26px; font-weight: 800; color: #38e0f8; margin: 4px 0; }
+  .bezel-digits-src { font-size: 24px; font-weight: 800; color: #fbbf24; margin: 3px 0; }
+  .bezel-digits-dmm { font-size: 24px; font-weight: 800; color: #38e0f8; margin: 3px 0; }
+  .bezel-digits-5790 { font-size: 24px; font-weight: 800; color: #34d399; margin: 3px 0; }
+  .bezel-glass {
+    background: #03060c; border: 1px solid #26344a; border-radius: 6px;
+    padding: 8px 10px; margin: 6px 0; display: grid; grid-template-columns: 1.35fr 1fr; gap: 10px;
+  }
+  .bezel-kv { font-size: 11.5px; display: flex; justify-content: space-between; gap: 6px; border-bottom: 1px solid rgba(56,74,102,0.35); padding: 1px 0; }
+  .bezel-kv-k { color: #64748b; font-weight: 700; }
+  .bezel-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; margin-top: 6px; }
+  .bezel-tile {
+    background: #0b1220; border: 1px solid #243247; border-radius: 5px;
+    padding: 3px 5px; text-align: center;
+  }
+  .bezel-tile.on { border-color: #0ea5e9; background: rgba(14,165,233,0.16); }
+  .bezel-tile-k { font-size: 9.5px; color: #64748b; font-weight: 700; letter-spacing: 0.04em; }
+  .bezel-tile-v { font-size: 11px; color: #e2e8f0; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mode-card {
+    background: var(--card-alt); border: 1.5px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; cursor: pointer; text-align: left; width: 100%;
+  }
+  .mode-card.sel { border-color: var(--accent); background: var(--accent-soft); }
+  .three-col { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 1150px) { .three-col { grid-template-columns: 1fr; } }
 
   table { width: 100%; border-collapse: collapse; font-size: 12.8px; }
   th, td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
@@ -225,6 +246,7 @@
   <button id="tab-drift" class="active-area" onclick="setArea('drift')">3458A Drift &amp; U180 Lab <span id="hdr-drift-tag"></span></button>
   <button id="tab-cal" onclick="setArea('cal')">5700 / 5720A Calibration <span id="hdr-cal-tag"></span></button>
   <button id="btn-import-log" onclick="openImportModal()">Import 3458A Log...</button>
+  <button id="btn-lab-config" onclick="openLabConfigModal()">Lab Config</button>
   <button onclick="exportConfigBundle()" id="btn-exp-cfg">Export Config</button>
   <button id="btn-fresh-session" class="btn-warn" onclick="openFreshModal()">New Fresh Session...</button>
   <button id="btn-wiring-help" onclick="window.open('/help','_blank')">Help &amp; Wiring ↗</button>
@@ -285,6 +307,45 @@
       <button onclick="closeModals()">Cancel</button>
     </div>
     <div id="pin-err" style="color:var(--bad);font-size:12.5px;margin-top:6px"></div>
+  </div>
+</div>
+
+<!-- Lab Configuration Modal -->
+<div class="modal-backdrop" id="lab-config-modal">
+  <div class="modal" style="max-width:660px">
+    <h3 style="margin-top:0">Laboratory &amp; Environmental Configuration</h3>
+    <div id="lab-cfg-msg" style="font-size:12.5px;margin-bottom:8px;color:var(--good)"></div>
+    <div class="two-col" style="gap:8px;font-size:13px">
+      <label>Lab Name<br/><input id="lab-name" type="text" style="width:100%" placeholder="e.g. Standards Metrology Lab"/></label>
+      <label>Operator / Metrologist<br/><input id="lab-operator" type="text" style="width:100%" placeholder="Operator name"/></label>
+      <label>Location / Bench<br/><input id="lab-location" type="text" style="width:100%" placeholder="Room / City"/></label>
+      <label>Facility Notes<br/><input id="lab-notes" type="text" style="width:100%" placeholder="Optional report notes"/></label>
+    </div>
+    <hr style="border-color:var(--border);margin:10px 0"/>
+    <div class="toolbar" style="font-size:13px">
+      <label>Sensor Topology:
+        <select id="lab-topo">
+          <option value="disabled">Disabled</option>
+          <option value="manual_only">Manual Ambient Fallback</option>
+          <option value="combined_thp">Combined THP Sensor (TCP/HTTP)</option>
+          <option value="separate_channels">Separate T/RH/P Channels</option>
+        </select>
+      </label>
+      <label><input id="lab-weather-en" type="checkbox"/> Opt-in Outdoor Weather</label>
+    </div>
+    <div class="toolbar" style="font-size:12.5px">
+      <label>Manual Temp (°C): <input id="lab-man-t" type="number" step="0.01" style="width:82px" placeholder="23.0"/></label>
+      <label>Manual RH (%): <input id="lab-man-rh" type="number" step="0.1" style="width:82px" placeholder="45.0"/></label>
+      <label>Manual Press (hPa): <input id="lab-man-p" type="number" step="0.1" style="width:92px" placeholder="1013.2"/></label>
+    </div>
+    <div class="toolbar" style="font-size:12.5px">
+      <label>Combined THP Host: <input id="lab-thp-host" type="text" style="width:170px" placeholder="192.0.2.10"/></label>
+      <label>Port: <input id="lab-thp-port" type="number" style="width:76px" placeholder="80"/></label>
+    </div>
+    <div class="toolbar" style="justify-content:flex-end;margin-top:12px">
+      <button class="btn-good" onclick="saveWebLabConfig()">Save Lab Config</button>
+      <button onclick="closeModals()">Close</button>
+    </div>
   </div>
 </div>
 
@@ -359,6 +420,9 @@ let S = {
   tpDirty: false,
   tpMsg: '',
   cfgMsg: '',
+  benchMsg: '',
+  adjMsg: '',
+  svcMsg: '',
   resMsg: '',
   flatMsg: '',
   linMsg: '',
@@ -1057,20 +1121,23 @@ function renderRail() {
     const ioPts = st.bus_events_total ?? (st.bus_events_tail || []).length;
     rail.innerHTML = `
       <div class="rail-sec">CALIBRATION WORKFLOW</div>
-      <button class="rail-item ${S.calSub==='status'?'sel':''}" onclick="S.calSub='status';render()"><span>Bench Connection &amp; Status</span><span class="chip ${st.phase_running?'chip-warn':'chip-muted'}">${st.phase_running?'RUN':'IDLE'}</span></button>
-      <button class="rail-item ${S.calSub==='settings'?'sel':''}" onclick="S.calSub='settings';render()"><span>Calibration Settings</span></button>
-      <button class="rail-item ${S.calSub==='protocol'?'sel':''}" onclick="S.calSub='protocol';render()"><span>Test Points Editor</span><span class="chip chip-muted">${cfgPts}</span></button>
-      <button class="rail-item ${S.calSub==='results'?'sel':''}" onclick="S.calSub='results';render()"><span>Results &amp; Plots</span><span class="chip chip-muted">${st.completed_results.length}</span></button>
-      <button class="rail-item ${S.calSub==='ac_flatness'?'sel':''}" onclick="S.calSub='ac_flatness';render()"><span>DUT AC Flatness</span><span class="chip ${st.ac_flatness_running?'chip-warn':'chip-muted'}">${st.ac_flatness_running?'RUN':flatPts+' pts'}</span></button>
-      <button class="rail-item ${S.calSub==='wbv'?'sel':''}" onclick="S.calSub='wbv';render()"><span>DUT WBV Test</span><span class="chip ${st.wbv_running?'chip-warn':'chip-muted'}">${st.wbv_running?'RUN':wbvPts+' pts'}</span></button>
-      <button class="rail-item ${S.calSub==='linearity'?'sel':''}" onclick="S.calSub='linearity';render()"><span>DUT Linearity</span><span class="chip ${st.linearity_running?'chip-warn':'chip-muted'}">${st.linearity_running?'RUN':linPts+' pts'}</span></button>
-      <button class="rail-item ${S.calSub==='io_log'?'sel':''}" onclick="S.calSub='io_log';render()"><span>I/O Stream Log</span><span class="chip chip-muted">${ioPts}</span></button>
-      <button class="rail-item ${S.calSub==='log'?'sel':''}" onclick="S.calSub='log';render()"><span>Activity Log</span></button>
+      <button class="rail-item ${S.calSub==='status'?'sel':''}" onclick="S.calSub='status';S._lastCalSub=null;render()"><span>1. Bench Connection</span><span class="chip ${st.phase_running?'chip-warn':'chip-muted'}">${st.phase_running?'RUN':'IDLE'}</span></button>
+      <button class="rail-item ${S.calSub==='settings'?'sel':''}" onclick="S.calSub='settings';S._lastCalSub=null;render()"><span>2. Calibration Settings</span></button>
+      <button class="rail-item ${S.calSub==='protocol'?'sel':''}" onclick="S.calSub='protocol';S._lastCalSub=null;render()"><span>3. Test Points Editor</span><span class="chip chip-muted">${cfgPts}</span></button>
+      <button class="rail-item ${S.calSub==='results'?'sel':''}" onclick="S.calSub='results';S._lastCalSub=null;render()"><span>4. Results &amp; Plots</span><span class="chip chip-muted">${st.completed_results.length}</span></button>
+      <button class="rail-item ${S.calSub==='adjustments'?'sel':''}" onclick="S.calSub='adjustments';S._lastCalSub=null;render()"><span>5. Adjustments</span><span class="chip ${(st.run_config&&st.run_config.adjustments_unlocked)?'chip-bad':'chip-muted'}">${(st.run_config&&st.run_config.adjustments_unlocked)?'ARMED':'LOCKED'}</span></button>
+      <button class="rail-item ${S.calSub==='ac_flatness'?'sel':''}" onclick="S.calSub='ac_flatness';S._lastCalSub=null;render()"><span>6. DUT AC Flatness</span><span class="chip ${st.ac_flatness_running?'chip-warn':'chip-muted'}">${st.ac_flatness_running?'RUN':flatPts+' pts'}</span></button>
+      <button class="rail-item ${S.calSub==='wbv'?'sel':''}" onclick="S.calSub='wbv';S._lastCalSub=null;render()"><span>6b. DUT WBV Test</span><span class="chip ${st.wbv_running?'chip-warn':'chip-muted'}">${st.wbv_running?'RUN':wbvPts+' pts'}</span></button>
+      <button class="rail-item ${S.calSub==='linearity'?'sel':''}" onclick="S.calSub='linearity';S._lastCalSub=null;render()"><span>7. DUT Linearity</span><span class="chip ${st.linearity_running?'chip-warn':'chip-muted'}">${st.linearity_running?'RUN':linPts+' pts'}</span></button>
+      <button class="rail-item ${S.calSub==='service'?'sel':''}" onclick="S.calSub='service';S._lastCalSub=null;render()"><span>8. Service &amp; Backups</span></button>
+      <button class="rail-item ${S.calSub==='io_log'?'sel':''}" onclick="S.calSub='io_log';S._lastCalSub=null;render()"><span>I/O Stream Log</span><span class="chip chip-muted">${ioPts}</span></button>
+      <button class="rail-item ${S.calSub==='log'?'sel':''}" onclick="S.calSub='log';S._lastCalSub=null;render()"><span>Activity Log</span></button>
       <div class="spacer"></div>
       <div class="card" style="padding:9px;font-size:12px;margin-bottom:6px">
         <div style="font-weight:700;color:${st.phase_running?'var(--warn)':'var(--fg-muted)'}">${st.phase_running ? (st.campaign_paused ? 'PAUSED' : 'RUNNING') : 'IDLE'} • ${Math.round((st.phase_progress||0)*100)}%</div>
         <div style="color:var(--fg-sec);margin-top:3px;word-break:break-word">${esc(st.phase_title || 'Ready')}</div>
       </div>
+      <button onclick="openLabConfigModal()" style="padding:7px;margin-bottom:4px">Lab Config</button>
       <button onclick="benchConnect()" class="btn-accent" style="padding:8px">Connect &amp; Poll Bench</button>
       ${st.phase_running ? `<button onclick="toggleCampaignPause()" class="btn-warn" style="padding:8px;margin-top:4px">${st.campaign_paused ? 'Resume Run' : 'Pause Run'}</button>` : ''}
       <button onclick="benchDisconnect()" style="padding:8px;margin-top:4px">Disconnect (GTL Local)</button>
@@ -1711,7 +1778,7 @@ async function downloadAuthFile(url, fallbackName, statusKey) {
   }
 }
 
-async function saveWebConfig() {
+async function saveWebConfig(overrideMode) {
   const nplc = parseFloat(document.getElementById('cfg-nplc')?.value || '10');
   const aper = parseFloat(document.getElementById('cfg-aper')?.value || '0.01');
   const reads = parseInt(document.getElementById('cfg-reads')?.value || '10', 10);
@@ -1754,6 +1821,17 @@ async function saveWebConfig() {
     cable_harness: harness,
     samples_to_settle: { enabled: stsEn, window_samples: Math.max(3, stsWin || 8), threshold_ppm: stsThr }
   };
+  if (overrideMode) payload.operation_mode = overrideMode;
+  const famEl = document.getElementById('cfg-cal-fam');
+  if (famEl && famEl.value) payload.calibrator_family = famEl.value;
+  const ivEl = document.getElementById('cfg-spec-iv');
+  if (ivEl && ivEl.value) payload.ref_spec_interval = ivEl.value;
+  const tierEl = document.getElementById('cfg-3458-tier');
+  if (tierEl && tierEl.value) payload.meter_ref_tier = tierEl.value;
+  const ocompEl = document.getElementById('cfg-ocomp');
+  if (ocompEl && ocompEl.value) payload.meter_ocomp_mode = ocompEl.value;
+  const postEl = document.getElementById('cfg-cur-post');
+  if (postEl && postEl.value) payload.current_post = postEl.value;
   if (refUncRaw === '') payload.clear_custom_ref_uncert = true;
   else payload.custom_ref_uncert_ppm = parseFloat(refUncRaw);
   if (soakRaw === '') payload.clear_global_soak_delay = true;
@@ -1765,11 +1843,301 @@ async function saveWebConfig() {
   await pollState();
 }
 
-async function startWebCampaign() {
-  await saveWebConfig();
-  await api('/api/campaign/start', 'POST', {});
+function applyFnSuitePreset(suite) {
+  const m3458 = document.getElementById('cfg-m3458a')?.checked !== false;
+  const map = {
+    all: ['DCV','ACV','OHM','OHM2W','DCI','ACI'].filter(f => m3458 || (f !== 'OHM' && f !== 'OHM2W')),
+    dcv_ohm: m3458 ? ['DCV','OHM'] : ['DCV'],
+    dc_only: ['DCV','DCI'],
+    ac_only: ['ACV','ACI'],
+    ohm_only: m3458 ? ['OHM','OHM2W'] : [],
+    curr_only: ['DCI','ACI'],
+    none: []
+  };
+  const set = new Set(map[suite] || []);
+  ['DCV','ACV','OHM','OHM2W','DCI','ACI'].forEach(f => {
+    const el = document.getElementById('cfg-fn-' + f);
+    if (el) el.checked = set.has(f);
+  });
+}
+
+async function selectWebOperationMode(mode) {
+  await api('/api/config/update', 'POST', { operation_mode: mode });
+  S._lastCalSub = null;
+  await pollState();
+}
+
+async function startWebCampaign(mode) {
+  if (S.calSub === 'settings') {
+    await saveWebConfig(mode || undefined);
+  }
+  await api('/api/campaign/start', 'POST', mode ? { operation_mode: mode } : {});
   S.calSub = 'results';
+  S._lastCalSub = null;
   pollState();
+}
+
+function openLabConfigModal() {
+  const lc = (S.state && S.state.run_config && S.state.run_config.lab_config) || {};
+  const id = lc.identity || {};
+  const sens = lc.sensors || {};
+  const man = sens.manual_fallback || {};
+  const comb = sens.combined_thp || {};
+  const w = lc.weather || {};
+  document.getElementById('lab-name').value = id.lab_name || '';
+  document.getElementById('lab-operator').value = id.operator_name || '';
+  document.getElementById('lab-location').value = id.location || '';
+  document.getElementById('lab-notes').value = id.facility_notes || '';
+  document.getElementById('lab-topo').value = sens.topology || 'disabled';
+  document.getElementById('lab-weather-en').checked = !!w.enabled;
+  document.getElementById('lab-man-t').value = man.temp_c ?? '';
+  document.getElementById('lab-man-rh').value = man.rh_pct ?? '';
+  document.getElementById('lab-man-p').value = man.pressure_hpa ?? '';
+  document.getElementById('lab-thp-host').value = comb.host || '';
+  document.getElementById('lab-thp-port').value = comb.port ?? 80;
+  document.getElementById('lab-cfg-msg').textContent = '';
+  document.getElementById('lab-config-modal').classList.add('open');
+}
+
+async function saveWebLabConfig() {
+  const base = JSON.parse(JSON.stringify((S.state && S.state.run_config && S.state.run_config.lab_config) || {}));
+  base.identity = base.identity || {};
+  base.identity.lab_name = document.getElementById('lab-name').value.trim();
+  base.identity.operator_name = document.getElementById('lab-operator').value.trim();
+  base.identity.location = document.getElementById('lab-location').value.trim();
+  base.identity.facility_notes = document.getElementById('lab-notes').value.trim();
+  base.sensors = base.sensors || {};
+  base.sensors.topology = document.getElementById('lab-topo').value || 'disabled';
+  base.sensors.manual_fallback = base.sensors.manual_fallback || {};
+  const mt = document.getElementById('lab-man-t').value.trim();
+  const mrh = document.getElementById('lab-man-rh').value.trim();
+  const mp = document.getElementById('lab-man-p').value.trim();
+  base.sensors.manual_fallback.temp_c = mt === '' ? null : parseFloat(mt);
+  base.sensors.manual_fallback.rh_pct = mrh === '' ? null : parseFloat(mrh);
+  base.sensors.manual_fallback.pressure_hpa = mp === '' ? null : parseFloat(mp);
+  base.sensors.combined_thp = base.sensors.combined_thp || {};
+  base.sensors.combined_thp.host = document.getElementById('lab-thp-host').value.trim();
+  base.sensors.combined_thp.port = parseInt(document.getElementById('lab-thp-port').value || '80', 10);
+  base.weather = base.weather || {};
+  base.weather.enabled = !!document.getElementById('lab-weather-en').checked;
+  try {
+    await api('/api/lab-config', 'POST', base);
+    document.getElementById('lab-cfg-msg').style.color = 'var(--good)';
+    document.getElementById('lab-cfg-msg').textContent = 'Laboratory configuration saved to host.';
+    await pollState();
+  } catch (e) {
+    document.getElementById('lab-cfg-msg').style.color = 'var(--bad)';
+    document.getElementById('lab-cfg-msg').textContent = 'Save failed: ' + (e.message || e);
+  }
+}
+
+function readEndpointFromDom(pfx, defaultPad, defaultSimProf) {
+  const b = document.getElementById(pfx + '-backend')?.value || 'simulated';
+  const pad = parseInt(document.getElementById(pfx + '-pad')?.value || String(defaultPad), 10);
+  const sadRaw = document.getElementById(pfx + '-sad')?.value?.trim() || '';
+  const sad = sadRaw === '' ? null : parseInt(sadRaw, 10);
+  const host = document.getElementById(pfx + '-host')?.value?.trim() || '192.0.2.10';
+  const port = parseInt(document.getElementById(pfx + '-port')?.value || (b === 'lxi_raw' ? '5025' : '1234'), 10);
+  if (b === 'visa') {
+    return { backend: 'visa', resource: document.getElementById(pfx + '-visa')?.value?.trim() || ('GPIB0::' + defaultPad + '::INSTR') };
+  }
+  if (b === 'prologix_ethernet') {
+    return { backend: 'prologix_ethernet', host, port, pad, sad };
+  }
+  if (b === 'prologix_usb') {
+    return { backend: 'prologix_usb', port_name: document.getElementById(pfx + '-com')?.value?.trim() || 'COM3', baud_rate: parseInt(document.getElementById(pfx + '-baud')?.value || '115200', 10), pad, sad };
+  }
+  if (b === 'vxi11_lan') {
+    return { backend: 'vxi11_lan', host, interface: document.getElementById(pfx + '-iface')?.value?.trim() || 'gpib0', pad, sad };
+  }
+  if (b === 'lxi_raw') {
+    return { backend: 'lxi_raw', host, port, terminator: 'lf' };
+  }
+  if (b === 'lxi_vxi11') {
+    return { backend: 'lxi_vxi11', host, device: document.getElementById(pfx + '-iface')?.value?.trim() || 'inst0' };
+  }
+  return { backend: 'simulated', profile: document.getElementById(pfx + '-sim')?.value?.trim() || defaultSimProf, pad };
+}
+
+function toggleBenchBackendFields(pfx) {
+  const b = document.getElementById(pfx + '-backend')?.value || 'simulated';
+  ['visa','net','usb','vxi','sim','pad'].forEach(k => {
+    const el = document.getElementById(pfx + '-grp-' + k);
+    if (!el) return;
+    const show =
+      (k === 'visa' && b === 'visa') ||
+      (k === 'net' && (b === 'prologix_ethernet' || b === 'vxi11_lan' || b === 'lxi_raw' || b === 'lxi_vxi11')) ||
+      (k === 'usb' && b === 'prologix_usb') ||
+      (k === 'vxi' && (b === 'vxi11_lan' || b === 'lxi_vxi11')) ||
+      (k === 'sim' && b === 'simulated') ||
+      (k === 'pad' && (b === 'prologix_ethernet' || b === 'prologix_usb' || b === 'vxi11_lan' || b === 'simulated'));
+    el.style.display = show ? 'flex' : 'none';
+  });
+}
+
+async function saveWebBenchConfig() {
+  const isDatron = S.state?.app_flavor === 'datron4708';
+  const payload = {
+    calibrator_family: document.getElementById('bc-cal-fam')?.value || undefined,
+    calibrator_endpoint: readEndpointFromDom('bc-cal', isDatron ? 16 : 4, isDatron ? '4808' : 'fluke5720a'),
+    meter_3458a_enabled: !!document.getElementById('bc-m3458-en')?.checked,
+    meter_has_opt002: !!document.getElementById('bc-m3458-opt2')?.checked,
+    meter_endpoint: readEndpointFromDom('bc-m3458', 22, 'hp3458a_ref'),
+    meter_5790a_enabled: !!document.getElementById('bc-m5790-en')?.checked,
+    fluke_5790_model: document.getElementById('bc-m5790-model')?.value || 'fluke5790_a',
+    meter_5790a_endpoint: readEndpointFromDom('bc-m5790', 6, 'Sim5790A'),
+    user_tags: {
+      calibrator: document.getElementById('bc-cal-tag')?.value?.trim() || '',
+      meter_3458a: document.getElementById('bc-m3458-tag')?.value?.trim() || '',
+      meter_5790a: document.getElementById('bc-m5790-tag')?.value?.trim() || '',
+      thp_sensor: (S.state?.run_config?.user_tags?.thp_sensor) || ''
+    }
+  };
+  if (isDatron) {
+    payload.datron_opt_20_acv = !!document.getElementById('bc-dopt-20')?.checked;
+    payload.datron_opt_30_hv_1000v = !!document.getElementById('bc-dopt-30')?.checked;
+    payload.datron_opt_40_current = !!document.getElementById('bc-dopt-40')?.checked;
+    payload.datron_opt_50_resistance = !!document.getElementById('bc-dopt-50')?.checked;
+    payload.datron_opt_60_current_10a = !!document.getElementById('bc-dopt-60')?.checked;
+    payload.datron_opt_70_wideband = !!document.getElementById('bc-dopt-70')?.checked;
+  }
+  try {
+    await api('/api/bench/config', 'POST', payload);
+    S.benchMsg = 'Bench connection config saved to host.';
+    S._lastCalSub = null;
+    await pollState();
+  } catch (e) {
+    S.benchMsg = 'Save failed: ' + (e.message || e);
+    S._lastCalSub = null;
+    render();
+  }
+}
+
+async function runWebPrecheck() {
+  try {
+    await api('/api/bench/precheck', 'POST', {});
+    S.benchMsg = 'Bench precheck started...';
+    S._lastCalSub = null;
+    await pollState();
+  } catch (e) {
+    S.benchMsg = 'Precheck failed: ' + (e.message || e);
+    S._lastCalSub = null;
+    render();
+  }
+}
+
+async function scanWebVisa() {
+  try {
+    await api('/api/bench/scan-visa', 'POST', {});
+    S.benchMsg = 'Host VISA resource scan requested...';
+    S._lastCalSub = null;
+    await pollState();
+  } catch (e) {
+    S.benchMsg = 'VISA scan failed: ' + (e.message || e);
+    S._lastCalSub = null;
+    render();
+  }
+}
+
+async function unlockWebAdjustments() {
+  const pw = document.getElementById('adj-pw')?.value || '';
+  try {
+    await api('/api/adjustments/unlock', 'POST', { password: pw, lock: false });
+    S.adjMsg = 'Adjustments unlocked for this session.';
+    S._lastCalSub = null;
+    await pollState();
+  } catch (e) {
+    S.adjMsg = 'Unlock failed: incorrect password or error.';
+    S._lastCalSub = null;
+    render();
+  }
+}
+
+async function lockWebAdjustments() {
+  await api('/api/adjustments/unlock', 'POST', { lock: true });
+  S.adjMsg = 'Adjustments locked.';
+  S._lastCalSub = null;
+  await pollState();
+}
+
+async function saveWebAdjArtifacts() {
+  const payload = {
+    artifact_10v_pos: parseFloat(document.getElementById('adj-10v-pos')?.value || '10.0'),
+    artifact_10v_neg: parseFloat(document.getElementById('adj-10v-neg')?.value || '-10.0'),
+    artifact_10k_ohm: parseFloat(document.getElementById('adj-10k')?.value || '10000.0'),
+    artifact_1_ohm: parseFloat(document.getElementById('adj-1r')?.value || '1.0')
+  };
+  await api('/api/config/update', 'POST', payload);
+  S.adjMsg = 'Certified artifact values saved.';
+  S._lastCalSub = null;
+  await pollState();
+}
+
+async function startWebAdjustment(mode) {
+  await saveWebAdjArtifacts();
+  await api('/api/campaign/start', 'POST', { operation_mode: mode });
+  S.calSub = 'results';
+  S._lastCalSub = null;
+  await pollState();
+}
+
+async function backupWebCalibrator() {
+  try {
+    await api('/api/service/backup-calibrator', 'POST', {});
+    S.svcMsg = 'Calibrator EEPROM/Store backup triggered...';
+    S._lastCalSub = null;
+    await pollState();
+  } catch (e) {
+    S.svcMsg = 'Backup failed: ' + (e.message || e);
+    S._lastCalSub = null;
+    render();
+  }
+}
+
+async function backupWebMeter() {
+  const include_u132_nvram = !!document.getElementById('svc-u132')?.checked;
+  try {
+    await api('/api/service/backup-meter', 'POST', { include_u132_nvram });
+    S.svcMsg = 'HP 3458A CAL? backup triggered...';
+    S._lastCalSub = null;
+    await pollState();
+  } catch (e) {
+    S.svcMsg = '3458A backup failed: ' + (e.message || e);
+    S._lastCalSub = null;
+    render();
+  }
+}
+
+async function resetWebRangeConstants() {
+  if (!confirm('Confirm FORMAT RNG? This resets TW1..TW60 range constants to 1.0 (captures EEPROM backup first).')) return;
+  try {
+    await api('/api/service/reset-range-constants', 'POST', { confirm: true });
+    S.svcMsg = 'FORMAT RNG triggered...';
+    S._lastCalSub = null;
+    await pollState();
+  } catch (e) {
+    S.svcMsg = 'FORMAT RNG failed: ' + (e.message || e);
+    S._lastCalSub = null;
+    render();
+  }
+}
+
+async function sendWebManualQuery(presetQuery) {
+  const target = document.getElementById('svc-q-target')?.value || 'calibrator';
+  const inp = document.getElementById('svc-q-text');
+  const query = (presetQuery || (inp ? inp.value : '') || '').trim();
+  if (!query) return;
+  if (inp && presetQuery) inp.value = presetQuery;
+  try {
+    await api('/api/service/manual-query', 'POST', { target, query });
+    S.svcMsg = 'Sent read-only query: ' + query;
+    S._lastCalSub = null;
+    await pollState();
+  } catch (e) {
+    S.svcMsg = 'Query failed: ' + (e.message || e);
+    S._lastCalSub = null;
+    render();
+  }
 }
 
 async function toggleCampaignPause() {
@@ -2313,6 +2681,244 @@ function refreshIoLogRows() {
   if (cntEl) cntEl.textContent = (S.ioFilterText || S.ioFilterDir !== 'ALL') ? `${filtered.length} / ${total} entries` : `${total} total entries (uncapped)`;
 }
 
+function renderEndpointFieldsHtml(pfx, ep, simOptions, defaultPad) {
+  const e = ep || { backend: 'simulated', profile: simOptions[0][0], pad: defaultPad };
+  const b = e.backend || 'simulated';
+  const show = k =>
+    (k === 'visa' && b === 'visa') ||
+    (k === 'net' && (b === 'prologix_ethernet' || b === 'vxi11_lan' || b === 'lxi_raw' || b === 'lxi_vxi11')) ||
+    (k === 'usb' && b === 'prologix_usb') ||
+    (k === 'vxi' && (b === 'vxi11_lan' || b === 'lxi_vxi11')) ||
+    (k === 'sim' && b === 'simulated') ||
+    (k === 'pad' && (b === 'prologix_ethernet' || b === 'prologix_usb' || b === 'vxi11_lan' || b === 'simulated'));
+  const backends = [
+    ['visa','Host VISA (visa64.dll)'],
+    ['prologix_ethernet','Prologix Ethernet (TCP)'],
+    ['prologix_usb','Prologix USB / AR488 (Serial)'],
+    ['vxi11_lan','VXI-11 LAN Gateway (E5810A)'],
+    ['simulated','Simulated Virtual Bench (Offline)'],
+    ['lxi_raw','LXI Raw TCP (Port 5025)'],
+    ['lxi_vxi11','LXI VXI-11 Direct (inst0)']
+  ];
+  return `
+    <div class="toolbar" style="font-size:12.5px">
+      <label style="width:100%">Backend:
+        <select id="${pfx}-backend" style="width:100%;margin-top:3px" onchange="toggleBenchBackendFields('${pfx}')">
+          ${backends.map(([k,l])=>`<option value="${k}" ${b===k?'selected':''}>${l}</option>`).join('')}
+        </select>
+      </label>
+    </div>
+    <div id="${pfx}-grp-visa" class="toolbar" style="font-size:12.5px;display:${show('visa')?'flex':'none'}">
+      <label style="width:100%">VISA Resource: <input id="${pfx}-visa" type="text" style="width:100%" value="${esc(e.resource || ('GPIB0::'+defaultPad+'::INSTR'))}"/></label>
+    </div>
+    <div id="${pfx}-grp-net" class="toolbar" style="font-size:12.5px;display:${show('net')?'flex':'none'}">
+      <label>Host/IP: <input id="${pfx}-host" type="text" style="width:140px" value="${esc(e.host || '192.0.2.10')}"/></label>
+      <label>Port: <input id="${pfx}-port" type="number" style="width:74px" value="${e.port ?? (b==='lxi_raw'?5025:1234)}"/></label>
+    </div>
+    <div id="${pfx}-grp-usb" class="toolbar" style="font-size:12.5px;display:${show('usb')?'flex':'none'}">
+      <label>COM/TTY: <input id="${pfx}-com" type="text" style="width:110px" value="${esc(e.port_name || 'COM3')}"/></label>
+      <label>Baud: <input id="${pfx}-baud" type="number" style="width:86px" value="${e.baud_rate ?? 115200}"/></label>
+    </div>
+    <div id="${pfx}-grp-vxi" class="toolbar" style="font-size:12.5px;display:${show('vxi')?'flex':'none'}">
+      <label>Interface/Device: <input id="${pfx}-iface" type="text" style="width:130px" value="${esc(e.interface || e.device || (b==='lxi_vxi11'?'inst0':'gpib0'))}"/></label>
+    </div>
+    <div id="${pfx}-grp-sim" class="toolbar" style="font-size:12.5px;display:${show('sim')?'flex':'none'}">
+      <label style="width:100%">Simulator Profile:
+        <select id="${pfx}-sim" style="width:100%">
+          ${simOptions.map(([k,l])=>`<option value="${k}" ${(e.profile||'')===k?'selected':''}>${l}</option>`).join('')}
+        </select>
+      </label>
+    </div>
+    <div id="${pfx}-grp-pad" class="toolbar" style="font-size:12.5px;display:${show('pad')?'flex':'none'}">
+      <label>GPIB PAD: <input id="${pfx}-pad" type="number" min="0" max="30" style="width:64px" value="${e.pad ?? defaultPad}"/></label>
+      <label>SAD: <input id="${pfx}-sad" type="number" min="0" max="30" placeholder="None" style="width:68px" value="${e.sad ?? ''}"/></label>
+    </div>`;
+}
+
+function renderBenchConnectionHtml(st) {
+  const rc = st.run_config || {};
+  const isDatron = st.app_flavor === 'datron4708';
+  const tags = rc.user_tags || {};
+  const famOpts = isDatron
+    ? [['datron4808','Datron / Wavetek 4808'],['datron4708','Datron 4708 Autocal']]
+    : [['fluke5720_a','Fluke 5720A Series II'],['fluke5700_a','Fluke 5700A'],['fluke5730_a','Fluke 5730A']];
+  const calSims = isDatron
+    ? [['4808','Datron 4808 Virtual Bench'],['4708','Datron 4708 Virtual Bench']]
+    : [['fluke5720a','Fluke 5720A + 5725A Virtual Bench'],['fluke5700a','Fluke 5700A + 5725A Virtual Bench'],['fluke5730a','Fluke 5730A + 5725A Virtual Bench']];
+  const dmmSims = [['hp3458a_ref','HP 3458A Ref Grade Opt 002'],['hp3458a_good','HP 3458A Healthy Standard'],['hp3458a_sn18a','HP 3458A U180 Drift'],['hp3458a_tempco','HP 3458A Elevated Tempco']];
+  const m5790Sims = [['Sim5790A','Fluke 5790A AC Measurement Standard'],['Sim5790B','Fluke 5790B AC Measurement Standard']];
+  const pre = st.precheck_summary;
+  const visa = st.discovered_visa || [];
+  return `
+    <div class="card">
+      <div class="card-title">1. Bench Connection &amp; Instrument Configuration ${S.benchMsg ? `<span class="chip chip-pass">${esc(S.benchMsg)}</span>` : ''}</div>
+      <div class="three-col">
+        <div class="card" style="background:var(--card-alt);padding:11px">
+          <div class="card-title" style="font-size:14px">Source Calibrator <span class="chip ${st.calibrator_state?'chip-good':'chip-muted'}">${st.calibrator_state?'ONLINE':'NOT POLLED'}</span></div>
+          <div class="toolbar" style="font-size:12.5px">
+            <label style="width:100%">Model Family:
+              <select id="bc-cal-fam" style="width:100%;margin-top:3px">${famOpts.map(([k,l])=>`<option value="${k}" ${rc.calibrator_family===k?'selected':''}>${l}</option>`).join('')}</select>
+            </label>
+          </div>
+          <div class="toolbar" style="font-size:12.5px"><label style="width:100%">User Tag: <input id="bc-cal-tag" type="text" style="width:100%" placeholder="e.g. Lab 5720A #1" value="${esc(tags.calibrator||'')}"/></label></div>
+          ${renderEndpointFieldsHtml('bc-cal', rc.calibrator_endpoint, calSims, isDatron ? 16 : 4)}
+          ${isDatron ? `<div class="toolbar" style="font-size:11.5px;margin-top:4px">
+            <strong>Options:</strong>
+            <label><input id="bc-dopt-20" type="checkbox" ${rc.datron_opt_20_acv?'checked':''}/> Opt 20 ACV</label>
+            <label><input id="bc-dopt-30" type="checkbox" ${rc.datron_opt_30_hv_1000v?'checked':''}/> Opt 30 1kV</label>
+            <label><input id="bc-dopt-40" type="checkbox" ${rc.datron_opt_40_current?'checked':''}/> Opt 40 I</label>
+            <label><input id="bc-dopt-50" type="checkbox" ${rc.datron_opt_50_resistance?'checked':''}/> Opt 50 Ω</label>
+            <label><input id="bc-dopt-60" type="checkbox" ${rc.datron_opt_60_current_10a?'checked':''}/> Opt 60 10A</label>
+            <label><input id="bc-dopt-70" type="checkbox" ${rc.datron_opt_70_wideband?'checked':''}/> Opt 70 WB</label>
+          </div>` : ''}
+        </div>
+        <div class="card" style="background:var(--card-alt);padding:11px">
+          <div class="card-title" style="font-size:14px">HP 3458A Reference DMM <span class="chip ${st.meter_state?'chip-good':'chip-muted'}">${rc.meter_3458a_enabled===false?'DISABLED':(st.meter_state?'ONLINE':'NOT POLLED')}</span></div>
+          <div class="toolbar" style="font-size:12.5px">
+            <label><input id="bc-m3458-en" type="checkbox" ${rc.meter_3458a_enabled!==false?'checked':''}/> Enable HP 3458A</label>
+            <label><input id="bc-m3458-opt2" type="checkbox" ${rc.meter_has_opt002?'checked':''}/> Option 002 (4 ppm/yr)</label>
+          </div>
+          <div class="toolbar" style="font-size:12.5px"><label style="width:100%">User Tag: <input id="bc-m3458-tag" type="text" style="width:100%" placeholder="e.g. Ref 3458A-A" value="${esc(tags.meter_3458a||'')}"/></label></div>
+          ${renderEndpointFieldsHtml('bc-m3458', rc.meter_endpoint, dmmSims, 22)}
+        </div>
+        <div class="card" style="background:var(--card-alt);padding:11px">
+          <div class="card-title" style="font-size:14px">Fluke 5790A / 5790B AC Std <span class="chip ${st.meter_5790a_state?'chip-good':'chip-muted'}">${rc.meter_5790a_enabled?(st.meter_5790a_state?'ONLINE':'ENABLED'):'DISABLED'}</span></div>
+          <div class="toolbar" style="font-size:12.5px">
+            <label><input id="bc-m5790-en" type="checkbox" ${rc.meter_5790a_enabled?'checked':''}/> Enable 5790A/B</label>
+            <label>Model: <select id="bc-m5790-model"><option value="fluke5790_a" ${rc.fluke_5790_model!=='fluke5790_b'?'selected':''}>5790A</option><option value="fluke5790_b" ${rc.fluke_5790_model==='fluke5790_b'?'selected':''}>5790B</option></select></label>
+          </div>
+          <div class="toolbar" style="font-size:12.5px"><label style="width:100%">User Tag: <input id="bc-m5790-tag" type="text" style="width:100%" placeholder="e.g. 5790A AC Ref" value="${esc(tags.meter_5790a||'')}"/></label></div>
+          ${renderEndpointFieldsHtml('bc-m5790', rc.meter_5790a_endpoint, m5790Sims, 6)}
+        </div>
+      </div>
+      <div class="toolbar" style="margin-top:10px">
+        <button class="btn-good" onclick="saveWebBenchConfig()">Save Bench Config</button>
+        <button class="btn-accent" onclick="benchConnect()">Connect &amp; Poll Bench</button>
+        <button onclick="runWebPrecheck()">Run Bench Precheck</button>
+        <button onclick="scanWebVisa()">Scan Host VISA</button>
+        <button onclick="openLabConfigModal()">Lab Config...</button>
+        <button onclick="benchDisconnect()">Disconnect (GTL Local)</button>
+      </div>
+      ${pre ? `<div class="card" style="margin-top:8px;padding:9px;background:var(--card-alt)">
+        <strong>Precheck Result:</strong> <span class="chip ${pre[0]?'chip-good':'chip-bad'}">${pre[0]?'PASS':'ISSUES FOUND'}</span>
+        <ul style="margin:6px 0 0 18px;font-size:12.5px">${(pre[1]||[]).map(l=>`<li>${esc(l)}</li>`).join('')}</ul>
+      </div>` : ''}
+      ${visa.length ? `<div class="card" style="margin-top:8px;padding:9px;background:var(--card-alt)">
+        <strong>Discovered Host VISA Resources (${visa.length}):</strong>
+        <div class="mono" style="font-size:12px;margin-top:4px">${visa.map(r=>esc(r.resource_name || JSON.stringify(r))).join(' • ')}</div>
+      </div>` : ''}
+    </div>`;
+}
+
+function renderAdjustmentsHtml(st) {
+  const rc = st.run_config || {};
+  const isDatron = st.app_flavor === 'datron4708';
+  const unlocked = !!rc.adjustments_unlocked;
+  const mode = rc.operation_mode || 'artifact_adjustment57xx';
+  const adjModes = [
+    ['artifact_adjustment57xx', isDatron ? 'ADJUST 4708/4808 • W1 / C2' : 'ADJUST 57XX • 10V / 10K / 1R', isDatron ? 'Master Ref & Zero for 4708/4808' : 'Artifact Adjustment for 57xx'],
+    ['full_range_adjustment57xx', isDatron ? 'ADJUST • SEC 8 AUTOCAL' : 'ADJUST 57XX • CAL_RNG', isDatron ? 'Section 8 Autocal for 4708/4808' : 'Full Range-Adjustment for 57xx'],
+    ['artifact_adjustment3458_a', 'ADJUST 3458A • CAL 0 / 10V / 10K', 'Artifact Adjustment for 3458A']
+  ];
+  const selAdj = adjModes.some(([m]) => m === mode) ? mode : 'artifact_adjustment57xx';
+  const bkpPath = selAdj === 'artifact_adjustment3458_a' ? st.last_meter_backup_path : st.last_cal_backup_path;
+  return `
+    <div class="card">
+      <div class="card-title">5. Instrument Adjustments (NVM Write Procedures) ${S.adjMsg ? `<span class="chip chip-pass">${esc(S.adjMsg)}</span>` : ''}</div>
+      <div class="card" style="background:${unlocked?'rgba(220,38,38,0.16)':'rgba(245,158,11,0.14)'};border-color:${unlocked?'var(--bad)':'var(--warn)'};padding:10px 12px;margin-bottom:10px">
+        <div class="toolbar" style="margin:0">
+          <span class="chip ${unlocked?'chip-bad':'chip-warn'}">${unlocked?'ADJUSTMENTS UNLOCKED':'ADJUSTMENTS LOCKED'}</span>
+          ${unlocked
+            ? `<strong style="color:var(--bad)">NVM EEPROM / CAL RAM adjustment execution is armed for this session.</strong>
+               <button onclick="lockWebAdjustments()">Lock Adjustments</button>`
+            : `<input id="adj-pw" type="password" placeholder="Enter adjustment unlock password..." style="width:230px" onkeydown="if(event.key==='Enter')unlockWebAdjustments()"/>
+               <button class="btn-warn" onclick="unlockWebAdjustments()">Unlock Adjustments</button>`}
+          <div class="spacer"></div>
+          <button onclick="S.calSub='service';S._lastCalSub=null;render()">Go to 8. Service &amp; Backups →</button>
+        </div>
+      </div>
+      <div class="three-col" style="margin-bottom:10px">
+        ${adjModes.map(([k,badge,title]) => `<button class="mode-card ${selAdj===k?'sel':''}" onclick="selectWebOperationMode('${k}')">
+          <div><span class="chip chip-warn">${badge}</span></div>
+          <div style="font-weight:700;margin-top:5px">${title}</div>
+        </button>`).join('')}
+      </div>
+      <div class="card" style="background:var(--card-alt);padding:10px;margin-bottom:10px;font-size:12.8px">
+        <div><strong>Backup Status:</strong> ${bkpPath ? `<span style="color:var(--good)">Saved: ${esc(bkpPath)}</span>` : `<span style="color:var(--warn)">None recorded since start — capture a backup in 8. Service &amp; Backups first.</span>`}</div>
+        <div style="margin-top:3px"><strong>Wiring &amp; Write Gate:</strong> Operator wiring prompts and confirmation gates are enforced before each lead change and NVM store.</div>
+      </div>
+      <div class="toolbar" style="font-size:13px">
+        <strong>Certified External Artifacts:</strong>
+        <label>732B +10 V: <input id="adj-10v-pos" type="number" step="0.000001" style="width:118px" ${unlocked?'':'disabled'} value="${rc.artifact_10v_pos ?? 10.0}"/> V</label>
+        <label>732B -10 V: <input id="adj-10v-neg" type="number" step="0.000001" style="width:118px" ${unlocked?'':'disabled'} value="${rc.artifact_10v_neg ?? -10.0}"/> V</label>
+        <label>742A 10 kΩ: <input id="adj-10k" type="number" step="0.001" style="width:118px" ${unlocked?'':'disabled'} value="${rc.artifact_10k_ohm ?? 10000.0}"/> Ω</label>
+        <label>742A 1 Ω: <input id="adj-1r" type="number" step="0.000001" style="width:108px" ${unlocked?'':'disabled'} value="${rc.artifact_1_ohm ?? 1.0}"/> Ω</label>
+      </div>
+      <div class="toolbar" style="margin-top:8px">
+        <button ${unlocked?'':'disabled'} onclick="saveWebAdjArtifacts()">Save Artifact Values</button>
+        <button class="btn-warn" ${(!unlocked || st.phase_running)?'disabled':''} onclick="startWebAdjustment('${selAdj}')">Start Selected Adjustment</button>
+        <button class="btn-warn" ${!st.phase_running?'disabled':''} onclick="toggleCampaignPause()">${st.campaign_paused?'Resume':'Pause'}</button>
+        <button class="btn-danger" ${!st.phase_running?'disabled':''} onclick="emergencyStandby()">Stop &amp; Standby</button>
+      </div>
+    </div>`;
+}
+
+function renderServiceBackupsHtml(st) {
+  const rc = st.run_config || {};
+  const isDatron = st.app_flavor === 'datron4708';
+  const unlocked = !!rc.adjustments_unlocked;
+  const reply = st.last_manual_reply;
+  return `
+    <div class="card">
+      <div class="card-title">8. Service, Calibration Vault &amp; Backups ${S.svcMsg ? `<span class="chip chip-pass">${esc(S.svcMsg)}</span>` : ''}</div>
+      <div class="two-col" style="margin-bottom:12px">
+        <div class="card" style="background:var(--card-alt);padding:12px">
+          <div class="card-title" style="font-size:14.5px">${isDatron ? 'Datron 4708 / 4808 Store (X0..X8)' : 'Fluke 5700 / 5720 / 5730A EEPROM Backup'}</div>
+          <p style="font-size:12.5px;color:var(--fg-muted);margin-top:0">${isDatron
+            ? 'Reads X0..X8 calibration store records across installed functions and ranges into a SHA-256 signed JSON archive.'
+            : 'Reads all calibration constants (CAL, PREVIOUS, DEFAULT) + dates & cal temps into a SHA-256 signed JSON archive.'}</p>
+          <div class="toolbar">
+            <button class="btn-accent" onclick="backupWebCalibrator()">${isDatron ? 'Backup 4708/4808 Now' : 'Backup 5700/5720A Now'}</button>
+            ${!isDatron ? `<button class="btn-warn" ${unlocked?'':'disabled'} title="${unlocked?'Reset TW1..TW60 to 1.0':'Unlock Adjustments first'}" onclick="resetWebRangeConstants()">FORMAT RNG (Reset TW1..TW60)</button>` : ''}
+          </div>
+          ${st.last_cal_backup_path ? `<div class="mono" style="font-size:12px;color:var(--good);margin-top:4px">Saved: ${esc(st.last_cal_backup_path)}</div>` : ''}
+        </div>
+        <div class="card" style="background:var(--card-alt);padding:12px">
+          <div class="card-title" style="font-size:14.5px">HP 3458A Reference DMM Backup</div>
+          <p style="font-size:12.5px;color:var(--fg-muted);margin-top:0">Archives all CAL? calibration constants and optionally dumps the 2 KB U132 cal NVRAM via MREAD.</p>
+          <div class="toolbar" style="font-size:12.5px">
+            <label><input id="svc-u132" type="checkbox"/> Include 2 KB U132 NVRAM Binary Dump</label>
+          </div>
+          <div class="toolbar">
+            <button class="btn-accent" onclick="backupWebMeter()">Backup HP 3458A Now</button>
+          </div>
+          ${st.last_meter_backup_path ? `<div class="mono" style="font-size:12px;color:var(--good);margin-top:4px">Saved: ${esc(st.last_meter_backup_path)}</div>` : ''}
+        </div>
+      </div>
+      <div class="card" style="background:var(--card-alt);padding:12px">
+        <div class="card-title" style="font-size:14.5px">Read-Only Diagnostic SCPI / GPIB Query Console</div>
+        <div class="toolbar" style="font-size:12.5px">
+          <select id="svc-q-target">
+            <option value="calibrator">Source Calibrator</option>
+            <option value="meter">HP 3458A Reference DMM</option>
+          </select>
+          <input id="svc-q-text" type="text" style="flex:1;min-width:180px" placeholder="Read-only query (e.g. *IDN?, ID?, TEMP?, CAL? 72, ERR?)" onkeydown="if(event.key==='Enter')sendWebManualQuery()"/>
+          <button class="btn-accent" onclick="sendWebManualQuery()">Send Query</button>
+        </div>
+        <div class="toolbar" style="font-size:12px">
+          <span>Quick Queries:</span>
+          <button class="pill-btn" onclick="sendWebManualQuery('*IDN?')">*IDN?</button>
+          <button class="pill-btn" onclick="sendWebManualQuery('ID?')">ID?</button>
+          <button class="pill-btn" onclick="sendWebManualQuery('ERR?')">ERR?</button>
+          <button class="pill-btn" onclick="sendWebManualQuery('TEMP?')">TEMP?</button>
+          <button class="pill-btn" onclick="sendWebManualQuery('CAL? 72')">CAL? 72</button>
+          <button class="pill-btn" onclick="sendWebManualQuery('CAL_DATE?')">CAL_DATE?</button>
+        </div>
+        ${reply ? `<div class="mono" style="font-size:12.5px;margin-top:6px;padding:7px 9px;border-radius:6px;background:var(--card-bg);border:1px solid var(--border);color:${reply.ok?'var(--good)':'var(--bad)'}">${esc(reply.ok ? reply.reply : ('ERROR: ' + reply.error))}</div>` : ''}
+      </div>
+    </div>`;
+}
+
 function renderCalArea(main, st) {
   const cs = st.calibrator_state;
   const ms = st.meter_state;
@@ -2324,27 +2930,81 @@ function renderCalArea(main, st) {
   let activeBodyId = '';
   let newRowsHtml = '';
 
-  if (S.calSub === 'settings') {
+  if (S.calSub === 'status') {
+    subHtml = renderBenchConnectionHtml(st);
+  } else if (S.calSub === 'adjustments') {
+    subHtml = renderAdjustmentsHtml(st);
+  } else if (S.calSub === 'service') {
+    subHtml = renderServiceBackupsHtml(st);
+  } else if (S.calSub === 'settings') {
     const rc = st.run_config || {};
+    const isDatron = st.app_flavor === 'datron4708';
     const fns = rc.enabled_functions || [];
     const sts = rc.samples_to_settle || {};
+    const opMode = rc.operation_mode || 'basic_calibration';
     const inp5790 = String(rc.meter_5790a_input || 'input1').toLowerCase();
     const dfiltM = String(rc.meter_5790a_dfilt_mode || 'auto').toLowerCase();
     const dfiltR = String(rc.meter_5790a_dfilt_restart || 'auto').toLowerCase();
     const stage = String(rc.capture_stage || 'as_found').toLowerCase();
     const harness = String(st.cable_harness ?? rc.cable_harness ?? 'individual_leads').toLowerCase();
+    const specIv = String(rc.ref_spec_interval || 'year1').toLowerCase();
+    const mTier = String(rc.meter_ref_tier || 'opt002').toLowerCase();
+    const ocomp = String(rc.meter_ocomp_mode || 'auto').toLowerCase();
+    const curPost = String(rc.current_post || 'normal').toLowerCase();
+    const famOpts = isDatron
+      ? [['datron4808','Datron / Wavetek 4808'],['datron4708','Datron 4708 Autocal']]
+      : [['fluke5720_a','Fluke 5720A Series II'],['fluke5700_a','Fluke 5700A'],['fluke5730_a','Fluke 5730A']];
     subHtml = `<div class="card">
-      <div class="card-title">Calibration Settings ${S.cfgMsg ? `<span class="chip chip-pass">${esc(S.cfgMsg)}</span>` : ''}</div>
+      <div class="card-title">2. Calibration Settings (Read-Only BIPM/GUM Verification) ${S.cfgMsg ? `<span class="chip chip-pass">${esc(S.cfgMsg)}</span>` : ''}</div>
+      <div class="toolbar" style="margin-bottom:10px;padding:9px;background:var(--card-alt);border-radius:7px;border:1px solid var(--border)">
+        <button class="btn-good" ${st.phase_running?'disabled':''} onclick="startWebCampaign('basic_calibration')">Start Basic Calibration</button>
+        <button class="btn-accent" ${st.phase_running?'disabled':''} onclick="startWebCampaign('extended_calibration')">Start Extended Calibration</button>
+        <button onclick="runWebPrecheck()">Run Bench Precheck</button>
+        <button class="btn-warn" ${!st.phase_running?'disabled':''} onclick="toggleCampaignPause()">${st.campaign_paused?'▶ Resume':'⏸ Pause'}</button>
+        <button class="btn-danger" ${!st.phase_running?'disabled':''} onclick="emergencyStandby()">Stop &amp; Standby</button>
+        <div class="spacer"></div>
+        <button onclick="S.calSub='protocol';S._lastCalSub=null;render()">Test Points Editor (${rc.custom_points_count||0}) →</button>
+        <button onclick="S.calSub='results';S._lastCalSub=null;render()">Results &amp; Plots (${st.completed_results.length}) →</button>
+      </div>
+      <div class="two-col" style="margin-bottom:10px">
+        <button class="mode-card ${opMode==='basic_calibration'?'sel':''}" onclick="selectWebOperationMode('basic_calibration')">
+          <div><span class="chip chip-good">VERIFY • 3458A STD</span></div>
+          <div style="font-weight:700;margin-top:4px">Basic Calibration</div>
+          <div style="font-size:12px;color:var(--fg-muted);margin-top:2px">Verifies output ranges directly against a characterized reference HP 3458A. Read-only (zero NVM writes).</div>
+        </button>
+        <button class="mode-card ${opMode==='extended_calibration'?'sel':''}" onclick="selectWebOperationMode('extended_calibration')">
+          <div><span class="chip chip-pass">VERIFY • 752A / 5790A / SHUNTS</span></div>
+          <div style="font-weight:700;margin-top:4px">Extended Calibration</div>
+          <div style="font-size:12px;color:var(--fg-muted);margin-top:2px">Verifies using external transfer standards (752A divider, 5790A AC standard, precision shunts). Read-only.</div>
+        </button>
+      </div>
+      <div class="toolbar" style="font-size:13px">
+        <strong>Function Suites:</strong>
+        <button class="pill-btn" onclick="applyFnSuitePreset('all')">All Available</button>
+        <button class="pill-btn" onclick="applyFnSuitePreset('dcv_ohm')">DCV + OHM</button>
+        <button class="pill-btn" onclick="applyFnSuitePreset('dc_only')">DC Only</button>
+        <button class="pill-btn" onclick="applyFnSuitePreset('ac_only')">AC Only</button>
+        <button class="pill-btn" onclick="applyFnSuitePreset('ohm_only')">Ohms Only</button>
+        <button class="pill-btn" onclick="applyFnSuitePreset('curr_only')">Current Only</button>
+        <button class="pill-btn" onclick="applyFnSuitePreset('none')">Clear</button>
+      </div>
+      <div class="toolbar" style="font-size:13px">
+        <strong>Functions:</strong>
+        ${['DCV','ACV','OHM','OHM2W','DCI','ACI'].map(f => `<label><input id="cfg-fn-${f}" type="checkbox" ${fns.includes(f)?'checked':''}/> ${f}</label>`).join(' ')}
+        <label style="margin-left:10px;color:var(--bad);font-weight:700"><input id="cfg-hv" type="checkbox" ${rc.allow_hv_above_100v?'checked':''}/> Unlock HV (&gt;100 V)</label>
+      </div>
+      <div class="toolbar" style="font-size:12.5px">
+        <label>Calibrator Family: <select id="cfg-cal-fam">${famOpts.map(([k,l])=>`<option value="${k}" ${rc.calibrator_family===k?'selected':''}>${l}</option>`).join('')}</select></label>
+        <label>Spec Interval: <select id="cfg-spec-iv"><option value="hours24" ${specIv==='hours24'?'selected':''}>24 Hours</option><option value="days90" ${specIv==='days90'?'selected':''}>90 Days</option><option value="year1" ${specIv==='year1'?'selected':''}>1 Year</option></select></label>
+        <label>3458A Tier: <select id="cfg-3458-tier"><option value="standard" ${mTier==='standard'?'selected':''}>Standard (8 ppm/yr)</option><option value="opt002" ${mTier==='opt002'?'selected':''}>Opt 002 (4 ppm/yr)</option><option value="hfl" ${mTier==='hfl'?'selected':''}>HFL (2 ppm/yr)</option></select></label>
+        <label>OCOMP: <select id="cfg-ocomp"><option value="auto" ${ocomp==='auto'?'selected':''}>Auto (&lt;=100kΩ)</option><option value="on" ${ocomp==='on'?'selected':''}>Always ON</option><option value="off" ${ocomp==='off'?'selected':''}>OFF</option></select></label>
+        <label>Current Post: <select id="cfg-cur-post"><option value="normal" ${curPost==='normal'?'selected':''}>Normal</option><option value="aux" ${curPost==='aux'?'selected':''}>AUX</option><option value="boost5725_a" ${curPost==='boost5725_a'?'selected':''}>5725A Boost</option></select></label>
+      </div>
       <div class="toolbar" style="font-size:13px">
         <label>DC / Ohms NPLC: <input id="cfg-nplc" type="number" step="any" style="width:86px" value="${rc.nplc ?? 10}"/></label>
         <label>3458A AC Aperture (APER s): <input id="cfg-aper" type="number" step="any" style="width:94px" value="${rc.ac_aperture_secs ?? 0.01}"/></label>
         <label>Samples: <input id="cfg-reads" type="number" style="width:72px" value="${rc.readings_per_point ?? 10}"/></label>
         <label>Reject First: <input id="cfg-rej" type="number" style="width:68px" value="${rc.discard_first_readings ?? 2}"/></label>
-        <label><input id="cfg-hv" type="checkbox" ${rc.allow_hv_above_100v?'checked':''}/> Unlock HV (&gt;100 V)</label>
-      </div>
-      <div class="toolbar" style="font-size:13px">
-        <strong>Functions:</strong>
-        ${['DCV','ACV','OHM','OHM2W','DCI','ACI'].map(f => `<label><input id="cfg-fn-${f}" type="checkbox" ${fns.includes(f)?'checked':''}/> ${f}</label>`).join(' ')}
       </div>
       <div class="toolbar" style="font-size:13px">
         <strong>Detectors &amp; 5790A:</strong>
@@ -2373,9 +3033,6 @@ function renderCalArea(main, st) {
       </div>
       <div class="toolbar">
         <button class="btn-accent" onclick="saveWebConfig()">Save Settings</button>
-        <button class="btn-good" ${st.phase_running?'disabled':''} onclick="startWebCampaign()">Start Verification Campaign</button>
-        <button class="btn-warn" ${!st.phase_running?'disabled':''} onclick="toggleCampaignPause()">${st.campaign_paused?'Resume':'Pause'}</button>
-        <button class="btn-danger" ${!st.phase_running?'disabled':''} onclick="emergencyStandby()">Stop &amp; Standby</button>
       </div>
     </div>`;
   } else if (S.calSub === 'protocol') {
@@ -2553,15 +3210,49 @@ function renderCalArea(main, st) {
   }
 
   const isDatronApp = st.app_flavor === 'datron4708';
+  const rcTop = st.run_config || {};
+  const tagsTop = rcTop.user_tags || {};
   const srcOfflineTitle = isDatronApp ? 'Datron / Wavetek 4708 / 4808' : 'Fluke 5700 / 5720 / 5730A';
   const srcOnlineTitle = cs
     ? ((String(cs.model || '').startsWith('Datron') || isDatronApp)
         ? `${esc(String(cs.model || 'Datron'))} • FW ${esc(cs.firmware || '')}`
-        : `Fluke ${esc(cs.model)} • SN ${esc(cs.serial)}`)
+        : `Fluke ${esc(cs.model)} • SN ${esc(cs.serial)} (FW ${esc(cs.firmware || '')})`)
     : srcOfflineTitle;
+  const calStateChip = !cs
+    ? `<span class="chip chip-muted">OFFLINE</span>`
+    : cs.state_certainty === 'LocalControlUnknown'
+      ? `<span class="chip chip-warn">LOCAL (GTL)</span>`
+      : (typeof cs.state_certainty === 'object' && cs.state_certainty && cs.state_certainty.Unknown)
+        ? `<span class="chip chip-bad">STATE UNKNOWN</span>`
+        : cs.high_voltage_active
+          ? `<span class="chip chip-bad">HV &gt;100 V</span>`
+          : cs.operate
+            ? `<span class="chip chip-warn">OPERATE</span>`
+            : `<span class="chip chip-good">STANDBY</span>`;
+  const calFreqTxt = cs
+    ? ((String(cs.output_unit||'').toUpperCase()==='OHM' || cs.output_unit==='Ω') ? 'Cardinal / Synth Ω' : (cs.frequency_hz > 0 ? `AC • ${Number(cs.frequency_hz).toFixed(1)} Hz` : 'DC Output'))
+    : 'Not Connected';
+  const calTiles = cs
+    ? (isDatronApp
+        ? [
+            ['FUNCTION', String(cs.function || 'IDLE'), true],
+            ['SENSE', cs.ext_sense ? 'S1 4W EXT' : 'S0 2W INT', !!cs.ext_sense],
+            ['GUARD', cs.ext_guard ? 'G1 EXT' : 'G0 INT', !!cs.ext_guard],
+            ['CAL KEY', cs.cal_switch_enabled === true ? 'W1 CAL EN' : (cs.cal_switch_enabled === false ? 'W0 RUN' : '—'), cs.cal_switch_enabled === true],
+            ['OUTPUT', cs.operate ? 'O1 ON' : 'O0 STBY', !!cs.operate]
+          ]
+        : [
+            ['SENSE', cs.ext_sense ? '4W EXT' : '2W INT', !!cs.ext_sense],
+            ['GUARD', cs.ext_guard ? 'EXT' : 'INT', !!cs.ext_guard],
+            ['CUR POST', cs.cur_post || 'NORMAL', !!(cs.cur_post && cs.cur_post !== 'NORMAL')],
+            ['BOOST', cs.boost_5725a ? '5725A ON' : 'OFF', !!cs.boost_5725a],
+            ['CAL SW', cs.cal_switch_enabled === true ? 'ENABLE' : (cs.cal_switch_enabled === false ? 'NORMAL' : '—'), cs.cal_switch_enabled === true]
+          ])
+    : [];
   const msIntLbl = ms
     ? (ms.aperture_secs != null ? `APER ${ms.aperture_secs} s` : `${ms.nplc} NPLC`)
-    : '';
+    : '—';
+  const show5790Bezel = !!(f5790 || rcTop.meter_5790a_enabled);
   const settlingHtml = st.settling_countdown
     ? `<span class="chip chip-warn">Settling ${esc(st.settling_countdown[0])}: ${Number(st.settling_countdown[1]).toFixed(1)}s / ${Number(st.settling_countdown[2]).toFixed(1)}s</span>`
     : '';
@@ -2571,21 +3262,59 @@ function renderCalArea(main, st) {
     <div id="cal-bezel-grid">
       <div class="bezel-grid">
         <div class="bezel">
-          <div style="display:flex;justify-content:space-between">
-            <strong>${srcOnlineTitle}</strong>
-            <span class="chip ${cs ? (cs.operate?'chip-warn':'chip-good') : 'chip-muted'}">${cs ? (cs.operate?'OPERATE':'STANDBY') : 'OFFLINE'}</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+            <strong>${srcOnlineTitle} ${tagsTop.calibrator ? `<span class="chip chip-pass">${esc(tagsTop.calibrator)}</span>` : ''}</strong>
+            ${calStateChip}
           </div>
-          <div class="bezel-digits-src mono">${cs ? `${cs.output_value.toPrecision(8)} ${esc(cs.output_unit)}` : 'Not Connected'}</div>
-          <div style="font-size:12px;color:#94a3b8">${cs ? `Range: ${esc(cs.active_range)} • ${cs.ext_sense?'4-Wire Sense':'2-Wire'}` : 'Click Connect & Poll Bench in left menu'}</div>
+          <div class="bezel-glass">
+            <div>
+              <div class="bezel-digits-src mono" style="${cs && cs.high_voltage_active ? 'color:#ef4444' : ''}">${cs ? `${cs.output_value.toPrecision(8)} ${esc(cs.output_unit)}` : 'Not Connected'}</div>
+              <div class="mono" style="font-size:11.5px;color:#94a3b8">${esc(calFreqTxt)}</div>
+            </div>
+            <div>
+              <div class="bezel-kv"><span class="bezel-kv-k">RANGE</span><span class="mono">${cs ? `${esc(cs.active_range)} ${cs.range_locked?'[LOCK]':'[AUTO]'}` : '—'}</span></div>
+              <div class="bezel-kv"><span class="bezel-kv-k">UNCERT</span><span class="mono">${cs && cs.live_uncert_ppm != null ? `±${Number(cs.live_uncert_ppm).toFixed(2)} ppm` : '—'}</span></div>
+              <div class="bezel-kv"><span class="bezel-kv-k">${cs && cs.last_fault ? 'FAULT' : 'CAL TEMP'}</span><span class="mono" style="${cs && cs.last_fault ? 'color:#ef4444' : ''}">${cs ? (cs.last_fault ? `${cs.last_fault[0]}: ${esc(cs.last_fault[1])}` : (cs.cal_temp_c != null ? `${Number(cs.cal_temp_c).toFixed(1)} °C` : (cs.operate ? 'OPERATE' : 'STANDBY'))) : '—'}</span></div>
+            </div>
+          </div>
+          ${calTiles.length ? `<div class="bezel-tiles">${calTiles.map(([k,v,on])=>`<div class="bezel-tile ${on?'on':''}"><div class="bezel-tile-k">${k}</div><div class="bezel-tile-v mono">${esc(v)}</div></div>`).join('')}</div>` : `<div style="font-size:11.5px;color:#94a3b8">Click Connect &amp; Poll Bench in left menu or configure in 1. Bench Connection</div>`}
         </div>
         <div class="bezel">
-          <div style="display:flex;justify-content:space-between">
-            <strong>${ms ? `${esc(ms.id_string||'HP 3458A')} • ${esc(ms.active_function)} (${esc(msIntLbl)})` : (f5790 ? `Fluke ${esc(f5790.model || '5790A')} Reference` : 'HP / Keysight 3458A Reference')}</strong>
-            <span class="chip ${(ms || f5790) ? 'chip-good' : 'chip-muted'}">${ms && ms.internal_temp_c ? `${ms.internal_temp_c.toFixed(1)}°C` : (f5790 ? 'ONLINE' : 'OFFLINE')}</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+            <strong>${ms ? `${esc(ms.id_string||'HP 3458A')}` : 'HP / Keysight 3458A Reference'} ${tagsTop.meter_3458a ? `<span class="chip chip-pass">${esc(tagsTop.meter_3458a)}</span>` : ''}</strong>
+            <span class="chip ${ms ? 'chip-good' : 'chip-muted'}">${ms ? (ms.internal_temp_c != null ? `${ms.internal_temp_c.toFixed(1)}°C` : 'ONLINE') : (rcTop.meter_3458a_enabled===false ? 'DISABLED' : 'OFFLINE')}</span>
           </div>
-          <div class="bezel-digits-dmm mono">${ms && ms.latest_reading != null ? ms.latest_reading.toPrecision(9) : (f5790 && f5790.latest_reading != null ? f5790.latest_reading.toPrecision(8) : 'Not Connected')}</div>
-          <div style="font-size:12px;color:#94a3b8">Status: ${esc(st.phase_title)}</div>
+          <div class="bezel-glass">
+            <div>
+              <div class="bezel-digits-dmm mono">${ms && ms.latest_reading != null ? ms.latest_reading.toPrecision(9) : 'Not Connected'}</div>
+              <div class="mono" style="font-size:11.5px;color:#94a3b8">${ms ? `${esc(ms.active_function || '—')} • ${esc(msIntLbl)}` : 'Awaiting bench poll'}</div>
+            </div>
+            <div>
+              <div class="bezel-kv"><span class="bezel-kv-k">RANGE</span><span class="mono">${ms && ms.active_range ? esc(String(ms.active_range)) : 'AUTO'}</span></div>
+              <div class="bezel-kv"><span class="bezel-kv-k">TEMP / REF</span><span class="mono">${ms && ms.internal_temp_c != null ? `${ms.internal_temp_c.toFixed(2)} °C` : '—'} ${rcTop.meter_has_opt002 ? 'Opt002' : ''}</span></div>
+              <div class="bezel-kv"><span class="bezel-kv-k">STATE</span><span class="mono">${ms ? (ms.state_certainty === 'LocalControlUnknown' ? 'LOCAL (GTL)' : 'REMOTE') : 'OFFLINE'}</span></div>
+            </div>
+          </div>
+          <div style="font-size:11.5px;color:#94a3b8">Status: ${esc(st.phase_title || 'Ready')}</div>
         </div>
+        ${show5790Bezel ? `<div class="bezel">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+            <strong>${f5790 ? `Fluke ${esc(f5790.model || '5790A')} • SN ${esc(f5790.serial || '')}` : 'Fluke 5790A / 5790B AC Standard'} ${tagsTop.meter_5790a ? `<span class="chip chip-pass">${esc(tagsTop.meter_5790a)}</span>` : ''}</strong>
+            <span class="chip ${f5790 ? 'chip-good' : 'chip-muted'}">${f5790 ? 'ONLINE' : 'STANDBY'}</span>
+          </div>
+          <div class="bezel-glass">
+            <div>
+              <div class="bezel-digits-5790 mono">${f5790 && f5790.latest_reading != null ? f5790.latest_reading.toPrecision(8) : 'Not Polled'}</div>
+              <div class="mono" style="font-size:11.5px;color:#94a3b8">${f5790 && f5790.frequency_hz != null ? `${Number(f5790.frequency_hz).toFixed(1)} Hz` : 'AC Measurement Standard'}</div>
+            </div>
+            <div>
+              <div class="bezel-kv"><span class="bezel-kv-k">INPUT</span><span class="mono">${esc(String(rcTop.meter_5790a_input || 'input1').toUpperCase())}</span></div>
+              <div class="bezel-kv"><span class="bezel-kv-k">HIRES / GRD</span><span class="mono">${rcTop.meter_5790a_hires!==false?'HIRES':'STD'} / ${rcTop.meter_5790a_ext_guard?'EXT':'INT'}</span></div>
+              <div class="bezel-kv"><span class="bezel-kv-k">DFILT</span><span class="mono">${esc(String(rcTop.meter_5790a_dfilt_mode || 'auto').toUpperCase())}</span></div>
+            </div>
+          </div>
+          <div style="font-size:11.5px;color:#94a3b8">ACV: ${rcTop.use_5790a_for_acv?'ON':'OFF'} • ACI: ${rcTop.use_5790a_for_aci?'ON':'OFF'}</div>
+        </div>` : ''}
       </div>
       <div class="card" style="margin-top:8px;padding:8px 12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <span class="chip ${st.phase_running ? (st.campaign_paused ? 'chip-warn' : 'chip-pass') : 'chip-muted'}">${st.phase_running ? (st.campaign_paused ? 'PAUSED' : 'ACTIVE') : 'IDLE'}</span>
@@ -2613,8 +3342,8 @@ function renderCalArea(main, st) {
       pendingTableUpdate = true;
     } else if (S.calSub === 'io_log' && S._lastCalSub === 'io_log') {
       refreshIoLogRows();
-    } else if ((S.calSub === 'protocol' || S.calSub === 'settings') && S._lastCalSub === S.calSub) {
-      // Preserve in-progress form edits on Settings and Test Points Editor across 1.5s polls
+    } else if ((S.calSub === 'status' || S.calSub === 'protocol' || S.calSub === 'settings' || S.calSub === 'adjustments' || S.calSub === 'service') && S._lastCalSub === S.calSub) {
+      // Preserve in-progress form edits on Bench, Settings, Test Points, Adjustments, and Service across 1.5s polls
     } else {
       const existingBody = activeBodyId ? document.getElementById(activeBodyId) : null;
       if (existingTable && existingBody && S._lastCalSub === S.calSub) {

@@ -2051,6 +2051,27 @@ impl Cal5700App {
                 .iter()
                 .any(|f| f.eq_ignore_ascii_case("ACI"));
             self.config.user_tags = mcp_cfg.user_tags.clone();
+            self.config.operation_mode = mcp_cfg.operation_mode;
+            self.config.perform_adjustment = mcp_cfg.perform_adjustment;
+            self.config.adjustments_unlocked = mcp_cfg.adjustments_unlocked;
+            self.config.ref_spec_interval = mcp_cfg.ref_spec_interval;
+            self.config.meter_has_opt002 = mcp_cfg.meter_has_opt002;
+            self.config.meter_ref_tier = mcp_cfg.meter_ref_tier;
+            self.config.meter_ocomp_mode = mcp_cfg.meter_ocomp_mode;
+            self.config.current_post = mcp_cfg.current_post;
+            self.config.datron_opt_20_acv = mcp_cfg.datron_opt_20_acv;
+            self.config.datron_opt_30_hv_1000v = mcp_cfg.datron_opt_30_hv_1000v;
+            self.config.datron_opt_40_current = mcp_cfg.datron_opt_40_current;
+            self.config.datron_opt_50_resistance = mcp_cfg.datron_opt_50_resistance;
+            self.config.datron_opt_60_current_10a = mcp_cfg.datron_opt_60_current_10a;
+            self.config.datron_opt_70_wideband = mcp_cfg.datron_opt_70_wideband;
+            self.config.artifact_10v_pos = mcp_cfg.artifact_10v_pos;
+            self.config.artifact_10v_neg = mcp_cfg.artifact_10v_neg;
+            self.config.artifact_10k_ohm = mcp_cfg.artifact_10k_ohm;
+            self.config.artifact_1_ohm = mcp_cfg.artifact_1_ohm;
+            self.config.lab_config = mcp_cfg.lab_config.clone();
+            self.lab_config_ui
+                .sync_buffers_from_config(&self.config.lab_config);
             self.config.nplc = mcp_cfg.nplc;
             self.config.ac_aperture_secs = mcp_cfg.ac_aperture_secs;
             self.config.readings_per_point = mcp_cfg.readings_per_point;
@@ -2163,6 +2184,12 @@ impl Cal5700App {
         g.cal72_config = c72_cfg;
         g.graph_time_axis_mode = self.graph_time_axis_mode;
         g.config_export_json = export_json;
+        if let Some(ref p) = self.last_cal_backup_path {
+            g.last_cal_backup_path = Some(p.clone());
+        }
+        if let Some(ref p) = self.last_meter_backup_path {
+            g.last_meter_backup_path = Some(p.clone());
+        }
     }
 
     pub fn apply_loaded_store(
