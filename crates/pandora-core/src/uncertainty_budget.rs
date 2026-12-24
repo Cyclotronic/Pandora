@@ -24,6 +24,10 @@ use pandora_instruments::keithley2001::{
 use pandora_instruments::keithley2002::{
     keithley2002_uncertainty_for_value, Keithley2002CalWindow, Keithley2002Function,
 };
+use pandora_instruments::keithley2182::{
+    keithley2182_uncertainty_for_value, Keithley2182CalWindow, Keithley2182Function,
+    Keithley2182Variant,
+};
 use pandora_instruments::CalFunction;
 use printpdf::*;
 use serde::{Deserialize, Serialize};
@@ -53,10 +57,14 @@ pub enum ReferenceInstrumentKind {
     Hp34420a,
     /// Keithley Model 182 / 182-M 6.5-digit Sensitive Digital Voltmeter (printed specs).
     Keithley182,
+    /// Keithley Model 2182 7.5-digit Dual-Channel Nanovoltmeter (printed specs).
+    Keithley2182,
+    /// Keithley Model 2182A 7.5-digit Dual-Channel Nanovoltmeter (printed specs).
+    Keithley2182A,
 }
 
 impl ReferenceInstrumentKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Hp3458A,
         Self::Fluke5790A,
         Self::Keithley2001,
@@ -64,6 +72,8 @@ impl ReferenceInstrumentKind {
         Self::Datron1281,
         Self::Hp34420a,
         Self::Keithley182,
+        Self::Keithley2182,
+        Self::Keithley2182A,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -75,6 +85,8 @@ impl ReferenceInstrumentKind {
             Self::Datron1281 => "Datron 1281",
             Self::Hp34420a => "HP 34420A",
             Self::Keithley182 => "Keithley 182",
+            Self::Keithley2182 => "Keithley 2182",
+            Self::Keithley2182A => "Keithley 2182A",
         }
     }
 }
@@ -561,6 +573,33 @@ pub fn evaluate_point_uncertainty(
                     CalInterval::Year1 | CalInterval::Years2 => Keithley182CalWindow::Year1,
                 };
                 keithley182_uncertainty_for_value(pt.value, win).map(|u| u.total_ppm)
+            } else {
+                None
+            };
+            (lbl, ppm)
+        } else if matches!(
+            budget.reference_instrument,
+            ReferenceInstrumentKind::Keithley2182 | ReferenceInstrumentKind::Keithley2182A
+        ) {
+            let variant = if budget.reference_instrument == ReferenceInstrumentKind::Keithley2182A {
+                Keithley2182Variant::Model2182A
+            } else {
+                Keithley2182Variant::Model2182
+            };
+            let lbl = variant.label().to_string();
+            let ppm = if fc == "DCV" {
+                let win = match interval {
+                    CalInterval::Hours24 => Keithley2182CalWindow::Hours24,
+                    CalInterval::Days90 => Keithley2182CalWindow::Days90,
+                    CalInterval::Year1 | CalInterval::Years2 => Keithley2182CalWindow::Year1,
+                };
+                keithley2182_uncertainty_for_value(
+                    variant,
+                    Keithley2182Function::DcVoltsCh1,
+                    pt.value,
+                    win,
+                )
+                .map(|u| u.total_ppm)
             } else {
                 None
             };

@@ -865,6 +865,8 @@ impl ConnectionPanel {
                             == pandora_core::PrimaryReferenceDmm::Hp34420a;
                         let is_182 = app.config.primary_dmm
                             == pandora_core::PrimaryReferenceDmm::Keithley182;
+                        let is_2182 = app.config.primary_dmm
+                            == pandora_core::PrimaryReferenceDmm::Keithley2182;
                         let dmm_probe_kind = match app.config.primary_dmm {
                             pandora_core::PrimaryReferenceDmm::Datron1281 => {
                                 pandora_instruments::InstrumentProbeKind::Datron1281
@@ -877,6 +879,9 @@ impl ConnectionPanel {
                             }
                             pandora_core::PrimaryReferenceDmm::Keithley182 => {
                                 pandora_instruments::InstrumentProbeKind::Keithley182
+                            }
+                            pandora_core::PrimaryReferenceDmm::Keithley2182 => {
+                                pandora_instruments::InstrumentProbeKind::Keithley2182
                             }
                             pandora_core::PrimaryReferenceDmm::Hp3458A => {
                                 pandora_instruments::InstrumentProbeKind::Hp3458A
@@ -911,6 +916,11 @@ impl ConnectionPanel {
                                         app.config.uncertainty_budget.reference_instrument =
                                             pandora_core::uncertainty_budget::ReferenceInstrumentKind::Keithley182;
                                     }
+                                    pandora_core::PrimaryReferenceDmm::Keithley2182 => {
+                                        app.meter_ep_form.sim_profile = "keithley2182a".to_string();
+                                        app.config.uncertainty_budget.reference_instrument =
+                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Keithley2182A;
+                                    }
                                     pandora_core::PrimaryReferenceDmm::Hp3458A => {
                                         app.meter_ep_form.sim_profile = "hp3458a".to_string();
                                         app.config.uncertainty_budget.reference_instrument =
@@ -932,6 +942,8 @@ impl ConnectionPanel {
                                 "HP / Agilent 34420A (7½-Digit Nanovolt / Micro-Ohm Meter)"
                             } else if is_182 {
                                 "Keithley Model 182 / 182-M (6½-Digit DDC Nanovoltmeter, ±40 V Max)"
+                            } else if is_2182 {
+                                "Keithley Model 2182 / 2182A (7½-Digit Dual-Channel Nanovoltmeter)"
                             } else {
                                 "HP / Agilent / Keysight 3458A (HPL Protocol)"
                             },
@@ -941,6 +953,8 @@ impl ConnectionPanel {
                                 "e.g. GPIB0::23::INSTR"
                             } else if is_182 {
                                 "e.g. GPIB0::12::INSTR"
+                            } else if is_2182 {
+                                "e.g. GPIB0::7::INSTR"
                             } else {
                                 "e.g. GPIB0::22::INSTR"
                             },
@@ -955,6 +969,8 @@ impl ConnectionPanel {
                                     "Enable HP 34420A Nanovoltmeter"
                                 } else if is_182 {
                                     "Enable Keithley 182 Nanovoltmeter"
+                                } else if is_2182 {
+                                    "Enable Keithley 2182 / 2182A Nanovoltmeter"
                                 } else {
                                     "Enable HP 3458A Reference Meter"
                                 },
@@ -968,6 +984,8 @@ impl ConnectionPanel {
                                 "e.g. Bench 34420A Nanovoltmeter"
                             } else if is_182 {
                                 "e.g. Bench Keithley 182-M"
+                            } else if is_2182 {
+                                "e.g. Bench Keithley 2182A"
                             } else {
                                 "e.g. Primary 3458A Opt 002"
                             },
@@ -1405,8 +1423,85 @@ impl ConnectionPanel {
                                     });
                                 });
                         }
+                        if is_2182 && app.config.meter_3458a_enabled {
+                            ui.add_space(4.0);
+                            egui::Frame::group(ui.style())
+                                .fill(pal.card_bg)
+                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("Keithley 2182 / 2182A Nanovoltmeter Controls")
+                                            .strong()
+                                            .size(12.0),
+                                    );
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("Channel:");
+                                        egui::ComboBox::from_id_salt("k2182_ch")
+                                            .selected_text(app.config.keithley2182_channel.label())
+                                            .width(155.0)
+                                            .show_ui(ui, |ui| {
+                                                for ch in [
+                                                    pandora_instruments::Keithley2182Channel::Ch1,
+                                                    pandora_instruments::Keithley2182Channel::Ch2,
+                                                ] {
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut app.config.keithley2182_channel,
+                                                            ch,
+                                                            ch.label(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        meta_changed = true;
+                                                    }
+                                                }
+                                            });
+                                        if ui
+                                            .checkbox(
+                                                &mut app.config.keithley2182_analog_filter,
+                                                "Analog Filter (LPAS)",
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                        if ui
+                                            .checkbox(
+                                                &mut app.config.keithley2182_digital_filter,
+                                                "Digital Filter (DFIL)",
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .checkbox(
+                                                &mut app.config.keithley2182_rel_enabled,
+                                                "Zero-Point Null (REL)",
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                        if ui
+                                            .checkbox(
+                                                &mut app.config.keithley2182_polarity_reversal,
+                                                "Thermal EMF Reversal (±V)",
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                    });
+                                });
+                        }
                         if app.config.meter_3458a_enabled
-                            && (is_34420a || is_182 || app.config.precision_divider.enabled)
+                            && (is_34420a
+                                || is_182
+                                || is_2182
+                                || app.config.precision_divider.enabled)
                         {
                             ui.add_space(4.0);
                             egui::Frame::group(ui.style())
@@ -1645,6 +1740,9 @@ impl ConnectionPanel {
                         }
                         pandora_core::PrimaryReferenceDmm::Keithley182 => {
                             pandora_instruments::InstrumentProbeKind::Keithley182
+                        }
+                        pandora_core::PrimaryReferenceDmm::Keithley2182 => {
+                            pandora_instruments::InstrumentProbeKind::Keithley2182
                         }
                         pandora_core::PrimaryReferenceDmm::Hp3458A => {
                             pandora_instruments::InstrumentProbeKind::Hp3458A

@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.103] - 2026-12-24
+
+### Added
+- **Keithley Model 2182 / 2182A 7½-Digit Dual-Channel Nanovoltmeter Support (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added standalone IEEE-488.2 / SCPI driver (`pandora_instruments::keithley2182`) with automatic Model 2182 vs. Model 2182A variant detection (`*IDN?`), Channel 1 DCV (`10 mV`, `100 mV`, `1 V`, `10 V`, `100 V`; `±120 V` peak ceiling), Channel 2 DCV (`100 mV`, `1 V`, `10 V`; `±12 V` peak ceiling, explicitly rejecting `10 mV` / `100 V` on CH2), CH1/CH2 Ratio (`:SENS:VOLT:CHAN1:MEAS:RAT`), and Model 2182A-gated Delta Mode (`:SENS:VOLT:CHAN1:MEAS:DELT`).
+  - Added full SCPI configuration (`0.01`–`50` PLC, `4`–`8` digits, autozero `AZER`, front-end autozero `FAZ`, line sync `LSYN`, analog low-pass filter `LPAS`, moving/repeating digital filter `DFIL`, overload sentinel `±9.9E37` detection), zero-point relative nulling (`acquire_zero_point_null` via `:SENS:VOLT:CHAN<n>:REF:ACQ` / `:REF:STAT ON`), polarity-reversed thermal EMF cancellation (`compute_2182_thermal_reversal`: `(+V − (−V)) / 2` and `(+V + (−V)) / 2`), front-panel VFD display text (`:DISP:WIND1:TEXT:DATA`), safe `CH1 100 V DCV` parking, and BIPM/GUM-compliant **Adjustment** routines (pre-adjustment `:CAL:PROT:DATA?` backup, Standard DC Adjustment `STEP1`–`STEP4`, and Low-Level PCAL Adjustment `PCAL:STEP0`–`STEP2` + `STEP1`–`STEP4` + `DATE`/`NDUE`/`SAVE`/`LOCK`, strictly gated behind `WriteGateMode::CalibrationUnlocked`).
+  - Added published Keithley 2182 and Keithley 2182A (`24 Hours`, `90 Days`, `1 Year`) CH1/CH2 DCV accuracy specification tables and typical peak-to-peak noise floors (`15 nV p-p` on 2182A vs. `35 nV p-p` on 2182 at `10 mV`, 5 PLC) wired into the **Test Points Uncertainty Editor** and **Uncertainty Calculation PDF Report** (`ReferenceInstrumentKind::Keithley2182` and `ReferenceInstrumentKind::Keithley2182A`), plus embedded offline reference documentation (`all_reference_docs()`).
+  - Added deterministic `SimKeithley2182State` simulator backend, GPIB bus scanner identification (`GpibScannedKind::Keithley2182`), non-disruptive configuration probe (`InstrumentProbeKind::Keithley2182`), and **Primary Reference DMM (`Keithley 2182 / 2182A`)** + **Keithley 2182 / 2182A Nanovoltmeter Controls** + automatic **External Precision Divider (`< 100 mV`)** integration in Bench Connection, Linearity, and AC Flatness panels.
+
 ## [0.6.102] - 2026-12-24
 
 ### Added

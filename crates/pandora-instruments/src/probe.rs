@@ -23,6 +23,7 @@ pub enum InstrumentProbeKind {
     Hp3458A,
     Hp34420a,
     Keithley182,
+    Keithley2182,
     Fluke5790A,
     Keithley2001,
     Keithley2002,
@@ -38,6 +39,7 @@ impl InstrumentProbeKind {
             Self::Hp3458A => "HP / Agilent / Keysight 3458A",
             Self::Hp34420a => "HP / Agilent / Keysight 34420A",
             Self::Keithley182 => "Keithley Model 182 / 182-M",
+            Self::Keithley2182 => "Keithley Model 2182 / 2182A",
             Self::Fluke5790A => "Fluke 5790A / 5790B",
             Self::Keithley2001 => "Keithley Model 2001",
             Self::Keithley2002 => "Keithley Model 2002",
@@ -83,6 +85,13 @@ impl InstrumentProbeKind {
                 supports_cal_date: true,
                 supports_display_text: true,
                 max_display_chars: 16,
+            },
+            Self::Keithley2182 => InstrumentProbeCapabilities {
+                id_query: "*IDN?",
+                supports_serial: true,
+                supports_cal_date: true,
+                supports_display_text: true,
+                max_display_chars: 12,
             },
             Self::Fluke5790A => InstrumentProbeCapabilities {
                 id_query: "*IDN?",
@@ -288,6 +297,7 @@ pub fn build_display_label_commands(
         InstrumentProbeKind::Hp3458A => vec![format!("DISP MSG,'{clean}'")],
         InstrumentProbeKind::Keithley182 => vec![format!("A1,'{clean}'X")],
         InstrumentProbeKind::Keithley2002
+        | InstrumentProbeKind::Keithley2182
         | InstrumentProbeKind::Smu(
             SmuFamily::Keithley2400 | SmuFamily::Keithley6430 | SmuFamily::KeithleyElectrometer,
         ) => vec![
@@ -309,6 +319,7 @@ pub fn build_display_restore_commands(kind: InstrumentProbeKind) -> Option<Vec<S
         InstrumentProbeKind::Hp3458A => Some(vec!["DISP ON".to_string()]),
         InstrumentProbeKind::Keithley182 => Some(vec!["A0X".to_string()]),
         InstrumentProbeKind::Keithley2002
+        | InstrumentProbeKind::Keithley2182
         | InstrumentProbeKind::Smu(
             SmuFamily::Keithley2400 | SmuFamily::Keithley6430 | SmuFamily::KeithleyElectrometer,
         ) => Some(vec![":DISP:WIND1:TEXT:STAT OFF".to_string()]),
@@ -631,6 +642,7 @@ pub fn validate_instrument_endpoint(
         },
         InstrumentProbeKind::Fluke57xx
         | InstrumentProbeKind::Hp34420a
+        | InstrumentProbeKind::Keithley2182
         | InstrumentProbeKind::Fluke5790A
         | InstrumentProbeKind::Keithley2001
         | InstrumentProbeKind::Keithley2002
@@ -674,6 +686,7 @@ pub fn validate_instrument_endpoint(
                     InstrumentProbeKind::Fluke57xx => Some("CAL_DATE? CAL"),
                     InstrumentProbeKind::Fluke5790A => Some("CAL_DATE? AC, ACTIVE"),
                     InstrumentProbeKind::Keithley2002
+                    | InstrumentProbeKind::Keithley2182
                     | InstrumentProbeKind::Smu(SmuFamily::Keithley2400) => Some(":CAL:PROT:DATE?"),
                     _ => None,
                 };

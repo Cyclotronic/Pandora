@@ -133,6 +133,8 @@ fn readback_source_3458a(config: &RunConfiguration) -> ReadbackSource {
         (crate::PrimaryReferenceDmm::Hp34420a, false) => ReadbackSource::Hp34420a,
         (crate::PrimaryReferenceDmm::Keithley182, true) => ReadbackSource::SimulatedKeithley182,
         (crate::PrimaryReferenceDmm::Keithley182, false) => ReadbackSource::Keithley182,
+        (crate::PrimaryReferenceDmm::Keithley2182, true) => ReadbackSource::SimulatedKeithley2182,
+        (crate::PrimaryReferenceDmm::Keithley2182, false) => ReadbackSource::Keithley2182,
         (crate::PrimaryReferenceDmm::Hp3458A, true) => ReadbackSource::SimulatedHp3458A,
         (crate::PrimaryReferenceDmm::Hp3458A, false) => ReadbackSource::Hp3458A,
     }
@@ -1752,6 +1754,63 @@ impl EngineWorker {
                             self.emit_error(
                                 &format!(
                                     "Keithley 182 connect ({})",
+                                    config.meter_endpoint.bus_summary()
+                                ),
+                                e.to_string(),
+                            );
+                        }
+                    }
+                } else if config.meter_3458a_enabled
+                    && config.primary_dmm == crate::PrimaryReferenceDmm::Keithley2182
+                {
+                    let k2182_tgt = config
+                        .meter_endpoint
+                        .format_bus_target("Keithley 2182A", true);
+                    match self.hub.open_session_with_timeout(
+                        &k2182_tgt,
+                        config.meter_endpoint.clone(),
+                        WriteGateMode::VerificationOutput {
+                            allow_hv_above_100v: false,
+                        },
+                        tmo,
+                    ) {
+                        Ok(mut sess) => {
+                            let _ = sess.clear();
+                            let mut k2182 = pandora_instruments::Keithley2182Driver::new(sess)
+                                .with_timeout(tmo);
+                            match k2182.initialize() {
+                                Ok(id) => {
+                                    meter_desc = Some(format!(
+                                        "{} {} (SN {}, FW {})",
+                                        id.manufacturer, id.model, id.serial, id.firmware
+                                    ));
+                                    let _ = self.ev_tx.send(EngineEvent::Keithley2182State(
+                                        k2182.live_state().clone(),
+                                    ));
+                                }
+                                Err(e) => {
+                                    let _ = self.ev_tx.send(EngineEvent::Keithley2182State(
+                                        pandora_instruments::Keithley2182LiveState::unknown(
+                                            e.to_string(),
+                                        ),
+                                    ));
+                                    self.emit_error(
+                                        &format!(
+                                            "Keithley 2182/2182A identify ({})",
+                                            config.meter_endpoint.bus_summary()
+                                        ),
+                                        e.to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = self.ev_tx.send(EngineEvent::Keithley2182State(
+                                pandora_instruments::Keithley2182LiveState::unknown(e.to_string()),
+                            ));
+                            self.emit_error(
+                                &format!(
+                                    "Keithley 2182/2182A connect ({})",
                                     config.meter_endpoint.bus_summary()
                                 ),
                                 e.to_string(),

@@ -251,7 +251,8 @@ fn check_single_subcommand(
                 || is_safe_readonly_display_text(sub)
                 || is_safe_keithley_dmm_readonly(&uc)
                 || is_safe_hp34420a_readonly(&uc)
-                || is_safe_keithley182_readonly(&uc);
+                || is_safe_keithley182_readonly(&uc)
+                || is_safe_keithley2182_readonly(&uc);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -447,7 +448,9 @@ fn check_single_subcommand(
                 || is_safe_hp34420a_readonly(&uc)
                 || is_safe_hp34420a_config(&uc, base)
                 || is_safe_keithley182_readonly(&uc)
-                || is_safe_keithley182_config(&uc);
+                || is_safe_keithley182_config(&uc)
+                || is_safe_keithley2182_readonly(&uc)
+                || is_safe_keithley2182_config(&uc, base);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -650,7 +653,9 @@ fn check_single_subcommand(
                 || is_safe_hp34420a_readonly(&uc)
                 || is_safe_hp34420a_config(&uc, base)
                 || is_safe_keithley182_readonly(&uc)
-                || is_safe_keithley182_config(&uc);
+                || is_safe_keithley182_config(&uc)
+                || is_safe_keithley2182_readonly(&uc)
+                || is_safe_keithley2182_config(&uc, base);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -885,7 +890,10 @@ fn check_single_subcommand(
                 || is_hp34420a_cal_unlocked(&uc, base)
                 || is_safe_keithley182_readonly(&uc)
                 || is_safe_keithley182_config(&uc)
-                || is_keithley182_cal_unlocked(&uc);
+                || is_keithley182_cal_unlocked(&uc)
+                || is_safe_keithley2182_readonly(&uc)
+                || is_safe_keithley2182_config(&uc, base)
+                || is_keithley2182_cal_unlocked(&uc, base);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -1133,6 +1141,88 @@ fn is_keithley182_cal_unlocked(uc: &str) -> bool {
         && body
             .chars()
             .all(|c| matches!(c, 'C' | 'R' | 'V' | 'E' | '+' | '-' | '.' | '0'..='9'))
+}
+
+/// Returns `true` for read-only Keithley Model 2182 / 2182A SCPI queries permitted in every mode.
+fn is_safe_keithley2182_readonly(uc: &str) -> bool {
+    matches!(
+        uc,
+        ":SENS:CHAN?"
+            | ":SENS:VOLT:NPLC?"
+            | ":SENS:VOLT:DIG?"
+            | ":SENS:VOLT:CHAN1:RANG?"
+            | ":SENS:VOLT:CHAN2:RANG?"
+            | ":SENS:VOLT:CHAN1:REF?"
+            | ":SENS:VOLT:CHAN2:REF?"
+            | ":SYST:FAZ:STAT?"
+            | ":SYST:AZER:STAT?"
+            | ":SYST:LSYN:STAT?"
+            | ":CAL:PROT:COUNT?"
+            | ":CAL:PROT:DATE?"
+            | ":CAL:PROT:NDUE?"
+            | ":CAL:PROT:SWIT?"
+            | ":CAL:PROT:DATA?"
+            | ":FETC?"
+    )
+}
+
+/// Returns `true` for non-destructive Keithley Model 2182 / 2182A SCPI measurement configuration
+/// commands. Explicitly rejects any `:CAL:` adjustment command.
+fn is_safe_keithley2182_config(uc: &str, base: &str) -> bool {
+    if uc.contains(":CAL:") {
+        return false;
+    }
+    matches!(
+        base,
+        ":SENS:CHAN"
+            | ":SENS:VOLT:NPLC"
+            | ":SENS:VOLT:DIG"
+            | ":SENS:VOLT:CHAN1:RANG"
+            | ":SENS:VOLT:CHAN2:RANG"
+            | ":SENS:VOLT:CHAN1:RANG:AUTO"
+            | ":SENS:VOLT:CHAN2:RANG:AUTO"
+            | ":SENS:VOLT:CHAN1:LPAS"
+            | ":SENS:VOLT:CHAN2:LPAS"
+            | ":SENS:VOLT:CHAN1:DFIL:STAT"
+            | ":SENS:VOLT:CHAN2:DFIL:STAT"
+            | ":SENS:VOLT:CHAN1:DFIL:COUN"
+            | ":SENS:VOLT:CHAN2:DFIL:COUN"
+            | ":SENS:VOLT:CHAN1:DFIL:TCON"
+            | ":SENS:VOLT:CHAN2:DFIL:TCON"
+            | ":SENS:VOLT:CHAN1:DFIL:WIND"
+            | ":SENS:VOLT:CHAN2:DFIL:WIND"
+            | ":SENS:VOLT:CHAN1:REF"
+            | ":SENS:VOLT:CHAN2:REF"
+            | ":SENS:VOLT:CHAN1:REF:ACQ"
+            | ":SENS:VOLT:CHAN2:REF:ACQ"
+            | ":SENS:VOLT:CHAN1:REF:STAT"
+            | ":SENS:VOLT:CHAN2:REF:STAT"
+            | ":SENS:VOLT:CHAN1:MEAS:RAT"
+            | ":SENS:VOLT:CHAN1:MEAS:DELT"
+            | ":SYST:FAZ:STAT"
+            | ":SYST:BEEP"
+    )
+}
+
+/// Returns `true` for Keithley Model 2182 / 2182A adjustment commands allowed ONLY in
+/// `WriteGateMode::CalibrationUnlocked`.
+fn is_keithley2182_cal_unlocked(_uc: &str, base: &str) -> bool {
+    matches!(
+        base,
+        ":CAL:PROT:CODE"
+            | ":CAL:PROT:INIT"
+            | ":CAL:PROT:DC:STEP1"
+            | ":CAL:PROT:DC:STEP2"
+            | ":CAL:PROT:DC:STEP3"
+            | ":CAL:PROT:DC:STEP4"
+            | ":CAL:PROT:PCAL:STEP0"
+            | ":CAL:PROT:PCAL:STEP1"
+            | ":CAL:PROT:PCAL:STEP2"
+            | ":CAL:PROT:DATE"
+            | ":CAL:PROT:NDUE"
+            | ":CAL:PROT:SAVE"
+            | ":CAL:PROT:LOCK"
+    )
 }
 
 /// Checks whether `sub` is a strictly sanitized, non-disruptive front-panel display label
