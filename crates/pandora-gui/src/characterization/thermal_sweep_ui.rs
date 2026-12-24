@@ -688,7 +688,8 @@ impl ThermalSweepUiState {
                     ui.label(
                         RichText::new("Time Series — Planned SV, Measured Temperatures & DUT ppm")
                             .strong()
-                            .size(12.5),
+                            .size(12.5)
+                            .color(pal.table_chart_title),
                     );
                     let preview = self.config.profile.preview_trajectory(120);
                     Plot::new("thermal_time_series_plot")
@@ -753,7 +754,8 @@ impl ThermalSweepUiState {
                     ui.label(
                         RichText::new("TC & Hysteresis Curve (tckit style) — DUT ppm vs Ref Temp")
                             .strong()
-                            .size(12.5),
+                            .size(12.5)
+                            .color(pal.table_chart_title),
                     );
                     Plot::new("thermal_tc_curve_plot")
                         .height(plot_h)

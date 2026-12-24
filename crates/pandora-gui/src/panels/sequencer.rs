@@ -2392,7 +2392,12 @@ impl SequencerPanel {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Test Points Editor").size(28.0).strong());
+                    ui.label(
+                        RichText::new("Test Points Editor")
+                            .size(28.0)
+                            .strong()
+                            .color(pal.table_chart_title),
+                    );
                     let (en_cnt, tot_cnt) = if let Some(ref pv) = builtin_preview {
                         (pv.iter().filter(|p| p.enabled).count(), pv.len())
                     } else {
@@ -3052,6 +3057,7 @@ impl SequencerPanel {
                             80.0,
                             Some(table_h),
                             |ui, tbl_h| {
+                                let table_viewport_clip = ui.clip_rect();
                                 let mut builder = TableBuilder::new(ui)
                                     .id_salt("proto_custom_tbl")
                                     .striped(true)
@@ -3172,14 +3178,34 @@ impl SequencerPanel {
                                             "Verify wiring / safety connections before continuing"
                                                 .to_string()
                                         });
-                                        let resp = grid.column(&mut row, false, |ui| {
-                                            let base_rect = ui.max_rect();
-                                            let span_w = 1040.0_f32;
-                                            let span_rect = egui::Rect::from_min_size(
-                                                base_rect.min,
-                                                egui::vec2(span_w, base_rect.height()),
+                                        // Span the Gate prompt seamlessly from column 2 (Range) through
+                                        // column 15 (Gate), leaving zero empty columns or click-stealing
+                                        // cell overlays between Range and Gate.
+                                        let col2_resp = grid.column(&mut row, false, |_ui| {});
+                                        let span_min = col2_resp.rect.min;
+                                        attach_cell(&mut grid, &col2_resp, 2);
+                                        for _ in 3..=14 {
+                                            row.col(|_ui| {});
+                                        }
+                                        let mut gate_edit_resp: Option<egui::Response> = None;
+                                        row.col(|ui| {
+                                            let span_max = ui.max_rect().max;
+                                            let full_span = egui::Rect::from_min_max(span_min, span_max);
+                                            let span_rect = egui::Rect::from_min_max(
+                                                egui::pos2(full_span.left() + 2.0, full_span.top() + 2.0),
+                                                egui::pos2(full_span.right() - 2.0, full_span.bottom() - 2.0),
                                             );
-                                            let expanded_clip = ui.clip_rect().union(span_rect);
+                                            let span_clip = table_viewport_clip.intersect(full_span);
+                                            let backdrop = if is_sel {
+                                                ui.visuals().selection.bg_fill.gamma_multiply(0.35)
+                                            } else if i % 2 == 1 {
+                                                ui.visuals().faint_bg_color
+                                            } else {
+                                                pal.card_bg
+                                            };
+                                            ui.painter()
+                                                .with_clip_rect(span_clip)
+                                                .rect_filled(full_span, 0.0, backdrop);
                                             let mut child = ui.new_child(
                                                 egui::UiBuilder::new()
                                                     .max_rect(span_rect)
@@ -3187,20 +3213,20 @@ impl SequencerPanel {
                                                         egui::Align::Center,
                                                     )),
                                             );
-                                            child.set_clip_rect(expanded_clip);
-                                            child.add(
+                                            child.set_clip_rect(span_clip);
+                                            let edit_resp = child.add(
                                                 egui::TextEdit::multiline(gate_text)
+                                                    .id_salt(("cust_gate_prompt", i))
                                                     .desired_rows(2)
-                                                    .desired_width(span_w - 8.0)
+                                                    .desired_width((span_rect.width() - 4.0).max(120.0))
                                                     .hint_text(
                                                         "Operator Gate Prompt (calibrator pauses in STBY and displays this message)...",
                                                     ),
                                             );
+                                            gate_edit_resp = Some(edit_resp);
                                         });
-                                        attach_cell(&mut grid, &resp, 2);
-                                        for c_idx in 3..=15 {
-                                            let resp = grid.column(&mut row, false, |_ui| {});
-                                            attach_cell(&mut grid, &resp, c_idx);
+                                        if let Some(ref edit_resp) = gate_edit_resp {
+                                            attach_cell(&mut grid, edit_resp, 15);
                                         }
                                     } else {
                                     let resp = grid.column(&mut row, false, |ui| {
@@ -5597,5 +5623,107 @@ mod test_point_context_menu_tests {
         );
         assert_eq!(pts.len(), 5);
         assert_eq!(sel_del, Some(4));
+    }
+
+    #[test]
+    fn gate_row_prompt_spans_from_range_through_gate_column() {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(2200.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let mut gate_msg = "Connect high-voltage 1000 V test leads and verify guard".to_string();
+        let mut col2_left = 0.0_f32;
+        let mut col15_right = 0.0_f32;
+        let mut edit_rect = egui::Rect::NOTHING;
+
+        for _ in 0..2 {
+            let _ = ctx.run(raw.clone(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let table_viewport_clip = ui.clip_rect();
+                    TableBuilder::new(ui)
+                        .id_salt("gate_span_test_tbl")
+                        .striped(true)
+                        .resizable(true)
+                        .column(Column::initial(38.0))
+                        .column(Column::initial(70.0))
+                        .column(Column::initial(92.0))
+                        .column(Column::initial(108.0))
+                        .column(Column::initial(48.0))
+                        .column(Column::initial(88.0))
+                        .column(Column::initial(124.0))
+                        .column(Column::initial(64.0))
+                        .column(Column::initial(92.0))
+                        .column(Column::initial(96.0))
+                        .column(Column::initial(108.0))
+                        .column(Column::initial(76.0))
+                        .column(Column::initial(72.0))
+                        .column(Column::initial(68.0))
+                        .column(Column::initial(200.0))
+                        .column(Column::initial(128.0))
+                        .column(Column::remainder().at_least(150.0))
+                        .body(|body| {
+                            body.heterogeneous_rows([44.0_f32].into_iter(), |mut row| {
+                                row.col(|ui| {
+                                    ui.label("On");
+                                });
+                                row.col(|ui| {
+                                    ui.label("GATE");
+                                });
+                                let mut span_min = egui::Pos2::ZERO;
+                                row.col(|ui| {
+                                    span_min = ui.max_rect().min;
+                                    col2_left = span_min.x;
+                                });
+                                for _ in 3..=14 {
+                                    row.col(|_ui| {});
+                                }
+                                row.col(|ui| {
+                                    let span_max = ui.max_rect().max;
+                                    col15_right = span_max.x;
+                                    let full_span = egui::Rect::from_min_max(span_min, span_max);
+                                    let span_rect = egui::Rect::from_min_max(
+                                        egui::pos2(full_span.left() + 2.0, full_span.top() + 2.0),
+                                        egui::pos2(
+                                            full_span.right() - 2.0,
+                                            full_span.bottom() - 2.0,
+                                        ),
+                                    );
+                                    let span_clip = table_viewport_clip.intersect(full_span);
+                                    let mut child = ui.new_child(
+                                        egui::UiBuilder::new().max_rect(span_rect).layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                        ),
+                                    );
+                                    child.set_clip_rect(span_clip);
+                                    let resp = child.add(
+                                        egui::TextEdit::multiline(&mut gate_msg)
+                                            .desired_rows(2)
+                                            .desired_width((span_rect.width() - 4.0).max(120.0)),
+                                    );
+                                    edit_rect = resp.rect;
+                                });
+                                row.col(|ui| {
+                                    ui.label("Action");
+                                });
+                            });
+                        });
+                });
+            });
+        }
+
+        let expected_span = col15_right - col2_left;
+        assert!(
+            expected_span > 1200.0,
+            "columns 2..=15 should span >1200px, got {expected_span}"
+        );
+        assert!(
+            edit_rect.width() >= expected_span - 20.0,
+            "Gate TextEdit width ({}) must span from Range (col 2) through Gate (col 15) ({expected_span})",
+            edit_rect.width()
+        );
     }
 }

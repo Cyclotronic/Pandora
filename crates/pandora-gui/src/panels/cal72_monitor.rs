@@ -1503,7 +1503,8 @@ impl Cal72MonitorPanel {
                 ui.label(
                     RichText::new(format!("{meters_summary} — {active_const_title} Stability"))
                         .size(20.5)
-                        .strong(),
+                        .strong()
+                        .color(pal.table_chart_title),
                 );
                 if app.cal72_active {
                     draw_pill(ui, "SESSION LIVE", Color32::WHITE, pal.good);
@@ -2974,7 +2975,7 @@ impl Cal72MonitorPanel {
                         RichText::new("Lab Ambient THP Sensor")
                             .size(12.5)
                             .strong()
-                            .color(pal.text_primary),
+                            .color(pal.table_chart_title),
                     );
                     ui.selectable_value(&mut thp_submode, 0, "Temp (°C)");
                     ui.selectable_value(&mut thp_submode, 1, "Humidity (%RH)");
@@ -4627,7 +4628,11 @@ impl Cal72MonitorPanel {
 
         ui.columns(2, |cols| {
             // Left Table: Projections at Most Common Temperatures in the Data + ACAL Guard Steps
-            cols[0].label(RichText::new("Most Common TEMP? Values & +30-Day Projections").strong());
+            cols[0].label(
+                RichText::new("Most Common TEMP? Values & +30-Day Projections")
+                    .strong()
+                    .color(pal.table_chart_title),
+            );
             cols[0].add_space(4.0);
             crate::theme::show_bidirectional_table(
                 &mut cols[0],
@@ -4705,8 +4710,11 @@ impl Cal72MonitorPanel {
             );
 
             // Right Table: Tempco & Drift Evolution Over Time Windows
-            cols[1]
-                .label(RichText::new("Tempco & Drift Rate Evolution Over Time Windows").strong());
+            cols[1].label(
+                RichText::new("Tempco & Drift Rate Evolution Over Time Windows")
+                    .strong()
+                    .color(pal.table_chart_title),
+            );
             cols[1].add_space(4.0);
             crate::theme::show_bidirectional_table(
                 &mut cols[1],
@@ -4809,7 +4817,11 @@ impl Cal72MonitorPanel {
             });
 
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("{} — Tracked CSV File:", slot.label)).strong());
+            ui.label(
+                RichText::new(format!("{} — Tracked CSV File:", slot.label))
+                    .strong()
+                    .color(pal.table_chart_title),
+            );
             ui.monospace(&csv_label);
             ui.label(
                 RichText::new(format!("({} rows, newest first)", slot.samples.len()))

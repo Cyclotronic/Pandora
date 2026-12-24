@@ -1260,7 +1260,7 @@ impl Cal72AnalyzerPanel {
                             ))
                             .size(13.0)
                             .strong()
-                            .color(pal.text_primary),
+                            .color(pal.table_chart_title),
                         );
                     }
 
@@ -1633,7 +1633,7 @@ impl Cal72AnalyzerPanel {
                         RichText::new(format!("{meter_hdr} — {const_short} ppms vs TEMP? (°C)"))
                             .size(13.0)
                             .strong()
-                            .color(pal.text_primary),
+                            .color(pal.table_chart_title),
                     );
 
                     let tt = &deep.temp_trends;
@@ -1836,7 +1836,7 @@ impl Cal72AnalyzerPanel {
                             RichText::new(format!("{meter_hdr} — Internal Temperature TEMP? (°C)"))
                                 .size(13.0)
                                 .strong()
-                                .color(pal.text_primary),
+                                .color(pal.table_chart_title),
                         );
                     }
 
@@ -2022,7 +2022,7 @@ impl Cal72AnalyzerPanel {
                             RichText::new(format!("{meter_hdr} — {sub_title}"))
                                 .size(12.6)
                                 .strong()
-                                .color(pal.text_primary),
+                                .color(pal.table_chart_title),
                         );
                         ui.separator();
                         ui.selectable_value(&mut app.cal72_bottom_right_chart, 0, "Ref");
@@ -2575,7 +2575,8 @@ impl Cal72AnalyzerPanel {
                     "{meter_hdr} — {const_short} Thermal Hysteresis Loop"
                 ))
                 .size(12.6)
-                .strong(),
+                .strong()
+                .color(pal.table_chart_title),
             );
             let hys_leg = [
                 (LegendGlyph::FilledTriangle(pal.fail), "Warming (dT/dt > 0)"),
@@ -2751,7 +2752,8 @@ impl Cal72AnalyzerPanel {
                     "{meter_hdr} — Internal TEMP? Occupancy Distribution (0.5 °C Bins)"
                 ))
                 .size(12.6)
-                .strong(),
+                .strong()
+                .color(pal.table_chart_title),
             );
             let hist_leg = [(LegendGlyph::ShadedBand(col), "Session Share (%) per 0.5 °C")];
             draw_external_legend(&mut cols[1], pal, &hist_leg);
@@ -2840,7 +2842,8 @@ impl Cal72AnalyzerPanel {
                     deep.iso_thermal.tolerance_c,
                     deep.iso_thermal.matched_rows.len()
                 ))
-                .strong(),
+                .strong()
+                .color(pal.table_chart_title),
             );
             cols[0].add_space(3.0);
             egui::Frame::NONE.show(&mut cols[0], |ui| {
@@ -2929,7 +2932,8 @@ impl Cal72AnalyzerPanel {
                 RichText::new(
                     "All Recurring Constant-TEMP? Strata (Click any band to inspect its records)",
                 )
-                .strong(),
+                .strong()
+                .color(pal.table_chart_title),
             );
             cols[1].add_space(3.0);
             let mut pick_band_temp: Option<f64> = None;
@@ -3268,7 +3272,11 @@ impl Cal72AnalyzerPanel {
         ui.add_space(7.0);
         ui.columns(2, |cols| {
             cols[0].push_id("deep_horizons_col_scope_v2", |ui| {
-                ui.label(RichText::new("Cumulative Forecast Horizons (+1d to +1 Year)").strong());
+                ui.label(
+                    RichText::new("Cumulative Forecast Horizons (+1d to +1 Year)")
+                        .strong()
+                        .color(pal.table_chart_title),
+                );
                 crate::theme::show_bidirectional_table(
                     ui,
                     "deep_horizons_hscroll_v2",
@@ -3332,7 +3340,8 @@ impl Cal72AnalyzerPanel {
             cols[1].push_id("deep_budgets_col_scope_v2", |ui| {
                 ui.label(
                     RichText::new("Time to Consume 3458A Metrology Budgets (Point & 95% CI)")
-                        .strong(),
+                        .strong()
+                        .color(pal.table_chart_title),
                 );
                 crate::theme::show_bidirectional_table(
                     ui,
@@ -3659,7 +3668,8 @@ impl Cal72AnalyzerPanel {
             cols[0].label(
                 RichText::new(format!("{meter_hdr} — {const_short} Log-Log Allan σy(τ)"))
                     .size(12.6)
-                    .strong(),
+                    .strong()
+                    .color(pal.table_chart_title),
             );
             let allan_leg = [
                 (LegendGlyph::SolidLine(col), "Temp-Norm σy(τ)"),
@@ -3863,7 +3873,8 @@ impl Cal72AnalyzerPanel {
         ui.columns(2, |cols| {
             cols[0].label(
                 RichText::new("Verified Persistent Step Jumps (Gap-Filtered & Post-Step Verified)")
-                    .strong(),
+                    .strong()
+                    .color(pal.table_chart_title),
             );
             if st.step_jumps.is_empty() {
                 cols[0].label(

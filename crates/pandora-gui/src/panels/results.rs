@@ -303,7 +303,8 @@ impl ResultsPanel {
                 ui.label(
                     RichText::new("Calibration Results")
                         .size(15.5)
-                        .strong(),
+                        .strong()
+                        .color(pal.table_chart_title),
                 );
                 ui.separator();
                 ui.label(RichText::new("Stage:").size(12.0).strong());

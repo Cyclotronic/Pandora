@@ -192,6 +192,8 @@ pub struct Palette {
     pub text_primary: Color32,
     pub text_secondary: Color32,
     pub text_muted: Color32,
+    /// High-contrast title color for all table and chart titles (#FFD700 dark / #0057B7 light).
+    pub table_chart_title: Color32,
     pub accent: Color32,
     pub accent_soft_bg: Color32,
     pub source_digits: Color32,
@@ -224,6 +226,7 @@ impl Palette {
                 text_primary: Color32::from_rgb(248, 250, 252),
                 text_secondary: Color32::from_rgb(203, 213, 225),
                 text_muted: Color32::from_rgb(148, 163, 184),
+                table_chart_title: Color32::from_rgb(0xFF, 0xD7, 0x00),
                 accent: Color32::from_rgb(14, 165, 233),
                 accent_soft_bg: Color32::from_rgb(17, 48, 78),
                 source_digits: Color32::from_rgb(251, 191, 36),
@@ -253,6 +256,7 @@ impl Palette {
                 text_primary: Color32::from_rgb(9, 14, 23),
                 text_secondary: Color32::from_rgb(30, 41, 59),
                 text_muted: Color32::from_rgb(71, 85, 105),
+                table_chart_title: Color32::from_rgb(0x00, 0x57, 0xB7),
                 accent: Color32::from_rgb(2, 106, 199),
                 accent_soft_bg: Color32::from_rgb(214, 234, 253),
                 source_digits: Color32::from_rgb(180, 83, 9),
@@ -3664,5 +3668,13 @@ mod tests {
             dec.iter().any(|p| (p[1] - 42.5).abs() < 1e-9),
             "peak extrema must survive decimation even when bucket[0] was NaN"
         );
+    }
+
+    #[test]
+    fn table_and_chart_title_colors_match_high_contrast_spec() {
+        let dark = Palette::for_mode(ThemeMode::Dark);
+        let light = Palette::for_mode(ThemeMode::Light);
+        assert_eq!(dark.table_chart_title, Color32::from_rgb(0xFF, 0xD7, 0x00));
+        assert_eq!(light.table_chart_title, Color32::from_rgb(0x00, 0x57, 0xB7));
     }
 }

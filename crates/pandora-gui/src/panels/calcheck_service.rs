@@ -1618,7 +1618,8 @@ impl ServiceFunctionsPanel {
                                 bar_items.len()
                             ))
                             .size(13.8)
-                            .strong(),
+                            .strong()
+                            .color(pal.table_chart_title),
                         );
                         draw_pill(
                             ui,
@@ -1767,7 +1768,12 @@ impl ServiceFunctionsPanel {
         };
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(hist_title).size(15.0).strong());
+            ui.label(
+                RichText::new(hist_title)
+                    .size(15.0)
+                    .strong()
+                    .color(pal.table_chart_title),
+            );
             ui.add_space(4.0);
             let filt = self.constant_filter.trim().to_ascii_uppercase();
             let filtered: Vec<&CalCheckHistoryRow> = active_hist_rows
@@ -1880,7 +1886,8 @@ impl ServiceFunctionsPanel {
                         self.fault_queue_log.len()
                     ))
                     .size(15.0)
-                    .strong(),
+                    .strong()
+                    .color(pal.table_chart_title),
                 );
                 if let Some((code, ref f)) = self.last_self_test {
                     draw_pill(
@@ -3971,7 +3978,8 @@ impl LinearitySweepPanel {
                         self.sweep.step_count
                     ))
                     .size(13.5)
-                    .strong(),
+                    .strong()
+                    .color(pal.table_chart_title),
                 );
                 if self.link.is_pinned()
                     && ui

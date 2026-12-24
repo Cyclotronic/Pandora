@@ -826,7 +826,8 @@ impl Datalogger3458aPanel {
                 ui.label(
                     RichText::new("Combined All-Meters Summary Chart")
                         .size(14.0)
-                        .strong(),
+                        .strong()
+                        .color(pal.table_chart_title),
                 );
                 if has_global {
                     ui.label(
@@ -1120,7 +1121,8 @@ impl Datalogger3458aPanel {
                 ui.label(
                     RichText::new("Live Time-Series & GUM Uncertainty Distribution")
                         .size(14.0)
-                        .strong(),
+                        .strong()
+                        .color(pal.table_chart_title),
                 );
                 ui.separator();
                 for (i, m) in app.datalogger_3458a.meter_configs.iter().enumerate() {
@@ -1404,7 +1406,8 @@ impl Datalogger3458aPanel {
                                 cfg.label
                             ))
                             .size(13.5)
-                            .strong(),
+                            .strong()
+                            .color(pal.table_chart_title),
                         );
                         if let Some(ref tc) = tempco {
                             let tc_ppm = tc
@@ -1599,7 +1602,8 @@ impl Datalogger3458aPanel {
             ui.label(
                 RichText::new("Multi-Meter Datalogger Summary")
                     .size(13.5)
-                    .strong(),
+                    .strong()
+                    .color(pal.table_chart_title),
             );
             ui.add_space(4.0);
             crate::theme::show_bidirectional_table(

@@ -4,6 +4,16 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.112] - 2026-12-24
+
+### Changed
+- **High-Contrast Table & Chart Titles Across All GUI Apps (`pandora-gui`)**:
+  - Added the semantic `Palette::table_chart_title` token (`#FFD700` gold in Dark themes, `#0057B7` cobalt blue in Light themes) and applied it consistently to table and chart titles across `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA` (Calibration Results, Error vs Specification & Environmental THP charts, Test Points Editor, AC Flatness & Linearity Sweep charts/tables, CalCheck & Fault History, Calibration Vault, I/O Stream & Activity Log, 3458A 2x2 Stability/Tempco/Hysteresis/Distribution/Allan/Forecast/Budget/Step charts & tables, Multi-Meter Datalogger charts & summary table, 3458A Service History, and Pandora-PPA VI-Tracer, Thermal Sweep & TC charts, and Measurement Data Table).
+
+### Fixed
+- **Test Points Editor Gate Row Merged Prompt Field (`pandora-gui`)**:
+  - Fixed Gate rows (`Func = GATE`) in the Custom Editable Test Points Editor table so the operator gate message text box merges all unused columns (`Range` through `Gate`, columns 2..=15) into a single continuous full-width editor matching the web interface, adapting dynamically to live column resizes, clipping cleanly to the table's horizontal scroll viewport, and preserving full click-to-edit and right-click context menu interaction across the entire merged span.
+
 ## [0.6.111] - 2026-12-24
 
 ### Added

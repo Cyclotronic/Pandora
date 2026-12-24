@@ -1704,7 +1704,8 @@ impl Service3458aPanel {
                     ui.label(
                         RichText::new("Self-Test & Fault / Condition History")
                             .size(13.5)
-                            .strong(),
+                            .strong()
+                            .color(pal.table_chart_title),
                     );
                     ui.add_space(6.0);
 

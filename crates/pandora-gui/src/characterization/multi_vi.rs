@@ -476,7 +476,7 @@ fn draw_single_vi_pane(
                     RichText::new(&pane.title)
                         .strong()
                         .size(12.0)
-                        .color(pal.text_primary),
+                        .color(pal.table_chart_title),
                 );
                 ui.label(
                     RichText::new(format!("[{bound_label}]"))

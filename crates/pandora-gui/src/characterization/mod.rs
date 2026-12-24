@@ -2338,7 +2338,9 @@ impl CharacterizationApp {
 
     fn draw_data_table_workspace(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         ui.horizontal_wrapped(|ui| {
-            ui.heading("Measurement Data Table & Export");
+            ui.heading(
+                RichText::new("Measurement Data Table & Export").color(pal.table_chart_title),
+            );
             ui.add_space(10.0);
             if let Some(fam) = &self.active_family {
                 if ui.button("📋 Copy CSV").clicked() {
@@ -2593,7 +2595,10 @@ impl CharacterizationApp {
     }
 
     fn draw_io_log_workspace(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        ui.heading("I/O Stream Log, GPIB Bus Scanner & Manual Console");
+        ui.heading(
+            RichText::new("I/O Stream Log, GPIB Bus Scanner & Manual Console")
+                .color(pal.table_chart_title),
+        );
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(
                 &mut self.io_subtab,

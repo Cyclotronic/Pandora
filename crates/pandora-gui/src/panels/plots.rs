@@ -463,7 +463,10 @@ impl PlotsPanel {
                 }
                 return;
             }
-            ui.heading("Error vs Specification & Point Inspection");
+            ui.heading(
+                RichText::new("Error vs Specification & Point Inspection")
+                    .color(pal.table_chart_title),
+            );
             ui.label(
                 RichText::new(
                     "Completed calibration points appear here with ±U(k=2) uncertainty bars against ±30% / ±60% / ±100% specification limits.",
@@ -3009,7 +3012,12 @@ impl PlotsPanel {
                             pts: Vec<(f64, f64, f64)>,
                             yb: (f64, f64),
                             col: Color32| {
-            ui.label(RichText::new(title).size(12.2).strong().color(col));
+            ui.label(
+                RichText::new(title)
+                    .size(12.2)
+                    .strong()
+                    .color(pal.table_chart_title),
+            );
             let h_def = (ui.available_height() - 12.0).max(110.0);
             let h = crate::theme::resizable_chart_height(ui, id_str, h_def, 100.0, 700.0);
             let pts_for_tip = pts.clone();

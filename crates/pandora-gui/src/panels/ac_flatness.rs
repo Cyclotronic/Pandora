@@ -2194,7 +2194,8 @@ impl AcFlatnessPanel {
                         self.records.len()
                     ))
                     .size(13.5)
-                    .strong(),
+                    .strong()
+                    .color(pal.table_chart_title),
                 );
                 if self.link.is_pinned()
                     && ui

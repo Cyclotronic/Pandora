@@ -22,7 +22,7 @@ fn human_category_name(cat: ConstantCategory) -> &'static str {
 impl VaultPanel {
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         let is_datron = app.flavor == crate::AppFlavor::Datron4708;
-        ui.heading("Calibration Constants & Backups");
+        ui.heading(RichText::new("Calibration Constants & Backups").color(pal.table_chart_title));
         ui.label(
             RichText::new(if is_datron {
                 "Capture SHA-256 verified Datron X0..X8 calibration store archives, HP 3458A CAL? dumps, and compare archived snapshots."

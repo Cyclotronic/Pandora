@@ -91,7 +91,9 @@ impl GpibMonitor {
         }
 
         // The tabs sit on their own wrapping row: sharing the title's row drew them over it.
-        ui.heading("I/O Stream Log & Diagnostic Console");
+        ui.heading(
+            RichText::new("I/O Stream Log & Diagnostic Console").color(pal.table_chart_title),
+        );
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(
                 &mut app.monitor_subtab,
@@ -1634,7 +1636,11 @@ impl GpibMonitor {
 
     fn show_activity_log(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Session Activity, Backup & Fault History").strong());
+            ui.label(
+                RichText::new("Session Activity, Backup & Fault History")
+                    .strong()
+                    .color(pal.table_chart_title),
+            );
             if ui.button("Save Debug Log (.log)").clicked() {
                 let _ = app.save_diagnostic_log_file();
             }
