@@ -129,6 +129,8 @@ fn readback_source_3458a(config: &RunConfiguration) -> ReadbackSource {
         (crate::PrimaryReferenceDmm::Datron1281, false) => ReadbackSource::Datron1281,
         (crate::PrimaryReferenceDmm::Keithley2001, true) => ReadbackSource::SimulatedKeithley2001,
         (crate::PrimaryReferenceDmm::Keithley2001, false) => ReadbackSource::Keithley2001,
+        (crate::PrimaryReferenceDmm::Hp34420a, true) => ReadbackSource::SimulatedHp34420a,
+        (crate::PrimaryReferenceDmm::Hp34420a, false) => ReadbackSource::Hp34420a,
         (crate::PrimaryReferenceDmm::Hp3458A, true) => ReadbackSource::SimulatedHp3458A,
         (crate::PrimaryReferenceDmm::Hp3458A, false) => ReadbackSource::Hp3458A,
     }
@@ -1636,6 +1638,61 @@ impl EngineWorker {
                             self.emit_error(
                                 &format!(
                                     "Keithley 2001 connect ({})",
+                                    config.meter_endpoint.bus_summary()
+                                ),
+                                e.to_string(),
+                            );
+                        }
+                    }
+                } else if config.meter_3458a_enabled
+                    && config.primary_dmm == crate::PrimaryReferenceDmm::Hp34420a
+                {
+                    let nvm_tgt = config.meter_endpoint.format_bus_target("HP 34420A", true);
+                    match self.hub.open_session_with_timeout(
+                        &nvm_tgt,
+                        config.meter_endpoint.clone(),
+                        WriteGateMode::VerificationOutput {
+                            allow_hv_above_100v: false,
+                        },
+                        tmo,
+                    ) {
+                        Ok(mut sess) => {
+                            let _ = sess.clear();
+                            let mut nvm =
+                                pandora_instruments::Hp34420aDriver::new(sess).with_timeout(tmo);
+                            match nvm.initialize() {
+                                Ok(id) => {
+                                    meter_desc = Some(format!(
+                                        "{} {} (SN {}, FW {})",
+                                        id.manufacturer, id.model, id.serial, id.firmware
+                                    ));
+                                    let _ = self
+                                        .ev_tx
+                                        .send(EngineEvent::Hp34420aState(nvm.live_state().clone()));
+                                }
+                                Err(e) => {
+                                    let _ = self.ev_tx.send(EngineEvent::Hp34420aState(
+                                        pandora_instruments::Hp34420aLiveState::unknown(
+                                            e.to_string(),
+                                        ),
+                                    ));
+                                    self.emit_error(
+                                        &format!(
+                                            "HP 34420A identify ({})",
+                                            config.meter_endpoint.bus_summary()
+                                        ),
+                                        e.to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = self.ev_tx.send(EngineEvent::Hp34420aState(
+                                pandora_instruments::Hp34420aLiveState::unknown(e.to_string()),
+                            ));
+                            self.emit_error(
+                                &format!(
+                                    "HP 34420A connect ({})",
                                     config.meter_endpoint.bus_summary()
                                 ),
                                 e.to_string(),

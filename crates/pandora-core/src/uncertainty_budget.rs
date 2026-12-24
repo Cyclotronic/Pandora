@@ -14,6 +14,9 @@ use pandora_instruments::datron1281::{
     datron1281_uncertainty_for_value, Datron1281CalWindow, Datron1281Function,
 };
 use pandora_instruments::datron4708::DatronModel;
+use pandora_instruments::hp34420a::{
+    hp34420a_uncertainty_for_value, Hp34420aCalWindow, Hp34420aFunction,
+};
 use pandora_instruments::keithley2001::{
     keithley2001_uncertainty_for_value, Keithley2001CalWindow, Keithley2001Function,
 };
@@ -45,15 +48,18 @@ pub enum ReferenceInstrumentKind {
     Keithley2002,
     /// Datron / Wavetek Model 1281 8.5-digit Standards Lab DMM (printed specs).
     Datron1281,
+    /// HP / Agilent / Keysight 34420A 7.5-digit NanoVolt / Micro-Ohm Meter (printed specs).
+    Hp34420a,
 }
 
 impl ReferenceInstrumentKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Hp3458A,
         Self::Fluke5790A,
         Self::Keithley2001,
         Self::Keithley2002,
         Self::Datron1281,
+        Self::Hp34420a,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -63,6 +69,7 @@ impl ReferenceInstrumentKind {
             Self::Keithley2001 => "Keithley 2001",
             Self::Keithley2002 => "Keithley 2002",
             Self::Datron1281 => "Datron 1281",
+            Self::Hp34420a => "HP 34420A",
         }
     }
 }
@@ -292,6 +299,23 @@ fn map_k2001_window(interval: CalInterval) -> Keithley2001CalWindow {
     }
 }
 
+fn map_hp34420a_function(func: &str) -> Option<Hp34420aFunction> {
+    match func.trim().to_ascii_uppercase().as_str() {
+        "DCV" => Some(Hp34420aFunction::DcVoltsCh1),
+        "OHM" | "OHMF" | "RES4W" => Some(Hp34420aFunction::Ohms4W),
+        "OHM2W" | "RES2W" => Some(Hp34420aFunction::Ohms2W),
+        _ => None,
+    }
+}
+
+fn map_hp34420a_window(interval: CalInterval) -> Hp34420aCalWindow {
+    match interval {
+        CalInterval::Hours24 => Hp34420aCalWindow::Hours24,
+        CalInterval::Days90 => Hp34420aCalWindow::Days90,
+        CalInterval::Year1 | CalInterval::Years2 => Hp34420aCalWindow::Year1,
+    }
+}
+
 fn map_k2002_function(func: &str) -> Option<Keithley2002Function> {
     match func.trim().to_ascii_uppercase().as_str() {
         "DCV" => Some(Keithley2002Function::DcVolts),
@@ -514,6 +538,13 @@ pub fn evaluate_point_uncertainty(
                     use_1801,
                 )
                 .and_then(|u| u.ppm_uncertainty)
+            });
+            (lbl, ppm)
+        } else if budget.reference_instrument == ReferenceInstrumentKind::Hp34420a {
+            let lbl = "HP 34420A".to_string();
+            let ppm = map_hp34420a_function(&fc).and_then(|hfn| {
+                hp34420a_uncertainty_for_value(hfn, pt.value, map_hp34420a_window(interval))
+                    .map(|u| u.total_ppm)
             });
             (lbl, ppm)
         } else if budget.reference_instrument == ReferenceInstrumentKind::Keithley2002 {

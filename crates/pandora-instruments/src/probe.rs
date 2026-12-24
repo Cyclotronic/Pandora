@@ -21,6 +21,7 @@ pub enum InstrumentProbeKind {
     Fluke57xx,
     Datron4708,
     Hp3458A,
+    Hp34420a,
     Fluke5790A,
     Keithley2001,
     Keithley2002,
@@ -34,6 +35,7 @@ impl InstrumentProbeKind {
             Self::Fluke57xx => "Fluke 5700A / 5720A / 5730A",
             Self::Datron4708 => "Datron 4708 / 4808",
             Self::Hp3458A => "HP / Agilent / Keysight 3458A",
+            Self::Hp34420a => "HP / Agilent / Keysight 34420A",
             Self::Fluke5790A => "Fluke 5790A / 5790B",
             Self::Keithley2001 => "Keithley Model 2001",
             Self::Keithley2002 => "Keithley Model 2002",
@@ -65,6 +67,13 @@ impl InstrumentProbeKind {
                 supports_cal_date: true,
                 supports_display_text: true,
                 max_display_chars: 16,
+            },
+            Self::Hp34420a => InstrumentProbeCapabilities {
+                id_query: "*IDN?",
+                supports_serial: true,
+                supports_cal_date: true,
+                supports_display_text: true,
+                max_display_chars: 12,
             },
             Self::Fluke5790A => InstrumentProbeCapabilities {
                 id_query: "*IDN?",
@@ -582,6 +591,7 @@ pub fn validate_instrument_endpoint(
             }
         },
         InstrumentProbeKind::Fluke57xx
+        | InstrumentProbeKind::Hp34420a
         | InstrumentProbeKind::Fluke5790A
         | InstrumentProbeKind::Keithley2001
         | InstrumentProbeKind::Keithley2002

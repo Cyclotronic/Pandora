@@ -15,6 +15,7 @@ pub enum GpibScannedKind {
     Datron4708Or4808,
     Datron1281,
     Keithley2001,
+    Hp34420a,
     OtherScpi,
 }
 
@@ -215,6 +216,8 @@ where
                             GpibScannedKind::Datron1281
                         } else if up.contains("KEITHLEY") && up.contains("2001") {
                             GpibScannedKind::Keithley2001
+                        } else if up.contains("34420") {
+                            GpibScannedKind::Hp34420a
                         } else {
                             GpibScannedKind::OtherScpi
                         };

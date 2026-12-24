@@ -339,6 +339,7 @@ pub struct SimBench {
     pub fluke5790a: Sim5790AState,
     pub datron1281: SimDatron1281State,
     pub keithley2001: SimKeithley2001State,
+    pub hp34420a: SimHp34420aState,
 }
 
 impl Default for SimBench {
@@ -367,6 +368,7 @@ impl SimBench {
             fluke5790a: Sim5790AState::new(),
             datron1281: SimDatron1281State::new(seed ^ 0x1281_DDDD_8888_0029),
             keithley2001: SimKeithley2001State::new(seed ^ 0x2001_EEEE_9999_0037),
+            hp34420a: SimHp34420aState::new(seed ^ 0x3442_0A0A_7777_0043),
         }
     }
 
@@ -4467,8 +4469,17 @@ impl SimSession {
         self.target_name.to_ascii_uppercase().contains("2001")
     }
 
+    fn is_hp34420a(&self) -> bool {
+        if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
+            if profile.to_ascii_uppercase().contains("34420") {
+                return true;
+            }
+        }
+        self.target_name.to_ascii_uppercase().contains("34420")
+    }
+
     fn is_datron(&self) -> bool {
-        if self.is_datron1281() || self.is_keithley2001() {
+        if self.is_datron1281() || self.is_keithley2001() || self.is_hp34420a() {
             return false;
         }
         if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
@@ -4495,7 +4506,12 @@ impl SimSession {
     }
 
     fn is_meter(&self) -> bool {
-        if self.is_datron() || self.is_datron1281() || self.is_keithley2001() || self.is_5790a() {
+        if self.is_datron()
+            || self.is_datron1281()
+            || self.is_keithley2001()
+            || self.is_hp34420a()
+            || self.is_5790a()
+        {
             return false;
         }
         if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
@@ -4660,6 +4676,12 @@ impl GpibSession for SimSession {
                     (None, 0.0)
                 };
                 b.keithley2001.process_commands(cmd, src_val, src_freq);
+            } else if self.is_hp34420a() {
+                let src_val = b
+                    .calibrator
+                    .terminal_output()
+                    .or_else(|| b.datron.terminal_output());
+                b.hp34420a.process_commands(cmd, src_val);
             } else if self.is_datron() {
                 b.datron.handle_command_chain(cmd);
             } else if self.is_5790a() {
@@ -4719,6 +4741,8 @@ impl GpibSession for SimSession {
                 b.datron1281.tx_queue.pop_front()
             } else if self.is_keithley2001() {
                 b.keithley2001.tx_queue.pop_front()
+            } else if self.is_hp34420a() {
+                b.hp34420a.tx_queue.pop_front()
             } else if self.is_datron() {
                 b.datron.tx_queue.pop_front()
             } else if self.is_5790a() {
@@ -4781,6 +4805,12 @@ impl GpibSession for SimSession {
                 } else {
                     0x90
                 }
+            } else if self.is_hp34420a() {
+                if b.hp34420a.tx_queue.is_empty() {
+                    0x80
+                } else {
+                    0x90
+                }
             } else if self.is_datron() {
                 b.datron.stb_byte()
             } else if self.is_5790a() {
@@ -4820,6 +4850,8 @@ impl GpibSession for SimSession {
                 b.datron1281.tx_queue.clear();
             } else if self.is_keithley2001() {
                 b.keithley2001.tx_queue.clear();
+            } else if self.is_hp34420a() {
+                b.hp34420a.tx_queue.clear();
             } else if self.is_datron() {
                 b.datron.clear_io();
             } else if self.is_5790a() {
@@ -4848,6 +4880,131 @@ impl GpibSession for SimSession {
             Duration::ZERO,
         );
         Ok(())
+    }
+}
+
+pub struct SimHp34420aState {
+    pub active_function: String,
+    pub active_channel: String,
+    pub null_enabled: bool,
+    pub null_offset_si: f64,
+    pub adjustment_secured: bool,
+    pub adjustment_count: u32,
+    pub adjustment_string: String,
+    pub errors: VecDeque<(i32, String)>,
+    pub(crate) tx_queue: VecDeque<SimReply>,
+    pub rng: SimRng,
+}
+
+impl SimHp34420aState {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            active_function: "VOLT:DC".to_string(),
+            active_channel: "FRON1".to_string(),
+            null_enabled: false,
+            null_offset_si: 0.0,
+            adjustment_secured: true,
+            adjustment_count: 12,
+            adjustment_string: "SIM FACTORY CAL".to_string(),
+            errors: VecDeque::new(),
+            tx_queue: VecDeque::new(),
+            rng: SimRng::new(seed),
+        }
+    }
+
+    pub fn process_commands(&mut self, cmd: &str, source_val: Option<f64>) {
+        for raw_sub in cmd.split(';') {
+            let sub = raw_sub.trim();
+            if sub.is_empty() {
+                continue;
+            }
+            let up = sub.to_ascii_uppercase();
+            if up == "*IDN?" {
+                self.tx_queue.push_back(SimReply::Message(
+                    "HEWLETT-PACKARD,34420A,US00034420,10-5-2".to_string(),
+                ));
+            } else if up == "*TST?" {
+                self.tx_queue.push_back(SimReply::Message("+0".to_string()));
+            } else if up == "*CLS" {
+                self.errors.clear();
+            } else if up == "SYST:ERR?" {
+                if let Some((code, msg)) = self.errors.pop_front() {
+                    self.tx_queue
+                        .push_back(SimReply::Message(format!("{code},\"{msg}\"")));
+                } else {
+                    self.tx_queue
+                        .push_back(SimReply::Message("+0,\"No error\"".to_string()));
+                }
+            } else if up == "SYST:VERS?" {
+                self.tx_queue
+                    .push_back(SimReply::Message("1994.0".to_string()));
+            } else if up == "ROUT:TERM?" {
+                self.tx_queue
+                    .push_back(SimReply::Message(self.active_channel.clone()));
+            } else if let Some(ch) = up.strip_prefix("ROUT:TERM ") {
+                self.active_channel = ch.trim().to_string();
+            } else if up.starts_with("CONF:VOLT:DC:RAT") {
+                self.active_function = "VOLT:DC:RAT".to_string();
+            } else if up.starts_with("CONF:VOLT:DC:DIFF") {
+                self.active_function = "VOLT:DC:DIFF".to_string();
+            } else if up.starts_with("CONF:VOLT:DC") {
+                self.active_function = "VOLT:DC".to_string();
+                if up.contains("FRON2") {
+                    self.active_channel = "FRON2".to_string();
+                } else if up.contains("FRON1") {
+                    self.active_channel = "FRON1".to_string();
+                }
+            } else if up.starts_with("CONF:FRES") {
+                self.active_function = "FRES".to_string();
+            } else if up.starts_with("CONF:RES") {
+                self.active_function = "RES".to_string();
+            } else if up == "CALC:STAT ON" || up == "CALC:STAT 1" {
+                self.null_enabled = true;
+            } else if up == "CALC:STAT OFF" || up == "CALC:STAT 0" {
+                self.null_enabled = false;
+            } else if up == "CALC:NULL:OFFS?" {
+                self.tx_queue
+                    .push_back(SimReply::Message(fmt_sci_c(self.null_offset_si, 8, true)));
+            } else if let Some(rest) = up.strip_prefix("CALC:NULL:OFFS ") {
+                if let Ok(v) = rest.trim().parse::<f64>() {
+                    self.null_offset_si = v;
+                }
+            } else if up == "CAL:SEC:STAT?" {
+                self.tx_queue.push_back(SimReply::Message(
+                    if self.adjustment_secured { "1" } else { "0" }.to_string(),
+                ));
+            } else if up.starts_with("CAL:SEC:STAT OFF") {
+                self.adjustment_secured = false;
+            } else if up.starts_with("CAL:SEC:STAT ON") {
+                self.adjustment_secured = true;
+            } else if up == "CAL:COUN?" {
+                self.tx_queue
+                    .push_back(SimReply::Message(self.adjustment_count.to_string()));
+            } else if up == "CAL:STR?" {
+                self.tx_queue
+                    .push_back(SimReply::Message(format!("\"{}\"", self.adjustment_string)));
+            } else if let Some(rest) = sub.strip_prefix("CAL:STR ") {
+                self.adjustment_string = rest.trim().trim_matches('"').to_string();
+            } else if up == ":CAL?" || up == "CAL?" {
+                if self.adjustment_secured {
+                    self.errors
+                        .push_back((705, "Cal aborted: instrument is secured".to_string()));
+                    self.tx_queue.push_back(SimReply::Message("+1".to_string()));
+                } else {
+                    self.adjustment_count += 1;
+                    self.tx_queue.push_back(SimReply::Message("+0".to_string()));
+                }
+            } else if up == "READ?" || up == "FETC?" {
+                let raw = source_val.unwrap_or(0.0) + self.rng.gauss(0.0, 2.5e-9);
+                let val = if self.null_enabled {
+                    raw - self.null_offset_si
+                } else {
+                    raw
+                };
+                self.tx_queue
+                    .push_back(SimReply::Message(fmt_sci_c(val, 8, true)));
+            }
+        }
     }
 }
 

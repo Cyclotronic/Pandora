@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.101] - 2026-12-24
+
+### Added
+- **HP / Agilent / Keysight 34420A 7½-Digit NanoVolt / Micro-Ohm Meter Support (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added standalone IEEE-488.2 / SCPI-1994.0 driver (`pandora_instruments::hp34420a`) covering Channel 1 DCV (`1 mV`–`100 V`, `±150 V` peak ceiling), Channel 2 DCV (`10 mV`–`10 V`, `±12 V` peak ceiling, explicitly rejecting `1 mV` / `100 V` on CH2), CH1/CH2 Ratio (`VOLT:DC:RAT`), CH1−CH2 Difference (`VOLT:DC:DIFF`), 2-Wire and 4-Wire Ohms (`1 Ω`–`1 MΩ`), Offset-Compensated Ohms (`FRES:OCOMP`), Low-Power 4W Ohms (`1 Ω`–`100 kΩ`), and Voltage-Limited / Dry-Circuit 4W Ohms (`1 Ω`–`1 kΩ`, `20 mV` / `100 mV` / `500 mV` clamp).
+  - Added zero-point nulling (`acquire_zero_point_null` via `CALC:FUNC NULL; CALC:NULL:OFFS; CALC:STAT ON`), polarity-reversed thermal EMF cancellation (`compute_thermal_reversal`: `(+V − (−V)) / 2` and residual thermal EMF `(+V + (−V)) / 2`), analog/digital input filter controls, overload sentinel (`±9.9E37`) detection, `*TST?` self-test, safe `CH1 100 V DCV` parking, and BIPM/GUM-compliant **Adjustment** routines (both Standard and Low-Level PCAL steps gated behind `WriteGateMode::CalibrationUnlocked` and `CAL:SEC:STAT OFF`).
+  - Added printed HP/Agilent 34420A (`24 Hours`, `90 Days`, `1 Year`) accuracy specification tables wired into the **Test Points Uncertainty Editor** and **Uncertainty Calculation PDF Report** (`ReferenceInstrumentKind::Hp34420a`), plus embedded offline reference documentation (`all_reference_docs()`) referencing public nanovoltmeter and divider technical guides.
+  - Added deterministic `SimHp34420aState` simulator support, GPIB bus scanner identification (`GpibScannedKind::Hp34420a`), non-disruptive configuration probe (`InstrumentProbeKind::Hp34420a`), and **Primary Reference DMM (`HP 3458A` / `Datron 1281` / `Keithley 2001` / `HP 34420A`)** + **HP 34420A Nanovoltmeter Controls** in Bench Connection, Linearity, and AC Flatness panels.
+- **External Precision Low-Voltage Divider (`Keithley 262` & Custom/DIY) for `< 100 mV` Extended Calibration (`pandora-core`, `pandora-gui`)**:
+  - Added `pandora_core::divider` with a built-in **Keithley Model 262** preset (`÷10` through `÷100000`) and **Custom / DIY Divider** profiles, full asset & environmental metadata (`make`, `model`, `serial_number`, ambient temperature/RH/pressure, characterization timestamp, notes), and JSON profile persistence.
+  - Added safe calibrator voltage planning (`compute_calibrator_source_voltage` enforcing both calibrator and divider max-input ceilings and standby-before-tap-change checkpoints), polarity-reversed thermal EMF cancellation (`compute_thermal_emf_reversed`), RSS divider ratio uncertainty propagation (`propagate_divider_uncertainty_ppm`), a built-in bench tap characterization helper (`characterize_divider_tap`), and Bench Connection GUI controls.
+
 ## [0.6.100] - 2026-12-24
 
 ### Added

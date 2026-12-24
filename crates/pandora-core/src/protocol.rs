@@ -168,16 +168,24 @@ pub enum PrimaryReferenceDmm {
     Datron1281,
     /// Keithley Model 2001 7½-Digit High Performance DMM (with B-firmware 1801 preamp support).
     Keithley2001,
+    /// HP / Agilent / Keysight 34420A 7½-Digit NanoVolt / Micro-Ohm Meter.
+    Hp34420a,
 }
 
 impl PrimaryReferenceDmm {
-    pub const ALL: [Self; 3] = [Self::Hp3458A, Self::Datron1281, Self::Keithley2001];
+    pub const ALL: [Self; 4] = [
+        Self::Hp3458A,
+        Self::Datron1281,
+        Self::Keithley2001,
+        Self::Hp34420a,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Hp3458A => "HP 3458A",
             Self::Datron1281 => "Datron 1281",
             Self::Keithley2001 => "Keithley 2001",
+            Self::Hp34420a => "HP 34420A",
         }
     }
 
@@ -186,6 +194,7 @@ impl PrimaryReferenceDmm {
             Self::Hp3458A => "3458A",
             Self::Datron1281 => "1281",
             Self::Keithley2001 => "2001",
+            Self::Hp34420a => "34420A",
         }
     }
 }
@@ -1481,6 +1490,27 @@ pub struct RunConfiguration {
     /// Keithley 1801 Nanovolt Preamp filter speed (`Slow`, `Medium`, `Fast`).
     #[serde(default)]
     pub keithley2001_preamp_filter: pandora_instruments::Keithley1801FilterSpeed,
+    /// HP / Agilent 34420A active channel / function (CH1/CH2 DCV, Ratio, Diff, 2W/4W/Low-Power/Dry-Circuit Ohms).
+    #[serde(default)]
+    pub hp34420a_function: pandora_instruments::Hp34420aFunction,
+    /// HP / Agilent 34420A integration period in PLC (`0.02..=200`).
+    #[serde(default = "default_k2001_nplc")]
+    pub hp34420a_nplc: f64,
+    /// HP / Agilent 34420A input filter enable (`INP:FILT:STAT`).
+    #[serde(default = "default_true")]
+    pub hp34420a_filter_enabled: bool,
+    /// HP / Agilent 34420A input filter type (`Analog`, `Digital`, `Both`).
+    #[serde(default)]
+    pub hp34420a_filter_type: pandora_instruments::Hp34420aFilterType,
+    /// HP / Agilent 34420A zero-point nulling (`CALC:FUNC NULL`).
+    #[serde(default)]
+    pub hp34420a_zero_null_enabled: bool,
+    /// HP / Agilent 34420A thermal EMF polarity reversal (`(+V - (-V)) / 2`).
+    #[serde(default = "default_true")]
+    pub hp34420a_polarity_reversal: bool,
+    /// External Precision Low-Voltage Divider profile (Keithley Model 262 or Custom/DIY, < 100 mV Extended Calibration Mode).
+    #[serde(default)]
+    pub precision_divider: crate::divider::PrecisionDividerProfile,
 }
 
 impl RunConfiguration {
@@ -1498,6 +1528,7 @@ impl RunConfiguration {
                 PrimaryReferenceDmm::Hp3458A => "Reference Meter (HP 3458A)",
                 PrimaryReferenceDmm::Datron1281 => "Reference Meter (Datron 1281)",
                 PrimaryReferenceDmm::Keithley2001 => "Reference Meter (Keithley 2001)",
+                PrimaryReferenceDmm::Hp34420a => "Reference Meter (HP 34420A)",
             };
             active.push((role, &self.meter_endpoint));
         }
@@ -1609,6 +1640,13 @@ impl Default for RunConfiguration {
             keithley2001_ocomp: false,
             keithley2001_preamp_1801: false,
             keithley2001_preamp_filter: pandora_instruments::Keithley1801FilterSpeed::Slow,
+            hp34420a_function: pandora_instruments::Hp34420aFunction::DcVoltsCh1,
+            hp34420a_nplc: 10.0,
+            hp34420a_filter_enabled: true,
+            hp34420a_filter_type: pandora_instruments::Hp34420aFilterType::Both,
+            hp34420a_zero_null_enabled: false,
+            hp34420a_polarity_reversal: true,
+            precision_divider: crate::divider::PrecisionDividerProfile::keithley_262_preset(),
         }
     }
 }
@@ -1977,6 +2015,12 @@ pub enum ReadbackSource {
     /// The built-in simulator standing in for the Keithley 2001.
     #[serde(rename = "simulated_keithley2001")]
     SimulatedKeithley2001,
+    /// HP / Agilent 34420A nanovoltmeter on a real bus connection.
+    #[serde(rename = "hp34420a")]
+    Hp34420a,
+    /// The built-in simulator standing in for the HP / Agilent 34420A.
+    #[serde(rename = "simulated_hp34420a")]
+    SimulatedHp34420a,
 }
 
 /// Which instrument model or family played which role in one campaign run, as configured when the
@@ -2879,14 +2923,16 @@ pub enum LinearityRefMeter {
     Fluke5790A,
     Datron1281,
     Keithley2001,
+    Hp34420a,
 }
 
 impl LinearityRefMeter {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Hp3458A,
         Self::Fluke5790A,
         Self::Datron1281,
         Self::Keithley2001,
+        Self::Hp34420a,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -2895,6 +2941,7 @@ impl LinearityRefMeter {
             Self::Fluke5790A => "Fluke 5790A",
             Self::Datron1281 => "Datron 1281",
             Self::Keithley2001 => "Keithley 2001",
+            Self::Hp34420a => "HP 34420A",
         }
     }
 }
@@ -4133,6 +4180,7 @@ pub enum EngineEvent {
     Meter5790AState(pandora_instruments::Fluke5790ALiveState),
     Datron1281State(pandora_instruments::Datron1281LiveState),
     Keithley2001State(pandora_instruments::Keithley2001LiveState),
+    Hp34420aState(pandora_instruments::Hp34420aLiveState),
     CampaignAborted {
         reason: String,
         auto_bundle_path: Option<PathBuf>,

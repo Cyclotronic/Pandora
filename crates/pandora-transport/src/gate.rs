@@ -249,7 +249,8 @@ fn check_single_subcommand(
             let ok = exact_allowed.contains(&uc.as_str())
                 || prefix_allowed.iter().any(|p| uc.starts_with(p))
                 || is_safe_readonly_display_text(sub)
-                || is_safe_keithley_dmm_readonly(&uc);
+                || is_safe_keithley_dmm_readonly(&uc)
+                || is_safe_hp34420a_readonly(&uc);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -441,7 +442,9 @@ fn check_single_subcommand(
                 || exact_ro.contains(&uc.as_str())
                 || prefix_ro.iter().any(|p| uc.starts_with(p))
                 || is_safe_keithley_dmm_readonly(&uc)
-                || is_safe_keithley_dmm_config(&uc, base);
+                || is_safe_keithley_dmm_config(&uc, base)
+                || is_safe_hp34420a_readonly(&uc)
+                || is_safe_hp34420a_config(&uc, base);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -640,7 +643,9 @@ fn check_single_subcommand(
                 || exact_ro.contains(&uc.as_str())
                 || prefix_ro.iter().any(|p| uc.starts_with(p))
                 || is_safe_keithley_dmm_readonly(&uc)
-                || is_safe_keithley_dmm_config(&uc, base);
+                || is_safe_keithley_dmm_config(&uc, base)
+                || is_safe_hp34420a_readonly(&uc)
+                || is_safe_hp34420a_config(&uc, base);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -869,7 +874,10 @@ fn check_single_subcommand(
                 || prefix_ro.iter().any(|p| uc.starts_with(p))
                 || is_safe_keithley_dmm_readonly(&uc)
                 || is_safe_keithley_dmm_config(&uc, base)
-                || is_keithley_dmm_cal_unlocked(&uc, base);
+                || is_keithley_dmm_cal_unlocked(&uc, base)
+                || is_safe_hp34420a_readonly(&uc)
+                || is_safe_hp34420a_config(&uc, base)
+                || is_hp34420a_cal_unlocked(&uc, base);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -1015,6 +1023,61 @@ fn is_keithley_dmm_cal_unlocked(_uc: &str, base: &str) -> bool {
             | ":CAL:PROT:SAVE"
             | ":CAL:PROT:LOCK"
             | ":CAL:UNPR:ACC"
+    )
+}
+
+/// Returns `true` for read-only HP / Agilent 34420A SCPI queries permitted in every mode.
+fn is_safe_hp34420a_readonly(uc: &str) -> bool {
+    matches!(
+        uc,
+        "SYST:ERR?"
+            | "SYST:VERS?"
+            | "ROUT:TERM?"
+            | "CAL:SEC:STAT?"
+            | "CAL:COUN?"
+            | "CAL:STR?"
+            | "CALC:NULL:OFFS?"
+            | "READ?"
+            | "FETC?"
+    )
+}
+
+/// Returns `true` for non-destructive HP / Agilent 34420A SCPI measurement configuration commands.
+fn is_safe_hp34420a_config(uc: &str, base: &str) -> bool {
+    matches!(
+        base,
+        "CONF:VOLT:DC"
+            | "CONF:VOLT:DC:RAT"
+            | "CONF:VOLT:DC:DIFF"
+            | "CONF:RES"
+            | "CONF:FRES"
+            | "ROUT:TERM"
+            | "SENS:VOLT:DC:NPLC"
+            | "SENS:RES:NPLC"
+            | "SENS:FRES:NPLC"
+            | "SENS:ZERO:AUTO"
+            | "SENS:FRES:OCOMP"
+            | "SENS:FRES:POW:LIM:STAT"
+            | "SENS:FRES:VLIM:STAT"
+            | "SENS:FRES:VLIM:VAL"
+            | "INP:FILT:STAT"
+            | "INP:FILT:TYPE"
+            | "INP:FILT:DIG:RESP"
+            | "CALC:FUNC"
+            | "CALC:NULL:OFFS"
+            | "CALC:STAT"
+            | "DISP"
+            | "DISP:TEXT"
+            | "DISP:TEXT:CLE"
+    ) && !uc.contains("CAL:")
+}
+
+/// Returns `true` for HP / Agilent 34420A adjustment commands allowed ONLY in
+/// `WriteGateMode::CalibrationUnlocked`.
+fn is_hp34420a_cal_unlocked(_uc: &str, base: &str) -> bool {
+    matches!(
+        base,
+        "CAL:SEC:STAT" | "CAL:OUTP" | "CAL:VAL" | "CAL:STR" | ":CAL?"
     )
 }
 

@@ -861,6 +861,8 @@ impl ConnectionPanel {
                             == pandora_core::PrimaryReferenceDmm::Datron1281;
                         let is_2001 = app.config.primary_dmm
                             == pandora_core::PrimaryReferenceDmm::Keithley2001;
+                        let is_34420a = app.config.primary_dmm
+                            == pandora_core::PrimaryReferenceDmm::Hp34420a;
                         let dmm_probe_kind = match app.config.primary_dmm {
                             pandora_core::PrimaryReferenceDmm::Datron1281 => {
                                 pandora_instruments::InstrumentProbeKind::Datron1281
@@ -868,11 +870,14 @@ impl ConnectionPanel {
                             pandora_core::PrimaryReferenceDmm::Keithley2001 => {
                                 pandora_instruments::InstrumentProbeKind::Keithley2001
                             }
+                            pandora_core::PrimaryReferenceDmm::Hp34420a => {
+                                pandora_instruments::InstrumentProbeKind::Hp34420a
+                            }
                             pandora_core::PrimaryReferenceDmm::Hp3458A => {
                                 pandora_instruments::InstrumentProbeKind::Hp3458A
                             }
                         };
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("Primary DMM:").strong().size(12.0));
                             let prev_dmm = app.config.primary_dmm;
                             for dmm in pandora_core::PrimaryReferenceDmm::ALL {
@@ -891,6 +896,11 @@ impl ConnectionPanel {
                                         app.config.uncertainty_budget.reference_instrument =
                                             pandora_core::uncertainty_budget::ReferenceInstrumentKind::Keithley2001;
                                     }
+                                    pandora_core::PrimaryReferenceDmm::Hp34420a => {
+                                        app.meter_ep_form.sim_profile = "hp34420a".to_string();
+                                        app.config.uncertainty_budget.reference_instrument =
+                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Hp34420a;
+                                    }
                                     pandora_core::PrimaryReferenceDmm::Hp3458A => {
                                         app.meter_ep_form.sim_profile = "hp3458a".to_string();
                                         app.config.uncertainty_budget.reference_instrument =
@@ -908,11 +918,15 @@ impl ConnectionPanel {
                                 "Datron / Wavetek 1281 (IEEE-488.2 • High-Res ACV & Rear/Ratio)"
                             } else if is_2001 {
                                 "Keithley Model 2001 (7½-Digit SCPI • B-FW 1801 Preamp)"
+                            } else if is_34420a {
+                                "HP / Agilent 34420A (7½-Digit Nanovolt / Micro-Ohm Meter)"
                             } else {
                                 "HP / Agilent / Keysight 3458A (HPL Protocol)"
                             },
                             if is_1281 || is_2001 {
                                 "e.g. GPIB0::16::INSTR"
+                            } else if is_34420a {
+                                "e.g. GPIB0::23::INSTR"
                             } else {
                                 "e.g. GPIB0::22::INSTR"
                             },
@@ -923,6 +937,8 @@ impl ConnectionPanel {
                                     "Enable Datron 1281 Reference Meter"
                                 } else if is_2001 {
                                     "Enable Keithley 2001 Reference Meter"
+                                } else if is_34420a {
+                                    "Enable HP 34420A Nanovoltmeter"
                                 } else {
                                     "Enable HP 3458A Reference Meter"
                                 },
@@ -932,6 +948,8 @@ impl ConnectionPanel {
                                 "e.g. Primary Datron 1281"
                             } else if is_2001 {
                                 "e.g. Keithley 2001 (B17 + 1801)"
+                            } else if is_34420a {
+                                "e.g. Bench 34420A Nanovoltmeter"
                             } else {
                                 "e.g. Primary 3458A Opt 002"
                             },
@@ -1169,6 +1187,296 @@ impl ConnectionPanel {
                                     });
                                 });
                         }
+                        if is_34420a && app.config.meter_3458a_enabled {
+                            ui.add_space(4.0);
+                            egui::Frame::group(ui.style())
+                                .fill(pal.card_bg)
+                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("HP / Agilent 34420A Nanovoltmeter Controls")
+                                            .strong()
+                                            .size(12.0),
+                                    );
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("Channel / Mode:");
+                                        egui::ComboBox::from_id_salt("hp34420a_func")
+                                            .selected_text(app.config.hp34420a_function.label())
+                                            .width(180.0)
+                                            .show_ui(ui, |ui| {
+                                                for func in pandora_instruments::Hp34420aFunction::ALL {
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut app.config.hp34420a_function,
+                                                            func,
+                                                            func.label(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        meta_changed = true;
+                                                    }
+                                                }
+                                            });
+                                        ui.label("NPLC:");
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut app.config.hp34420a_nplc)
+                                                    .range(0.02..=200.0)
+                                                    .speed(0.5),
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .checkbox(
+                                                &mut app.config.hp34420a_filter_enabled,
+                                                "Input Filter",
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                        if app.config.hp34420a_filter_enabled {
+                                            egui::ComboBox::from_id_salt("hp34420a_filt_type")
+                                                .selected_text(
+                                                    app.config.hp34420a_filter_type.label(),
+                                                )
+                                                .width(120.0)
+                                                .show_ui(ui, |ui| {
+                                                    for ft in [
+                                                        pandora_instruments::Hp34420aFilterType::Analog,
+                                                        pandora_instruments::Hp34420aFilterType::Digital,
+                                                        pandora_instruments::Hp34420aFilterType::Both,
+                                                    ] {
+                                                        if ui
+                                                            .selectable_value(
+                                                                &mut app.config.hp34420a_filter_type,
+                                                                ft,
+                                                                ft.label(),
+                                                            )
+                                                            .changed()
+                                                        {
+                                                            meta_changed = true;
+                                                        }
+                                                    }
+                                                });
+                                        }
+                                        if ui
+                                            .checkbox(
+                                                &mut app.config.hp34420a_zero_null_enabled,
+                                                "Zero-Point Null",
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                        if ui
+                                            .checkbox(
+                                                &mut app.config.hp34420a_polarity_reversal,
+                                                "Thermal EMF Reversal (±V)",
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                    });
+                                });
+                        }
+                        if app.config.meter_3458a_enabled
+                            && (is_34420a || app.config.precision_divider.enabled)
+                        {
+                            ui.add_space(4.0);
+                            egui::Frame::group(ui.style())
+                                .fill(pal.card_bg)
+                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .checkbox(
+                                                &mut app.config.precision_divider.enabled,
+                                                "External Precision Divider (< 100 mV Extended Calibration)",
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                        if ui.small_button("Keithley 262 Preset").clicked() {
+                                            let en = app.config.precision_divider.enabled;
+                                            app.config.precision_divider =
+                                                pandora_core::PrecisionDividerProfile::keithley_262_preset();
+                                            app.config.precision_divider.enabled = en;
+                                            meta_changed = true;
+                                        }
+                                        if ui.small_button("Custom DIY").clicked() {
+                                            let en = app.config.precision_divider.enabled;
+                                            app.config.precision_divider =
+                                                pandora_core::PrecisionDividerProfile::custom_diy_preset(
+                                                    "DIY",
+                                                    "Precision Divider",
+                                                    100.0,
+                                                    100.0,
+                                                    15.0,
+                                                    10.0,
+                                                );
+                                            app.config.precision_divider.enabled = en;
+                                            meta_changed = true;
+                                        }
+                                    });
+                                    if app.config.precision_divider.enabled {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label("Make:");
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut app.config.precision_divider.metadata.make,
+                                                    )
+                                                    .desired_width(80.0),
+                                                )
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                            }
+                                            ui.label("Model:");
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut app.config.precision_divider.metadata.model,
+                                                    )
+                                                    .desired_width(70.0),
+                                                )
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                            }
+                                            ui.label("S/N:");
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut app
+                                                            .config
+                                                            .precision_divider
+                                                            .metadata
+                                                            .serial_number,
+                                                    )
+                                                    .desired_width(85.0),
+                                                )
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                            }
+                                        });
+                                        if !app.config.precision_divider.taps.is_empty() {
+                                            let idx = app
+                                                .config
+                                                .precision_divider
+                                                .selected_tap_index
+                                                .min(app.config.precision_divider.taps.len() - 1);
+                                            app.config.precision_divider.selected_tap_index = idx;
+                                            let tap_lbl =
+                                                app.config.precision_divider.taps[idx].label.clone();
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label("Active Tap:");
+                                                egui::ComboBox::from_id_salt("prec_div_tap")
+                                                    .selected_text(tap_lbl)
+                                                    .width(135.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for (i, t) in app
+                                                            .config
+                                                            .precision_divider
+                                                            .taps
+                                                            .iter()
+                                                            .enumerate()
+                                                        {
+                                                            if ui
+                                                                .selectable_value(
+                                                                    &mut app
+                                                                        .config
+                                                                        .precision_divider
+                                                                        .selected_tap_index,
+                                                                    i,
+                                                                    &t.label,
+                                                                )
+                                                                .changed()
+                                                            {
+                                                                meta_changed = true;
+                                                            }
+                                                        }
+                                                    });
+                                                let tap = &mut app.config.precision_divider.taps[idx];
+                                                ui.label("K_actual:");
+                                                if ui
+                                                    .add(
+                                                        egui::DragValue::new(&mut tap.actual_ratio)
+                                                            .range(1.0..=1_000_000.0)
+                                                            .speed(0.001),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                                ui.label("±ppm:");
+                                                if ui
+                                                    .add(
+                                                        egui::DragValue::new(
+                                                            &mut tap.ratio_uncertainty_ppm,
+                                                        )
+                                                        .range(0.0..=10_000.0)
+                                                        .speed(0.5),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                            });
+                                        }
+                                        ui.horizontal_wrapped(|ui| {
+                                            if ui
+                                                .checkbox(
+                                                    &mut app
+                                                        .config
+                                                        .precision_divider
+                                                        .polarity_reversal_enabled,
+                                                    "Polarity Reversal (±V)",
+                                                )
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                            }
+                                            if ui
+                                                .checkbox(
+                                                    &mut app
+                                                        .config
+                                                        .precision_divider
+                                                        .zero_nulling_enabled,
+                                                    "Zero-Point Nulling",
+                                                )
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                            }
+                                            ui.label("Notes:");
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut app
+                                                            .config
+                                                            .precision_divider
+                                                            .metadata
+                                                            .notes,
+                                                    )
+                                                    .desired_width(180.0),
+                                                )
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                            }
+                                        });
+                                    }
+                                });
+                        }
                     });
                 });
                 if let Some(act) = cal_action {
@@ -1211,6 +1519,9 @@ impl ConnectionPanel {
                         }
                         pandora_core::PrimaryReferenceDmm::Keithley2001 => {
                             pandora_instruments::InstrumentProbeKind::Keithley2001
+                        }
+                        pandora_core::PrimaryReferenceDmm::Hp34420a => {
+                            pandora_instruments::InstrumentProbeKind::Hp34420a
                         }
                         pandora_core::PrimaryReferenceDmm::Hp3458A => {
                             pandora_instruments::InstrumentProbeKind::Hp3458A
