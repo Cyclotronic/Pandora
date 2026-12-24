@@ -1402,6 +1402,9 @@ pub struct RunConfiguration {
     /// Optional global soak delay override (seconds) applied before sampling each test point unless overridden per-row.
     #[serde(default)]
     pub global_soak_delay_secs: Option<f64>,
+    /// Operator uncertainty budget overrides, confidence level, and additional contributors (shunts, dividers, custom).
+    #[serde(default)]
+    pub uncertainty_budget: crate::uncertainty_budget::UncertaintyBudgetConfig,
 }
 
 impl RunConfiguration {
@@ -1511,6 +1514,7 @@ impl Default for RunConfiguration {
             capture_stage: CaptureStageMode::AsFound,
             fluke_5790_model: pandora_instruments::Fluke5790Model::Fluke5790A,
             global_soak_delay_secs: None,
+            uncertainty_budget: crate::uncertainty_budget::UncertaintyBudgetConfig::default(),
         }
     }
 }

@@ -212,7 +212,12 @@ impl ThreeIntervalSpec {
     }
 }
 
-/// Evaluates the manufacturer specification tolerance for a Datron 4808 or 4708 at `(function, value, freq_hz)`.
+/// Evaluates the printed manufacturer specification tolerance for a Datron 4708 or 4808
+/// at `(function, value_si, freq_hz)` from the Datron 4708 Operator Manual (Section 6)
+/// and Datron/Wavetek 4808 User's Handbook (Section 6).
+///
+/// All range full-scale (`FS`) terms follow the Datron `1.999999` (`2 × nominal range`)
+/// full-scale convention documented in Section 6 (`floor_si = ppm_fs * 1e-6 * 2 * range + abs_floor`).
 pub fn lookup_datron_spec(
     model: DatronModel,
     interval: DatronSpecInterval,
@@ -253,6 +258,163 @@ pub fn lookup_datron_spec(
     })
 }
 
+/// Returns the printed factory Calibration Uncertainty `(ppm_of_output, floor_si)` from
+/// Section 6 of the Datron 4708 / 4808 manuals so absolute uncertainty budgets can combine
+/// the relative-to-standards performance with either factory or user-configured standard
+/// uncertainties.
+pub fn lookup_datron_cal_uncertainty(
+    model: DatronModel,
+    cal_fn: CalFunction,
+    value_si: f64,
+    freq_hz: Option<f64>,
+) -> Option<(f64, f64)> {
+    if !value_si.is_finite() {
+        return None;
+    }
+    let mag = value_si.abs();
+    match cal_fn {
+        CalFunction::DcVolts => {
+            if mag > 1100.0 {
+                return None;
+            }
+            if mag <= 0.200_001 {
+                Some((4.0, 0.0))
+            } else if mag <= 2.000_001 {
+                Some((2.0, 0.0))
+            } else if mag <= 20.000_01 {
+                Some((1.5, 0.0))
+            } else {
+                Some((2.0, 0.0))
+            }
+        }
+        CalFunction::Resistance4W | CalFunction::Resistance2W => {
+            if mag > 120.0e6 {
+                return None;
+            }
+            if mag < 1.0 {
+                return Some((0.0, 0.0));
+            }
+            let idx = nearest_ohm_decade_idx(mag);
+            let ppm = match idx {
+                0 => 10.0,
+                1 | 2 => 5.0,
+                3 => 4.0,
+                4 => 6.0,
+                5 => 12.0,
+                6 => 17.0,
+                _ => 50.0,
+            };
+            Some((ppm, 0.0))
+        }
+        CalFunction::DcCurrent => {
+            let max_a = match model {
+                DatronModel::Datron4808 => 11.0,
+                DatronModel::Datron4708 => 2.0,
+            };
+            if mag > max_a {
+                return None;
+            }
+            let ppm = match model {
+                DatronModel::Datron4808 => {
+                    if mag <= 200.0e-3 {
+                        10.0
+                    } else if mag <= 2.0 {
+                        25.0
+                    } else {
+                        30.0
+                    }
+                }
+                DatronModel::Datron4708 => {
+                    if mag <= 200.0e-3 {
+                        9.0
+                    } else {
+                        21.0
+                    }
+                }
+            };
+            Some((ppm, 0.0))
+        }
+        CalFunction::AcVolts => {
+            let f = freq_hz.unwrap_or(1000.0);
+            if !(10.0..=1_000_000.0).contains(&f) || mag > 1050.0 {
+                return None;
+            }
+            if mag <= 0.200_001 {
+                let ppm = if f <= 10_000.0 {
+                    30.0
+                } else if f <= 33_000.0 {
+                    170.0
+                } else if f <= 100_000.0 {
+                    350.0
+                } else {
+                    450.0
+                };
+                Some((ppm, 1.0e-6))
+            } else if mag <= 200.000_1 {
+                let ppm = if f <= 33_000.0 {
+                    20.0
+                } else if f <= 100_000.0 {
+                    50.0
+                } else if f <= 330_000.0 {
+                    100.0
+                } else {
+                    300.0
+                };
+                Some((ppm, 0.0))
+            } else {
+                let ppm = if f <= 33_000.0 { 50.0 } else { 150.0 };
+                Some((ppm, 0.0))
+            }
+        }
+        CalFunction::AcCurrent => {
+            let f = freq_hz.unwrap_or(1000.0);
+            let max_a = match model {
+                DatronModel::Datron4808 => 11.0,
+                DatronModel::Datron4708 => 2.0,
+            };
+            if mag > max_a {
+                return None;
+            }
+            if mag > 2.0 {
+                let ppm = if f <= 5_000.0 {
+                    110.0
+                } else if f <= 10_000.0 {
+                    130.0
+                } else if f <= 20_000.0 {
+                    250.0
+                } else {
+                    return None;
+                };
+                Some((ppm, 0.0))
+            } else if (10.0..=5_000.0).contains(&f) {
+                Some((100.0, 0.0))
+            } else {
+                None
+            }
+        }
+        CalFunction::WidebandAc => {
+            if model == DatronModel::Datron4808 {
+                Some((50.0, 0.0))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn nearest_ohm_decade_idx(mag_ohm: f64) -> usize {
+    let mut best_idx = 0usize;
+    let mut best_ratio = f64::INFINITY;
+    for (idx, &(nom, _)) in DATRON_OHM_DECADES.iter().enumerate() {
+        let ratio = (mag_ohm / nom).ln().abs();
+        if ratio < best_ratio {
+            best_ratio = ratio;
+            best_idx = idx;
+        }
+    }
+    best_idx
+}
+
 /// Evaluates the manufacturer zero-offset specification tolerance at `0` on a Datron range
 /// whose full-scale value is `range_fs_si` (`V`, `A`, or `Ω`).
 pub fn lookup_datron_zero_spec(
@@ -278,59 +440,86 @@ pub fn lookup_datron_zero_spec(
     })
 }
 
+/// Helper converting `(ppm_output, ppm_fs, abs_floor)` at full-scale `fs_si = 2 * range`
+/// into a `ThreeIntervalSpec` `(gain_ppm, floor_si)`.
+#[allow(clippy::too_many_arguments)]
+const fn spec_from_fs(
+    fs_si: f64,
+    o24: f64,
+    f24: f64,
+    a24: f64,
+    o90: f64,
+    f90: f64,
+    a90: f64,
+    o1y: f64,
+    f1y: f64,
+    a1y: f64,
+) -> ThreeIntervalSpec {
+    ThreeIntervalSpec::new(
+        o24,
+        f24 * 1.0e-6 * fs_si + a24,
+        o90,
+        f90 * 1.0e-6 * fs_si + a90,
+        o1y,
+        f1y * 1.0e-6 * fs_si + a1y,
+    )
+}
+
 fn dcv_spec(model: DatronModel, mag_v: f64) -> Option<ThreeIntervalSpec> {
     if mag_v > 1100.0 {
         return None;
     }
+    // Printed Section 6 DC Voltage (Option 10) tables:
+    // - 100 µV..100 mV: floor is a fixed µV term.
+    // - 1 V..1000 V: floor is `ppm_fs * FS` where `FS = 2 * nominal_range`.
     match model {
         DatronModel::Datron4808 => {
             if mag_v <= 0.200_001 {
-                // R1..R4: 100 µV .. 100 mV (up to 200 mV overrange)
                 Some(ThreeIntervalSpec::new(
                     0.4, 0.3e-6, 3.0, 0.4e-6, 7.0, 0.5e-6,
                 ))
             } else if mag_v <= 2.000_001 {
-                // R5: 1 V range
-                Some(ThreeIntervalSpec::new(
-                    1.0, 0.6e-6, 2.0, 0.8e-6, 4.5, 1.0e-6,
+                // 1 V range (FS = 2 V): 24h 0.3+0.25ppmFS, 90d 2+0.4ppmFS, 1y 5+0.5ppmFS
+                Some(spec_from_fs(
+                    2.0, 0.3, 0.25, 0.0, 2.0, 0.4, 0.0, 5.0, 0.5, 0.0,
                 ))
             } else if mag_v <= 20.000_01 {
-                // R6: 10 V primary reference range (`1 ppm + 3 µV` 90d = 1.3 ppm; `3 ppm + 3 µV` 1Y = 3.3 ppm!)
-                Some(ThreeIntervalSpec::new(
-                    0.5, 2.0e-6, 1.0, 3.0e-6, 3.0, 3.0e-6,
+                // 10 V range (FS = 20 V): 24h 0.3+0.05ppmFS, 90d 1+0.15ppmFS (1.3 ppm @ 10V), 1y 3+0.15ppmFS (3.3 ppm @ 10V)
+                Some(spec_from_fs(
+                    20.0, 0.3, 0.05, 0.0, 1.0, 0.15, 0.0, 3.0, 0.15, 0.0,
                 ))
             } else if mag_v <= 200.000_1 {
-                // R7: 100 V range
-                Some(ThreeIntervalSpec::new(
-                    1.0, 30.0e-6, 2.0, 50.0e-6, 4.5, 60.0e-6,
+                // 100 V range (FS = 200 V): 24h 0.5+0.1ppmFS, 90d 2+0.25ppmFS, 1y 5+0.25ppmFS
+                Some(spec_from_fs(
+                    200.0, 0.5, 0.1, 0.0, 2.0, 0.25, 0.0, 5.0, 0.25, 0.0,
                 ))
             } else {
-                // R8: 1000 V range (Opt 30)
-                Some(ThreeIntervalSpec::new(
-                    1.5, 300.0e-6, 3.0, 500.0e-6, 6.0, 600.0e-6,
+                // 1000 V range (FS = 2000 V): 24h 0.5+0.1ppmFS, 90d 3+0.25ppmFS, 1y 7+0.25ppmFS
+                Some(spec_from_fs(
+                    2000.0, 0.5, 0.1, 0.0, 3.0, 0.25, 0.0, 7.0, 0.25, 0.0,
                 ))
             }
         }
         DatronModel::Datron4708 => {
             if mag_v <= 0.200_001 {
                 Some(ThreeIntervalSpec::new(
-                    3.0, 0.4e-6, 5.0, 0.5e-6, 9.0, 0.7e-6,
+                    1.5, 0.4e-6, 3.0, 0.4e-6, 7.0, 0.5e-6,
                 ))
             } else if mag_v <= 2.000_001 {
-                Some(ThreeIntervalSpec::new(
-                    2.0, 0.9e-6, 3.5, 1.2e-6, 7.0, 1.5e-6,
+                Some(spec_from_fs(
+                    2.0, 1.0, 0.4, 0.0, 2.0, 0.4, 0.0, 5.0, 0.5, 0.0,
                 ))
             } else if mag_v <= 20.000_01 {
-                Some(ThreeIntervalSpec::new(
-                    1.0, 2.5e-6, 2.5, 4.0e-6, 5.0, 5.0e-6,
+                Some(spec_from_fs(
+                    20.0, 0.5, 0.15, 0.0, 1.0, 0.15, 0.0, 3.0, 0.15, 0.0,
                 ))
             } else if mag_v <= 200.000_1 {
-                Some(ThreeIntervalSpec::new(
-                    2.0, 40.0e-6, 3.5, 60.0e-6, 7.0, 80.0e-6,
+                Some(spec_from_fs(
+                    200.0, 1.0, 0.25, 0.0, 2.0, 0.25, 0.0, 5.0, 0.25, 0.0,
                 ))
             } else {
-                Some(ThreeIntervalSpec::new(
-                    3.0, 400.0e-6, 5.0, 600.0e-6, 9.0, 800.0e-6,
+                Some(spec_from_fs(
+                    2000.0, 1.0, 0.25, 0.0, 3.0, 0.25, 0.0, 7.0, 0.25, 0.0,
                 ))
             }
         }
@@ -341,7 +530,6 @@ fn resistance_spec(model: DatronModel, mag_ohm: f64, four_wire: bool) -> Option<
     if mag_ohm > 120.0e6 {
         return None;
     }
-    let lead_2w_floor = if four_wire { 0.0 } else { 0.005 };
     if mag_ohm < 1.0 {
         // `A0` 0 Ω cardinal short
         let z_floor = if four_wire { 0.000_2 } else { 0.005 };
@@ -350,48 +538,46 @@ fn resistance_spec(model: DatronModel, mag_ohm: f64, four_wire: bool) -> Option<
         ));
     }
 
-    // Snap to nearest decade `10 Ω..100 MΩ` (`0..=7`).
-    let mut best_idx = 0usize;
-    let mut best_ratio = f64::INFINITY;
-    for (idx, &(nom, _)) in DATRON_OHM_DECADES.iter().enumerate() {
-        let ratio = (mag_ohm / nom).ln().abs();
-        if ratio < best_ratio {
-            best_ratio = ratio;
-            best_idx = idx;
-        }
-    }
+    let best_idx = nearest_ohm_decade_idx(mag_ohm);
 
+    // Printed Section 6 4-wire resistance specs (10 Ω..100 MΩ):
     let (p24, p90, p1y) = match model {
         DatronModel::Datron4808 => match best_idx {
-            // 4808 Opt 50 4W Resistance:
-            // 90d (`10 Ω..100 MΩ`): `10, 3, 3, 3, 3, 10, 25, 30 ppm`
-            // 1Y (`100 Ω..10 kΩ`): `9 ppm`!
-            0 => (5.0, 10.0, 20.0),   // 10 Ω
-            1 => (1.5, 3.0, 9.0),     // 100 Ω
-            2 => (1.5, 3.0, 9.0),     // 1 kΩ
-            3 => (1.5, 3.0, 9.0),     // 10 kΩ
-            4 => (1.5, 3.0, 11.0),    // 100 kΩ
-            5 => (4.0, 10.0, 20.0),   // 1 MΩ
-            6 => (12.0, 25.0, 50.0),  // 10 MΩ
-            _ => (20.0, 30.0, 100.0), // 100 MΩ
+            0 => (2.0, 10.0, 25.0), // 10 Ω
+            1 => (1.0, 3.0, 9.0),   // 100 Ω
+            2 => (1.0, 3.0, 9.0),   // 1 kΩ
+            3 => (1.0, 3.0, 9.0),   // 10 kΩ
+            4 => (1.0, 3.0, 10.0),  // 100 kΩ
+            5 => (2.0, 10.0, 25.0), // 1 MΩ
+            6 => (2.0, 25.0, 50.0), // 10 MΩ
+            _ => (3.0, 30.0, 70.0), // 100 MΩ
         },
         DatronModel::Datron4708 => match best_idx {
-            0 => (8.0, 15.0, 28.0),
-            1..=4 => (3.0, 6.0, 15.0),
-            5 => (8.0, 15.0, 30.0),
-            6 => (18.0, 35.0, 70.0),
-            _ => (30.0, 60.0, 140.0),
+            0 => (4.0, 10.0, 25.0),  // 10 Ω
+            1 => (1.5, 3.0, 9.0),    // 100 Ω
+            2 => (1.5, 3.0, 9.0),    // 1 kΩ
+            3 => (1.5, 3.0, 9.0),    // 10 kΩ
+            4 => (1.5, 3.0, 10.0),   // 100 kΩ
+            5 => (4.0, 10.0, 25.0),  // 1 MΩ
+            6 => (10.0, 25.0, 50.0), // 10 MΩ
+            _ => (15.0, 30.0, 70.0), // 100 MΩ
         },
     };
 
-    Some(ThreeIntervalSpec::new(
-        p24,
-        lead_2w_floor,
-        p90,
-        lead_2w_floor,
-        p1y,
-        lead_2w_floor,
-    ))
+    // Printed 2-wire relative to 4-wire adder (Datron 4808 Section 6):
+    // 10 Ω: ±5 mΩ (24h/90d), ±10 mΩ (1y); 100 Ω: ±10 mΩ (24h/90d), ±20 mΩ (1y);
+    // 1 kΩ..100 MΩ: ±100 mΩ (24h/90d), ±200 mΩ (1y).
+    let (f24, f90, f1y) = if four_wire {
+        (0.0, 0.0, 0.0)
+    } else {
+        match best_idx {
+            0 => (0.005, 0.005, 0.010),
+            1 => (0.010, 0.010, 0.020),
+            _ => (0.100, 0.100, 0.200),
+        }
+    };
+
+    Some(ThreeIntervalSpec::new(p24, f24, p90, f90, p1y, f1y))
 }
 
 fn dci_spec(model: DatronModel, mag_a: f64) -> Option<ThreeIntervalSpec> {
@@ -403,60 +589,47 @@ fn dci_spec(model: DatronModel, mag_a: f64) -> Option<ThreeIntervalSpec> {
         return None;
     }
 
-    match model {
-        DatronModel::Datron4808 => {
-            // 4808 Opt 40 + Opt 60 DCI 90d (`100 µA..10 A`):
-            // `50+2nA`, `20+10nA`, `20+100nA`, `20+1µA`, `50+20µA`, `50+500µA`
-            if mag_a <= 200.0e-6 {
-                Some(ThreeIntervalSpec::new(
-                    30.0, 1.5e-9, 50.0, 2.0e-9, 80.0, 2.5e-9,
-                ))
-            } else if mag_a <= 2.0e-3 {
-                Some(ThreeIntervalSpec::new(
-                    12.0, 8.0e-9, 20.0, 10.0e-9, 40.0, 12.0e-9,
-                ))
-            } else if mag_a <= 20.0e-3 {
-                Some(ThreeIntervalSpec::new(
-                    12.0, 80.0e-9, 20.0, 100.0e-9, 40.0, 120.0e-9,
-                ))
-            } else if mag_a <= 200.0e-3 {
-                Some(ThreeIntervalSpec::new(
-                    12.0, 0.8e-6, 20.0, 1.0e-6, 40.0, 1.2e-6,
-                ))
-            } else if mag_a <= 2.0 {
-                Some(ThreeIntervalSpec::new(
-                    30.0, 15.0e-6, 50.0, 20.0e-6, 80.0, 25.0e-6,
-                ))
-            } else {
-                // Opt 60 10 A range (via Model 4600)
-                Some(ThreeIntervalSpec::new(
-                    35.0, 400.0e-6, 50.0, 500.0e-6, 90.0, 600.0e-6,
-                ))
-            }
-        }
-        DatronModel::Datron4708 => {
-            if mag_a <= 200.0e-6 {
-                Some(ThreeIntervalSpec::new(
-                    40.0, 2.0e-9, 65.0, 3.0e-9, 110.0, 4.0e-9,
-                ))
-            } else if mag_a <= 2.0e-3 {
-                Some(ThreeIntervalSpec::new(
-                    20.0, 10.0e-9, 35.0, 15.0e-9, 60.0, 20.0e-9,
-                ))
-            } else if mag_a <= 20.0e-3 {
-                Some(ThreeIntervalSpec::new(
-                    20.0, 100.0e-9, 35.0, 150.0e-9, 60.0, 200.0e-9,
-                ))
-            } else if mag_a <= 200.0e-3 {
-                Some(ThreeIntervalSpec::new(
-                    20.0, 1.0e-6, 35.0, 1.5e-6, 60.0, 2.0e-6,
-                ))
-            } else {
-                Some(ThreeIntervalSpec::new(
-                    45.0, 20.0e-6, 75.0, 30.0e-6, 120.0, 40.0e-6,
-                ))
-            }
-        }
+    // Printed Section 6 DC Current tables (FS = 2 * nominal range):
+    let (fs_a, is_end_range, is_10a) = if mag_a <= 200.0e-6 {
+        (200.0e-6, true, false) // 100 µA range
+    } else if mag_a <= 2.0e-3 {
+        (2.0e-3, false, false) // 1 mA range
+    } else if mag_a <= 20.0e-3 {
+        (20.0e-3, false, false) // 10 mA range
+    } else if mag_a <= 200.0e-3 {
+        (200.0e-3, false, false) // 100 mA range
+    } else if mag_a <= 2.0 {
+        (2.0, true, false) // 1 A range
+    } else {
+        (20.0, false, true) // 10 A range (4808 Opt 60)
+    };
+
+    if is_10a {
+        // 4808 Opt 60 10 A: 24h 15+10ppmFS, 90d 50+25ppmFS, 1y 150+25ppmFS
+        return Some(spec_from_fs(
+            fs_a, 15.0, 10.0, 0.0, 50.0, 25.0, 0.0, 150.0, 25.0, 0.0,
+        ));
+    }
+
+    match (model, is_end_range) {
+        // 100 µA and 1 A ranges:
+        // 4808: 24h 7+10, 90d 50+10, 1y 100+10 (ppm output + ppm FS)
+        // 4708: 24h 10+10, 90d 50+10, 1y 100+10 (ppm output + ppm FS)
+        (DatronModel::Datron4808, true) => Some(spec_from_fs(
+            fs_a, 7.0, 10.0, 0.0, 50.0, 10.0, 0.0, 100.0, 10.0, 0.0,
+        )),
+        (DatronModel::Datron4708, true) => Some(spec_from_fs(
+            fs_a, 10.0, 10.0, 0.0, 50.0, 10.0, 0.0, 100.0, 10.0, 0.0,
+        )),
+        // 1 mA, 10 mA, 100 mA ranges:
+        // 4808: 24h 3+4, 90d 20+5, 1y 40+5
+        // 4708: 24h 5+5, 90d 20+5, 1y 40+5
+        (DatronModel::Datron4808, false) => Some(spec_from_fs(
+            fs_a, 3.0, 4.0, 0.0, 20.0, 5.0, 0.0, 40.0, 5.0, 0.0,
+        )),
+        (DatronModel::Datron4708, false) => Some(spec_from_fs(
+            fs_a, 5.0, 5.0, 0.0, 20.0, 5.0, 0.0, 40.0, 5.0, 0.0,
+        )),
     }
 }
 
@@ -464,108 +637,295 @@ fn acv_spec(model: DatronModel, mag_v: f64, freq_hz: f64) -> Option<ThreeInterva
     if !(10.0..=1_000_000.0).contains(&freq_hz) || mag_v > 1050.0 {
         return None;
     }
-    if mag_v > 200.0 && freq_hz > 100_000.0 {
-        return None;
+
+    // Printed Section 6 AC Voltage (Option 20 / Option 30) tables (FS = 2 * nominal range):
+    if mag_v <= 0.200_001 {
+        // 1 mV, 10 mV, 100 mV ranges (FS = 2 mV, 20 mV, 200 mV)
+        let fs_v = if mag_v <= 2.0e-3 {
+            2.0e-3
+        } else if mag_v <= 20.0e-3 {
+            20.0e-3
+        } else {
+            200.0e-3
+        };
+        let s = match model {
+            DatronModel::Datron4708 => {
+                if freq_hz <= 31.0 {
+                    spec_from_fs(
+                        fs_v, 90.0, 20.0, 5.0e-6, 110.0, 20.0, 5.0e-6, 120.0, 20.0, 5.0e-6,
+                    )
+                } else if freq_hz < 300.0 {
+                    spec_from_fs(
+                        fs_v, 50.0, 20.0, 5.0e-6, 60.0, 20.0, 5.0e-6, 70.0, 20.0, 5.0e-6,
+                    )
+                } else if freq_hz <= 10_000.0 {
+                    spec_from_fs(
+                        fs_v, 40.0, 20.0, 5.0e-6, 50.0, 20.0, 5.0e-6, 60.0, 20.0, 5.0e-6,
+                    )
+                } else if freq_hz <= 33_000.0 {
+                    spec_from_fs(
+                        fs_v, 50.0, 20.0, 5.0e-6, 60.0, 20.0, 5.0e-6, 70.0, 20.0, 5.0e-6,
+                    )
+                } else if freq_hz <= 100_000.0 {
+                    spec_from_fs(
+                        fs_v, 200.0, 20.0, 5.0e-6, 250.0, 20.0, 5.0e-6, 300.0, 20.0, 5.0e-6,
+                    )
+                } else if freq_hz <= 330_000.0 {
+                    spec_from_fs(
+                        fs_v, 550.0, 50.0, 10.0e-6, 750.0, 50.0, 10.0e-6, 1000.0, 50.0, 10.0e-6,
+                    )
+                } else {
+                    spec_from_fs(
+                        fs_v, 1250.0, 500.0, 20.0e-6, 1550.0, 500.0, 20.0e-6, 2000.0, 500.0,
+                        20.0e-6,
+                    )
+                }
+            }
+            DatronModel::Datron4808 => {
+                if freq_hz <= 31.0 {
+                    spec_from_fs(
+                        fs_v, 60.0, 5.0, 5.0e-6, 110.0, 20.0, 5.0e-6, 120.0, 20.0, 5.0e-6,
+                    )
+                } else if freq_hz < 300.0 {
+                    spec_from_fs(
+                        fs_v, 30.0, 5.0, 5.0e-6, 60.0, 20.0, 5.0e-6, 70.0, 20.0, 5.0e-6,
+                    )
+                } else if freq_hz <= 10_000.0 {
+                    spec_from_fs(
+                        fs_v, 20.0, 5.0, 5.0e-6, 50.0, 20.0, 5.0e-6, 60.0, 20.0, 5.0e-6,
+                    )
+                } else if freq_hz <= 33_000.0 {
+                    spec_from_fs(
+                        fs_v, 20.0, 5.0, 5.0e-6, 60.0, 20.0, 5.0e-6, 70.0, 20.0, 5.0e-6,
+                    )
+                } else if freq_hz <= 100_000.0 {
+                    spec_from_fs(
+                        fs_v, 30.0, 5.0, 5.0e-6, 250.0, 20.0, 5.0e-6, 300.0, 20.0, 5.0e-6,
+                    )
+                } else if freq_hz <= 330_000.0 {
+                    spec_from_fs(
+                        fs_v, 80.0, 10.0, 5.0e-6, 750.0, 50.0, 10.0e-6, 1000.0, 50.0, 5.0e-6,
+                    )
+                } else {
+                    spec_from_fs(
+                        fs_v, 130.0, 10.0, 5.0e-6, 1500.0, 500.0, 20.0e-6, 2000.0, 500.0, 5.0e-6,
+                    )
+                }
+            }
+        };
+        return Some(s);
     }
 
-    let model_scale = match model {
-        DatronModel::Datron4808 => 1.0,
-        DatronModel::Datron4708 => 1.35,
-    };
+    if mag_v <= 20.000_01 {
+        // 1 V (FS = 2 V) and 10 V (FS = 20 V) ranges
+        let fs_v = if mag_v <= 2.000_001 { 2.0 } else { 20.0 };
+        let s = match model {
+            DatronModel::Datron4708 => {
+                if freq_hz <= 31.0 {
+                    spec_from_fs(fs_v, 60.0, 15.0, 0.0, 80.0, 15.0, 0.0, 90.0, 15.0, 0.0)
+                } else if freq_hz < 300.0 {
+                    spec_from_fs(fs_v, 30.0, 10.0, 0.0, 40.0, 10.0, 0.0, 50.0, 10.0, 0.0)
+                } else if freq_hz <= 33_000.0 {
+                    spec_from_fs(fs_v, 20.0, 5.0, 0.0, 30.0, 5.0, 0.0, 40.0, 5.0, 0.0)
+                } else if freq_hz <= 100_000.0 {
+                    spec_from_fs(fs_v, 50.0, 10.0, 0.0, 60.0, 10.0, 0.0, 80.0, 10.0, 0.0)
+                } else if freq_hz <= 330_000.0 {
+                    spec_from_fs(fs_v, 150.0, 50.0, 0.0, 180.0, 50.0, 0.0, 250.0, 50.0, 0.0)
+                } else {
+                    spec_from_fs(
+                        fs_v, 900.0, 200.0, 0.0, 1100.0, 200.0, 0.0, 1500.0, 200.0, 0.0,
+                    )
+                }
+            }
+            DatronModel::Datron4808 => {
+                if freq_hz <= 31.0 {
+                    spec_from_fs(fs_v, 30.0, 10.0, 0.0, 80.0, 15.0, 0.0, 90.0, 15.0, 0.0)
+                } else if freq_hz < 300.0 {
+                    spec_from_fs(fs_v, 10.0, 5.0, 0.0, 40.0, 10.0, 0.0, 50.0, 15.0, 0.0)
+                } else if freq_hz <= 33_000.0 {
+                    spec_from_fs(fs_v, 7.0, 2.0, 0.0, 30.0, 5.0, 0.0, 40.0, 15.0, 0.0)
+                } else if freq_hz <= 100_000.0 {
+                    spec_from_fs(fs_v, 15.0, 5.0, 0.0, 60.0, 10.0, 0.0, 80.0, 15.0, 0.0)
+                } else if freq_hz <= 330_000.0 {
+                    spec_from_fs(fs_v, 30.0, 10.0, 0.0, 180.0, 50.0, 0.0, 250.0, 15.0, 0.0)
+                } else {
+                    spec_from_fs(
+                        fs_v, 100.0, 10.0, 0.0, 1100.0, 200.0, 0.0, 1500.0, 200.0, 0.0,
+                    )
+                }
+            }
+        };
+        return Some(s);
+    }
 
-    // Range floor (`1 mV..1000 V` -> `R2..R8`)
-    let (range_mult, base_floor_v) = if mag_v <= 2.0e-3 {
-        (3.2, 1.2e-6)
-    } else if mag_v <= 20.0e-3 {
-        (1.8, 3.0e-6)
-    } else if mag_v <= 200.0e-3 {
-        (1.25, 12.0e-6)
-    } else if mag_v <= 2.0 {
-        (1.0, 40.0e-6)
-    } else if mag_v <= 20.0 {
-        (1.0, 300.0e-6)
-    } else if mag_v <= 200.0 {
-        (1.15, 3.0e-3)
-    } else {
-        (1.5, 35.0e-3)
-    };
+    if mag_v <= 200.000_1 {
+        // 100 V range (FS = 200 V)
+        let fs_v = 200.0;
+        return match model {
+            DatronModel::Datron4708 => {
+                if freq_hz > 200_000.0 {
+                    return None;
+                }
+                Some(if freq_hz <= 31.0 {
+                    spec_from_fs(fs_v, 70.0, 15.0, 0.0, 90.0, 15.0, 0.0, 100.0, 15.0, 0.0)
+                } else if freq_hz < 300.0 {
+                    spec_from_fs(fs_v, 40.0, 10.0, 0.0, 50.0, 10.0, 0.0, 60.0, 10.0, 0.0)
+                } else if freq_hz <= 10_000.0 {
+                    spec_from_fs(fs_v, 30.0, 5.0, 0.0, 40.0, 5.0, 0.0, 50.0, 5.0, 0.0)
+                } else if freq_hz <= 33_000.0 {
+                    spec_from_fs(fs_v, 40.0, 10.0, 0.0, 50.0, 10.0, 0.0, 60.0, 10.0, 0.0)
+                } else if freq_hz <= 100_000.0 {
+                    spec_from_fs(fs_v, 70.0, 15.0, 0.0, 90.0, 15.0, 0.0, 120.0, 15.0, 0.0)
+                } else {
+                    spec_from_fs(fs_v, 250.0, 50.0, 0.0, 280.0, 50.0, 0.0, 400.0, 50.0, 0.0)
+                })
+            }
+            DatronModel::Datron4808 => Some(if freq_hz <= 31.0 {
+                spec_from_fs(fs_v, 30.0, 10.0, 0.0, 90.0, 15.0, 0.0, 100.0, 15.0, 0.0)
+            } else if freq_hz < 300.0 {
+                spec_from_fs(fs_v, 10.0, 5.0, 0.0, 50.0, 10.0, 0.0, 60.0, 10.0, 0.0)
+            } else if freq_hz <= 10_000.0 {
+                spec_from_fs(fs_v, 10.0, 2.0, 0.0, 40.0, 5.0, 0.0, 50.0, 5.0, 0.0)
+            } else if freq_hz <= 33_000.0 {
+                spec_from_fs(fs_v, 10.0, 2.0, 0.0, 50.0, 10.0, 0.0, 60.0, 10.0, 0.0)
+            } else if freq_hz <= 100_000.0 {
+                spec_from_fs(fs_v, 15.0, 5.0, 0.0, 90.0, 15.0, 0.0, 120.0, 15.0, 0.0)
+            } else if freq_hz <= 330_000.0 {
+                spec_from_fs(fs_v, 160.0, 20.0, 0.0, 530.0, 150.0, 0.0, 700.0, 150.0, 0.0)
+            } else {
+                spec_from_fs(
+                    fs_v, 600.0, 75.0, 0.0, 7700.0, 600.0, 0.0, 9500.0, 600.0, 0.0,
+                )
+            }),
+        };
+    }
 
-    // Frequency band multiplier (`10 Hz..1 MHz`)
-    let (p24_mid, p90_mid, p1y_mid, freq_floor_mult) = if freq_hz < 30.0 {
-        (140.0, 190.0, 250.0, 2.0)
-    } else if freq_hz < 40.0 {
-        (85.0, 120.0, 160.0, 1.4)
-    } else if freq_hz <= 20_000.0 {
-        // Primary midband (`40 Hz..20 kHz`)
-        (45.0, 65.0, 85.0, 1.0)
-    } else if freq_hz <= 50_000.0 {
-        (90.0, 130.0, 175.0, 1.5)
-    } else if freq_hz <= 100_000.0 {
-        (180.0, 260.0, 350.0, 2.5)
-    } else if freq_hz <= 300_000.0 {
-        (450.0, 650.0, 850.0, 5.0)
-    } else {
-        (1400.0, 2000.0, 2600.0, 12.0)
-    };
-
-    let scale = model_scale * range_mult;
-    let floor = base_floor_v * model_scale * freq_floor_mult;
-    Some(ThreeIntervalSpec::new(
-        p24_mid * scale,
-        floor * 0.8,
-        p90_mid * scale,
-        floor,
-        p1y_mid * scale,
-        floor * 1.25,
-    ))
+    // 1000 V range (FS = 2000 V; max 100 kHz)
+    if freq_hz > 100_000.0 {
+        return None;
+    }
+    let fs_v = 2000.0;
+    match model {
+        DatronModel::Datron4708 => {
+            if freq_hz < 45.0 {
+                return None;
+            }
+            Some(if freq_hz < 300.0 {
+                spec_from_fs(fs_v, 110.0, 10.0, 0.0, 130.0, 10.0, 0.0, 140.0, 10.0, 0.0)
+            } else if freq_hz <= 10_000.0 {
+                spec_from_fs(fs_v, 70.0, 10.0, 0.0, 90.0, 10.0, 0.0, 100.0, 10.0, 0.0)
+            } else if freq_hz <= 33_000.0 {
+                spec_from_fs(fs_v, 110.0, 10.0, 0.0, 130.0, 10.0, 0.0, 140.0, 10.0, 0.0)
+            } else {
+                spec_from_fs(fs_v, 500.0, 20.0, 0.0, 750.0, 20.0, 0.0, 1000.0, 20.0, 0.0)
+            })
+        }
+        DatronModel::Datron4808 => Some(if freq_hz < 300.0 {
+            spec_from_fs(fs_v, 20.0, 5.0, 0.0, 130.0, 10.0, 0.0, 140.0, 10.0, 0.0)
+        } else if freq_hz <= 10_000.0 {
+            spec_from_fs(fs_v, 20.0, 2.0, 0.0, 90.0, 10.0, 0.0, 100.0, 10.0, 0.0)
+        } else if freq_hz <= 33_000.0 {
+            spec_from_fs(fs_v, 30.0, 2.0, 0.0, 130.0, 10.0, 0.0, 140.0, 10.0, 0.0)
+        } else {
+            spec_from_fs(fs_v, 50.0, 10.0, 0.0, 750.0, 20.0, 0.0, 1000.0, 20.0, 0.0)
+        }),
+    }
 }
 
 fn aci_spec(model: DatronModel, mag_a: f64, freq_hz: f64) -> Option<ThreeIntervalSpec> {
-    if !(10.0..=10_000.0).contains(&freq_hz) {
-        return None;
-    }
     let max_a = match model {
         DatronModel::Datron4808 => 11.0,
         DatronModel::Datron4708 => 2.0,
     };
-    if mag_a > max_a {
+    if mag_a > max_a || freq_hz < 10.0 {
         return None;
     }
-    let model_scale = match model {
-        DatronModel::Datron4808 => 1.0,
-        DatronModel::Datron4708 => 1.3,
-    };
-    let floor_a = if mag_a <= 200.0e-6 {
-        25.0e-9
-    } else if mag_a <= 2.0e-3 {
-        150.0e-9
-    } else if mag_a <= 20.0e-3 {
-        1.5e-6
+
+    // Printed Section 6 AC Current tables (FS = 2 * nominal range):
+    if mag_a > 2.0 {
+        // 4808 Opt 60 10 A range (FS = 20 A; 10 Hz..20 kHz)
+        if freq_hz > 20_000.0 {
+            return None;
+        }
+        let fs_a = 20.0;
+        return Some(if freq_hz <= 1_000.0 {
+            spec_from_fs(fs_a, 40.0, 20.0, 0.0, 300.0, 60.0, 0.0, 400.0, 65.0, 0.0)
+        } else if freq_hz <= 5_000.0 {
+            spec_from_fs(fs_a, 75.0, 30.0, 0.0, 750.0, 75.0, 0.0, 850.0, 80.0, 0.0)
+        } else if freq_hz <= 10_000.0 {
+            spec_from_fs(
+                fs_a, 400.0, 60.0, 0.0, 1500.0, 300.0, 0.0, 2200.0, 300.0, 0.0,
+            )
+        } else {
+            spec_from_fs(
+                fs_a, 2000.0, 150.0, 0.0, 5400.0, 1600.0, 0.0, 7200.0, 1600.0, 0.0,
+            )
+        });
+    }
+
+    if freq_hz > 5_000.0 {
+        return None;
+    }
+
+    let is_hi = freq_hz > 1_000.0;
+    if mag_a <= 200.0e-6 {
+        // 100 µA range (FS = 200 µA)
+        let fs_a = 200.0e-6;
+        Some(match (model, is_hi) {
+            (DatronModel::Datron4708, false) => {
+                spec_from_fs(fs_a, 80.0, 20.0, 0.0, 120.0, 30.0, 0.0, 150.0, 50.0, 0.0)
+            }
+            (DatronModel::Datron4708, true) => {
+                spec_from_fs(fs_a, 200.0, 30.0, 0.0, 250.0, 40.0, 0.0, 300.0, 70.0, 0.0)
+            }
+            (DatronModel::Datron4808, false) => {
+                spec_from_fs(fs_a, 50.0, 20.0, 0.0, 120.0, 30.0, 0.0, 150.0, 50.0, 0.0)
+            }
+            (DatronModel::Datron4808, true) => {
+                spec_from_fs(fs_a, 70.0, 30.0, 0.0, 250.0, 40.0, 0.0, 300.0, 70.0, 0.0)
+            }
+        })
     } else if mag_a <= 200.0e-3 {
-        15.0e-6
-    } else if mag_a <= 2.0 {
-        200.0e-6
+        // 1 mA, 10 mA, 100 mA ranges (FS = 2 mA, 20 mA, 200 mA)
+        let fs_a = if mag_a <= 2.0e-3 {
+            2.0e-3
+        } else if mag_a <= 20.0e-3 {
+            20.0e-3
+        } else {
+            200.0e-3
+        };
+        Some(match (model, is_hi) {
+            (DatronModel::Datron4708, false) => {
+                spec_from_fs(fs_a, 40.0, 20.0, 0.0, 70.0, 30.0, 0.0, 100.0, 50.0, 0.0)
+            }
+            (DatronModel::Datron4708, true) => {
+                spec_from_fs(fs_a, 80.0, 20.0, 0.0, 120.0, 30.0, 0.0, 200.0, 50.0, 0.0)
+            }
+            (DatronModel::Datron4808, false) => {
+                spec_from_fs(fs_a, 30.0, 10.0, 0.0, 70.0, 30.0, 0.0, 100.0, 50.0, 0.0)
+            }
+            (DatronModel::Datron4808, true) => {
+                spec_from_fs(fs_a, 40.0, 10.0, 0.0, 120.0, 30.0, 0.0, 200.0, 50.0, 0.0)
+            }
+        })
     } else {
-        3.0e-3
-    };
-    let freq_mult = if freq_hz < 45.0 {
-        1.8
-    } else if freq_hz <= 1_000.0 {
-        1.0
-    } else if freq_hz <= 5_000.0 {
-        2.2
-    } else {
-        4.5
-    };
-    let base90 = if mag_a > 0.2 { 350.0 } else { 180.0 } * model_scale * freq_mult;
-    Some(ThreeIntervalSpec::new(
-        base90 * 0.7,
-        floor_a * 0.85,
-        base90,
-        floor_a,
-        base90 * 1.4,
-        floor_a * 1.2,
-    ))
+        // 1 A range (FS = 2 A)
+        let fs_a = 2.0;
+        Some(match (model, is_hi) {
+            (DatronModel::Datron4708, false) => {
+                spec_from_fs(fs_a, 200.0, 20.0, 0.0, 250.0, 30.0, 0.0, 300.0, 50.0, 0.0)
+            }
+            (DatronModel::Datron4708, true) => {
+                spec_from_fs(fs_a, 350.0, 30.0, 0.0, 400.0, 40.0, 0.0, 450.0, 70.0, 0.0)
+            }
+            (DatronModel::Datron4808, false) => {
+                spec_from_fs(fs_a, 50.0, 20.0, 0.0, 250.0, 30.0, 0.0, 300.0, 50.0, 0.0)
+            }
+            (DatronModel::Datron4808, true) => {
+                spec_from_fs(fs_a, 70.0, 30.0, 0.0, 400.0, 40.0, 0.0, 450.0, 70.0, 0.0)
+            }
+        })
+    }
 }
 
 fn wideband_opt70_spec(model: DatronModel, mag_v: f64, freq_hz: f64) -> Option<ThreeIntervalSpec> {
@@ -1623,7 +1983,7 @@ mod tests {
             assert!((r1y.total_ppm.unwrap() - 9.0).abs() < 1e-9);
         }
 
-        // 3. Datron 4708 has wider tolerances than selected-grade 4808, plus Opt 70 Wideband is 4808-only
+        // 3. Datron 4708 printed Section 6 specifications & Opt 70 Wideband (4808-only)
         let s90_4708 = lookup_datron_spec(
             DatronModel::Datron4708,
             DatronSpecInterval::Days90,
@@ -1632,7 +1992,69 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(s90_4708.total_ppm.unwrap() > s90_10v.total_ppm.unwrap());
+        assert!((s90_4708.total_ppm.unwrap() - 1.3).abs() < 1e-9);
+
+        // Printed Section 6 Datron 4708 current & AC voltage checks:
+        let dci_100ua_90d = lookup_datron_spec(
+            DatronModel::Datron4708,
+            DatronSpecInterval::Days90,
+            CalFunction::DcCurrent,
+            100.0e-6,
+            None,
+        )
+        .unwrap();
+        assert!((dci_100ua_90d.total_ppm.unwrap() - 70.0).abs() < 1e-9);
+
+        let aci_100ua_90d_1k = lookup_datron_spec(
+            DatronModel::Datron4708,
+            DatronSpecInterval::Days90,
+            CalFunction::AcCurrent,
+            100.0e-6,
+            Some(1_000.0),
+        )
+        .unwrap();
+        assert!((aci_100ua_90d_1k.total_ppm.unwrap() - 180.0).abs() < 1e-9);
+
+        let aci_100ua_1y_1k = lookup_datron_spec(
+            DatronModel::Datron4708,
+            DatronSpecInterval::Year1,
+            CalFunction::AcCurrent,
+            100.0e-6,
+            Some(1_000.0),
+        )
+        .unwrap();
+        assert!((aci_100ua_1y_1k.total_ppm.unwrap() - 250.0).abs() < 1e-9);
+
+        let aci_100ua_1y_5k = lookup_datron_spec(
+            DatronModel::Datron4708,
+            DatronSpecInterval::Year1,
+            CalFunction::AcCurrent,
+            100.0e-6,
+            Some(5_000.0),
+        )
+        .unwrap();
+        assert!((aci_100ua_1y_5k.total_ppm.unwrap() - 440.0).abs() < 1e-9);
+
+        let acv_100mv_90d_20hz = lookup_datron_spec(
+            DatronModel::Datron4708,
+            DatronSpecInterval::Days90,
+            CalFunction::AcVolts,
+            0.1,
+            Some(20.0),
+        )
+        .unwrap();
+        assert!((acv_100mv_90d_20hz.total_ppm.unwrap() - 200.0).abs() < 1e-9);
+
+        let acv_1mv_90d_20hz = lookup_datron_spec(
+            DatronModel::Datron4708,
+            DatronSpecInterval::Days90,
+            CalFunction::AcVolts,
+            0.001,
+            Some(20.0),
+        )
+        .unwrap();
+        assert!((acv_1mv_90d_20hz.total_ppm.unwrap() - 5150.0).abs() < 1e-9);
+
         assert!(lookup_datron_spec(
             DatronModel::Datron4808,
             DatronSpecInterval::Days90,

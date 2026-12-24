@@ -2235,6 +2235,45 @@ impl SequencerPanel {
                 );
                 ui.add_space(8.0);
 
+                // Sub-page toggle: Points Table vs Test Points Uncertainty Editor
+                let unc_mode_id = egui::Id::new("tp_uncertainty_editor_mode");
+                let mut show_uncertainty_editor: bool =
+                    ui.ctx().data_mut(|d| d.get_temp(unc_mode_id).unwrap_or(false));
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .selectable_label(
+                            !show_uncertainty_editor,
+                            RichText::new("Points Table").strong(),
+                        )
+                        .clicked()
+                    {
+                        show_uncertainty_editor = false;
+                    }
+                    if ui
+                        .selectable_label(
+                            show_uncertainty_editor,
+                            RichText::new("Test Points Uncertainty Editor").strong(),
+                        )
+                        .on_hover_text(
+                            "Configure source calibrator & reference instrument uncertainties (meters, shunts, dividers, custom contributors) and export the detailed Uncertainty Calculation PDF report.",
+                        )
+                        .clicked()
+                    {
+                        show_uncertainty_editor = true;
+                    }
+                });
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(unc_mode_id, show_uncertainty_editor));
+                ui.add_space(6.0);
+
+                if show_uncertainty_editor {
+                    let active_points: Vec<EditableTestPoint> = builtin_preview
+                        .clone()
+                        .unwrap_or_else(|| app.config.custom_points.clone());
+                    Self::show_uncertainty_editor_panel(app, ui, pal, is_datron, &active_points);
+                    return;
+                }
+
                 // Compact Run Control Bar so user can Start / Pause / Stop directly from Section 3 (#2)
                 Self::show_run_control_card(app, ui, pal, is_datron, false, true);
                 ui.add_space(10.0);
@@ -4793,5 +4832,441 @@ impl SequencerPanel {
             let _ = writeln!(out);
         }
         out
+    }
+
+    /// Dedicated Test Points Uncertainty Editor page: lets the operator select confidence level
+    /// (`95%` default vs `99%`), reference instrument (`HP 3458A`, `Fluke 5790A/B`, `Keithley 2002`),
+    /// configure global & named uncertainty contributors (calibration standards, shunts, dividers,
+    /// `ppm of value` + `ppm of range` + `floor SI`), edit per-point source/reference/extra overrides,
+    /// and export the detailed Uncertainty Calculation PDF report for manual review.
+    fn show_uncertainty_editor_panel(
+        app: &mut Cal5700App,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        is_datron: bool,
+        active_points: &[EditableTestPoint],
+    ) {
+        use pandora_core::fluke57xx_specs::SpecConfidence;
+        use pandora_core::uncertainty_budget::{
+            evaluate_plan_uncertainty, write_uncertainty_budget_pdf_report,
+            ReferenceInstrumentKind, UncertaintyContributor,
+        };
+
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Specification Basis & Reference Instrument")
+                        .size(15.0)
+                        .strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button(
+                            RichText::new("Export Uncertainty Calculation PDF")
+                                .strong()
+                                .color(pal.accent_fg()),
+                        )
+                        .on_hover_text(
+                            "Generate and open a detailed multi-page Vector PDF listing all printed spec components, overrides, additional contributors, RSS combination, and TUR for manual review.",
+                        )
+                        .clicked()
+                    {
+                        let breakdowns = evaluate_plan_uncertainty(&app.config, active_points);
+                        let fname = format!(
+                            "Pandora_Uncertainty_Calculation_{}.pdf",
+                            chrono::Utc::now().format("%Y%m%d_%H%M%S")
+                        );
+                        let pdf_path = pandora_transport::resolve_app_path(std::path::Path::new(
+                            &app.output_dir_text,
+                        ))
+                        .join(fname);
+                        match write_uncertainty_budget_pdf_report(
+                            &pdf_path,
+                            &app.config,
+                            &breakdowns,
+                        ) {
+                            Ok(()) => {
+                                app.push_log(
+                                    LogLevel::Success,
+                                    format!(
+                                        "Exported Uncertainty Calculation PDF ({} pts) -> {}",
+                                        breakdowns.len(),
+                                        pdf_path.display()
+                                    ),
+                                );
+                                Cal5700App::open_path_in_os_file_manager(&pdf_path);
+                            }
+                            Err(e) => {
+                                app.push_log(
+                                    LogLevel::Error,
+                                    format!("Failed to export Uncertainty Calculation PDF: {e}"),
+                                );
+                            }
+                        }
+                    }
+                });
+            });
+
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Confidence:");
+                for conf in SpecConfidence::ALL {
+                    ui.selectable_value(
+                        &mut app.config.uncertainty_budget.spec_confidence,
+                        conf,
+                        conf.label(),
+                    );
+                }
+                ui.separator();
+                ui.label("Interval:");
+                for (intv, lbl) in [
+                    (CalInterval::Hours24, "24h (Rel. to Stds)"),
+                    (CalInterval::Days90, "90d (Absolute)"),
+                    (CalInterval::Year1, "1y (Absolute)"),
+                    (CalInterval::Years2, "2y (Absolute)"),
+                ] {
+                    ui.selectable_value(&mut app.config.ref_spec_interval, intv, lbl);
+                }
+                ui.separator();
+                ui.label("Reference:");
+                for rk in ReferenceInstrumentKind::ALL {
+                    ui.selectable_value(
+                        &mut app.config.uncertainty_budget.reference_instrument,
+                        rk,
+                        rk.label(),
+                    );
+                }
+            });
+
+            if is_datron {
+                ui.checkbox(
+                    &mut app
+                        .config
+                        .uncertainty_budget
+                        .include_datron_factory_cal_uncert,
+                    "Include printed Datron Section 6 Calibration Uncertainty in 90d/1y absolute source limits (RSS)",
+                );
+            }
+
+            ui.add_space(6.0);
+            ui.separator();
+            ui.label(
+                RichText::new("Global Uncertainty Contributors (ppm, RSS-combined)")
+                    .size(13.5)
+                    .strong(),
+            );
+            ui.horizontal_wrapped(|ui| {
+                let opt_ppm = |ui: &mut egui::Ui, label: &str, slot: &mut Option<f64>| {
+                    let mut active = slot.is_some();
+                    if ui.checkbox(&mut active, label).changed() {
+                        *slot = if active { Some(0.0) } else { None };
+                    }
+                    if let Some(ref mut v) = slot {
+                        ui.add(
+                            egui::DragValue::new(v)
+                                .range(0.0..=100_000.0)
+                                .speed(0.1)
+                                .suffix(" ppm"),
+                        );
+                    }
+                };
+                opt_ppm(
+                    ui,
+                    "Source Cal Std:",
+                    &mut app.config.uncertainty_budget.source_cal_std_uncert_ppm,
+                );
+                opt_ppm(
+                    ui,
+                    "Ref Meter Extra:",
+                    &mut app.config.uncertainty_budget.ref_meter_extra_uncert_ppm,
+                );
+                opt_ppm(
+                    ui,
+                    "External Shunt (DCI/ACI):",
+                    &mut app.config.uncertainty_budget.shunt_uncert_ppm,
+                );
+                opt_ppm(
+                    ui,
+                    "External Divider (DCV/ACV):",
+                    &mut app.config.uncertainty_budget.divider_uncert_ppm,
+                );
+            });
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Additional Named Contributors (ppm of value + ppm of range + floor SI)")
+                        .size(13.0)
+                        .strong(),
+                );
+                if ui.button("+ Add Contributor").clicked() {
+                    app.config
+                        .uncertainty_budget
+                        .extra_contributors
+                        .push(UncertaintyContributor::default());
+                }
+            });
+
+            let mut remove_idx: Option<usize> = None;
+            for (idx, contrib) in app
+                .config
+                .uncertainty_budget
+                .extra_contributors
+                .iter_mut()
+                .enumerate()
+            {
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut contrib.enabled, "");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut contrib.name)
+                            .desired_width(130.0)
+                            .hint_text("Name"),
+                    );
+                    egui::ComboBox::from_id_salt(format!("unc_contrib_fn_{idx}"))
+                        .selected_text(&contrib.function_filter)
+                        .width(64.0)
+                        .show_ui(ui, |ui| {
+                            for f in ["ALL", "DCV", "ACV", "DCI", "ACI", "OHM", "OHM2W"] {
+                                ui.selectable_value(
+                                    &mut contrib.function_filter,
+                                    f.to_string(),
+                                    f,
+                                );
+                            }
+                        });
+                    ui.label("Val:");
+                    ui.add(
+                        egui::DragValue::new(&mut contrib.ppm_of_value)
+                            .range(0.0..=100_000.0)
+                            .speed(0.1)
+                            .suffix(" ppm"),
+                    );
+                    ui.label("Rng:");
+                    ui.add(
+                        egui::DragValue::new(&mut contrib.ppm_of_range)
+                            .range(0.0..=100_000.0)
+                            .speed(0.1)
+                            .suffix(" ppm"),
+                    );
+                    ui.label("Floor:");
+                    ui.add(
+                        egui::DragValue::new(&mut contrib.floor_abs_si)
+                            .range(0.0..=1.0)
+                            .speed(1e-7)
+                            .max_decimals(9)
+                            .suffix(" SI"),
+                    );
+                    ui.label("Div:");
+                    ui.add(
+                        egui::DragValue::new(&mut contrib.divisor)
+                            .range(0.1..=10.0)
+                            .speed(0.05),
+                    );
+                    if ui.button("✕").clicked() {
+                        remove_idx = Some(idx);
+                    }
+                });
+            }
+            if let Some(i) = remove_idx {
+                app.config
+                    .uncertainty_budget
+                    .extra_contributors
+                    .remove(i);
+            }
+        });
+
+        ui.add_space(8.0);
+        let breakdowns = evaluate_plan_uncertainty(&app.config, active_points);
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Per-Point Recalculated Uncertainty Budget ({} enabled points)",
+                        breakdowns.len()
+                    ))
+                    .size(14.5)
+                    .strong(),
+                );
+                if ui.button("Clear All Point Overrides").clicked() {
+                    app.config
+                        .uncertainty_budget
+                        .per_point_source_overrides
+                        .clear();
+                    app.config
+                        .uncertainty_budget
+                        .per_point_ref_overrides
+                        .clear();
+                    app.config
+                        .uncertainty_budget
+                        .per_point_extra_overrides
+                        .clear();
+                }
+            });
+            ui.add_space(4.0);
+
+            egui::ScrollArea::horizontal()
+                .id_salt("tp_uncertainty_table_hscroll")
+                .show(ui, |ui| {
+                    egui::Grid::new("tp_uncertainty_budget_grid")
+                        .striped(true)
+                        .min_col_width(58.0)
+                        .show(ui, |ui| {
+                            for h in [
+                                "Func",
+                                "Nominal",
+                                "Freq",
+                                "Printed Src",
+                                "Src Override",
+                                "Eff. Src",
+                                "Printed Ref",
+                                "Ref Override",
+                                "Extra Ov.",
+                                "Comb. Ref",
+                                "TUR",
+                                "Formula",
+                            ] {
+                                ui.label(RichText::new(h).strong().size(12.0));
+                            }
+                            ui.end_row();
+
+                            for row in &breakdowns {
+                                ui.label(&row.function);
+                                ui.label(format!("{:.4} {}", row.nominal_si, row.unit));
+                                ui.label(if row.freq_hz > 0.0 {
+                                    format!("{:.1} Hz", row.freq_hz)
+                                } else {
+                                    "DC".to_string()
+                                });
+                                ui.label(
+                                    row.source_printed_ppm
+                                        .map(|v| format!("{v:.2}"))
+                                        .unwrap_or_else(|| "—".to_string()),
+                                );
+
+                                // Editable per-point Source Override
+                                let mut src_ov = app
+                                    .config
+                                    .uncertainty_budget
+                                    .per_point_source_overrides
+                                    .get(&row.point_key)
+                                    .copied()
+                                    .unwrap_or(0.0);
+                                let resp_s = ui.add(
+                                    egui::DragValue::new(&mut src_ov)
+                                        .range(0.0..=100_000.0)
+                                        .speed(0.1),
+                                );
+                                if resp_s.changed() {
+                                    if src_ov > 0.0 {
+                                        app.config
+                                            .uncertainty_budget
+                                            .per_point_source_overrides
+                                            .insert(row.point_key.clone(), src_ov);
+                                    } else {
+                                        app.config
+                                            .uncertainty_budget
+                                            .per_point_source_overrides
+                                            .remove(&row.point_key);
+                                    }
+                                }
+
+                                ui.label(
+                                    RichText::new(
+                                        row.effective_source_ppm
+                                            .map(|v| format!("{v:.2}"))
+                                            .unwrap_or_else(|| "—".to_string()),
+                                    )
+                                    .strong(),
+                                );
+
+                                ui.label(
+                                    row.ref_printed_ppm
+                                        .map(|v| format!("{v:.2}"))
+                                        .unwrap_or_else(|| "—".to_string()),
+                                );
+
+                                // Editable per-point Reference Override
+                                let mut ref_ov = app
+                                    .config
+                                    .uncertainty_budget
+                                    .per_point_ref_overrides
+                                    .get(&row.point_key)
+                                    .copied()
+                                    .unwrap_or(0.0);
+                                let resp_r = ui.add(
+                                    egui::DragValue::new(&mut ref_ov)
+                                        .range(0.0..=100_000.0)
+                                        .speed(0.1),
+                                );
+                                if resp_r.changed() {
+                                    if ref_ov > 0.0 {
+                                        app.config
+                                            .uncertainty_budget
+                                            .per_point_ref_overrides
+                                            .insert(row.point_key.clone(), ref_ov);
+                                    } else {
+                                        app.config
+                                            .uncertainty_budget
+                                            .per_point_ref_overrides
+                                            .remove(&row.point_key);
+                                    }
+                                }
+
+                                // Editable per-point Extra Contributor Override
+                                let mut ext_ov = app
+                                    .config
+                                    .uncertainty_budget
+                                    .per_point_extra_overrides
+                                    .get(&row.point_key)
+                                    .copied()
+                                    .unwrap_or(0.0);
+                                let resp_e = ui.add(
+                                    egui::DragValue::new(&mut ext_ov)
+                                        .range(0.0..=100_000.0)
+                                        .speed(0.1),
+                                );
+                                if resp_e.changed() {
+                                    if ext_ov > 0.0 {
+                                        app.config
+                                            .uncertainty_budget
+                                            .per_point_extra_overrides
+                                            .insert(row.point_key.clone(), ext_ov);
+                                    } else {
+                                        app.config
+                                            .uncertainty_budget
+                                            .per_point_extra_overrides
+                                            .remove(&row.point_key);
+                                    }
+                                }
+
+                                ui.label(
+                                    row.combined_ref_ppm
+                                        .map(|v| format!("{v:.2}"))
+                                        .unwrap_or_else(|| "—".to_string()),
+                                );
+
+                                let tur_text = row
+                                    .tur
+                                    .map(|t| format!("{t:.2}:1"))
+                                    .unwrap_or_else(|| "—".to_string());
+                                let tur_col = match row.tur {
+                                    Some(t) if t >= 4.0 => pal.pass,
+                                    Some(t) if t >= 1.0 => pal.weak,
+                                    Some(_) => pal.fail,
+                                    None => pal.text_secondary,
+                                };
+                                ui.label(RichText::new(tur_text).color(tur_col).strong());
+                                ui.label(
+                                    RichText::new(&row.formula_summary)
+                                        .size(11.0)
+                                        .color(pal.text_secondary),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
+        });
     }
 }

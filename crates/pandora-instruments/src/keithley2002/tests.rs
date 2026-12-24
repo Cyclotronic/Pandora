@@ -761,4 +761,52 @@ fn keithley2002_specs_cover_all_functions_and_compute_uncertainty() {
     assert!(Keithley2002AccuracyTerm::new(10.0, 1.0)
         .uncertainty_ppm(f64::NAN, 20.0)
         .is_none());
+
+    // 8. Printed Normal Mode RMS ACV 200 mV & 2 V range limits (Appendix A, p. A-5)
+    for range in [0.2, 2.0] {
+        let mid_fs = keithley2002_uncertainty(
+            Keithley2002Function::AcVolts,
+            range,
+            range,
+            Some(1_000.0),
+            Keithley2002CalWindow::Year1,
+        )
+        .expect("ACV midband FS");
+        assert!(approx(mid_fs.term.ppm_reading, 200.0));
+        assert!(approx(mid_fs.term.ppm_range, 100.0));
+        assert!(approx(mid_fs.ppm_uncertainty.unwrap(), 300.0));
+
+        let mid_10pct = keithley2002_uncertainty(
+            Keithley2002Function::AcVolts,
+            range,
+            range * 0.1,
+            Some(1_000.0),
+            Keithley2002CalWindow::Year1,
+        )
+        .expect("ACV midband 10% FS");
+        assert!(approx(mid_10pct.ppm_uncertainty.unwrap(), 1200.0));
+
+        let hi_30k = keithley2002_uncertainty(
+            Keithley2002Function::AcVolts,
+            range,
+            range,
+            Some(20_000.0),
+            Keithley2002CalWindow::Year1,
+        )
+        .expect("ACV 10-30 kHz FS");
+        assert!(approx(hi_30k.term.ppm_reading, 250.0));
+        assert!(approx(hi_30k.term.ppm_range, 100.0));
+        assert!(approx(hi_30k.ppm_uncertainty.unwrap(), 350.0));
+
+        let hi_100k = keithley2002_uncertainty(
+            Keithley2002Function::AcVolts,
+            range,
+            range,
+            Some(80_000.0),
+            Keithley2002CalWindow::Year1,
+        )
+        .expect("ACV 50-100 kHz FS");
+        assert!(approx(hi_100k.term.ppm_reading, 3000.0));
+        assert!(approx(hi_100k.term.ppm_range, 100.0));
+    }
 }

@@ -722,7 +722,8 @@ impl ManualVerificationRow {
 }
 
 /// Offline model-specific UUT specification lookup across Fluke `5700A`, `5700A/EP`, `5720A`, and `5730A`
-/// when `UNCERT?` is unavailable (online runs always prefer live `UNCERT?` readback from the calibrator).
+/// using the printed manufacturer specification tables (`95%` confidence default: Relative-to-Standards
+/// for `<= 24h`, Absolute for `90d` / `1y` / `2y`).
 pub fn fluke_model_uut_spec_ppm(
     family: crate::protocol::CalibratorFamily,
     func: &str,
@@ -730,58 +731,29 @@ pub fn fluke_model_uut_spec_ppm(
     freq_hz: f64,
     interval: CalInterval,
 ) -> Option<f64> {
-    use crate::protocol::CalibratorFamily;
-    let fc = func.trim().to_ascii_uppercase();
-    let tbl: &[ManualVerificationRow] = match fc.as_str() {
-        "DCV" => DCV_3_18,
-        "ACV" => ACV_3_23,
-        "OHM" | "OHMF" | "RES4W" | "RES2W" | "OHM2W" => OHM_3_16,
-        "DCI" => DCI_3_20,
-        "ACI" => ACI_VERIFY,
-        _ => return None,
-    };
-    let best = tbl.iter().min_by(|a, b| {
-        let da = ((a.nominal.abs() - nominal.abs()).abs() / nominal.abs().max(1e-9))
-            + ((a.freq_hz - freq_hz).abs() / freq_hz.max(1.0)) * 0.25;
-        let db = ((b.nominal.abs() - nominal.abs()).abs() / nominal.abs().max(1e-9))
-            + ((b.freq_hz - freq_hz).abs() / freq_hz.max(1.0)) * 0.25;
-        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-    })?;
-    let base_5720 = match interval {
-        CalInterval::Hours24 => best.effective_spec_90d_ppm() * 0.75,
-        CalInterval::Days90 => best.effective_spec_90d_ppm(),
-        CalInterval::Year1 => best
-            .spec_1y_ppm
-            .unwrap_or_else(|| best.effective_spec_90d_ppm() * 1.28),
-        CalInterval::Years2 => best
-            .spec_1y_ppm
-            .map(|y| y * 1.35)
-            .unwrap_or_else(|| best.effective_spec_90d_ppm() * 1.65),
-    };
-    let model_scale = match family {
-        CalibratorFamily::Fluke5700A => match fc.as_str() {
-            "DCV" => 2.15,
-            "OHM" | "OHMF" | "OHM2W" => 1.75,
-            _ => 1.55,
-        },
-        CalibratorFamily::Fluke5700Aep => match fc.as_str() {
-            "DCV" => 1.50,
-            "OHM" | "OHMF" | "OHM2W" => 1.35,
-            _ => 1.25,
-        },
-        CalibratorFamily::Fluke5720A => 1.00,
-        CalibratorFamily::Fluke5730A => match fc.as_str() {
-            "DCV" | "ACV" => 0.90,
-            _ => 0.95,
-        },
-        _ => return None,
-    };
-    let mut ppm = (base_5720 * model_scale).max(0.2);
-    if fc == "OHM2W" && nominal.abs() > 1e-12 {
-        // 2-wire resistance (`EXTSENSE OFF`) adds the 50 mΩ internal lead/relay floor at terminals.
-        ppm += (0.050 / nominal.abs()) * 1e6;
-    }
-    Some(ppm)
+    fluke_model_uut_spec_ppm_with_confidence(
+        family,
+        func,
+        nominal,
+        freq_hz,
+        interval,
+        crate::fluke57xx_specs::SpecConfidence::Conf95,
+    )
+}
+
+/// Offline model-specific Fluke 57xx specification lookup at an explicit statistical confidence level.
+pub fn fluke_model_uut_spec_ppm_with_confidence(
+    family: crate::protocol::CalibratorFamily,
+    func: &str,
+    nominal: f64,
+    freq_hz: f64,
+    interval: CalInterval,
+    confidence: crate::fluke57xx_specs::SpecConfidence,
+) -> Option<f64> {
+    crate::fluke57xx_specs::lookup_fluke57xx_spec(
+        family, func, nominal, freq_hz, interval, confidence,
+    )
+    .map(|r| r.total_ppm)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -4,6 +4,19 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.94] - 2026-12-24
+
+### Fixed
+- **Printed Manufacturer Specification Tables (`pandora-core`, `pandora-instruments`)**:
+  - **Datron 4708 & 4808 (`pandora_core::datron_specs`)**: Replaced formula-derived AC voltage and AC current limits and approximate DC/resistance values with exact printed Section 6 specification tables for both models across DCV, ACV, DCI, ACI, and 4W/2W Resistance using the documented `2 × range` full-scale convention (`ppm of output + ppm of FS + floor`), plus a dedicated `lookup_datron_cal_uncertainty` helper for absolute uncertainty budgets.
+  - **Fluke 5700A, 5700A-EP, 5720A & 5730A (`pandora_core::fluke57xx_specs`, `manual_specs`)**: Replaced single-constant model multipliers and derived 24-hour/1-year factors with complete printed manufacturer specification tables for Fluke 5700A/5700A-EP, 5720A Series II, and 5730A across DCV, ACV, Resistance, DCI, and ACI (both `95%` and `99%` confidence levels). Uses `95%` Relative-to-Standards limits for short-term (`<= 24h`) intervals and `95%` Absolute limits for `90d` / `1y` / `2y` intervals by default.
+  - **Keithley Model 2002 (`pandora_instruments::keithley2002::specs`)**: Fixed Normal Mode RMS AC voltage range-floor terms on the `200 mV` and `2 V` ranges (`100 Hz`–`100 kHz`: `0.01%` = `100 ppm` of range) to match the printed Appendix A specification table.
+
+### Added
+- **Test Points Uncertainty Editor & Detailed Uncertainty Calculation PDF Report (`pandora-core`, `pandora-gui`)**:
+  - Added `pandora_core::uncertainty_budget` supporting per-point uncertainty recalculation across Fluke 5700A/5700A-EP/5720A/5730A, Datron 4708/4808, HP 3458A, Fluke 5790A/B, and Keithley 2002, with configurable confidence level (`95%` default / `99%`), global and per-point source/reference overrides, external shunt/divider contributors, and named additional contributors (`ppm of value + ppm of range + floor SI` with coverage divisor, RSS-combined into TUR).
+  - Added the **Test Points Uncertainty Editor** view inside `Test Points Editor` and an **Export Uncertainty Calculation PDF** action (`write_uncertainty_budget_pdf_report`) generating a multi-page Landscape A4 vector PDF listing every printed specification component, override, additional contributor, RSS formula, and TUR for manual review.
+
 ## [0.6.93] - 2026-12-23
 
 ### Added
