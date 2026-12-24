@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.114] - 2026-12-24
+
+### Added
+- **Pandora-PPA Multi-Instrument Engine (Up to 32 Instances) (`pandora-core`, `pandora-gui`)**:
+  - Added `PpaInstrumentInstance`, `PpaInstrumentRole`, and `MAX_PPA_INSTRUMENTS = 32` to `pandora_core::vi_tracer::ViTracerConfig`, allowing up to 32 independent instrument instances (same model on different buses or completely different SMU/electrometer drivers) with per-instance enable toggles, aliases, roles, endpoints, modular slot configs, and duplicate physical endpoint detection.
+  - Added an interactive **Multi-Instrument Experiment Rack** manager in `Instrument & Modules` and **Top Status Screen Instrument Tabs** in the `Pandora-PPA` readout deck so operators can view active instrument states at a glance and click any tab to inspect or edit that instrument.
+  - Extended `Reset All (Esc)` to send emergency output-off and GPIB clear/reset across all active configured instruments.
+- **Pandora-PPA Generic Host GUI Controls, Fault History Log & Service Workspace (`pandora-core`, `pandora-gui`)**:
+  - Added a slide-out **Global Options & System State** drawer matching `Pandora-57xx` with Dark/Light theme switching, **UI Scale / Rescale** (`75%–225%` presets, DragValue, and `Ctrl + Mouse Wheel` live zoom persisted in settings), **Full-Screen Mode** (`F11` shortcut and toggle button), left-panel toggle (`Ctrl+B`), Config JSON export/import, PDF/CSV/JSON/RAW data export/import, and Update check.
+  - Added a **Fault History Log** subtab inside `I/O Stream Log` recording session, sweep, and instrument error-queue faults with one-click error-queue query, CSV export, and clear controls.
+  - Added a dedicated **Service & Diagnostics** workspace (`CharWorkspace::Service`) supporting dialect-aware **Identify (`*IDN?`)**, **Self-Test (`*TST?`)**, **Autozero Once / ON / OFF**, **Query Error Queue**, **Clear Status (`*CLS`)**, and **Reset / Preset (Outputs OFF)** on any selected instrument or in batch across all active instruments, complete with a timestamped Service Procedure History table and CSV export.
+
 ## [0.6.113] - 2026-12-24
 
 ### Added

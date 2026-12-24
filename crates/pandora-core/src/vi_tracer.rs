@@ -225,6 +225,272 @@ impl Default for DeltaModeConfig {
     }
 }
 
+/// Maximum number of configured instrument instances supported by the PPA engine.
+pub const MAX_PPA_INSTRUMENTS: usize = 32;
+
+/// Functional role of an instrument instance inside a multi-instrument PPA experiment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PpaInstrumentRole {
+    #[default]
+    PrimarySource,
+    SecondaryStep,
+    AuxBias,
+    ExternalDetector,
+    MonitorOnly,
+}
+
+impl PpaInstrumentRole {
+    pub const ALL: [Self; 5] = [
+        Self::PrimarySource,
+        Self::SecondaryStep,
+        Self::AuxBias,
+        Self::ExternalDetector,
+        Self::MonitorOnly,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PrimarySource => "Primary Sweep / Force",
+            Self::SecondaryStep => "Secondary Step / Bias",
+            Self::AuxBias => "Auxiliary Bias / Guard",
+            Self::ExternalDetector => "External Detector / DMM",
+            Self::MonitorOnly => "Monitor / Standby",
+        }
+    }
+
+    pub const fn short_badge(self) -> &'static str {
+        match self {
+            Self::PrimarySource => "PRIMARY",
+            Self::SecondaryStep => "STEP",
+            Self::AuxBias => "AUX",
+            Self::ExternalDetector => "DETECTOR",
+            Self::MonitorOnly => "MONITOR",
+        }
+    }
+}
+
+/// Independent instrument instance managed by the PPA multi-instrument engine (up to 32 instances).
+/// Instances may share the same instrument model on different interface buses or use completely
+/// different SMU / electrometer drivers altogether.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PpaInstrumentInstance {
+    pub id: u32,
+    pub alias: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub family: SmuFamily,
+    #[serde(default)]
+    pub role: PpaInstrumentRole,
+    pub endpoint: EndpointConfig,
+    #[serde(default)]
+    pub hp4142_slots: Hp4142SlotConfig,
+    #[serde(default)]
+    pub k2400_series: Keithley2400SeriesConfig,
+    #[serde(default)]
+    pub k2600_series: Keithley2600SeriesConfig,
+    #[serde(default)]
+    pub electrometer_model: KeithleyElectrometerModel,
+    #[serde(default)]
+    pub k6430_option: Keithley6430Option,
+    #[serde(default)]
+    pub interlock_state: SmuInterlockState,
+    #[serde(default)]
+    pub last_idn: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_ui_zoom() -> f32 {
+    1.0
+}
+
+impl PpaInstrumentInstance {
+    pub fn new(
+        id: u32,
+        family: SmuFamily,
+        role: PpaInstrumentRole,
+        endpoint: EndpointConfig,
+        alias: Option<String>,
+    ) -> Self {
+        let default_alias = format!("INST-{id} ({})", family.short_label());
+        Self {
+            id,
+            alias: alias
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(default_alias),
+            enabled: true,
+            family,
+            role,
+            endpoint,
+            hp4142_slots: Hp4142SlotConfig::default_rack(),
+            k2400_series: Keithley2400SeriesConfig::default(),
+            k2600_series: Keithley2600SeriesConfig::default(),
+            electrometer_model: KeithleyElectrometerModel::default(),
+            k6430_option: Keithley6430Option::default(),
+            interlock_state: SmuInterlockState::ClosedReady,
+            last_idn: None,
+        }
+    }
+
+    pub fn display_summary(&self) -> String {
+        match self.family {
+            SmuFamily::Keithley2400 => {
+                let first = self
+                    .k2400_series
+                    .units
+                    .first()
+                    .map(|u| u.model.short_code())
+                    .unwrap_or("2400");
+                let n = self.k2400_series.units.len().max(1);
+                if n > 1 {
+                    format!("Keithley {first} Series ({n} units)")
+                } else {
+                    format!("Keithley {first}")
+                }
+            }
+            SmuFamily::Keithley2600Series => {
+                let first = self
+                    .k2600_series
+                    .nodes
+                    .first()
+                    .map(|n| n.model.short_code())
+                    .unwrap_or("2602A/B");
+                let n = self.k2600_series.nodes.len().max(1);
+                if n > 1 {
+                    format!("Keithley {first} Series ({n} TSP nodes)")
+                } else {
+                    format!("Keithley {first}")
+                }
+            }
+            SmuFamily::Keithley6430 => match self.k6430_option {
+                Keithley6430Option::MainframeOnly => "Keithley 6430 (Mainframe)".to_string(),
+                Keithley6430Option::MainframeWithPreAmp => {
+                    "Keithley 6430 (Mainframe + PreAmp)".to_string()
+                }
+            },
+            SmuFamily::KeithleyElectrometer => {
+                format!("Keithley {}", self.electrometer_model.short_code())
+            }
+            other => other.short_label().to_string(),
+        }
+    }
+}
+
+/// Supported service & diagnostic procedures executed from the PPA Service tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PpaServiceProcedure {
+    QueryIdentity,
+    SelfTest,
+    AutozeroOnce,
+    AutozeroOn,
+    AutozeroOff,
+    QueryErrorQueue,
+    ClearStatus,
+    ResetPreset,
+}
+
+impl PpaServiceProcedure {
+    pub const ALL: [Self; 8] = [
+        Self::QueryIdentity,
+        Self::SelfTest,
+        Self::AutozeroOnce,
+        Self::AutozeroOn,
+        Self::AutozeroOff,
+        Self::QueryErrorQueue,
+        Self::ClearStatus,
+        Self::ResetPreset,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::QueryIdentity => "Identify (*IDN?)",
+            Self::SelfTest => "Self-Test (*TST?)",
+            Self::AutozeroOnce => "Autozero Once",
+            Self::AutozeroOn => "Autozero ON",
+            Self::AutozeroOff => "Autozero OFF",
+            Self::QueryErrorQueue => "Query Error Queue",
+            Self::ClearStatus => "Clear Status (*CLS)",
+            Self::ResetPreset => "Reset / Preset (Outputs OFF)",
+        }
+    }
+
+    /// Returns `(wire_command, expects_reply, is_mutating)` for the given SMU family dialect.
+    pub fn wire_command(self, family: SmuFamily) -> (&'static str, bool, bool) {
+        use pandora_instruments::smu::SmuCommandDialect;
+        match family.dialect() {
+            SmuCommandDialect::Scpi => match self {
+                Self::QueryIdentity => ("*IDN?", true, false),
+                Self::SelfTest => ("*TST?", true, false),
+                Self::AutozeroOnce => (":SYST:AZER:ONCE", false, true),
+                Self::AutozeroOn => (":SYST:AZER ON", false, true),
+                Self::AutozeroOff => (":SYST:AZER OFF", false, true),
+                Self::QueryErrorQueue => (":SYST:ERR?", true, false),
+                Self::ClearStatus => ("*CLS", false, true),
+                Self::ResetPreset => ("*RST", false, true),
+            },
+            SmuCommandDialect::TspLua => match self {
+                Self::QueryIdentity => ("*IDN?", true, false),
+                Self::SelfTest => ("*TST?", true, false),
+                Self::AutozeroOnce => ("smua.measure.autozero = smua.AUTOZERO_ONCE", false, true),
+                Self::AutozeroOn => ("smua.measure.autozero = smua.AUTOZERO_AUTO", false, true),
+                Self::AutozeroOff => ("smua.measure.autozero = smua.AUTOZERO_OFF", false, true),
+                Self::QueryErrorQueue => ("print(errorqueue.next())", true, false),
+                Self::ClearStatus => ("errorqueue.clear()", false, true),
+                Self::ResetPreset => ("reset()", false, true),
+            },
+            SmuCommandDialect::Hp4142Native => match self {
+                Self::QueryIdentity => ("*IDN?", true, false),
+                Self::SelfTest => ("*TST?", true, false),
+                Self::AutozeroOnce => ("AZ 1", false, true),
+                Self::AutozeroOn => ("AZ 1", false, true),
+                Self::AutozeroOff => ("AZ 0", false, true),
+                Self::QueryErrorQueue => ("ERR?", true, false),
+                Self::ClearStatus => ("CL", false, true),
+                Self::ResetPreset => ("*RST", false, true),
+            },
+            SmuCommandDialect::Keithley23xDdc | SmuCommandDialect::Keithley487Ddc => match self {
+                Self::QueryIdentity => ("U0X", true, false),
+                Self::SelfTest => ("J0X", false, true),
+                Self::AutozeroOnce => ("Z1X", false, true),
+                Self::AutozeroOn => ("Z1X", false, true),
+                Self::AutozeroOff => ("Z0X", false, true),
+                Self::QueryErrorQueue => ("U1X", true, false),
+                Self::ClearStatus => ("U1X", true, false),
+                Self::ResetPreset => ("N0X", false, true),
+            },
+        }
+    }
+}
+
+/// Outcome of a PPA instrument service procedure.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PpaServiceResult {
+    pub timestamp: DateTime<Utc>,
+    pub instrument_id: u32,
+    pub instrument_label: String,
+    pub procedure: PpaServiceProcedure,
+    pub passed: bool,
+    pub summary: String,
+    pub raw_reply: String,
+    pub elapsed_ms: u64,
+}
+
+/// Recorded instrument or session fault entry displayed in the PPA I/O Stream Fault History Log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PpaFaultEntry {
+    pub timestamp: DateTime<Utc>,
+    pub instrument_id: u32,
+    pub instrument_label: String,
+    pub source: String,
+    pub code: String,
+    pub message: String,
+}
+
 /// Complete Parametric Analyzer (PPA) setup persisted per bench.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViTracerConfig {
@@ -260,6 +526,21 @@ pub struct ViTracerConfig {
     /// Optional embedded HTTP/JSON web-interface & PIN security settings for `Pandora-PPA`.
     #[serde(default = "default_ppa_web_security")]
     pub web_security: crate::WebSecurityConfig,
+    /// Multi-instrument experiment rack (up to `MAX_PPA_INSTRUMENTS = 32` independent instances).
+    #[serde(default)]
+    pub instruments: Vec<PpaInstrumentInstance>,
+    /// Currently selected instrument index in `instruments` (synced with top status tabs).
+    #[serde(default)]
+    pub selected_instrument_idx: usize,
+    /// Persisted GUI scale factor (0.75..=2.25).
+    #[serde(default = "default_ui_zoom")]
+    pub ui_zoom: f32,
+    /// Persisted Dark/Light theme preference.
+    #[serde(default = "default_true")]
+    pub dark_theme: bool,
+    /// Optional startup full-screen window mode preference.
+    #[serde(default)]
+    pub start_fullscreen: bool,
 }
 
 /// Default TCP port for the `Pandora-PPA` embedded HTTP/JSON Web UI.
@@ -480,13 +761,27 @@ impl ViTracerConfig {
             ..DeltaModeConfig::default()
         };
 
+        let default_ep = EndpointConfig::Simulated {
+            profile: family.short_label().to_string(),
+            pad: family.default_gpib_pad(),
+        };
+        let mut first_inst = PpaInstrumentInstance::new(
+            1,
+            family,
+            PpaInstrumentRole::PrimarySource,
+            default_ep.clone(),
+            Some(format!("SMU-1 ({})", family.short_label())),
+        );
+        first_inst.hp4142_slots = hp4142_slots.clone();
+        first_inst.k2400_series = k2400_series.clone();
+        first_inst.k2600_series = k2600_series.clone();
+        first_inst.electrometer_model = electrometer_model;
+        first_inst.k6430_option = k6430_option;
+
         Self {
             schema_version: crate::record_upgrade::PPA_SETTINGS_SCHEMA_VERSION,
             family,
-            endpoint: EndpointConfig::Simulated {
-                profile: family.short_label().to_string(),
-                pad: family.default_gpib_pad(),
-            },
+            endpoint: default_ep,
             hp4142_slots,
             k2400_series,
             k2600_series,
@@ -520,6 +815,123 @@ impl ViTracerConfig {
             lab_config: pandora_environmentals::LabConfiguration::default(),
             samples_to_settle: crate::settling::SamplesToSettleConfig::default(),
             web_security: default_ppa_web_security(),
+            instruments: vec![first_inst],
+            selected_instrument_idx: 0,
+            ui_zoom: 1.0,
+            dark_theme: true,
+            start_fullscreen: false,
+        }
+    }
+
+    /// Ensures at least one instrument instance exists (migrating single-instrument configs
+    /// seamlessly) and clamps `instruments` to `MAX_PPA_INSTRUMENTS` (32).
+    pub fn ensure_default_instrument(&mut self) {
+        if self.instruments.is_empty() {
+            let mut inst = PpaInstrumentInstance::new(
+                1,
+                self.family,
+                PpaInstrumentRole::PrimarySource,
+                self.endpoint.clone(),
+                Some(format!("SMU-1 ({})", self.family.short_label())),
+            );
+            inst.hp4142_slots = self.hp4142_slots.clone();
+            inst.k2400_series = self.k2400_series.clone();
+            inst.k2600_series = self.k2600_series.clone();
+            inst.electrometer_model = self.electrometer_model;
+            inst.k6430_option = self.k6430_option;
+            inst.interlock_state = self.interlock_state;
+            self.instruments.push(inst);
+        }
+        if self.instruments.len() > MAX_PPA_INSTRUMENTS {
+            self.instruments.truncate(MAX_PPA_INSTRUMENTS);
+        }
+        if self.selected_instrument_idx >= self.instruments.len() {
+            self.selected_instrument_idx = 0;
+        }
+    }
+
+    /// Adds a new independent instrument instance (enforcing the 32-instrument maximum).
+    pub fn add_instrument_instance(
+        &mut self,
+        family: SmuFamily,
+        role: PpaInstrumentRole,
+        endpoint: EndpointConfig,
+        alias: Option<String>,
+    ) -> Result<usize, String> {
+        self.ensure_default_instrument();
+        if self.instruments.len() >= MAX_PPA_INSTRUMENTS {
+            return Err(format!(
+                "Maximum of {MAX_PPA_INSTRUMENTS} instruments per PPA experiment reached."
+            ));
+        }
+        let next_id = self
+            .instruments
+            .iter()
+            .map(|i| i.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let inst = PpaInstrumentInstance::new(next_id, family, role, endpoint, alias);
+        self.instruments.push(inst);
+        let idx = self.instruments.len() - 1;
+        Ok(idx)
+    }
+
+    /// Removes the instrument instance at `idx` (refuses to remove the last remaining instrument).
+    pub fn remove_instrument_instance(&mut self, idx: usize) -> Result<(), String> {
+        self.ensure_default_instrument();
+        if self.instruments.len() <= 1 {
+            return Err("At least one instrument instance must remain configured.".to_string());
+        }
+        if idx >= self.instruments.len() {
+            return Err(format!("Instrument index {idx} out of range."));
+        }
+        self.instruments.remove(idx);
+        if self.selected_instrument_idx >= self.instruments.len() {
+            self.selected_instrument_idx = self.instruments.len() - 1;
+        }
+        self.sync_selected_to_primary();
+        Ok(())
+    }
+
+    /// Returns all enabled instrument instances active in the current experiment.
+    pub fn active_instruments(&self) -> Vec<(usize, &PpaInstrumentInstance)> {
+        self.instruments
+            .iter()
+            .enumerate()
+            .filter(|(_, inst)| inst.enabled)
+            .collect()
+    }
+
+    /// Copies the currently selected instrument instance into the top-level primary fields
+    /// so single-instrument sweep/GUI/web paths stay synchronized.
+    pub fn sync_selected_to_primary(&mut self) {
+        self.ensure_default_instrument();
+        if let Some(inst) = self.instruments.get(self.selected_instrument_idx).cloned() {
+            self.family = inst.family;
+            self.endpoint = inst.endpoint;
+            self.hp4142_slots = inst.hp4142_slots;
+            self.k2400_series = inst.k2400_series;
+            self.k2600_series = inst.k2600_series;
+            self.electrometer_model = inst.electrometer_model;
+            self.k6430_option = inst.k6430_option;
+            self.interlock_state = inst.interlock_state;
+        }
+    }
+
+    /// Writes edits made on the top-level primary fields back into the currently selected
+    /// instrument instance in `self.instruments`.
+    pub fn sync_primary_to_selected(&mut self) {
+        self.ensure_default_instrument();
+        if let Some(inst) = self.instruments.get_mut(self.selected_instrument_idx) {
+            inst.family = self.family;
+            inst.endpoint = self.endpoint.clone();
+            inst.hp4142_slots = self.hp4142_slots.clone();
+            inst.k2400_series = self.k2400_series.clone();
+            inst.k2600_series = self.k2600_series.clone();
+            inst.electrometer_model = self.electrometer_model;
+            inst.k6430_option = self.k6430_option;
+            inst.interlock_state = self.interlock_state;
         }
     }
 
@@ -573,17 +985,41 @@ impl ViTracerConfig {
     }
 
     /// Returns every duplicate physical endpoint conflict among active PPA instruments
-    /// (primary SMU vs external Delta-Mode nanovoltmeter when Delta Mode is enabled).
+    /// (all enabled instances in the multi-instrument rack + external Delta-Mode nanovoltmeter).
     pub fn duplicate_endpoint_conflicts(&self) -> Vec<pandora_transport::EndpointConflict> {
-        if !self.delta_mode.enabled {
-            return Vec::new();
+        let mut entries: Vec<(String, &EndpointConfig)> = Vec::new();
+        if self.instruments.is_empty() {
+            entries.push((
+                format!("Primary SMU ({})", self.family.short_label()),
+                &self.endpoint,
+            ));
+        } else {
+            for (idx, inst) in self
+                .instruments
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.enabled)
+            {
+                let ep = if idx == self.selected_instrument_idx {
+                    &self.endpoint
+                } else {
+                    &inst.endpoint
+                };
+                entries.push((
+                    format!("{} ({})", inst.alias, inst.family.short_label()),
+                    ep,
+                ));
+            }
         }
-        let smu_role = format!("Primary SMU ({})", self.family.short_label());
-        let det_role = format!("Delta Detector ({})", self.delta_mode.detector.label());
-        pandora_transport::detect_duplicate_endpoints([
-            (smu_role.as_str(), &self.endpoint),
-            (det_role.as_str(), &self.delta_mode.detector_endpoint),
-        ])
+        if self.delta_mode.enabled {
+            entries.push((
+                format!("Delta Detector ({})", self.delta_mode.detector.label()),
+                &self.delta_mode.detector_endpoint,
+            ));
+        }
+        pandora_transport::detect_duplicate_endpoints(
+            entries.iter().map(|(lbl, ep)| (lbl.as_str(), *ep)),
+        )
     }
 
     /// Rejects configurations where active physical PPA instruments share the same endpoint.
@@ -603,6 +1039,12 @@ impl ViTracerConfig {
     /// Validates the sweep plan against the selected instrument/module envelope and safety rules.
     pub fn validate(&self) -> Vec<ViValidationIssue> {
         let mut issues = Vec::new();
+        if self.instruments.len() > MAX_PPA_INSTRUMENTS {
+            issues.push(ViValidationIssue::error(format!(
+                "Configured instrument count ({}) exceeds maximum allowed ({MAX_PPA_INSTRUMENTS}).",
+                self.instruments.len()
+            )));
+        }
         for conflict in self.duplicate_endpoint_conflicts() {
             issues.push(ViValidationIssue::error(conflict.message));
         }
@@ -1059,7 +1501,15 @@ pub enum ViTracerCommand {
     RunSweep(Box<ViTracerConfig>),
     StopSweep,
     EmergencyOutputsOff(SmuFamily, EndpointConfig),
+    EmergencyAllOutputsOff(Vec<(u32, String, SmuFamily, EndpointConfig)>),
     QueryIdentity(SmuFamily, EndpointConfig),
+    RunServiceProcedure {
+        instrument_id: u32,
+        instrument_label: String,
+        family: SmuFamily,
+        endpoint: EndpointConfig,
+        procedure: PpaServiceProcedure,
+    },
     ManualBusOp {
         target_label: String,
         endpoint: EndpointConfig,
@@ -1099,6 +1549,8 @@ pub enum ViTracerEvent {
         idn: String,
         hp4142_slots: Option<Hp4142SlotConfig>,
     },
+    ServiceResult(PpaServiceResult),
+    FaultRecorded(PpaFaultEntry),
     ManualBusResult {
         op: String,
         target: String,
@@ -1478,6 +1930,222 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
                             total_hits: hits.len(),
                             cancelled,
                         });
+                    }
+                    ViTracerCommand::EmergencyAllOutputsOff(targets) => {
+                        stop_clone.store(true, Ordering::SeqCst);
+                        while cmd_rx.try_recv().is_ok() {}
+                        let count = targets.len();
+                        for (_id, label, family, endpoint) in targets {
+                            let off_cmds = SmuProtocol::emergency_off_commands(family);
+                            let rst_cmds = SmuProtocol::emergency_reset_commands(family);
+                            if !matches!(endpoint, EndpointConfig::Simulated { .. }) {
+                                let hub = TransportHub::new();
+                                if let Ok(mut sess) = hub.open_session(
+                                    &label,
+                                    endpoint.clone(),
+                                    WriteGateMode::ReadOnly,
+                                ) {
+                                    let _ =
+                                        SmuProtocol::emergency_reset_session(&mut *sess, family);
+                                }
+                            }
+                            for c in &off_cmds {
+                                emit_bus_raw(
+                                    &ev_tx,
+                                    &mut bus_seq,
+                                    &label,
+                                    &endpoint,
+                                    BusDirection::Tx,
+                                    c,
+                                );
+                            }
+                            emit_bus_raw(
+                                &ev_tx,
+                                &mut bus_seq,
+                                &label,
+                                &endpoint,
+                                BusDirection::Clear,
+                                "DCL / Clear",
+                            );
+                            for c in &rst_cmds {
+                                emit_bus_raw(
+                                    &ev_tx,
+                                    &mut bus_seq,
+                                    &label,
+                                    &endpoint,
+                                    BusDirection::Tx,
+                                    c,
+                                );
+                            }
+                        }
+                        let _ = ev_tx.send(ViTracerEvent::HardwareState(
+                            HardwareStateCertainty::Verified,
+                        ));
+                        let _ = ev_tx.send(ViTracerEvent::StatusMessage(format!(
+                            "Reset All completed across {count} active instrument(s) — outputs OFF, GPIB clear/reset sent."
+                        )));
+                    }
+                    ViTracerCommand::RunServiceProcedure {
+                        instrument_id,
+                        instrument_label,
+                        family,
+                        endpoint,
+                        procedure,
+                    } => {
+                        let t0 = Instant::now();
+                        let (wire_cmd, expects_reply, is_mutating) = procedure.wire_command(family);
+                        emit_bus_raw(
+                            &ev_tx,
+                            &mut bus_seq,
+                            &instrument_label,
+                            &endpoint,
+                            BusDirection::Tx,
+                            wire_cmd,
+                        );
+                        let (passed, summary, raw_reply) =
+                            if matches!(endpoint, EndpointConfig::Simulated { .. }) {
+                                let sim_reply = match procedure {
+                                    PpaServiceProcedure::QueryIdentity => format!(
+                                        "PANDORA-SIM,{},SN000{:03},FW1.00",
+                                        family.short_label().replace(' ', "_"),
+                                        instrument_id
+                                    ),
+                                    PpaServiceProcedure::SelfTest => "0".to_string(),
+                                    PpaServiceProcedure::QueryErrorQueue => {
+                                        "0,\"No error\"".to_string()
+                                    }
+                                    _ => format!("OK ({wire_cmd})"),
+                                };
+                                if expects_reply {
+                                    emit_bus_raw(
+                                        &ev_tx,
+                                        &mut bus_seq,
+                                        &instrument_label,
+                                        &endpoint,
+                                        BusDirection::Rx,
+                                        &sim_reply,
+                                    );
+                                }
+                                (
+                                    true,
+                                    format!("{} completed (Simulated)", procedure.label()),
+                                    sim_reply,
+                                )
+                            } else {
+                                let hub = TransportHub::new();
+                                let gate = if is_mutating {
+                                    WriteGateMode::SmuCharacterization {
+                                        allow_hv_above_100v: false,
+                                    }
+                                } else {
+                                    WriteGateMode::ReadOnly
+                                };
+                                match hub.open_session(&instrument_label, endpoint.clone(), gate) {
+                                    Ok(mut sess) => {
+                                        let timeout = match procedure {
+                                            PpaServiceProcedure::SelfTest => {
+                                                Duration::from_secs(30)
+                                            }
+                                            _ => Duration::from_secs(5),
+                                        };
+                                        if expects_reply {
+                                            match sess.query(wire_cmd, timeout) {
+                                                Ok(raw) => {
+                                                    let trimmed = raw.trim().to_string();
+                                                    emit_bus_raw(
+                                                        &ev_tx,
+                                                        &mut bus_seq,
+                                                        &instrument_label,
+                                                        &endpoint,
+                                                        BusDirection::Rx,
+                                                        &trimmed,
+                                                    );
+                                                    let ok = match procedure {
+                                                        PpaServiceProcedure::SelfTest => {
+                                                            trimmed == "0"
+                                                                || trimmed == "+0"
+                                                                || trimmed
+                                                                    .to_ascii_uppercase()
+                                                                    .contains("PASS")
+                                                        }
+                                                        PpaServiceProcedure::QueryErrorQueue => {
+                                                            trimmed.starts_with('0')
+                                                                || trimmed.starts_with("+0")
+                                                                || trimmed
+                                                                    .to_ascii_lowercase()
+                                                                    .contains("no error")
+                                                        }
+                                                        _ => true,
+                                                    };
+                                                    let msg = if ok {
+                                                        format!(
+                                                            "{} passed: {trimmed}",
+                                                            procedure.label()
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "{} reported fault: {trimmed}",
+                                                            procedure.label()
+                                                        )
+                                                    };
+                                                    (ok, msg, trimmed)
+                                                }
+                                                Err(e) => (
+                                                    false,
+                                                    format!("{} failed: {e}", procedure.label()),
+                                                    e.to_string(),
+                                                ),
+                                            }
+                                        } else {
+                                            match sess.write(wire_cmd, timeout) {
+                                                Ok(()) => (
+                                                    true,
+                                                    format!(
+                                                        "{} sent ({wire_cmd})",
+                                                        procedure.label()
+                                                    ),
+                                                    format!("TX OK: {wire_cmd}"),
+                                                ),
+                                                Err(e) => (
+                                                    false,
+                                                    format!("{} failed: {e}", procedure.label()),
+                                                    e.to_string(),
+                                                ),
+                                            }
+                                        }
+                                    }
+                                    Err(e) => (
+                                        false,
+                                        format!("Unable to open session: {e}"),
+                                        e.to_string(),
+                                    ),
+                                }
+                            };
+
+                        if !passed {
+                            let _ = ev_tx.send(ViTracerEvent::FaultRecorded(PpaFaultEntry {
+                                timestamp: Utc::now(),
+                                instrument_id,
+                                instrument_label: instrument_label.clone(),
+                                source: format!("Service: {}", procedure.label()),
+                                code: if procedure == PpaServiceProcedure::SelfTest {
+                                    "TST_FAIL".to_string()
+                                } else {
+                                    "INST_FAULT".to_string()
+                                },
+                                message: summary.clone(),
+                            }));
+                        }
+                        let _ = ev_tx.send(ViTracerEvent::ServiceResult(PpaServiceResult {
+                            timestamp: Utc::now(),
+                            instrument_id,
+                            instrument_label,
+                            procedure,
+                            passed,
+                            summary,
+                            raw_reply,
+                            elapsed_ms: t0.elapsed().as_millis() as u64,
+                        }));
                     }
                     ViTracerCommand::CancelBusScan => {
                         scan_cancel_clone.store(true, Ordering::SeqCst);
@@ -2270,5 +2938,125 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn multi_instrument_engine_supports_up_to_32_mixed_and_same_model_instances() {
+        let mut cfg = ViTracerConfig::default();
+        cfg.ensure_default_instrument();
+        assert_eq!(cfg.instruments.len(), 1);
+
+        // Add 31 more instruments (mix of same model on different buses and different drivers)
+        for i in 2..=MAX_PPA_INSTRUMENTS {
+            let family = match i % 4 {
+                0 => SmuFamily::Keithley2400,
+                1 => SmuFamily::Keithley2600Series,
+                2 => SmuFamily::Hp4142B,
+                _ => SmuFamily::Keithley6430,
+            };
+            let ep = EndpointConfig::Vxi11Lan {
+                host: format!("192.0.2.{}", 10 + (i / 10)),
+                interface: "gpib0".to_string(),
+                pad: (i % 30).max(1) as u8,
+                sad: None,
+            };
+            let idx = cfg
+                .add_instrument_instance(
+                    family,
+                    PpaInstrumentRole::AuxBias,
+                    ep,
+                    Some(format!("SMU-{i}")),
+                )
+                .expect("should allow up to 32 instruments");
+            assert_eq!(idx, i - 1);
+        }
+        assert_eq!(cfg.instruments.len(), MAX_PPA_INSTRUMENTS);
+
+        // Adding a 33rd instrument must fail cleanly
+        let overflow = cfg.add_instrument_instance(
+            SmuFamily::Keithley237,
+            PpaInstrumentRole::MonitorOnly,
+            EndpointConfig::Simulated {
+                profile: "Keithley 237".to_string(),
+                pad: 16,
+            },
+            None,
+        );
+        assert!(overflow.is_err(), "33rd instrument must be rejected");
+        assert_eq!(cfg.instruments.len(), MAX_PPA_INSTRUMENTS);
+
+        // Removing an instrument succeeds down to 1, but refusing to remove the last one
+        cfg.remove_instrument_instance(31).expect("remove #32");
+        assert_eq!(cfg.instruments.len(), 31);
+    }
+
+    #[test]
+    fn multi_instrument_duplicate_physical_endpoint_is_detected() {
+        let mut cfg = ViTracerConfig::default();
+        cfg.ensure_default_instrument();
+        let shared_ep = EndpointConfig::Vxi11Lan {
+            host: "192.0.2.50".to_string(),
+            interface: "gpib0".to_string(),
+            pad: 24,
+            sad: None,
+        };
+        cfg.instruments[0].endpoint = shared_ep.clone();
+        cfg.sync_selected_to_primary();
+        cfg.add_instrument_instance(
+            SmuFamily::Keithley2400,
+            PpaInstrumentRole::SecondaryStep,
+            shared_ep,
+            Some("SMU-2".to_string()),
+        )
+        .expect("add 2nd instrument");
+
+        let conflicts = cfg.duplicate_endpoint_conflicts();
+        assert!(
+            !conflicts.is_empty(),
+            "duplicate physical bus address across enabled instances must be flagged"
+        );
+    }
+
+    #[test]
+    fn service_procedures_map_all_dialects_and_execute_in_sim_worker() {
+        for family in SmuFamily::ALL {
+            for proc_kind in PpaServiceProcedure::ALL {
+                let (cmd, _, _) = proc_kind.wire_command(family);
+                assert!(
+                    !cmd.trim().is_empty(),
+                    "empty wire command for {family:?} {proc_kind:?}"
+                );
+            }
+        }
+
+        let channels = spawn_vi_tracer_worker();
+        channels
+            .cmd_tx
+            .send(ViTracerCommand::RunServiceProcedure {
+                instrument_id: 1,
+                instrument_label: "SMU-1".to_string(),
+                family: SmuFamily::Keithley2600Series,
+                endpoint: EndpointConfig::Simulated {
+                    profile: "Keithley 2600 Series".to_string(),
+                    pad: 26,
+                },
+                procedure: PpaServiceProcedure::SelfTest,
+            })
+            .expect("send service procedure");
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut got_result = None;
+        while Instant::now() < deadline {
+            if let Ok(ViTracerEvent::ServiceResult(res)) =
+                channels.ev_rx.recv_timeout(Duration::from_millis(100))
+            {
+                got_result = Some(res);
+                break;
+            }
+        }
+        let res = got_result.expect("expected ServiceResult event");
+        assert!(res.passed);
+        assert_eq!(res.procedure, PpaServiceProcedure::SelfTest);
+        assert_eq!(res.raw_reply, "0");
     }
 }

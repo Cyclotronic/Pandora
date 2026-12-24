@@ -26,9 +26,10 @@ use crate::updater::{
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
 use pandora_core::vi_export::{export_family_pdf, export_family_xlsx};
 use pandora_core::vi_tracer::{
-    export_family_csv, extract_vi_parameters, spawn_vi_tracer_worker, ManualBusOpKind, SweepScale,
+    export_family_csv, extract_vi_parameters, spawn_vi_tracer_worker, ManualBusOpKind,
+    PpaFaultEntry, PpaInstrumentRole, PpaServiceProcedure, PpaServiceResult, SweepScale,
     ViCurveFamily, ViCurveTrace, ViSamplePoint, ViTestTopology, ViTracerChannels, ViTracerCommand,
-    ViTracerConfig, ViTracerEvent,
+    ViTracerConfig, ViTracerEvent, MAX_PPA_INSTRUMENTS,
 };
 use pandora_instruments::scanner::GpibScanHit;
 use pandora_instruments::smu::sim_dut::{evaluate_sim_dut, SimDutProfile};
@@ -54,18 +55,20 @@ pub enum CharWorkspace {
     ChannelMapping,
     WiringConnections,
     DataTable,
+    Service,
     IoStreamLog,
     ReferenceDocs,
 }
 
 impl CharWorkspace {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::ViTracer,
         Self::ThermalSweep,
         Self::InstrumentModules,
         Self::ChannelMapping,
         Self::WiringConnections,
         Self::DataTable,
+        Self::Service,
         Self::IoStreamLog,
         Self::ReferenceDocs,
     ];
@@ -78,6 +81,7 @@ impl CharWorkspace {
             Self::ChannelMapping => "Channel Mapping & Rewiring",
             Self::WiringConnections => "Wiring & Connections",
             Self::DataTable => "Data Table & Export",
+            Self::Service => "Service & Diagnostics",
             Self::IoStreamLog => "I/O Stream Log",
             Self::ReferenceDocs => "Reference Docs",
         }
@@ -111,6 +115,9 @@ pub struct CharacterizationApp {
     pub workspace: CharWorkspace,
     pub show_panels: bool,
     pub theme_mode: ThemeMode,
+    pub ui_zoom: f32,
+    pub fullscreen_mode: bool,
+    pub options_drawer_open: bool,
     pub style_dirty: bool,
     pub running: bool,
     pub state_certainty: HardwareStateCertainty,
@@ -127,6 +134,10 @@ pub struct CharacterizationApp {
     pub selected_trace_filter: Option<usize>,
     pub bus_events: std::collections::VecDeque<BusEvent>,
     pub bus_filter: String,
+    pub fault_history: Vec<PpaFaultEntry>,
+    pub service_history: Vec<PpaServiceResult>,
+    pub add_inst_family: SmuFamily,
+    pub add_inst_role: PpaInstrumentRole,
     pub doc_family: SmuFamily,
     pub doc_tab: DocTab,
     pub about_modal_open: bool,
@@ -179,6 +190,14 @@ impl CharacterizationApp {
                 ViTestTopology::ThreeTerminalBjtOutput,
             );
         }
+        config.ensure_default_instrument();
+        config.sync_selected_to_primary();
+        let initial_zoom = config.ui_zoom.clamp(0.75, 2.25);
+        let initial_theme = if config.dark_theme {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
         let channels = spawn_vi_tracer_worker();
         let mut app = Self {
             doc_family: config.family,
@@ -216,7 +235,10 @@ impl CharacterizationApp {
             config,
             workspace: CharWorkspace::ViTracer,
             show_panels: true,
-            theme_mode: ThemeMode::Dark,
+            theme_mode: initial_theme,
+            ui_zoom: initial_zoom,
+            fullscreen_mode: false,
+            options_drawer_open: false,
             style_dirty: true,
             running: false,
             state_certainty: HardwareStateCertainty::Verified,
@@ -235,6 +257,10 @@ impl CharacterizationApp {
             selected_trace_filter: None,
             bus_events: std::collections::VecDeque::new(),
             bus_filter: String::new(),
+            fault_history: Vec::new(),
+            service_history: Vec::new(),
+            add_inst_family: SmuFamily::Keithley2400,
+            add_inst_role: PpaInstrumentRole::SecondaryStep,
             doc_tab: DocTab::Operation,
             about_modal_open: false,
             lab_config_ui: crate::panels::lab_config::LabConfigUiState::default(),
@@ -278,8 +304,12 @@ impl CharacterizationApp {
     }
 
     fn save_local_config(&self) {
+        let mut snap = self.config.clone();
+        snap.ui_zoom = self.ui_zoom.clamp(0.75, 2.25);
+        snap.dark_theme = self.theme_mode == ThemeMode::Dark;
+        snap.sync_primary_to_selected();
         let path = Self::store_path();
-        match serde_json::to_string_pretty(&self.config) {
+        match serde_json::to_string_pretty(&snap) {
             Ok(json) => {
                 let tmp = path.with_extension("json.tmp");
                 let res = std::fs::write(&tmp, &json)
@@ -298,6 +328,53 @@ impl CharacterizationApp {
             Err(e) => {
                 eprintln!("Pandora-PPA.local.json: serialization failed: {e}");
             }
+        }
+    }
+
+    pub fn set_fullscreen(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.fullscreen_mode = enabled;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(enabled));
+    }
+
+    pub fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        let next = !self.fullscreen_mode;
+        self.set_fullscreen(ctx, next);
+    }
+
+    pub fn select_instrument(&mut self, idx: usize) {
+        self.config.ensure_default_instrument();
+        if idx < self.config.instruments.len() {
+            self.config.sync_primary_to_selected();
+            self.config.selected_instrument_idx = idx;
+            self.config.sync_selected_to_primary();
+            self.doc_family = self.config.family;
+            if let Some(inst) = self.config.instruments.get(idx) {
+                if let Some(idn) = &inst.last_idn {
+                    self.last_idn = idn.clone();
+                } else {
+                    self.last_idn = format!("Not queried yet ({})", inst.endpoint.bus_summary());
+                }
+            }
+            self.sync_endpoint_buffers_from_config();
+            self.multi_vi.sync_with_instrument(&self.config);
+            self.save_local_config();
+        }
+    }
+
+    fn dispatch_service_procedure(&mut self, inst_idx: usize, procedure: PpaServiceProcedure) {
+        self.config.ensure_default_instrument();
+        if let Some(inst) = self.config.instruments.get(inst_idx) {
+            let _ = self
+                .channels
+                .cmd_tx
+                .send(ViTracerCommand::RunServiceProcedure {
+                    instrument_id: inst.id,
+                    instrument_label: inst.alias.clone(),
+                    family: inst.family,
+                    endpoint: inst.endpoint.clone(),
+                    procedure,
+                });
+            self.status_banner = format!("Running {} on {}...", procedure.label(), inst.alias);
         }
     }
 
@@ -589,12 +666,52 @@ impl CharacterizationApp {
                         }
                     }
                 }
-                self.last_idn = idn;
+                self.last_idn = idn.clone();
+                if let Some(inst) = self
+                    .config
+                    .instruments
+                    .get_mut(self.config.selected_instrument_idx)
+                {
+                    inst.last_idn = Some(idn);
+                }
                 if let Some(slots) = hp4142_slots {
                     self.config.hp4142_slots = slots;
                 }
+                self.config.sync_primary_to_selected();
                 self.multi_vi.sync_with_instrument(&self.config);
                 self.status_banner = "Instrument identity verified.".to_string();
+            }
+            ViTracerEvent::ServiceResult(res) => {
+                if res.procedure == PpaServiceProcedure::QueryIdentity && res.passed {
+                    if let Some(inst) = self
+                        .config
+                        .instruments
+                        .iter_mut()
+                        .find(|i| i.id == res.instrument_id)
+                    {
+                        inst.last_idn = Some(res.raw_reply.clone());
+                    }
+                    if self
+                        .config
+                        .instruments
+                        .get(self.config.selected_instrument_idx)
+                        .is_some_and(|i| i.id == res.instrument_id)
+                    {
+                        self.last_idn = res.raw_reply.clone();
+                    }
+                }
+                self.status_banner = format!("[{}] {}", res.instrument_label, res.summary);
+                if !res.passed {
+                    self.last_error = Some(res.summary.clone());
+                }
+                self.service_history.push(res);
+            }
+            ViTracerEvent::FaultRecorded(fault) => {
+                self.last_error = Some(format!(
+                    "[{}] {}: {}",
+                    fault.instrument_label, fault.code, fault.message
+                ));
+                self.fault_history.push(fault);
             }
             ViTracerEvent::ManualBusResult {
                 op,
@@ -646,15 +763,61 @@ impl CharacterizationApp {
                 self.running = false;
                 self.last_error = Some(err.clone());
                 self.status_banner = format!("FAULT: {err}");
+                let (inst_id, inst_lbl) = self
+                    .config
+                    .instruments
+                    .get(self.config.selected_instrument_idx)
+                    .map(|i| (i.id, i.alias.clone()))
+                    .unwrap_or_else(|| (1, self.config.active_instrument_summary()));
+                self.fault_history.push(PpaFaultEntry {
+                    timestamp: chrono::Utc::now(),
+                    instrument_id: inst_id,
+                    instrument_label: inst_lbl,
+                    source: "Engine / Session".to_string(),
+                    code: "ERR".to_string(),
+                    message: err,
+                });
             }
         }
     }
 
     pub fn update_ui(&mut self, ctx: &egui::Context) {
+        self.config.ensure_default_instrument();
         self.drain_events();
         self.thermal_sweep_ui.poll_events(ctx);
+
+        // Global shortcuts matching 57xx / 3458A: Ctrl+Wheel UI Scale, F11 Full-Screen, Ctrl+B Panels
+        let mut wheel_zoom_delta = 0.0_f32;
+        ctx.input_mut(|i| {
+            let z = i.zoom_delta();
+            if (z - 1.0).abs() > 0.001 {
+                wheel_zoom_delta = z - 1.0;
+                i.smooth_scroll_delta.y = 0.0;
+                i.raw_scroll_delta.y = 0.0;
+            } else if (i.modifiers.ctrl || i.modifiers.command) && i.raw_scroll_delta.y.abs() > 0.1
+            {
+                wheel_zoom_delta = (i.raw_scroll_delta.y / 480.0).clamp(-0.15, 0.15);
+                i.smooth_scroll_delta.y = 0.0;
+                i.raw_scroll_delta.y = 0.0;
+            }
+        });
+        if wheel_zoom_delta.abs() > 0.001 {
+            self.ui_zoom = (self.ui_zoom + wheel_zoom_delta).clamp(0.75, 2.25);
+            self.style_dirty = true;
+            self.save_local_config();
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.toggle_fullscreen(ctx);
+        }
+        if !ctx.wants_keyboard_input()
+            && ctx
+                .input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::B))
+        {
+            self.show_panels = !self.show_panels;
+        }
+
         if self.style_dirty {
-            theme::apply_theme(ctx, self.theme_mode, 1.0);
+            theme::apply_theme(ctx, self.theme_mode, self.ui_zoom);
             self.style_dirty = false;
         }
         let pal = Palette::for_mode(self.theme_mode);
@@ -734,7 +897,7 @@ impl CharacterizationApp {
                     if ui
                         .add(emg_btn)
                         .on_hover_text(
-                            "Reset All: abort sweep, force all SMU outputs OFF, send dialect-specific GPIB Clear/Reset, and return to Start/Idle",
+                            "Reset All: abort sweep, force all active SMU outputs OFF, send dialect-specific GPIB Clear/Reset, and return to Start/Idle",
                         )
                         .clicked()
                         || esc_pressed
@@ -742,13 +905,33 @@ impl CharacterizationApp {
                         self.channels.emergency_stop.store(true, Ordering::SeqCst);
                         self.running = false;
                         self.thermal_sweep_ui.emergency_off();
-                        let _ = self
-                            .channels
-                            .cmd_tx
-                            .send(ViTracerCommand::EmergencyOutputsOff(
-                                self.config.family,
-                                self.config.endpoint.clone(),
-                            ));
+                        let targets: Vec<_> = self
+                            .config
+                            .active_instruments()
+                            .into_iter()
+                            .map(|(_, inst)| {
+                                (
+                                    inst.id,
+                                    inst.alias.clone(),
+                                    inst.family,
+                                    inst.endpoint.clone(),
+                                )
+                            })
+                            .collect();
+                        if targets.len() > 1 {
+                            let _ = self
+                                .channels
+                                .cmd_tx
+                                .send(ViTracerCommand::EmergencyAllOutputsOff(targets));
+                        } else {
+                            let _ = self
+                                .channels
+                                .cmd_tx
+                                .send(ViTracerCommand::EmergencyOutputsOff(
+                                    self.config.family,
+                                    self.config.endpoint.clone(),
+                                ));
+                        }
                     }
 
                     ui.separator();
@@ -760,6 +943,39 @@ impl CharacterizationApp {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let opt_btn = egui::Button::new(
+                            RichText::new(if self.options_drawer_open {
+                                "⚙ Options ✕"
+                            } else {
+                                "⚙ Options"
+                            })
+                            .strong(),
+                        )
+                        .fill(if self.options_drawer_open {
+                            pal.accent
+                        } else {
+                            pal.card_alt_bg
+                        });
+                        if ui
+                            .add(opt_btn)
+                            .on_hover_text(
+                                "Global Options: Theme, UI Scale (75–225%), Full-Screen, Config/Data Export & Import, Updates",
+                            )
+                            .clicked()
+                        {
+                            self.options_drawer_open = !self.options_drawer_open;
+                        }
+                        if ui
+                            .button(if self.fullscreen_mode {
+                                "🗗 Windowed"
+                            } else {
+                                "⛶ Full Screen"
+                            })
+                            .on_hover_text("Toggle Full-Screen window mode (F11)")
+                            .clicked()
+                        {
+                            self.toggle_fullscreen(ctx);
+                        }
                         if ui.button("ℹ About").clicked() {
                             self.about_modal_open = !self.about_modal_open;
                         }
@@ -775,18 +991,6 @@ impl CharacterizationApp {
                             .clicked()
                         {
                             self.lab_config_ui.open = !self.lab_config_ui.open;
-                        }
-                        let next_label = if self.theme_mode == ThemeMode::Dark {
-                            "☀ Light"
-                        } else {
-                            "🌙 Dark"
-                        };
-                        if ui.button(next_label).clicked() {
-                            self.theme_mode = match self.theme_mode {
-                                ThemeMode::Dark => ThemeMode::Light,
-                                ThemeMode::Light => ThemeMode::Dark,
-                            };
-                            self.style_dirty = true;
                         }
                         let (badge_txt, badge_col) = match &self.state_certainty {
                             HardwareStateCertainty::Verified => {
@@ -806,7 +1010,7 @@ impl CharacterizationApp {
                 });
             });
 
-        // 2. Matched Live Readout Deck
+        // 2. Matched Live Readout Deck & Multi-Instrument Status Tabs (up to 32 instruments)
         egui::TopBottomPanel::top("char_readout_deck")
             .frame(
                 egui::Frame::new()
@@ -815,19 +1019,111 @@ impl CharacterizationApp {
                     .stroke(Stroke::new(1.0_f32, pal.border)),
             )
             .show(ctx, |ui| {
+                let total_inst = self.config.instruments.len();
+                let active_inst = self.config.active_instruments().len();
+                let mut switch_to_idx: Option<usize> = None;
+
+                // Top instrument tabs strip (shown whenever multiple instruments are configured,
+                // plus compact active-instrument summary badge matching 57xx status screen)
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "INSTRUMENTS: {active_inst} active / {total_inst} configured (max {MAX_PPA_INSTRUMENTS})"
+                        ))
+                        .strong()
+                        .size(11.2)
+                        .color(pal.text_muted),
+                    );
+                    if total_inst > 1 {
+                        ui.separator();
+                        egui::ScrollArea::horizontal()
+                            .id_salt("ppa_top_instrument_tabs")
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    for (idx, inst) in self.config.instruments.iter().enumerate() {
+                                        let is_sel = idx == self.config.selected_instrument_idx;
+                                        let dot = if inst.enabled { "●" } else { "○" };
+                                        let dot_col = if !inst.enabled {
+                                            pal.text_muted
+                                        } else if self.running && is_sel {
+                                            pal.source_digits
+                                        } else {
+                                            pal.good
+                                        };
+                                        let label = format!(
+                                            "{dot} #{} {} [{}]",
+                                            idx + 1,
+                                            inst.alias,
+                                            inst.role.short_badge()
+                                        );
+                                        let btn = egui::Button::new(
+                                            RichText::new(label)
+                                                .size(11.5)
+                                                .strong()
+                                                .color(if is_sel {
+                                                    Color32::WHITE
+                                                } else {
+                                                    dot_col
+                                                }),
+                                        )
+                                        .fill(if is_sel {
+                                            pal.accent
+                                        } else {
+                                            pal.card_alt_bg
+                                        })
+                                        .stroke(Stroke::new(
+                                            1.0_f32,
+                                            if is_sel { pal.cyan } else { pal.border },
+                                        ))
+                                        .corner_radius(CornerRadius::same(4));
+                                        if ui
+                                            .add(btn)
+                                            .on_hover_text(format!(
+                                                "{} — {} ({})",
+                                                inst.display_summary(),
+                                                inst.role.label(),
+                                                inst.endpoint.bus_summary()
+                                            ))
+                                            .clicked()
+                                        {
+                                            switch_to_idx = Some(idx);
+                                        }
+                                    }
+                                });
+                            });
+                    }
+                });
+                if let Some(idx) = switch_to_idx {
+                    self.select_instrument(idx);
+                }
+                ui.add_space(4.0);
+
+                let sel_inst = self
+                    .config
+                    .instruments
+                    .get(self.config.selected_instrument_idx);
+                let sel_alias = sel_inst
+                    .map(|i| format!("#{} {} [{}]", self.config.selected_instrument_idx + 1, i.alias, i.role.short_badge()))
+                    .unwrap_or_else(|| self.config.active_instrument_summary());
+                let sel_enabled = sel_inst.map(|i| i.enabled).unwrap_or(true);
+
                 ui.columns(3, |cols| {
-                    // Card 1: Primary Channel Readout
+                    // Card 1: Selected Instrument Live Readout
                     cols[0].group(|ui| {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(format!(
-                                    "PRIMARY CH{} ({})",
+                                    "{sel_alias} • CH{} ({})",
                                     self.config.primary.channel_id,
-                                    self.config.active_instrument_summary()
+                                    if sel_enabled { "ACTIVE" } else { "DISABLED" }
                                 ))
                                 .strong()
                                 .size(11.5)
-                                .color(pal.text_muted),
+                                .color(if sel_enabled {
+                                    pal.text_muted
+                                } else {
+                                    pal.weak
+                                }),
                             );
                         });
                         if let Some(pt) = &self.last_sample {
@@ -855,7 +1151,7 @@ impl CharacterizationApp {
                             });
                         } else {
                             ui.label(
-                                RichText::new("— V   |   — A  (No sweep yet)")
+                                RichText::new("— V   |   — A  (Standby)")
                                     .monospace()
                                     .size(15.0)
                                     .color(pal.text_muted),
@@ -863,7 +1159,7 @@ impl CharacterizationApp {
                         }
                     });
 
-                    // Card 2: Secondary Step Channel / Topology
+                    // Card 2: Experiment Topology & Active Channels
                     cols[1].group(|ui| {
                         ui.label(
                             RichText::new(format!("TOPOLOGY: {}", self.config.topology.label()))
@@ -902,14 +1198,24 @@ impl CharacterizationApp {
                         }
                     });
 
-                    // Card 3: Endpoint & Safety Status
+                    // Card 3: Endpoint, Fault Count & Safety Status
                     cols[2].group(|ui| {
-                        ui.label(
-                            RichText::new(format!("LINK: {}", self.config.endpoint.bus_summary()))
-                                .strong()
-                                .size(11.5)
-                                .color(pal.text_muted),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("LINK: {}", self.config.endpoint.bus_summary()))
+                                    .strong()
+                                    .size(11.5)
+                                    .color(pal.text_muted),
+                            );
+                            if !self.fault_history.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("⚠ {} fault(s)", self.fault_history.len()))
+                                        .strong()
+                                        .size(11.2)
+                                        .color(pal.fail),
+                                );
+                            }
+                        });
                         ui.label(RichText::new(&self.status_banner).size(12.5).color(
                             if self.last_error.is_some() {
                                 pal.fail
@@ -990,9 +1296,13 @@ impl CharacterizationApp {
                     });
                 }
                 CharWorkspace::DataTable => self.draw_data_table_workspace(ui, &pal),
+                CharWorkspace::Service => self.draw_service_workspace(ui, &pal),
                 CharWorkspace::IoStreamLog => self.draw_io_log_workspace(ui, &pal),
                 CharWorkspace::ReferenceDocs => self.draw_reference_docs_workspace(ui, &pal),
             });
+
+        // Slide-out Global Options & State Drawer (matching 57xx)
+        self.draw_options_drawer(ctx, &pal);
 
         // Unified Lab Configuration Window (pandora-environmentals) + opt-in background weather
         self.lab_config_ui
@@ -1345,15 +1655,239 @@ impl CharacterizationApp {
     }
 
     fn draw_instrument_workspace(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        self.config.ensure_default_instrument();
         egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.heading("Instrument & Modular Slot Manager");
+            ui.heading(
+                RichText::new("Instrument Rack & Modular Slot Manager")
+                    .color(pal.table_chart_title),
+            );
             ui.add_space(6.0);
+
+            // Multi-Instrument Instance Manager (up to 32 independent instruments: same model on
+            // different buses or different drivers/models altogether)
+            egui::Frame::group(ui.style())
+                .fill(pal.card_bg)
+                .stroke(Stroke::new(1.0_f32, pal.cyan))
+                .corner_radius(CornerRadius::same(6))
+                .show(ui, |ui| {
+                    let count = self.config.instruments.len();
+                    let active_count = self.config.active_instruments().len();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Multi-Instrument Experiment Rack ({active_count} active / {count} configured, max {MAX_PPA_INSTRUMENTS})"
+                            ))
+                            .strong()
+                            .color(pal.cyan),
+                        );
+                        ui.separator();
+                        egui::ComboBox::from_id_salt("ppa_add_inst_family")
+                            .selected_text(self.add_inst_family.short_label())
+                            .width(175.0)
+                            .show_ui(ui, |ui| {
+                                for fam in SmuFamily::ALL {
+                                    ui.selectable_value(
+                                        &mut self.add_inst_family,
+                                        fam,
+                                        fam.short_label(),
+                                    );
+                                }
+                            });
+                        egui::ComboBox::from_id_salt("ppa_add_inst_role")
+                            .selected_text(self.add_inst_role.label())
+                            .width(165.0)
+                            .show_ui(ui, |ui| {
+                                for role in PpaInstrumentRole::ALL {
+                                    ui.selectable_value(
+                                        &mut self.add_inst_role,
+                                        role,
+                                        role.label(),
+                                    );
+                                }
+                            });
+                        let can_add = count < MAX_PPA_INSTRUMENTS;
+                        if ui
+                            .add_enabled(
+                                can_add,
+                                egui::Button::new(RichText::new("+ Add Instrument").strong()),
+                            )
+                            .on_hover_text(if can_add {
+                                "Add another independent instrument instance (same model on a different bus or a different driver/model)"
+                            } else {
+                                "Maximum of 32 configured instruments reached"
+                            })
+                            .clicked()
+                        {
+                            let next_pad =
+                                ((self.add_inst_family.default_gpib_pad() as usize + count) % 30)
+                                    .max(1) as u8;
+                            let ep = EndpointConfig::Simulated {
+                                profile: self.add_inst_family.short_label().to_string(),
+                                pad: next_pad,
+                            };
+                            match self.config.add_instrument_instance(
+                                self.add_inst_family,
+                                self.add_inst_role,
+                                ep,
+                                None,
+                            ) {
+                                Ok(new_idx) => {
+                                    self.select_instrument(new_idx);
+                                    self.status_banner = format!(
+                                        "Added instrument #{} ({}) to experiment rack.",
+                                        new_idx + 1,
+                                        self.add_inst_family.short_label()
+                                    );
+                                }
+                                Err(e) => {
+                                    self.last_error = Some(e);
+                                }
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+
+                    let mut select_idx: Option<usize> = None;
+                    let mut remove_idx: Option<usize> = None;
+                    let mut rack_changed = false;
+                    let can_remove = self.config.instruments.len() > 1;
+                    let selected_now = self.config.selected_instrument_idx;
+
+                    crate::theme::show_bidirectional_grid(
+                        ui,
+                        "ppa_multi_inst_rack_scroll",
+                        24.0,
+                        90.0,
+                        Some(210.0),
+                        |ui| {
+                            egui::Grid::new("ppa_multi_inst_rack_grid")
+                                .num_columns(7)
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    for h in [
+                                        "#",
+                                        "Active",
+                                        "Alias",
+                                        "Driver / Family",
+                                        "Role",
+                                        "Interface / Bus",
+                                        "Actions",
+                                    ] {
+                                        ui.label(RichText::new(h).strong().color(pal.text_muted));
+                                    }
+                                    ui.end_row();
+                                    for (idx, inst) in
+                                        self.config.instruments.iter_mut().enumerate()
+                                    {
+                                        let is_sel = idx == selected_now;
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{}#{}",
+                                                if is_sel { "▶ " } else { "" },
+                                                idx + 1
+                                            ))
+                                            .strong()
+                                            .color(if is_sel {
+                                                pal.cyan
+                                            } else {
+                                                pal.text_primary
+                                            }),
+                                        );
+                                        if ui.checkbox(&mut inst.enabled, "").changed() {
+                                            rack_changed = true;
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::TextEdit::singleline(&mut inst.alias)
+                                                    .desired_width(150.0),
+                                            )
+                                            .changed()
+                                        {
+                                            rack_changed = true;
+                                        }
+                                        ui.label(inst.display_summary());
+                                        egui::ComboBox::from_id_salt(format!(
+                                            "ppa_inst_role_{}",
+                                            inst.id
+                                        ))
+                                        .selected_text(inst.role.short_badge())
+                                        .width(96.0)
+                                        .show_ui(ui, |ui| {
+                                            for role in PpaInstrumentRole::ALL {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut inst.role,
+                                                        role,
+                                                        role.label(),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    rack_changed = true;
+                                                }
+                                            }
+                                        });
+                                        ui.label(
+                                            RichText::new(inst.endpoint.bus_summary())
+                                                .monospace()
+                                                .size(11.5),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            if ui
+                                                .selectable_label(
+                                                    is_sel,
+                                                    if is_sel { "Editing" } else { "Select" },
+                                                )
+                                                .clicked()
+                                            {
+                                                select_idx = Some(idx);
+                                            }
+                                            if can_remove && ui.small_button("Remove").clicked() {
+                                                remove_idx = Some(idx);
+                                            }
+                                        });
+                                        ui.end_row();
+                                    }
+                                });
+                        },
+                    );
+                    if let Some(idx) = select_idx {
+                        self.select_instrument(idx);
+                    }
+                    if let Some(idx) = remove_idx {
+                        if let Err(e) = self.config.remove_instrument_instance(idx) {
+                            self.last_error = Some(e);
+                        } else {
+                            self.sync_endpoint_buffers_from_config();
+                            self.multi_vi.sync_with_instrument(&self.config);
+                            self.save_local_config();
+                        }
+                    } else if rack_changed {
+                        self.save_local_config();
+                    }
+                });
+            ui.add_space(8.0);
+
+            let editing_label = self
+                .config
+                .instruments
+                .get(self.config.selected_instrument_idx)
+                .map(|i| {
+                    format!(
+                        "Selected Instrument #{} — {} ({})",
+                        self.config.selected_instrument_idx + 1,
+                        i.alias,
+                        i.role.label()
+                    )
+                })
+                .unwrap_or_else(|| "Selected Instrument".to_string());
 
             egui::Frame::group(ui.style())
                 .fill(pal.card_bg)
                 .stroke(Stroke::new(1.0_f32, pal.border))
                 .corner_radius(CornerRadius::same(6))
                 .show(ui, |ui| {
+                    ui.label(RichText::new(editing_label).strong().color(pal.text_primary));
+                    ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Target SMU Family:").strong());
                         for fam in SmuFamily::ALL {
@@ -1362,34 +1896,13 @@ impl CharacterizationApp {
                                 .clicked()
                                 && self.config.family != fam
                             {
-                                // Preserve the outgoing SMU's complete independent configuration
-                                let prev_fam = self.config.family;
-                                if let Some((_, slot)) = self
-                                    .per_smu_configs
-                                    .iter_mut()
-                                    .find(|(f, _)| *f == prev_fam)
+                                self.config.family = fam;
+                                if let Some(inst) = self
+                                    .config
+                                    .instruments
+                                    .get_mut(self.config.selected_instrument_idx)
                                 {
-                                    *slot = self.config.clone();
-                                } else {
-                                    self.per_smu_configs.push((prev_fam, self.config.clone()));
-                                }
-                                // Restore the target SMU's saved configuration if previously configured,
-                                // or seed a fresh per-SMU config without wiping shared safety/settle prefs
-                                if let Some((_, saved)) =
-                                    self.per_smu_configs.iter().find(|(f, _)| *f == fam)
-                                {
-                                    self.config = saved.clone();
-                                } else {
-                                    let topo = self.config.topology;
-                                    let prev_hv = self.config.allow_hv_above_100v;
-                                    let prev_settle = self.config.samples_to_settle;
-                                    let prev_delta = self.config.delta_mode.clone();
-                                    let mut next = ViTracerConfig::preset_for(fam, topo);
-                                    next.allow_hv_above_100v = prev_hv;
-                                    next.samples_to_settle = prev_settle;
-                                    next.delta_mode = prev_delta;
-                                    self.per_smu_configs.push((fam, next.clone()));
-                                    self.config = next;
+                                    inst.family = fam;
                                 }
                                 self.doc_family = fam;
                                 self.sync_endpoint_buffers_from_config();
@@ -2367,6 +2880,38 @@ impl CharacterizationApp {
                         }
                     }
                 }
+            }
+            if ui
+                .button("📂 Import JSON")
+                .on_hover_text("Import a previously saved Pandora-PPA sweep family (.json) file")
+                .clicked()
+            {
+                let out_dir = resolve_app_path(std::path::Path::new("."));
+                if let crate::file_dialog::DialogOutcome::Selected(path) =
+                    crate::file_dialog::pick_open_dataset_json(Some(&out_dir))
+                {
+                    match std::fs::read_to_string(&path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|txt| {
+                            serde_json::from_str::<ViCurveFamily>(&txt).map_err(|e| e.to_string())
+                        }) {
+                        Ok(imported) => {
+                            let n_tr = imported.traces.len();
+                            let n_pts = imported.extracted.total_points;
+                            self.live_traces = imported.traces.clone();
+                            self.active_family = Some(imported);
+                            self.status_banner = format!(
+                                "Imported JSON sweep ({n_tr} trace(s), {n_pts} pts) <- {}",
+                                path.display()
+                            );
+                        }
+                        Err(e) => {
+                            self.last_error = Some(format!("JSON import failed: {e}"));
+                        }
+                    }
+                }
+            }
+            if let Some(fam) = &self.active_family {
                 if ui
                     .button("Export RAW data")
                     .on_hover_text(
@@ -2617,6 +3162,11 @@ impl CharacterizationApp {
                 1,
                 format!("GPIB Bus Scanner ({})", self.scan_hits.len()),
             );
+            ui.selectable_value(
+                &mut self.io_subtab,
+                2,
+                format!("Fault History Log ({})", self.fault_history.len()),
+            );
             ui.separator();
             if ui.button("Save Debug Log (.log)").clicked() {
                 let path = resolve_app_path(std::path::Path::new("ppa_io_debug.log"));
@@ -2718,7 +3268,7 @@ impl CharacterizationApp {
                         }
                     }
                 });
-            } else {
+            } else if self.io_subtab == 1 {
                 // GPIB Bus Scanner subtab
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Start PAD:");
@@ -2803,6 +3353,88 @@ impl CharacterizationApp {
                     self.save_local_config();
                     self.status_banner =
                         "Assigned scanned instrument as Delta-Mode Detector.".to_string();
+                }
+            } else {
+                // Fault History Log subtab (matching 57xx Fault Queue / Fault History)
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button("🔍 Query Active Instrument Error Queue")
+                        .on_hover_text(
+                            "Query the selected instrument's error/fault queue (:SYST:ERR? / ERR? / U1X)",
+                        )
+                        .clicked()
+                    {
+                        self.dispatch_service_procedure(
+                            self.config.selected_instrument_idx,
+                            PpaServiceProcedure::QueryErrorQueue,
+                        );
+                    }
+                    if ui.button("💾 Export Fault Log (.csv)").clicked() {
+                        let path = resolve_app_path(std::path::Path::new("ppa_fault_history.csv"));
+                        let mut csv =
+                            String::from("timestamp_utc,instrument_id,instrument,source,code,message\n");
+                        for f in &self.fault_history {
+                            let msg = f.message.replace('"', "\"\"");
+                            csv.push_str(&format!(
+                                "{},{},\"{}\",\"{}\",\"{}\",\"{}\"\n",
+                                f.timestamp.to_rfc3339(),
+                                f.instrument_id,
+                                f.instrument_label.replace('"', "\"\""),
+                                f.source.replace('"', "\"\""),
+                                f.code.replace('"', "\"\""),
+                                msg
+                            ));
+                        }
+                        if std::fs::write(&path, csv).is_ok() {
+                            self.status_banner = format!("Exported fault log to {}", path.display());
+                        }
+                    }
+                    if !self.fault_history.is_empty() && ui.button("Clear Faults").clicked() {
+                        self.fault_history.clear();
+                        self.last_error = None;
+                    }
+                });
+                ui.add_space(4.0);
+                if self.fault_history.is_empty() {
+                    ui.label(
+                        RichText::new("No faults recorded in this session.")
+                            .color(pal.good),
+                    );
+                } else {
+                    crate::theme::show_bidirectional_grid(
+                        ui,
+                        "ppa_fault_history_scroll",
+                        24.0,
+                        80.0,
+                        None,
+                        |ui| {
+                            egui::Grid::new("ppa_fault_history_grid")
+                                .num_columns(5)
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    for h in ["UTC Time", "Instrument", "Source", "Code", "Message"]
+                                    {
+                                        ui.label(RichText::new(h).strong().color(pal.text_muted));
+                                    }
+                                    ui.end_row();
+                                    for f in self.fault_history.iter().rev() {
+                                        ui.label(
+                                            RichText::new(
+                                                f.timestamp.format("%Y-%m-%d %H:%M:%S").to_string(),
+                                            )
+                                            .monospace(),
+                                        );
+                                        ui.label(&f.instrument_label);
+                                        ui.label(&f.source);
+                                        ui.label(
+                                            RichText::new(&f.code).strong().color(pal.fail),
+                                        );
+                                        ui.label(RichText::new(&f.message).color(pal.text_primary));
+                                        ui.end_row();
+                                    }
+                                });
+                        },
+                    );
                 }
             }
         });
@@ -2942,6 +3574,533 @@ impl CharacterizationApp {
                     }));
                 }
             });
+    }
+
+    fn draw_options_drawer(&mut self, ctx: &egui::Context, pal: &Palette) {
+        if !self.options_drawer_open {
+            return;
+        }
+        let mut close_drawer = false;
+        egui::SidePanel::right("ppa_options_drawer")
+            .resizable(true)
+            .default_width(370.0)
+            .width_range(310.0..=500.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(pal.rail_bg)
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .stroke(Stroke::new(1.2_f32, pal.border_strong)),
+            )
+            .show(ctx, |ui| {
+                ui.set_max_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Global Options & System State")
+                                .size(15.0)
+                                .strong()
+                                .color(pal.text_primary),
+                        );
+                        ui.label(
+                            RichText::new("Theme, UI Scale, Full-Screen, Export/Import & Updates")
+                                .size(11.5)
+                                .color(pal.text_muted),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(RichText::new("Close ✕").strong()).clicked() {
+                            close_drawer = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                egui::ScrollArea::vertical()
+                    .id_salt("ppa_options_drawer_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // Appearance & Layout card (matching 57xx OptionsDrawerPanel)
+                        crate::theme::card_frame(pal).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("Appearance, Scale & Window Mode")
+                                    .size(13.5)
+                                    .strong()
+                                    .color(pal.text_primary),
+                            );
+                            ui.add_space(6.0);
+
+                            // Theme segmented selector
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Color Theme:").strong());
+                                let is_dark = self.theme_mode == ThemeMode::Dark;
+                                if ui
+                                    .selectable_label(is_dark, if is_dark { "● Dark" } else { "Dark" })
+                                    .clicked()
+                                    && !is_dark
+                                {
+                                    self.theme_mode = ThemeMode::Dark;
+                                    self.style_dirty = true;
+                                    self.save_local_config();
+                                }
+                                if ui
+                                    .selectable_label(!is_dark, if !is_dark { "● Light" } else { "Light" })
+                                    .clicked()
+                                    && is_dark
+                                {
+                                    self.theme_mode = ThemeMode::Light;
+                                    self.style_dirty = true;
+                                    self.save_local_config();
+                                }
+                            });
+
+                            ui.add_space(6.0);
+
+                            // UI Scale / Rescale row
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("UI Scale:").strong());
+                                for &(z, lbl) in &[
+                                    (0.85_f32, "85%"),
+                                    (1.00_f32, "100%"),
+                                    (1.15_f32, "115%"),
+                                    (1.25_f32, "125%"),
+                                    (1.50_f32, "150%"),
+                                ] {
+                                    let active = (self.ui_zoom - z).abs() < 0.03;
+                                    if ui.selectable_label(active, lbl).clicked() {
+                                        self.ui_zoom = z;
+                                        self.style_dirty = true;
+                                        self.save_local_config();
+                                    }
+                                }
+                                let mut pct = self.ui_zoom * 100.0;
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut pct)
+                                            .speed(1.0)
+                                            .range(75.0..=225.0)
+                                            .fixed_decimals(0)
+                                            .suffix("%"),
+                                    )
+                                    .on_hover_text(
+                                        "Tip: Hold Ctrl + Mouse Wheel anywhere to scale UI elements",
+                                    )
+                                    .changed()
+                                {
+                                    self.ui_zoom = (pct / 100.0).clamp(0.75, 2.25);
+                                    self.style_dirty = true;
+                                    self.save_local_config();
+                                }
+                            });
+
+                            ui.add_space(6.0);
+
+                            // Window Mode row
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Window Mode:").strong());
+                                if ui
+                                    .selectable_label(!self.fullscreen_mode, "● Windowed")
+                                    .clicked()
+                                    && self.fullscreen_mode
+                                {
+                                    self.set_fullscreen(ctx, false);
+                                }
+                                if ui
+                                    .selectable_label(
+                                        self.fullscreen_mode,
+                                        "● Full Screen (F11)",
+                                    )
+                                    .clicked()
+                                    && !self.fullscreen_mode
+                                {
+                                    self.set_fullscreen(ctx, true);
+                                }
+                            });
+
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Left Navigation:").strong());
+                                if ui
+                                    .selectable_label(self.show_panels, "● Shown")
+                                    .clicked()
+                                {
+                                    self.show_panels = true;
+                                }
+                                if ui
+                                    .selectable_label(!self.show_panels, "○ Hidden (Ctrl+B)")
+                                    .clicked()
+                                {
+                                    self.show_panels = false;
+                                }
+                            });
+                        });
+
+                        ui.add_space(10.0);
+
+                        // Configuration & Data Export / Import card
+                        crate::theme::card_frame(pal).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("Config, Data & PDF Report Export / Import")
+                                    .size(13.5)
+                                    .strong()
+                                    .color(pal.text_primary),
+                            );
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("💾 Export Config (.json)").clicked() {
+                                    let path = resolve_app_path(std::path::Path::new(
+                                        "ppa_config_export.json",
+                                    ));
+                                    let mut snap = self.config.clone();
+                                    snap.ui_zoom = self.ui_zoom;
+                                    snap.dark_theme = self.theme_mode == ThemeMode::Dark;
+                                    snap.sync_primary_to_selected();
+                                    if let Ok(json) = serde_json::to_string_pretty(&snap) {
+                                        if std::fs::write(&path, json).is_ok() {
+                                            self.status_banner = format!(
+                                                "Exported PPA config to {}",
+                                                path.display()
+                                            );
+                                        }
+                                    }
+                                }
+                                if ui.button("📂 Import Config (.json)").clicked() {
+                                    let out_dir = resolve_app_path(std::path::Path::new("."));
+                                    if let crate::file_dialog::DialogOutcome::Selected(path) =
+                                        crate::file_dialog::pick_open_dataset_json(Some(&out_dir))
+                                    {
+                                        if let Ok(txt) = std::fs::read_to_string(&path) {
+                                            if let Some(mut cfg) = Self::parse_config_text(&txt) {
+                                                cfg.ensure_default_instrument();
+                                                cfg.sync_selected_to_primary();
+                                                self.ui_zoom = cfg.ui_zoom.clamp(0.75, 2.25);
+                                                self.theme_mode = if cfg.dark_theme {
+                                                    ThemeMode::Dark
+                                                } else {
+                                                    ThemeMode::Light
+                                                };
+                                                self.config = cfg;
+                                                self.style_dirty = true;
+                                                self.sync_endpoint_buffers_from_config();
+                                                self.multi_vi.sync_with_instrument(&self.config);
+                                                self.save_local_config();
+                                                self.status_banner = format!(
+                                                    "Imported PPA config from {}",
+                                                    path.display()
+                                                );
+                                            } else {
+                                                self.last_error = Some(
+                                                    "Selected JSON is not a valid Pandora-PPA configuration."
+                                                        .to_string(),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            ui.add_space(4.0);
+                            if let Some(fam) = &self.active_family {
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.button("📄 Export PDF Report").clicked() {
+                                        let path = resolve_app_path(std::path::Path::new(
+                                            &format!("ppa_report_run_{}.pdf", fam.run_id),
+                                        ));
+                                        match export_family_pdf(fam, &self.config, &path) {
+                                            Ok(()) => {
+                                                self.status_banner = format!(
+                                                    "Exported PDF report to {}",
+                                                    path.display()
+                                                );
+                                            }
+                                            Err(e) => {
+                                                self.last_error =
+                                                    Some(format!("PDF export failed: {e}"));
+                                            }
+                                        }
+                                    }
+                                    if ui.button("💾 Save CSV").clicked() {
+                                        let path = resolve_app_path(std::path::Path::new(
+                                            &format!("ppa_run_{}.csv", fam.run_id),
+                                        ));
+                                        if std::fs::write(&path, export_family_csv(fam)).is_ok() {
+                                            self.status_banner =
+                                                format!("Saved CSV to {}", path.display());
+                                        }
+                                    }
+                                });
+                            } else {
+                                ui.label(
+                                    RichText::new(
+                                        "Run or import a sweep to enable PDF & CSV report export.",
+                                    )
+                                    .size(11.5)
+                                    .color(pal.text_muted),
+                                );
+                            }
+                        });
+
+                        ui.add_space(10.0);
+
+                        // Updates & About card
+                        crate::theme::card_frame(pal).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("Updates & About")
+                                    .size(13.5)
+                                    .strong()
+                                    .color(pal.text_primary),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Check for Updates").clicked() {
+                                    crate::updater::spawn_update_check_for_stem(
+                                        PPA_BIN_NAME,
+                                        Arc::clone(&self.update_check_state),
+                                        ctx.clone(),
+                                    );
+                                }
+                                if ui.button("ℹ About Pandora-PPA").clicked() {
+                                    self.about_modal_open = true;
+                                }
+                            });
+                        });
+                    });
+            });
+
+        if close_drawer {
+            self.options_drawer_open = false;
+        }
+    }
+
+    fn draw_service_workspace(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        self.config.ensure_default_instrument();
+        ui.heading(
+            RichText::new("Instrument Service & Diagnostics (Autozero, Self-Test, Error Queue)")
+                .color(pal.table_chart_title),
+        );
+        ui.label(
+            RichText::new(
+                "Run dialect-aware service procedures on the selected instrument or across all active instruments in the experiment.",
+            )
+            .color(pal.text_muted),
+        );
+        ui.add_space(8.0);
+
+        let sel_idx = self.config.selected_instrument_idx;
+        let sel_summary = self
+            .config
+            .instruments
+            .get(sel_idx)
+            .map(|i| {
+                format!(
+                    "#{} {} — {} ({})",
+                    sel_idx + 1,
+                    i.alias,
+                    i.display_summary(),
+                    i.endpoint.bus_summary()
+                )
+            })
+            .unwrap_or_else(|| self.config.active_instrument_summary());
+
+        // Target instrument selector + single-instrument procedures
+        egui::Frame::group(ui.style())
+            .fill(pal.card_bg)
+            .stroke(Stroke::new(1.0_f32, pal.cyan))
+            .corner_radius(CornerRadius::same(6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Target Instrument:").strong());
+                    let mut next_idx = sel_idx;
+                    egui::ComboBox::from_id_salt("ppa_service_target_inst")
+                        .selected_text(&sel_summary)
+                        .width(420.0)
+                        .show_ui(ui, |ui| {
+                            for (idx, inst) in self.config.instruments.iter().enumerate() {
+                                let lbl = format!(
+                                    "#{} {} [{}] ({})",
+                                    idx + 1,
+                                    inst.alias,
+                                    if inst.enabled { "Active" } else { "Disabled" },
+                                    inst.endpoint.bus_summary()
+                                );
+                                ui.selectable_value(&mut next_idx, idx, lbl);
+                            }
+                        });
+                    if next_idx != sel_idx {
+                        self.select_instrument(next_idx);
+                    }
+                });
+                ui.add_space(6.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    for proc_kind in PpaServiceProcedure::ALL {
+                        let (wire_cmd, _, _) = proc_kind.wire_command(self.config.family);
+                        if ui
+                            .button(RichText::new(proc_kind.label()).strong())
+                            .on_hover_text(format!(
+                                "Send `{wire_cmd}` ({}) to selected instrument",
+                                self.config.family.dialect().label()
+                            ))
+                            .clicked()
+                        {
+                            self.dispatch_service_procedure(
+                                self.config.selected_instrument_idx,
+                                proc_kind,
+                            );
+                        }
+                    }
+                });
+            });
+
+        ui.add_space(8.0);
+
+        // Batch procedures across all active instruments
+        let active_indices: Vec<usize> = self
+            .config
+            .instruments
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.enabled)
+            .map(|(idx, _)| idx)
+            .collect();
+        egui::Frame::group(ui.style())
+            .fill(pal.card_alt_bg)
+            .stroke(Stroke::new(1.0_f32, pal.border))
+            .corner_radius(CornerRadius::same(6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Batch Across All Active Instruments ({}):",
+                            active_indices.len()
+                        ))
+                        .strong()
+                        .color(pal.text_primary),
+                    );
+                    if ui.button("Identify All Active").clicked() {
+                        for &idx in &active_indices {
+                            self.dispatch_service_procedure(
+                                idx,
+                                PpaServiceProcedure::QueryIdentity,
+                            );
+                        }
+                    }
+                    if ui.button("Autozero All Active").clicked() {
+                        for &idx in &active_indices {
+                            self.dispatch_service_procedure(idx, PpaServiceProcedure::AutozeroOnce);
+                        }
+                    }
+                    if ui.button("Self-Test All Active").clicked() {
+                        for &idx in &active_indices {
+                            self.dispatch_service_procedure(idx, PpaServiceProcedure::SelfTest);
+                        }
+                    }
+                    if ui.button("Query All Error Queues").clicked() {
+                        for &idx in &active_indices {
+                            self.dispatch_service_procedure(
+                                idx,
+                                PpaServiceProcedure::QueryErrorQueue,
+                            );
+                        }
+                    }
+                });
+            });
+
+        ui.add_space(8.0);
+
+        // Service Procedure History Table
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "Service Procedure History ({})",
+                    self.service_history.len()
+                ))
+                .strong()
+                .color(pal.table_chart_title),
+            );
+            if !self.service_history.is_empty() {
+                if ui.button("💾 Export Service Log (.csv)").clicked() {
+                    let path = resolve_app_path(std::path::Path::new("ppa_service_history.csv"));
+                    let mut csv = String::from(
+                        "timestamp_utc,instrument_id,instrument,procedure,passed,elapsed_ms,raw_reply\n",
+                    );
+                    for s in &self.service_history {
+                        csv.push_str(&format!(
+                            "{},{},\"{}\",\"{}\",{},{},\"{}\"\n",
+                            s.timestamp.to_rfc3339(),
+                            s.instrument_id,
+                            s.instrument_label.replace('"', "\"\""),
+                            s.procedure.label(),
+                            s.passed,
+                            s.elapsed_ms,
+                            s.raw_reply.replace('"', "\"\"")
+                        ));
+                    }
+                    if std::fs::write(&path, csv).is_ok() {
+                        self.status_banner =
+                            format!("Exported service history to {}", path.display());
+                    }
+                }
+                if ui.button("Clear History").clicked() {
+                    self.service_history.clear();
+                }
+            }
+        });
+        ui.add_space(4.0);
+
+        if self.service_history.is_empty() {
+            ui.label(
+                RichText::new("No service procedures executed yet in this session.")
+                    .color(pal.text_muted),
+            );
+        } else {
+            crate::theme::show_bidirectional_grid(
+                ui,
+                "ppa_service_history_scroll",
+                24.0,
+                120.0,
+                None,
+                |ui| {
+                    egui::Grid::new("ppa_service_history_grid")
+                        .num_columns(6)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for h in [
+                                "UTC Time",
+                                "Instrument",
+                                "Procedure",
+                                "Result",
+                                "RTT",
+                                "Reply / Details",
+                            ] {
+                                ui.label(RichText::new(h).strong().color(pal.text_muted));
+                            }
+                            ui.end_row();
+                            for item in self.service_history.iter().rev() {
+                                ui.label(
+                                    RichText::new(
+                                        item.timestamp.format("%Y-%m-%d %H:%M:%S").to_string(),
+                                    )
+                                    .monospace(),
+                                );
+                                ui.label(&item.instrument_label);
+                                ui.label(item.procedure.label());
+                                if item.passed {
+                                    ui.label(RichText::new("PASS").strong().color(pal.good));
+                                } else {
+                                    ui.label(RichText::new("FAIL").strong().color(pal.fail));
+                                }
+                                ui.label(format!("{} ms", item.elapsed_ms));
+                                ui.label(RichText::new(&item.raw_reply).monospace());
+                                ui.end_row();
+                            }
+                        });
+                },
+            );
+        }
     }
 
     fn draw_reference_docs_workspace(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -3288,5 +4447,108 @@ mod tests {
         assert_eq!(app.bus_events.len(), total);
         assert_eq!(app.bus_events.front().unwrap().seq, 0);
         assert_eq!(app.bus_events.back().unwrap().seq, (total - 1) as u64);
+    }
+
+    #[test]
+    fn ppa_options_drawer_zoom_fullscreen_multi_instrument_tabs_and_service_render_cleanly() {
+        let mut app = CharacterizationApp::new(true);
+        app.seed_demo_sweep();
+        // Add 3 additional instruments (same model on different bus + mixed models)
+        app.config
+            .add_instrument_instance(
+                SmuFamily::Keithley2600Series,
+                PpaInstrumentRole::SecondaryStep,
+                EndpointConfig::Simulated {
+                    profile: "Keithley 2600 Series".to_string(),
+                    pad: 27,
+                },
+                Some("SMU-2 (K2600 Bus B)".to_string()),
+            )
+            .expect("add 2nd instrument");
+        app.config
+            .add_instrument_instance(
+                SmuFamily::Hp4142B,
+                PpaInstrumentRole::AuxBias,
+                EndpointConfig::Simulated {
+                    profile: "HP 4142B".to_string(),
+                    pad: 17,
+                },
+                Some("SMU-3 (HP 4142B)".to_string()),
+            )
+            .expect("add 3rd instrument");
+        app.select_instrument(1);
+        assert_eq!(app.config.selected_instrument_idx, 1);
+
+        // Record a fault and a service result
+        app.handle_event(ViTracerEvent::FaultRecorded(PpaFaultEntry {
+            timestamp: chrono::Utc::now(),
+            instrument_id: 2,
+            instrument_label: "SMU-2 (K2600 Bus B)".to_string(),
+            source: "Error Queue".to_string(),
+            code: "-113".to_string(),
+            message: "Undefined header".to_string(),
+        }));
+        assert_eq!(app.fault_history.len(), 1);
+
+        app.handle_event(ViTracerEvent::ServiceResult(PpaServiceResult {
+            timestamp: chrono::Utc::now(),
+            instrument_id: 2,
+            instrument_label: "SMU-2 (K2600 Bus B)".to_string(),
+            procedure: PpaServiceProcedure::AutozeroOnce,
+            passed: true,
+            summary: "Autozero Once completed".to_string(),
+            raw_reply: "OK".to_string(),
+            elapsed_ms: 12,
+        }));
+        assert_eq!(app.service_history.len(), 1);
+
+        // Open Options drawer, apply 125% UI zoom, toggle F11 fullscreen, and render Service + Fault Log
+        app.options_drawer_open = true;
+        app.ui_zoom = 1.25;
+        app.style_dirty = true;
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+
+        // F11 toggles fullscreen
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::F11,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| {
+                app.update_ui(ctx);
+            },
+        );
+        assert!(app.fullscreen_mode, "F11 must enable fullscreen mode");
+
+        // Render Service tab and Fault History Log subtab cleanly
+        app.workspace = CharWorkspace::Service;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                app.update_ui(ctx);
+            },
+        );
+        app.workspace = CharWorkspace::IoStreamLog;
+        app.io_subtab = 2;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                app.update_ui(ctx);
+            },
+        );
     }
 }

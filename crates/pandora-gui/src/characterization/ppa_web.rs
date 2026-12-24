@@ -273,6 +273,20 @@ impl SharedPpaState {
                 }
                 self.bus_events.push_back(b);
             }
+            ViTracerEvent::ServiceResult(res) => {
+                self.status_banner = res.summary.clone();
+                if !res.passed {
+                    self.last_error = Some(res.summary);
+                }
+                self.control_seq = self.control_seq.saturating_add(1);
+            }
+            ViTracerEvent::FaultRecorded(fault) => {
+                self.last_error = Some(format!(
+                    "[{}] {}: {}",
+                    fault.instrument_label, fault.code, fault.message
+                ));
+                self.control_seq = self.control_seq.saturating_add(1);
+            }
             ViTracerEvent::StatusMessage(msg) => {
                 self.status_banner = msg;
             }
