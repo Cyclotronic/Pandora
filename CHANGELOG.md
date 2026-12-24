@@ -1,0 +1,1283 @@
+# Changelog
+
+All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA`) are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
+
+## [0.6.90] - 2026-12-23
+
+### Changed
+- **Calibration Data Vault & Transport Cleanup (`pandora-transport`, `pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Replaced internal calibrator lookup tables with documented-manual behavior and clean synthetic simulator constants; Calibration Data Vault archive diffs compare Active EEPROM against the instrument's `PREVIOUS` bank or another saved `.cal5700.json` archive.
+  - Simplified write-gate checks to rely on strict documented command allowlists without listing non-user service commands.
+
+## [0.6.89] - 2026-12-23
+
+### Removed
+- **Non-User Service Constant-Restore Path (`pandora-transport`, `pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Removed non-user constant-write service commands, session guards, simulator handlers, transport write-gate entries, engine/vault restore workflows, GUI restore controls, tests, and documentation references.
+  - Preserved read-only Calibration Data Vault SHA-256 backups (`CAL_CLST? CAL` / `PREV`, `CAL_SLST? CAL`), active-vs-previous constant comparisons, and documented `FORMAT RNG` range-multiplier reset.
+
+## [0.6.88] - 2026-12-23
+
+### Added
+- **Opt-In E5810A VXI-11 Extensions & Capability Provenance (`pandora-transport`)**:
+  - Added the opt-in `E5810AVxi11` wrapper (`E5810AVxi11Interface` / `E5810AVxi11Device` in `e5810a`) over `Vxi11Session::device_docmd` and `Vxi11InterfaceSession::device_docmd`, keeping portable VXI-11 sessions strictly standards-compliant while exposing E5810A-specific `device_docmd` extensions: packed board bus-status selector `9` (`0x20001[9]` -> `E5810APackedBusStatus`), device address and session introspection (`0x05`–`0x09`, `0x0f`, `0x10`), transfer hints (`0x0c`), GPIB buffer sizing (`0x13`), SRQ state servicing (`0x2000e`), and IFC pulsing (`0x2000f`).
+  - Added a structured gateway capability provenance table (`E5810A_A01_10_CAPABILITIES`, `CapabilityEvidence`, `SessionKind`, `CapabilityBackend`, `lookup_e5810a_capability`, `e5810a_capabilities_with_evidence`) distinguishing standard VXI-11 operations, VXI-forwarded E5810A extensions, VXI-wrapper-blocked SICL/LAN capabilities, and degraded/unqualified abort behavior.
+- **Isolated SICL/LAN (`0x0607ac`) RPC Backend (`pandora-transport`)**:
+  - Added `SiclLanSession` (`sicl_lan`) and `TransportError::SiclLan` on dedicated TCP connections and isolated `0x0607ae` client callback servers (completely separate from VXI-11 `0x0607af`/`0x0607b1` links), implementing `LAN_CONNECT` (9-word `SiclLanConnectInfo` reply), `LAN_NULL`, `LAN_WRITE`, `LAN_READ`, `LAN_READSTB`, `LAN_TRIGGER`, `LAN_CLEAR`, `LAN_REMOTE`, `LAN_LOCAL`, `LAN_LOCK`, `LAN_UNLOCK`, `LAN_SET_CALLBACK` (SRQ/INTR), `LAN_SET_INTR_COND`, `LAN_DOCMD`, `LAN_ABORT` (`0x0607ad`), and `LAN_DISCONNECT`.
+  - Added typed SICL/LAN-only GPIB `LAN_DOCMD` helpers for parallel poll (`0x20005`, `0x20006`, `0x2000b`), GPIB local lockout (`0x20008`), and GPIB T1 delay read/set (`0x2000c`, `0x2000d`, with `E5810AT1Setting` and `model_e5810a_t1_quantization` tracking requested vs quantized 30.3 ns hardware tick readback without drift).
+  - Added typed external RS-232 serial port (`COM1` / `COM1,488`) `LAN_DOCMD` controls and read-only status snapshots (`0x40000`–`0x40008`, `SerialStatusSnapshot`, baud/parity/stop-bits/data-bits/flow-control, modem input/output lines, input/output END modes, and break signaling) while excluding mutating buffer-clear and console-diagnostic selectors from passive status queries.
+
+## [0.6.87] - 2026-12-23
+
+### Added
+- **VXI-11 Connection Pooling, Secondary GPIB Addressing (SAD), & VXI-11.2 Interface Procedures (`pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added `Vxi11ConnectionPool` (integrated into `TransportHub` with `MAX_VXI11_CONNECTIONS_PER_HOST = 8`, hard-capped at `VXI11_MAX_POOL_LIMIT = 15`) to multiplex VXI-11 device and interface links over bounded TCP core connections with connection-generation tracking and stale-link invalidation on stream replacement.
+  - Added optional secondary GPIB addressing (`sad: Option<u8>`) to `EndpointConfig::Vxi11Lan`, `PhysicalEndpointKey::Vxi11Lan`, CLI `vxi11:<HOST>[:INTF][:PAD[:SAD]]` parsing, MCP endpoint parsing, and GUI `EndpointFormState`, with `normalize_gpib_sad`, `validate_gpib_address` (`0..=30` PAD, `0..=30` or `96..=126` SAD), `format_vxi11_device_name`, and `check_gpib_target_vs_controller`.
+  - Added typed `Vxi11ErrorCode` mapping standard VXI-11 error codes (`0` through `29`) while preserving unknown raw codes via `TransportError::Vxi11`, explicit `Vxi11IoOptions` (binary-safe defaults and optional LF termination), `Vxi11MaxRecvPolicy`, `Vxi11AbortCapability`, `Vxi11TimeoutSpec` / `compute_vxi11_timeout`, `Vxi11PartialRead`, and `Vxi11PartialWrite`.
+  - Implemented remaining standard VXI-11 core/abort/interrupt RPC procedures on `Vxi11Session`: `NULL` (`ping_null`), `device_trigger`, `device_remote`, `device_lock`, `device_unlock`, `device_abort` (`0x0607b0`), `create_intr_chan`, `destroy_intr_chan`, `device_enable_srq`, and a non-blocking client-side SRQ callback listener (`0x0607b1` proc 30) with fixed-size opaque handles (`Vxi11SrqNotification`).
+  - Added `Vxi11InterfaceSession` (`TransportHub::open_vxi11_interface_session`) implementing typed VXI-11.2 Table B.1 GPIB interface `device_docmd` procedures (`send_command` `0x20000`, `bus_status` `0x20001` selectors 1–8, `set_atn` `0x20002`, `set_ren` `0x20003`, `pass_control` `0x20004`, `set_bus_address` `0x2000a`, `ifc` `0x20010`) and NDAC-based GPIB listener discovery (`discover_listeners_ndac`).
+
+### Fixed
+- **VXI-11 ONC-RPC Wire Conformity & Error Recovery (`pandora-transport`)**:
+  - Updated ONC-RPC reply parsing (`parse_rpc_reply`) to dynamically parse variable-length reply verifiers (`verf_len` with 4-byte XDR padding) and bounded multi-fragment TCP records instead of assuming a fixed 24-byte header offset.
+  - Updated `create_link` `maxRecvSize` validation (`validate_max_recv_size`) to report/enforce nonconforming `< 1024` server advertisements per VXI-11 B.6.3 instead of silently clamping upward and exceeding the server's receive buffer.
+  - Honored actual server-reported byte counts in `device_write` (recording `Vxi11PartialWrite` on partial/failed writes without blind replay) and preserved already-received bytes in `Vxi11PartialRead` when `device_read` times out or errors mid-message.
+  - Replaced silent automatic `DEVICE_CLEAR` calls inside write/read/STB timeout paths with explicit connection invalidation and replacement on ambiguous RPC socket timeouts, and removed the hardcoded `"3458"` target-name substring heuristic in favor of explicit `Vxi11IoOptions`.
+
+## [0.6.86] - 2026-12-23
+
+### Fixed
+- **Fluke 5700A / 5720A / 5730A Command & Safety Conformity (`pandora-instruments`)**:
+  - Updated `parse_and_normalize_uncert` to reject negative `UNCERT?` first fields (e.g. `-1.0`, indicating no specification) and non-finite values instead of taking `abs()` and reporting `1 ppm` or `1 V`.
+  - Tightened `Fluke5700Driver::begin_range_cal_with_post` (`CAL_RNG`) to accept only documented unit tokens (rejecting `OHMS` and `GOHM`), validate range-token unit compatibility, and enforce the documented 45% to 95% full-scale magnitude window on voltage and current ranges before any bus I/O.
+  - Updated `validate_3458a_safe_output` and `validate_output_for_mode` to convert `DBM` outputs (into 50 Ω) to equivalent RMS voltage and enforce the full HP 3458A RMS, peak, V·Hz, HV-bandwidth, and 1100 V extended-mode limits, and to reject unrecognized output units.
+  - Updated Fluke 5730A `CAL_SECURE OFF` formatting to always quote the passcode string (including digits-only passcodes) per the 5730A Operators Manual.
+  - Replaced naive `name,value` line parsing for `CAL_SLST?` with a structured parser (`parse_cal_slst` / `read_cal_shift_list`) that validates the count line, range header lines, and 7-float shift rows.
+- **Fluke 5790A / 5790B Command Conformity & Input Protection (`pandora-instruments`, `pandora-transport`, `pandora-core`)**:
+  - Updated `Fluke5790ADriver::identify` to recognize 5790B wideband option tokens (`WBEX`, `WBAF`) alongside `WBND` in `*OPT?` replies, and to switch any non-1000 V input (including 5790B `AUX`, `SHUNT`, and `WBND`) to `INPUT INPUT2; RANGE 1000` on connect before any source is energized.
+  - Replaced invalid `TRIG?` query syntax with `TRIG` (and `HIRES ON`) in generated 5790A/5790B adjustment plans (`pandora-core`).
+  - Added `ABORT` to the transport write-gate allowlists and 5790A simulator, tightened the 5790A simulator to require two parameters on `CAL_DATE?` and `ACTIVE|STORED|CONSTS` on `CAL_RPT?`, and updated embedded 5790A/5790B service/operation docs to match.
+
+## [0.6.85] - 2026-12-23
+
+### Fixed
+- **Bit-Exact JSON Floating-Point Roundtrip (`Cargo.toml`, `pandora-core`)**:
+  - Enabled the `float_roundtrip` feature on workspace `serde_json` so loading and re-saving measurement datasets, journals, and upgraded records (`--upgrade-records`) preserves every stored IEEE-754 `f64` value bit-for-bit without 1-ULP drift.
+- **Datron Campaign Skipped-Point Logging & Summary Counts (`pandora-core`)**:
+  - Logged an explicit `Warn` line naming each skipped verification point in Datron 4708/4808 campaigns (HV safety lock, external-standard envelope, skipped lead setup, or below 5790A minimum measurable voltage) and updated the completion summary to report measured and skipped counts separately.
+- **Bus & Activity Error Logging on Transport Disconnects (`pandora-transport`, `pandora-core`)**:
+  - Emitted `BusDirection::Error` events on all non-timeout I/O failures (including peer disconnects before reply) across `PrologixSession` and `Vxi11Session` (`write`, `read_bytes_to_eoi`, `read_stb`, `go_local`) as well as failed manual bus session opens, and logged a warning to the activity log whenever a manual bus command fails.
+- **Prologix Definite-Length Binary Block Framing (`pandora-transport`)**:
+  - Added IEEE 488.2 definite-length binary block header parsing (`#<d><len><data>`) in `PrologixSession::read_until_eot_into` so embedded `0x04` bytes inside the declared payload length do not prematurely trigger the Prologix `++eot_char 4` terminator, and truncated blocks return an error rather than `Ok`.
+- **VXI-11 `maxRecvSize` Below 1024 Bytes & Bounded RPC Socket Timeouts (`pandora-transport`)**:
+  - Honoured server-advertised `maxRecvSize` values below 1024 bytes in `Vxi11Session` (falling back to 1024 only when a server advertises `0`) so `device_write` chunks stay within the server's declared receive limit.
+  - Reduced the extra RPC socket timeout margin in `rpc_socket_timeout` from a fixed 2 s to `min(timeout / 10, 50 ms)` (and avoided blocking on `reconnect_link` after raw socket timeouts against silent servers) so silent VXI-11 servers time out promptly near the caller's bound.
+
+## [0.6.84] - 2026-12-23
+
+### Fixed
+- **Exact Student-t & Chi-Squared Quantiles Across Integer and Fractional Degrees of Freedom (`pandora-core`)**:
+  - Replaced linear table interpolation in `student_t_crit_95` and `student_t_crit_99` with an exact regularized incomplete-beta inversion (`student_t_quantile_two_sided`) so coverage factors for any real degrees of freedom `>= 1.0` (including fractional Welch-Satterthwaite DOF such as `1.5` and `2.5`) match exact Student-t quantiles without understating.
+  - Replaced the coarse bucketed lookup table in `datalogger::student_t_95_factor` with `student_t_crit_95(dof as f64)` so Datalogger 95% expanded uncertainties match JCGM 100:2008 Table G.2 across all sample counts.
+  - Added exact regularized incomplete-gamma chi-squared quantiles (`chi2_quantile`) for variance and Allan deviation confidence bounds.
+- **Datalogger Significant-Digit Preservation (`pandora-core`)**:
+  - Updated `format_datalog_sample_pipe_line` to format sub-unit and very large magnitudes in 11-significant-digit scientific notation (`{:.10e}`) while keeping fixed 10-decimal formatting in `[1.0, 1e12)`, preserving at least 9 significant digits at every magnitude for 8.5-digit meter logs.
+- **Conformance Grade and Guard-Banded Verdict Alignment (`pandora-core`)**:
+  - Updated `RangePointResult::stage_grade_by_total_uncert` so any point whose deviation exceeds the specification limit (`|err| > spec_ppm`) never receives an in-limit grade (`Good`, `Pass`, or `Weak`), regardless of measurement uncertainty magnitude.
+  - Updated `RangePointResult::stage_verdict` for `U >= T` to follow ILAC-G8:09/2019 §4.2 with guard band `w = U`: deviations in `(T, T + U]` are reported as `ConditionalFail` (`FAIL*`) rather than unconditional `Fail`.
+- **Uncertainty Chart Consistency With Conformance Verdict (`pandora-core`)**:
+  - Updated `compute_point_gum_mc` to use the same outlier-free sample centre (`effective_mean_ppm` / `outlier_free_mean`), outlier-free Type A repeatability (`outlier_free_stdev_ppm`, `effective_clean_count`), and `k95 = max(t_95(nu_eff), 2.0)` coverage factor as the conformance verdict.
+  - Removed the fallback that substituted the UUT specification (`spec_ppm`) as Type B reference uncertainty when `ref_uncert_ppm` is absent; missing reference uncertainty now computes Type A only and sets `GumMcDistribution::ref_uncert_missing = true`.
+- **3458A Drift Regression Small-Sample DOF & Allan Deviation Confidence Bounds (`pandora-core`)**:
+  - Fixed `fit_univariate_ols_with_ci95` (`n = 3`, `df = 1`) and `fit_bivariate_time_temp_full` (`n = 4`, `df = 1`) in `cal72_monitor` so small-sample degrees of freedom clamp to `1.0` instead of `2.0`, eliminating the 66% confidence-interval understatement at `df = 1`.
+  - Replaced the Wilson-Hilferty approximation in `cal72_analyzer::allan_ci95_bounds` with exact chi-squared quantiles and added NIST SP 1065 §5.6 / Table 5 power-law noise-regime identification (`White FM`, `Flicker FM`, `Random Walk FM`) so overlapping Allan deviation EDF and 95% confidence bounds reflect the observed noise type.
+
+## [0.6.83] - 2026-12-23
+
+### Fixed
+- **Bounded In-Memory Retention for Long-Running 3458A Sessions (`pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added bounded in-memory ring buffers for `BusMonitor::recent` (`MAX_IN_MEMORY_BUS_EVENTS = 8_192`), `SharedWebSnapshot` / `Cal5700App` / `McpTrackedState` `bus_events` (`8_192`) and `activity_log` (`4_096`) while preserving lossless full history in the rotating on-disk flight log, bus journal, and activity log files.
+  - Bounded `Cal72MonitorWorker` in-memory per-slot history (`4_096` samples while retaining the initial baseline at index 0), compacted older historical 253-constant maps in RAM beyond the newest 64 cycles (full snapshots remain on disk in `.dsv` and CSV logs), and stopped forcing full 253-constant dumps on passive read-only simulated polls after baseline.
+- **PPA Web Server Connection Resets Under Rapid & Concurrent Polling (`pandora-gui`)**:
+  - Switched accepted `TcpStream` connections in `ppa_web::handle_http_connection` back to blocking mode (`set_nonblocking(false)`) with `set_nodelay(true)` before reading HTTP headers so accepted sockets inherited from the non-blocking `TcpListener` wait for request bytes instead of returning `WouldBlock` and closing with TCP RST.
+  - Increased `PpaWebServer` connection headroom (with loopback reserve), returned clean `503 Service Unavailable` JSON instead of silently dropping over-capacity sockets, reduced accept-loop idle sleep to `5 ms`, and added graceful write-half shutdown after flushing responses.
+- **MCP Stdio Framing Hardening Against Malformed & Oversized Frames (`pandora-core`)**:
+  - Enforced `MAX_MCP_FRAME_BYTES` (4 MiB) and bounded header/line readers (`read_bounded_line`) in `mcp.rs`, reading `Content-Length` bodies via `reader.take(len)` without pre-allocating arbitrary sizes so oversized `Content-Length` headers (such as 4 GB or `usize::MAX`) cannot trigger OOM or capacity-overflow panics.
+  - Updated `serve_mcp_stdio_with` and `handle_jsonrpc_value` to reject malformed UTF-8, invalid JSON, deeply nested JSON (e.g. 100,000 nesting levels), truncated frames, and non-object JSON-RPC requests with structured `-32700` / `-32600` JSON-RPC error responses and continue serving subsequent requests cleanly.
+- **Complete Web Console Support for All Campaign Operator Prompts (`pandora-gui`)**:
+  - Added interactive Web Console gate cards in `web_ui.html` for `ProtocolStepGate`, `ConfirmHighVoltage` (with Fluke 57xx / Datron HV lead safety warnings and standby confirmation badges), `DiagnosticFaultHalt` (`DIAG CONT` / `DIAG ABORT`), and a generic fallback card so campaigns started from the web page never stall on an unrendered prompt.
+  - Synchronized `allow_hv_above_100v` in `web_server::POST /api/gate/resolve` when a `ConfirmHighVoltage` gate is resolved with `proceed`.
+
+## [0.6.82] - 2026-12-23
+
+### Fixed
+- **Skipped and Faulted Points Recorded Without Zero Readings, Deviations, or Grades (`pandora-core`, `pandora-gui`)**:
+  - Added `RangePointResult::is_skipped()` and `RangePointResult::skip_reason_text()` and populated `skipped_reason` on `dont_stop_on_faults` unmeasured fault placeholders so skipped and faulted-without-reading points are handled uniformly across all exports and views.
+  - Updated `export_results_csv` so skipped and faulted points leave `uut_output`, `measured_freq_hz`, `as_found_std_reading`, `as_found_deviation`, `as_found_rel_dev_ppm`, `as_found_median_ppm`, `as_found_dmm_uncert_ppm`, `as_found_total_uncert_ppm`, `ref_dmm_uncert_ppm`, `tur`, `as_found_pct_total_uncert`, `as_found_grade`, `applied_adjustment`, and all `as_returned_*` columns empty while retaining `SKIP` verdicts and `skipped_reason`.
+  - Updated the Desktop Results table (`panels::results`), Plots detail view (`panels::plots`), TUI runner (`tui_runner`), and Web Console Results table (`web_ui.html`) so skipped points display `—` for readings, deviations, uncertainties, and `% Spec`, show a `SKIP` verdict with their skip reason (adding `Verdict` and `Reason / Notes` columns to the Web Results table), and are tallied separately as `Skipped` rather than `Good`.
+- **Certificate Summary Counts and Per-Point Blocks for Skipped Points (`pandora-core`)**:
+  - Updated `generate_stage_pdf_report_inner` (`compute_stage_summary_counts` / `format_stage_summary_line`) to exclude skipped points from `Points:` and grade (`Good`/`Pass`/`Weak`/`Fail`/`Bad`) tallies and report `Skipped: N` separately.
+  - Updated PDF per-point sample scatter pages and attached `CAL_CHK` verification tables so skipped points render `SKIPPED (no reading)` and their skip reason instead of printing `UUT: 0 | Std: 0 (+0.00 ppm)` or plotting a zero-deviation line.
+
+## [0.6.81] - 2026-12-23
+
+### Fixed
+- **PPA Sweep Fault Handling for Malformed, Non-Finite, and Overload Replies (`pandora-core`, `pandora-instruments`, `pandora-gui`)**:
+  - Removed silent fallback values (`(level, 0.0, false)` / `0.0`) when parsing SMU and Delta-Mode detector replies during live sweeps in `vi_tracer`; malformed replies, unprintable control characters, `NaN`/`inf`, and IEEE-488/SCPI overload sentinels (`>= 9.9e36`, e.g. `9.91E+37`) now emit `ViTracerEvent::Error`, abort the sweep cleanly with outputs forced OFF, return non-zero CLI exit status, and never store fabricated or overload values as measurements.
+  - Prevented overload sentinels in the Keithley 2400 `:READ?` status word from saturating to `u64::MAX` and falsely flagging `compliance_hit`.
+  - Preserved the fault reason in the PPA web/runtime `status_banner` when a sweep aborts due to a measurement error.
+- **Instrument Reply Parser Validation (`pandora-instruments`)**:
+  - Hardened `DeltaDetectorKind::parse_voltage_reply`, `keithley237::parse_g5_reading`, `SmuProtocol::parse_keithley2400_read`, `SmuProtocol::parse_keithley26xx_iv`, and `SmuProtocol::parse_single_scpi_reading` to reject overload markers (`9.9E37`, `9.91E+37`), non-finite floats (`NaN`, `inf`, `1e999`), incomplete scientific exponents (e.g. `1.0E`), and unprintable control characters.
+  - Updated `units::parse_out` and `Fluke5790ADriver::measure_settled` to return parse errors on malformed, negative, non-finite, or overload frequency/value fields instead of silently substituting `0.0 Hz`.
+- **Non-Finite Value Handling in SunCAL YAML Export (`pandora-core`)**:
+  - Updated `format_yaml_sci` and datalogger `fmt_signed_sci` to emit YAML 1.1/1.2 canonical non-finite literals (`.nan`, `.inf`, `-.inf`) instead of writing `0.000000000000e+00`.
+  - Updated `export_suncal_yaml_stage` and `export_linearity_suncal_yaml` to refuse exporting SunCAL YAML files when measurement inputs contain non-finite (`NaN`/`Inf`) values.
+
+## [0.6.80] - 2026-12-23
+
+### Fixed
+- **HP/Agilent 3458A 4-Wire Resistance on 10 MΩ+ Ranges (`pandora-instruments`)**:
+  - Removed the silent downgrade of `CalFunction::Resistance4W` to 2-wire `OHM` at `>= 10 MΩ` in `Hp3458ADriver::configure_measurement_with_freq`, so four-wire resistance requests always emit `OHMF <range>` (e.g., `OHMF 10000000` on the 10 MΩ range) while preserving `OCOMP OFF` / `DELAY -1` above `100 kΩ`.
+- **Keithley 2400 / 6430 & Keysight U2722A SMU Sweep Source-Level Updates (`pandora-instruments`, `pandora-core`)**:
+  - Added explicit `SmuProtocol::set_source_level_command` for every supported SMU family and reordered `configure_channel_commands` so compliance limits and NPLC are configured before the source-level command.
+  - Updated `vi_tracer` sweep stepping and Delta-mode polarity alternation to send `SmuProtocol::set_source_level_command` (e.g., `:SOUR:VOLT:LEV` / `:SOUR:CURR:LEV`) on every subsequent point instead of repeating the trailing `:SENS:*:NPLC` command.
+- **Fluke 57xx Wideband Output Command & Fault Check (`pandora-instruments`, `pandora-transport`)**:
+  - Switched Fluke 5700A/5720A/5730A wideband output selection from undocumented `WIDEBAND ON; *WAI` to the documented `WBAND ON; *WAI` command, added `WBAND` / `WBAND?` to the write-gate allowlists and simulator, and added an immediate error-queue check (`drain_faults()`) after `WBAND ON` before programming `OUT`.
+- **LXI Raw TCP Socket Late-Reply Isolation After Timeout (`pandora-transport`)**:
+  - Updated `LxiRawSession::clear()` to shut down, drop, and reconnect the TCP socket whenever `desync_suspected` or `io_broken` is set (such as after a query timeout), preventing late in-flight replies from an earlier timed-out query from being returned for subsequent queries.
+
+## [0.6.79] - 2026-12-23
+
+### Added
+- **Duplicate Instrument Connection Endpoint Validation Across All Backends & Interfaces (`pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added canonical physical endpoint key normalization (`PhysicalEndpointKey`, `EndpointConfig::physical_endpoint_key`, `EndpointConflict`, `detect_duplicate_endpoints`, `validate_unique_endpoints`) covering Host VISA (case/whitespace normalization, `GPIB<n>::<pad>[::<sad>]`, and `TCPIP` VXI-11/LXI cross-backend equivalence), Prologix Ethernet (`host:port` + PAD/SAD), Prologix USB (`port_name` + PAD/SAD), VXI-11 LAN (`host/interface` + PAD), LXI Raw TCP (`host:port`), and LXI VXI-11 (`host/device`), while continuing to allow different GPIB PADs on a shared Prologix/VXI-11 gateway and independent simulated endpoints.
+  - Added `duplicate_endpoint_conflicts()` and `validate_unique_endpoints()` across `RunConfiguration` (calibrator + HP 3458A + Fluke 5790A), `Cal72MonitorConfig` (multi-slot 3458A monitor), `DatalogSessionConfig` (multi-meter 3458A datalogger), and `ViTracerConfig` (PPA primary SMU + Delta-Mode nanovoltmeter).
+  - Enforced duplicate-endpoint rejection in the core engine (`ConnectAndPoll`, `PrecheckBench`, `StartCampaign`, `StartLinearitySweep`, `StartAcFlatnessSweep`, `StartCal72Monitor`, `TriggerCal72PollNow`, `StartDatalogger`, and `ViTracerConfig::validate`), Desktop GUI setup/action bars (with plain-English conflict banners naming both conflicting roles and the duplicated address), Web UI servers (`/api/state` `endpoint_conflicts` + HTTP 400 rejections without advancing `control_seq` + live alert banner in the Web Console), and TUI/CLI runners.
+  - Added unit tests covering VISA normalization, Prologix Ethernet/USB, VXI-11 LAN, LXI, simulated endpoints, engine campaign rejection, and Web API rejection.
+
+## [0.6.78] - 2026-12-23
+
+### Fixed
+- **3458A Monitor Test Synchronization (`pandora-core`)**:
+  - Eliminated a CI startup timing race in `cal72_no_enabled_slots_pauses_monitor_instead_of_spinning` by waiting for the initial `EngineEvent::Cal72Status` event before running the 800 ms quiet-window spin check.
+  - Hardened `cal72_shutdown_during_acal_wait_preserves_monitoring_active_checkpoint` to wait deterministically for an active `Cal72Status` event before issuing `Shutdown` rather than relying on a fixed 300 ms sleep.
+
+## [0.6.77] - 2026-12-23
+
+### Fixed
+- **Stop Writing Empty Transport/Connection `FAULT` Rows into 3458A Measurement CSVs (`pandora-core`, `pandora-gui`)**:
+  - Updated `Cal72MonitorWorker::record_slot_fault` so GPIB/LAN transport and connection failures (`connect`, `reconnect`, `ID?`, `IEEE-488 STB poll`, `prepare`, `CAL? suite readback`) no longer append blank `NaN` `FAULT` rows to `slot_*_cal72.csv` or in-memory measurement histories.
+  - Added `EngineEvent::Cal72SlotFault` and a per-slot `COMM FAULT` status indicator (with UTC timestamp and detail tooltip, automatically cleared on the next valid measurement) alongside session warning logs so communication dropouts remain visible without polluting metrology CSV records.
+  - Logged a warning when an optional trailing 253-constant readback fails while preserving the valid `CAL? 72` and `TEMP?` measurement row.
+- **3458A Custom Epoch & Legacy `FAULT`-Row `NaN` Plotting Fixes (`pandora-gui`)**:
+  - Filtered non-finite (`NaN`/`Inf`) points in the Stacked Monitor `TEMP?` (°C) chart and stripped non-finite coordinates inside `decimate_minmax_pts` so legacy `FAULT` rows never fracture temperature traces or poison decimation buckets.
+  - Excluded `FAULT` rows from right-click **Set as Epoch / Origin** snapping (`resolve_cal72_context_target`), and aligned `Cal72SlotUiState::effective_epoch_idx`, `slot_origin_unix_for`, per-unit cards, Recent Readings, and the raw CSV table with `reanchor_samples_at_epoch` by advancing past legacy `FAULT` placeholders to the first valid measurement sample.
+  - Fixed Stacked Monitor `Timestamp` mode hover tooltips (`CAL? 72` and `TEMP?`) to compute `Elapsed` time relative to the hovered slot's own Epoch origin, and anchored the SN18A drift-limit cone to the focused/custom-epoch slot when visible slots have differing custom Epochs.
+  - Included `slot.effective_epoch_idx()` in `cal72_deep_cache`'s cache key so Deep Analyzer updates reliably whenever a slot's Epoch changes.
+
+## [0.6.76] - 2026-12-23
+
+### Fixed
+- **HP/Agilent 3458A Error 114 Subsystem Classification & Cleared Historical Fault Handling (`pandora-core`, `pandora-gui`)**:
+  - Replaced bare numeric token scanning in `err_codes_have_a3_fault` with structured per-entry `ERRSTR?` parsing (`parse_hp3458a_err_codes`, `Hp3458aErrorKind`, `Hp3458aErrorSummary`) that splits on `|` and code-delimited `;` without breaking internal semicolons in syntax errors.
+  - Stopped misclassifying `114:SYSTEM ERROR -- Nonvolatile ram checksum` (and other A5 NVRAM/battery/checksum errors) as an A3 ADC / multislope rundown `CriticalHardwareFault` (`A3 FAULT (114/205)`). NVRAM/checksum `114` errors are now surfaced separately as **A5 NVRAM / battery warnings** with the actual recorded `ERRSTR?` message and UTC timestamp.
+  - Reclassified `204:HARDWARE FAILURE -- FLATNESS DAC CONVERGENCE` (A2 AC converter board) as a non-A3 hardware warning rather than an A3 ADC rundown fault, while keeping real A3 `114` multislope rundown/convergence errors, `205` (`CAL VALUE OUT OF RANGE`), and `209` (`TIMEOUT: UNABLE TO READ A/D`) as confirmed A3 hardware faults.
+  - Distinguished single cleared historical A3 faults (followed by clean subsequent cycles) from active/recurring A3 faults so a cleared one-off historical event no longer permanently locks the slot verdict to `CriticalHardwareFault`, while still surfacing the actual `ERRSTR?` text and timestamp in Monitor findings and Deep Analyzer expert notes.
+  - Preserved full `ERRSTR?` message text when importing 3458A diagnostic logs and updated the Multi-Meter Summary table to distinguish `A3 ERR!`, `NVRAM!`, and `WARN` badges.
+
+## [0.6.75] - 2026-12-23
+
+### Added
+- **Full `CAL_RPT? CAL` Calibration Shifts Parser & Feature Parity with CalCheck (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added structured Fluke 5700A/5720A/5730A calibration report parsing (`parse_fluke_cal_report`, `ParsedFlukeCalReport`, `FlukeCalReportKind`, `FlukeCalStandardUsed`, `FlukeCalInternalRef`, `FlukeCalShiftRow`) extracting report kind (`CAL` vs `CHECK`), specification interval & confidence, previous/most-recent calibration dates and temperatures, `STANDARDS USED`, `EXTERNALLY CALIBRATED INTERNAL REFERENCES`, per-point `% of spec`, and over-spec counts.
+  - Extended Fluke shift report parsing to include Wideband AC Voltage (`WIDEBAND VOLTAGE OUTPUT SHIFTS` -> `WBV`, supporting `ppm`, `%`, and `dB`) and `5725A AMPLIFIER` output shift sections.
+  - Added dedicated `<model>_<serial>_cal_shifts_history.csv` persistence (`append_cal_shifts_csv`), **Load Report `.txt`** file import (`build_calcheck_execution_from_text`, `pick_open_cal_report_txt`), independent `CalCheck (CAL_RPT? CHECK)` / `Calibration Shifts (CAL_RPT? CAL)` mode switching in **Service & Backups**, `Shift (ppm)` / `% of Spec` Y-axis toggling, parsed KPI summary pills, and PDF export for `CAL_RPT? CAL`.
+- **Function-Grouped Constant & Range Shift Charts (`pandora-gui`)**:
+  - Split **Constant & Range Shift Trends** in **Service & Backups** into dedicated per-function charts (`REF`, `DCV`, `DCI`, `ACV`, `ACI`, `OHM`, `WBV`, `OTHER`) with independent Y-axis scaling, stripped function prefixes on X-axis labels, and per-group max-shift summary pills.
+
+### Changed
+- **Vertically Resizable Service & Backups Sections & Full-Width Raw Report Output (`pandora-gui`)**:
+  - Added draggable vertical resize handles to every per-function shift trend chart, **CalCheck / Calibration History Records**, **Instrument Fault Queue Viewer** (including when 0 faults are queued), and **Raw Output — CalCheck / Calibration Report** (as well as the Fluke 5790A calibration report viewer).
+  - Updated **Raw Output** report viewers to occupy the full available horizontal width inside a recessed bidirectional scroll container with selectable monospace text.
+
+## [0.6.74] - 2026-12-23
+
+### Added
+- **Per-Point 2W / 4W Remote Sense Control in Test Points Editor (`pandora-core`, `pandora-gui`)**:
+  - Added `SenseModeChoice` (`Auto`, `2W`, `4W`) on `EditableTestPoint` with `.pps` protocol spell serialization (`sense=2w` / `sense=4w`) and a dedicated `Sense` column in the Test Points Editor across both `Pandora-Datron` and `Pandora-57xx`.
+- **Datron 4708 / 4808 `1 mV (R2)` ACV Range Support (`pandora-core`, `pandora-gui`)**:
+  - Added `1 mV (R2)` ACV range entries to the Datron AC Flatness, DUT Linearity, and Test Points Editor range selectors, Datron Linearity auto-range mapping, and standard Datron ACV verification tables.
+
+### Fixed
+- **Disable Default 4-Wire Remote Sense (`S1=`) for ACV & Execute Pre-Run Custom Commands in All Tests (`pandora-core`)**:
+  - Changed ACV default remote sense to 2-wire local sense (`S0=` on Datron 4708/4808, `EXTSENSE OFF` on Fluke 57xx) across calibration verification, autocalibration, DUT AC Flatness, and DUT Linearity sweeps unless explicitly overridden to `4W` by the user in Test Points Editor.
+  - Executed configured `Pre-Run Custom SCPI / GPIB Commands` (calibrator and HP 3458A meter) at the start of DUT AC Flatness and DUT Linearity sweeps in addition to Basic and Extended Calibration campaigns.
+- **Datron 4708 / 4808 DUT Linearity Overrange Limit (`pandora-gui`, `pandora-core`)**:
+  - Raised the DUT Linearity `% FS` span control limit from `±110.0%` to `±199.999%` (with 3-decimal precision) for Datron 4708/4808 calibrators, and extended the >100 V HV safety unlock check to evaluate the maximum overrange sweep setpoint.
+- **1 mV @ 1 kHz ACV Keep-Alive & Live Frequency-Only Stepping Without Standby (`pandora-instruments`, `pandora-core`)**:
+  - Added `Datron4708Driver::keep_alive_1mv_1khz_same_range` and `Fluke5700Driver::program_and_verify_output_live_keep_alive` so active `"Do not turn off source (1 mV keep-alive)"` mode reprograms ACV outputs to `1 mV @ 1 kHz` on the same range without dropping to `O0=` / `STBY`.
+  - Avoided unnecessary `O0=` / `STBY` transitions between consecutive AC points across both Datron and Fluke 57xx verification and AC Flatness sweeps when only frequency changes on the same range, amplitude, and sense state.
+
+## [0.6.73] - 2026-12-23
+
+### Added
+- **Universal Vertical Chart Resizing Across All Applications (`pandora-gui`)**:
+  - Promoted the Datalogger draggable vertical resize bar into shared theme helpers (`chart_resize_handle`, `resizable_chart_height`, `resizable_chart_handle`) with double-click height reset and per-chart persisted heights.
+  - Enabled vertical drag-resizing on every chart in the Stacked Monitor, Per-Slot Monitor, Deep Analyzer (2x2 stability/tempco/temperature/reference/Allan/residual/THP panes, hysteresis/histogram row, projection cone, and step-jump views), Service CalCheck drift plot, and shared THP environment charts across all Pandora applications.
+- **3458A Service Self-Test & Condition History Controls, Persistence & Import/Export (`pandora-gui`)**:
+  - Added a vector **Eraser** icon button (with inline confirmation) to clear Self-Test & Fault / Condition History.
+  - Added a vector **`[+]`** icon button to append custom condition history observations with editable UTC timestamps (including a one-click `Now` shortcut and optional FAULT status flag), automatically persisted to `3458a_service_condition_history.json` alongside Self-Test and Footprint records.
+  - Added portable **Export...** and **Import...** actions (`pandora_3458a_service_history` schema v1 JSON) with duplicate-safe chronological merging for sharing instrument condition histories across compatible Pandora stations.
+
+### Fixed
+- **HP 3458A Artifact Calibration (`CAL 0`, `CAL 10`, `CAL 10E3`, `SCAL`) Timeout (`pandora-instruments`, `pandora-core`)**:
+  - Replaced blocking `INBUF OFF` + immediate `ERRSTR?` (15 s timeout) execution in `run_artifact_cal_zero`, `run_artifact_cal_10v`, `run_artifact_cal_10k_with_options`, and `run_artifact_scal` with the non-blocking `INBUF ON` + IEEE-488 STB Ready (`0x10`) polling protocol (matching `ACAL` and `TEST`), restoring `HP3458A_CAL_ZERO_TIMEOUT_SECS` to `600 s` and wiring cancellation through the campaign emergency-stop flag.
+  - Prevents premature ~15 s timeouts during multi-minute zero/artifact calibrations while keeping the GPIB bus responsive and cleanly draining `ERRSTR?` only after the 3458A asserts Ready.
+- **Suppress Relative `Δppm` Vertical Scales Below 0.001% of Range (`pandora-core`, `pandora-gui`)**:
+  - Added `signal_supports_relative_ppm` (`MIN_RELATIVE_PPM_RANGE_FRACTION = 1e-5`) and `effective_datalog_range` to suppress relative `Δppm` right-hand Y axes and ppm tempco/strip-chart scales whenever the measured signal is below `0.001%` of full-scale range (such as shorted/zero inputs), falling back cleanly to absolute SI units across live charts and exported PDF reports.
+
+## [0.6.72] - 2026-12-23
+
+### Fixed
+- **Header Notification Toast Close Icon & Vertical Alignment (`pandora-gui`)**:
+  - Replaced the font-rendered `"×"` close button in the shared top-header notification banner (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`) with a crisp vector-drawn rounded-square close icon with rounded-cap diagonal strokes and hover/press feedback, eliminating font-baseline drift across platforms and DPI scales.
+  - Refactored the toast row layout (`HeaderPanel::toast_row_rects`) so the severity icon, single-line notification message, and right-aligned close icon share the exact same vertical centerline without overlapping or drifting inside the banner.
+
+## [0.6.71] - 2026-12-23
+
+### Added
+- **Fluke 5790A Calibration Report Readout (`ACTIVE` / `STORED` / `CONSTS`), Structured Parser & PDF Export (`pandora-instruments`, `pandora-core`, `pandora-gui`, `pandora-transport`)**:
+  - Added typed `Fluke5790ACalReportKind` (`Active`, `Stored`, `Consts`) and `parse_5790a_cal_report` to read and analyze `CAL_RPT? ACTIVE` (ACTIVE vs. STORED shifts), `CAL_RPT? STORED` (STORED vs. OLD shifts), and `CAL_RPT? CONSTS` (calibration constant tables), extracting calibration dates/temperatures, per-range measurement shifts (normalizing `ppm` and `%` units), 90-day specs, `% of spec` metrics, over-spec counts, and constant tables.
+  - Added `write_5790a_cal_pdf_report` in `pandora-core` and an **Export 5790A PDF Report** action with KPI summary pills in the Service Functions panel (`Pandora-57xx`).
+- **Automatic Fluke 5725A Booster Detection from `*IDN?` & UI Gating (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added `fluke_idn_has_5725a` to parse the third `+`-delimited firmware field of Fluke 5700A/5720A/5730A `*IDN?` responses (e.g., `1.4+B+*` standalone vs. `1.4+B+-` with an active 5725A amplifier), populating `boost_5725a` immediately on identification.
+  - Deactivated (grayed out) the **5725A Voltage Diag (`DV5725`)** and **5725A Current Diag (`DI5725`)** self-test buttons with explanatory hover tooltips whenever no active 5725A amplifier is detected.
+
+### Fixed
+- **Fluke 5790A Self-Test & Calibration Report Timeouts (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Fixed `Fluke5790ADriver::run_self_test` sending unsupported 5700A-series `DIAGFLT CONT` / `DIAG ALL` / `DIAG ABORT` commands after `*TST?`, which caused an immediate command error (`STB=0x88`) and 180 s polling timeout on real 5790A hardware; self-test now executes `*CLS`, `*TST?` (120 s timeout), and `ERR?` drain cleanly.
+  - Fixed `Fluke5790ADriver::read_calibration_report` issuing gate-refused bare `CAL_DATE?` and invalid bare `CAL_RPT?` queries that caused infinite read timeouts; it now issues `*CLS`, `CAL_RPT? ACTIVE|STORED|CONSTS` with a 300 s minimum hardware timeout, `*CLS`, and `ERR?` drain, extracting calibration dates directly from the report header.
+- **5725A-Aware Test Point Protocol Filtering (`pandora-core`, `pandora-gui`)**:
+  - Added `fluke_point_requires_5725a` and `default_editable_points_for_profile_with_5725a`, and updated `fluke_5790a_granular_acv_points` and `default_editable_points_for_5790a_ac` to omit `AC1100V` points outside standalone 5700A/5720A/5730A limits (`40 Hz` and `> 1 kHz` at `600 V` / `1000 V`, plus current `> 2.2 A`) when no 5725A booster is attached, preventing Fault `820` ("Calibrator Can't Source That Value") errors.
+  - Added a runtime guard in `run_performance_verification_points` so user-customized tables also cleanly skip 5725A-only points when no 5725A is attached.
+
+## [0.6.70] - 2026-12-22
+
+### Fixed
+- **Plot Bounds Sanitization & Runaway Tick Allocation OOM Prevention (`pandora-core`, `pandora-gui`)**:
+  - Added `MAX_PLOT_ABS_COORD` (`1e12`), `sanitize_axis_bounds`, and `sanitize_plot_bounds` in `theme.rs` to guard all interactive plots against extreme, non-finite, inverted, or zero-span bounds.
+  - Hardened `choose_utc_timestamp_ticks` and `choose_elapsed_ticks` (`time_axis.rs`) plus `choose_125_step_for_max_intervals`, `compute_bounded_dynamic_y_ticks`, `bounded_dynamic_y_grid_spacer`, and `bounded_dynamic_y_axis_formatter` (`theme.rs`) with overflow-safe half-span arithmetic, non-finite guards, and bounded tick counts so degenerate or extreme plot bounds can never trigger runaway loops or multi-gigabyte memory allocations.
+- **`Pandora-3458A` Deep Analyzer Allan Deviation Stability & Linked X-Axis Switching (`pandora-gui`)**:
+  - Fixed linked X-axis synchronization in `apply_plot_zoom_and_bounds_inner` and `reset_single_plot_zoom` (`theme.rs`) by tracking freshly mounted plots and authoritative linked X bounds, preventing erratic rescaling or clobbering of zoomed X bounds when switching between `Ref`, `Allan`, and `Resid` bottom-right charts.
+  - Hardened `Cal72AnalyzerPanel` (`cal72_analyzer_ui.rs`) by filtering non-finite Allan stride points, sanitizing log-log Allan Deviation bounds, guarding `format_log10_tau_hours` / `format_log10_ppm` against out-of-range exponents, aligning `x_link` nonce scoping with `GraphTimeAxisMode`, using scroll-invariant `remaining_viewport_height` and consistent `side_plot_h`, and converting LTZ1000 external calibration markers and trend lines accurately across Timestamp and Elapsed-Time modes.
+
+## [0.6.69] - 2026-12-22
+
+### Added
+- **Interactive Web Console Test Points Editor & `.pps` Import/Export (`pandora-gui`)**:
+  - Added `/api/test-points`, `/api/test-points/export`, and `/api/test-points/import` endpoints with input validation, active-run and NVM write-lock enforcement, and full Web UI parity for adding, editing, deleting, reordering, and bulk-toggling test points and wiring gates (including `Disable >100 V`), loading built-in profiles, and importing/exporting `.pps` protocol files.
+- **Web Console DUT Linearity Tab, Sweep Controls & CSV/DSV/JSON/PDF Exports (`pandora-gui`)**:
+  - Added a dedicated **DUT Linearity** Web Console tab with full sweep configuration, start/pause/stop, clear, and CSV/DSV/PDF export endpoints (`/api/linearity/config`, `/api/linearity/start`, `/api/linearity/clear`, `/api/linearity/export`).
+  - Added **DUT AC Flatness / WBV** configuration, clear, and CSV/DSV/PDF export endpoints (`/api/ac-flatness/config`, `/api/ac-flatness/clear`, `/api/ac-flatness/export`) with `keep_data_on_reruns` preservation and Fluke 5790A input/detector parameter parity in `/api/config/update`.
+  - Added **Calibration Results** CSV/JSON/PDF certificate exports and JSON import (`/api/results/export`, `/api/results/import`), plus wiring-gate resolution (`/api/gate/resolve`) and `Copy TSV` table controls.
+  - Added bidirectional host-app synchronization (`Cal5700App::sync_from_shared_web`) so Web Console and MCP configuration, test-point, sweep, and result updates synchronize cleanly back into the running desktop GUI.
+
+### Fixed
+- **Web Console HiDPI Canvas Exponential Vertical Growth (`pandora-gui`)**:
+  - Fixed `setupCanvas(id)` in `web_ui.html` overwriting the HTML `height` attribute with the DPR-scaled pixel height on every poll tick, which caused the Live Deviation vs Frequency (ppm) and other charts to grow exponentially on HiDPI displays (`devicePixelRatio > 1`); base CSS height is now preserved across redraws without compounding DPR.
+- **Uncapped I/O Stream Log Across All Web Consoles (`pandora-gui`)**:
+  - Removed the 100-entry I/O log truncation in `web_server.rs` (`/api/state`) and the 150/120-entry truncation in `Pandora-PPA` (`ppa_web.rs`, `ppa_web_ui.html`), added dedicated `/api/io-log` and `/api/io-log/export` endpoints, live filtering/search, total event count badges, and `.log` file export across `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA`.
+
+## [0.6.68] - 2026-12-22
+
+### Added
+- **Native Network LXI Transport Backends (`pandora-transport`, `pandora-core`, `pandora-instruments`, `pandora-gui`, `DESIGN.md`)**:
+  - **LXI Raw TCP Socket (`EndpointConfig::LxiRaw`)**: Added a pure-Rust raw TCP SCPI socket client (`crates/pandora-transport/src/lxi.rs`: `LxiRawSession`, `LxiTerminator` with `LF` / `CR+LF`, default port `5025`) with bounded connect/I/O timeouts, `TCP_NODELAY`, `WriteGateMode` / HV safety gate enforcement, bounded response buffering, `desync_suspected` detection on timeout or peer drop, `clear()` stream resynchronization, and full bus-monitor logging — requiring no Host VISA runtime.
+  - **Direct LXI VXI-11 (`EndpointConfig::LxiVxi11`)**: Extended `Vxi11Session` (`crates/pandora-transport/src/vxi11.rs`: `new_direct_lxi`, `new_direct_lxi_with_timeout`) to connect directly to LAN-attached LXI instruments using a raw VXI-11 device name (default `"inst0"`) over pure-Rust ONC-RPC without a GPIB-to-LAN gateway or Host VISA.
+  - **Transport Hub, Conflict Detection & MCP Integration**: Wired `lxi_raw` and `lxi_vxi11` endpoints through `TransportHub`, canonical endpoint conflict detection (`engine.rs`), resolved-plan redaction checks (`resolved_plan.rs`), scanner passthrough (`scanner.rs`), and the MCP `pandora_configure_endpoint` tool (`mcp.rs`).
+  - **GUI, Web & CLI Endpoint Configuration Across All Apps**: Added **LXI Raw TCP Socket (Port 5025)** and **LXI VXI-11 Direct (`inst0`)** backend selectors and host/port/terminator/device fields across the Connection Panel (`Pandora-57xx`, `Pandora-Datron`), `Pandora-3458A` Cal72 Monitor instrument slots, and `Pandora-PPA` Characterization (GUI and Web Console `/api/config` & `/api/state`), plus CLI `--endpoint` specs `lxi-raw:<HOST>[:PORT]` (including bracketed IPv6) and `lxi-vxi11:<HOST>[:DEVICE]`.
+  - Updated `DESIGN.md` to document both native Network LXI transport backends.
+
+## [0.6.67] - 2026-12-21
+
+### Added
+- **Height-Aware Y-Axis Scale Ticks & Boundary Labels Across All GUI Apps (`pandora-gui`)**:
+  - Added `compute_bounded_dynamic_y_ticks`, `bounded_dynamic_y_grid_spacer`, and `bounded_dynamic_y_axis_formatter` in `theme.rs`, guaranteeing explicit tick marks at both the bottom and top of the visible vertical scale with evenly spaced 1-2-5 interior ticks scaled dynamically to rendered plot height so labels remain tight and legible without overlapping text.
+  - Preserved `±spec` priority ticks on calibrator specification charts without displacing bottom/top scale bounds, and aligned subtle horizontal grid lines with the dynamic Y-axis ticks.
+- **Per-Graph Reset-Zoom Icon Button Across All Zoomable Charts (`pandora-gui`)**:
+  - Added a compact top-right `↺` Reset Zoom icon button (`draw_plot_reset_zoom_button`, `reset_single_plot_zoom`) to all 30 zoomable/pannable charts across `Pandora-3458A`, `Pandora-57xx`, `Pandora-Datron`, and `Pandora-PPA`.
+  - Clicking a graph's reset icon resets both X and Y zoom/pan for that graph alone while keeping shared/linked X-axis time windows synchronized across sibling stacked charts without disturbing sibling graphs' independent Y zoom.
+
+### Changed
+- **Standard 90°-Rotated Vertical Y-Axis & Non-Empty X-Axis Titles Everywhere (`pandora-gui`)**:
+  - Restored standard 90°-rotated vertical Y-axis titles along the left edge of every chart across all four GUI applications and removed all empty X-axis title suppressions so every chart displays both vertical and horizontal axis titles clearly.
+- **Consolidated `Pandora-3458A` Daemon Status to a Single 3-State Header Badge (`pandora-gui`)**:
+  - Removed the duplicated left-rail `"BACKGROUND DAEMON"` card, redundant right header pill, and setup-drawer status pill in `Pandora-3458A`.
+  - Replaced ambiguous `"Idle, pending"` wording with a single authoritative top-header status badge (`study3458a_daemon_status_badge`) mapping unambiguously to `STOPPED` (no schedule/datalogger active), `TRIGGERED • HH:MM:SS` (schedule armed and counting down to next cycle), and `RUNNING • ACAL` / `RUNNING • Datalogger` / `RUNNING • ACAL + Datalogger` (actively executing).
+
+## [0.6.66] - 2026-12-21
+
+### Added
+- **20-Stop Diverging AC Flatness Color Ramp & Selectable Linear / Non-Linear Scale (`pandora-core`, `pandora-gui`)**:
+  - Added a shared 20-interval (21-stop) symmetric diverging color ramp (`flatness_diverging_rgb_f32`, `flatness_diverging_rgb_u8`, `flatness_symmetric_bound_ppm`, `flatness_ppm_to_ramp_u`, `flatness_ramp_u_to_ppm`) anchored at `0 ppm = #00DD00` (green) in the exact midpoint of symmetric `[-M, +M]` bounds, shifting smoothly to `#0000FF` (blue) at `-M` and `#FF0000` (red) at `+M`.
+  - Added selectable **Linear** vs **Non-Linear (`<50 ppm` enhanced `asinh`)** color scale (`AcFlatnessColorScale`) shared between the in-app **DUT AC Flatness / WBV** 2D plot and PDF report, with a 20-interval / 21-tick colorbar legend in both.
+- **"Keep data on reruns" Toggle & "Clear Data" Button (`pandora-core`, `pandora-gui`)**:
+  - Added a persistent **Keep data on reruns** toggle (default OFF) and explicit **Clear Data** button to both **DUT AC Flatness** (including **DUT WBV Test**) and **DUT Linearity** panels across `Pandora-57xx` and `Pandora-Datron`. When ON, reruns append new measurements as additional rows without overwriting prior run history.
+- **"Keep source live" Same-Range Stepping in DUT AC Flatness (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added a **Keep source live** toggle (default OFF) for **DUT AC Flatness** / **DUT WBV Test** across `Pandora-57xx` and `Pandora-Datron`. When ON, consecutive sweep points staying on the exact same calibrator range reprogram live without dropping to Standby; range transitions, HV `>100 V` boundaries, start, completion, abort, and faults still enter Standby cleanly.
+- **50 ms Post-Programming Settle Delay in Calibrator Drivers (`pandora-instruments`)**:
+  - Added a 50 ms settle delay (on real hardware endpoints only; skipped in simulation) immediately after output programming (`OUT ...; *WAI`, `WIDEBAND ON; *WAI`, `EXTSENSE`/`EXTGUARD`/`RANGELCK`, Datron `A`/`M`/`H`) and `OPER; *WAI` / `O1=` to eliminate post-operate `FAULT?` / status-query timeouts on real GPIB hardware.
+
+### Changed
+- **In-App 2D AC Flatness Color Scatter Clarity (`pandora-gui`)**:
+  - Updated the in-app 2D Freq x Amp scatter chart to use the shared signed 20-stop diverging ramp, reduced interpolated area opacity with distance-based fading around measured grid coordinates, and crisp signed-deviation markers.
+- **Calibration Settings Action Bar Placement (`pandora-gui`)**:
+  - Moved the **Start / Pause / Stop / Test Points Editor** action bar above the **Calibration Mode** selector card in **Calibration Settings** across `Pandora-57xx` and `Pandora-Datron`.
+- **Decoupled Independent GUI Controls Across All Pandora Apps (`pandora-gui`)**:
+  - **Web Server Controls**: Starting/stopping the embedded Web Server no longer mutates **Auto-start on launch**; clicking Web Console URL links while stopped shows a `"Start Web-server first, please!"` modal instead of auto-starting; **Save Configuration & Close** no longer starts a stopped Web Server; editing GUI Listen Interface/Port no longer overwrites the OS Service Bind field.
+  - **Results / Plots Stage Selector**: Viewing As-Found vs As-Returned in Results or Plots no longer mutates the next-run capture stage configuration.
+  - **Workspace Tab Switching**: Navigating between Calibration Settings, Test Points Editor, and Adjustments no longer resets operation mode, adjustment flags, or custom phase overrides.
+  - **Datron Protocol Profiles & Virtual Bench Preset**: Selecting a built-in Datron protocol profile no longer overwrites custom test points; selecting **Virtual Bench (Offline)** no longer silently enables **Auto-Confirm Wiring Prompts in Simulation**.
+  - **AC Flatness & Linearity**: Switching ACV/ACI no longer resets user-configured frequency sweep bounds (out-of-range hardware frequencies are validated with a clear warning on Start); changing Linearity **Cal Range** no longer resets custom **Source Digits**.
+  - **PPA Characterization**: Changing **Topology** preserves HV unlock, settle samples, and delta settings (relying on validation banners for mismatches); **Target SMU Family** maintains independent per-SMU configurations so switching away from HP 4142B and back restores all slot/endpoint/HV settings; changing Electrometer or External Detector model no longer overwrites GPIB PAD.
+
+## [0.6.65] - 2026-12-20
+
+### Added
+- **Shared `pandora-tui` Widget Suite & Multi-Tab Shell (`crates/pandora-tui`)**:
+  - Added matched readout deck widget (`readouts.rs`: `ReadoutRole`, `ReadoutCard`, `render_readout_deck`) displaying equal-height source, reference, environmental, and status telemetry cards with truthful `STATE UNKNOWN` defaults and HV/compliance indicators, gracefully compacting on narrow terminals.
+  - Added O(viewport) virtualized data table widget (`table.rs`: `TuiTableColumn`, `TuiTableModel`, `TuiTableState`, `render_virtual_table`) consuming `pandora_datavisualization::Cell` with vertical/horizontal scrolling and selection preservation on large datasets.
+  - Added uncapped scrollable activity & GPIB I/O log pane (`logs.rs`: `LogEntryView`, `LogPaneState`, `render_log_pane`) with tail-follow that automatically pauses when scrolling up to inspect historical bus frames.
+  - Added deterministic live measurement sparkline widget (`sparkline.rs`: `SparklineSeries`, `SparklineSummary`, `render_sparkline`) with safe handling of non-finite (`NaN`/`±inf`), empty, and constant series.
+  - Added shared multi-tab application shell and keymap (`shell.rs`: `TuiTab`, `TuiAction`, `TuiShellState`, `TuiFrameModel`, `map_key_event`, `render_app_frame`) with `Overview` / `Table` / `Logs` / `Plots` tabs, `[Esc]` / `Ctrl+E` Emergency Standby bindings, and interactive TTY polling helpers (`is_interactive_tty`, `poll_key_event`) in `terminal.rs`.
+- **Interactive `--tui` Mode Across All Four Pandora Executables (`pandora-gui`, `DESIGN.md`)**:
+  - Added `crates/pandora-gui/src/tui_runner.rs` (`run_metrology_tui`) and wired `--tui` into `Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A` (`cli.rs`, `lib.rs`, `web_server.rs`), sharing the same `EngineChannels` worker, `SharedWebSnapshot`, `HardwareStateCertainty` indicators, RAII `TuiSafetyGuard` (parking outputs to `STBY` and stopping monitors on exit/panic), and concurrent embedded Web UI by default (`--no-web` opts out).
+  - Upgraded `Pandora-PPA` interactive `--tui` / `tui` mode (`crates/pandora-gui/src/characterization/ppa_cli_tui.rs`) to render through the shared `pandora-tui` shell (`render_app_frame`) when attached to an interactive TTY while preserving line-oriented fallback for non-TTY pipes/scripts.
+  - Updated `DESIGN.md` (§5.4) to document the implemented Phase 2 `pandora-tui` architecture across all four executables.
+
+## [0.6.64] - 2026-12-20
+
+### Added
+- **Shared `pandora-tui` Crate Scaffold & Terminal UI Dependencies (`Cargo.toml`, `crates/pandora-tui`, `pandora-gui`)**:
+  - Pinned `ratatui` (`0.29`) and `crossterm` (`0.28`) in workspace dependencies and `Cargo.lock`, adding `crates/pandora-tui` as a first-party workspace member wired into `pandora-gui`.
+  - Added initial `pandora-tui` foundations: semantic dark-mode instrumentation palette (`TuiPalette`, `HardwareBadgeKind`, `LogLevel` styling), panic-safe RAII `TerminalSession` (`crossterm` raw mode + alternate screen restore on drop), TTY-free `TestBackend` rendering helper (`render_to_test_buffer`), renderer-independent `Cell` styling, and shared `HeaderStatus` / `render_status_header` widget with unit tests.
+  - Updated `DESIGN.md` §3.1 to include `pandora-tui` in the workspace crate table.
+
+## [0.6.63] - 2026-12-20
+
+### Added
+- **Unified Typed CLI Parser & Consistent Web UI Launch Policy Across All Four Binaries (`pandora-gui`, `DESIGN.md`)**:
+  - Added a shared, zero-dependency typed CLI parser and launch-policy resolver (`crates/pandora-gui/src/cli.rs`: `LaunchMode`, `CommonCliArgs`, `MetrologyCliArgs`, `PpaCliArgs`, `ServiceCliAction`, `resolve_web_launch_policy`, and `cli_args_need_console`) shared by `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA`.
+  - Standardized the embedded Web UI launch policy across all four executables:
+    - **Desktop** (default): Web UI is **OFF** by default (`--web [ADDR:PORT]` opts in; `--no-web` suppresses it).
+    - **Headless** (`--headless`) and **Service** (`--run-service`): Web UI is **ON** by default; `--no-web` is rejected with a CLI error.
+    - **TUI** (`--tui` / `tui`): Web UI is **ON** by default; `--no-web` opts out cleanly.
+    - Unified bind address precedence across all modes: CLI `--web` override -> non-empty saved bind -> application default (`127.0.0.1:6380` for metrology apps, `127.0.0.1:6381` for `Pandora-PPA`).
+  - Added `--no-web` flag handling and inline `--upgrade-records=<path>` support in metrology binary entrypoints (`crates/pandora-gui/src/lib.rs`) and routed headless web daemon startup (`crates/pandora-gui/src/web_server.rs`) through `resolve_web_launch_policy`.
+  - Migrated `Pandora-PPA` CLI parsing and launch policy (`crates/pandora-gui/src/characterization/mod.rs`, `crates/pandora-gui/src/characterization/ppa_cli_tui.rs`) onto the shared parser, removing duplicated manual argument parsing.
+  - Documented the Web UI default matrix and planned Phase 2 shared `pandora-tui` terminal UI architecture in `DESIGN.md` (§5.3 and §5.4).
+
+## [0.6.62] - 2026-12-20
+
+### Fixed
+- **Release Workflow `cargo-zigbuild` Version Check (`.github/workflows/publish-release.yml`)**:
+  - Fixed Linux release builds (`linux-amd64`, `linux-arm64`, `linux-i386`, and `linux-armhf`) failing before compilation with `error: unexpected argument '--version' found` by invoking `cargo-zigbuild --version` directly instead of `cargo zigbuild --version` (whose `zigbuild` subcommand does not accept `--version`).
+
+## [0.6.61] - 2026-12-20
+
+### Fixed
+- **Linux LTS Compatibility Across All Linux Release Targets (`GLIBC_2.43` Regression on `linux-amd64`)**:
+  - Pinned all four Linux release targets (`linux-amd64`, `linux-arm64`, `linux-i386`, and `linux-armhf`) in `.github/workflows/publish-release.yml` to **`glibc 2.28`** using `cargo-zigbuild` (`x86_64-unknown-linux-gnu.2.28`, `aarch64-unknown-linux-gnu.2.28`, `i686-unknown-linux-gnu.2.28`, and `armv7-unknown-linux-gnueabihf.2.28`), resolving the `GLIBC_2.43` symbol version regression on `linux-amd64` and decoupling published binaries from GitHub runner OS upgrades while preserving dynamic `dlopen()` support for X11, Wayland, OpenGL, and Host VISA (`libvisa.so`).
+  - Pinned Linux x86-64 CI and release runners from floating `ubuntu-latest` to `ubuntu-24.04`.
+  - Enforced mandatory `glibc_max: "2.28"` (and zero `GLIBC_PRIVATE` symbols) plus a strict base-runtime `DT_NEEDED` allowlist (`libc`, `libm`, `libgcc_s`, `libdl`, `libpthread`, `librt`, `ld-linux*`) across every Linux release target, including `pandora-linux-amd64`.
+  - Added automated Linux LTS Docker container smoke tests in `.github/workflows/publish-release.yml` running all four `linux-amd64` binaries (`--version`, `--smoke`, `ldd` resolution, plus `Pandora-PPA` headless CLI `--help`, `status --json`, and `presets --json`) inside minimal `ubuntu:20.04`, `ubuntu:22.04`, `ubuntu:24.04`, and `debian:12` containers with zero X11/Wayland/OpenGL libraries installed.
+  - Documented the verified `glibc 2.28+` Linux LTS support matrix (Ubuntu 20.04/22.04/24.04/26.04, Debian 10/11/12/13, Raspberry Pi OS Bullseye/Bookworm/Trixie, and RHEL/Rocky/Alma 8/9/10) in `README.md`, `CONTRIBUTING.md`, and release notes.
+
+## [0.6.60] - 2026-12-20
+
+### Added
+- **Bidirectional (Vertical + Horizontal) Scrolling on All Tables Across All Applications (`pandora-gui`)**:
+  - Added shared 2D table scroll helpers (`show_bidirectional_table`, `show_bidirectional_grid`, and `finish_bidirectional_table_grid`) in `crates/pandora-gui/src/theme.rs` that wrap `egui_extras::TableBuilder` and tabular `egui::Grid` views in bounded scroll containers with `ScrollBarVisibility::VisibleWhenNeeded`, finite viewport-bounded vertical scroll heights, and `drag_to_scroll(false)` so rectangular cell-range selection, column resizing, Shift+wheel horizontal scrolling, and edge drag auto-scroll work seamlessly.
+  - Applied bidirectional scrolling consistently across all 26 `TableBuilder` instances and all `Pandora-PPA` data/scanner/I-O/reference tables across `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA` (`results`, `sequencer`, `ac_flatness`, `calcheck_service`, `cal72_monitor`, `cal72_analyzer_ui`, `datalogger_3458a`, `service_3458a`, `gpib_monitor`, `vault`, and `characterization`), adding minimum widths (`at_least(...)`) on trailing remainder columns so narrow viewports scroll horizontally instead of collapsing columns.
+  - Added layout and interaction regression tests (`bidirectional_table_enables_horizontal_and_vertical_scroll_on_narrow_short_viewport`, `bidirectional_table_preserves_grid_selection_and_clipped_viewport`, and `bidirectional_grid_bounds_both_axes_on_narrow_short_viewport`) and updated `DESIGN.md` §3.3 (Tables).
+
+## [0.6.59] - 2026-12-20
+
+### Fixed
+- **Reset All (Esc) Stops HP 3458A ACAL Cycling & Stays Stopped (`pandora-core`)**:
+  - Wired `EngineCommand::EmergencyStandby` ("Reset All (Esc)") through the command router to set the 3458A monitor emergency stop and stop flags and forward `EmergencyStandby` directly to `Cal72MonitorWorker`.
+  - Aborted in-flight ACAL waits (`wait_acal_interruptible`), active ACAL/constant capture cycles, and datalogger ticks immediately upon Reset All without emitting trailing `LOCAL` or datalogger-resume commands, draining queued/deferred commands, persisting `monitoring_active = false` so the monitor stays stopped, and sending GPIB clear + HPL `RESET` (`emergency_reset_all()`) to active 3458A slots.
+  - Preserved `EngineCommand::Shutdown` auto-resume checkpoint behavior across normal app close / OS reboot, and ensured `StartDatalogger` clears the monitor stop flags on subsequent starts.
+
+## [0.6.58] - 2026-12-20
+
+### Added
+- **Pandora-PPA Command-Line Tool (CLI) (`pandora-core`, `pandora-gui`)**:
+  - Added full non-interactive CLI subcommands and flags to `Pandora-PPA` for headless automation and bench scripting: `status` (`--status`), `presets` (`--list-presets`), `sweep` (`--run-sweep`), `idn` (`--idn`), `scan` (`--scan-bus`), `query <CMD>` (`--query`), and `emergency-off` (`--emergency-off`), with `--json` machine-readable output support.
+  - Added CLI sweep & hardware overrides (`--family`, `--topology`, `--sim`, `--endpoint`, `--start`, `--stop`, `--points`, `--compliance`, `--hv-ack`, `--config`), Web Control PIN management (`--set-pin`, `--clear-pin`), and direct headless result export (`--export-csv`, `--export-json`, `--export-pdf`, `--export-xlsx`).
+- **Pandora-PPA Headless CLI-TUI + Embedded TCP Web UI (`pandora-core`, `pandora-gui`)**:
+  - Added interactive terminal CLI-TUI mode (`Pandora-PPA --tui` / `Pandora-PPA tui`) designed for headless Linux/Windows/macOS servers and SSH sessions (zero X11/Wayland/OpenGL required), featuring live ASCII I-V curve plotting, real-time V/I/P readout, extracted semiconductor parameters, configuration & validation summary, live data table, GPIB bus log, and interactive commands (`run`, `stop`, `off`, `idn`, `preset`, `sim`, `scan`, `query`, `export`, `clear`, tabs `1..5`, `quit`).
+  - Added embedded HTTP/1.1 + JSON Web UI server (`--headless` and `--web [ADDR:PORT]`, default `127.0.0.1:6381`) hosted automatically alongside `--tui` (unless `--no-web` is specified) and optionally alongside the desktop GUI. Both the CLI-TUI and Web UI share the same live `PpaRuntime` worker so sweeps, bus scans, and emergency stop actions synchronize immediately.
+  - Built self-contained offline `ppa_web_ui.html` (zero CDN dependencies) with interactive HTML5 `<canvas>` I-V plotting, hover tooltips, log-|Y| toggle, compliance markers, instrument/sweep/endpoint configuration, virtual channel mapping, Delta-Mode settings, GPIB bus scanner & manual SCPI/DDC console, CSV/JSON/PDF/Excel downloads, offline per-family reference docs, PIN-protected non-loopback LAN security, and PIN-free `EMERGENCY OUTPUTS OFF`.
+
+## [0.6.57] - 2026-12-20
+
+### Added
+- **DUT AC 2D Flatness Reference Point (`Ref Amp` + `Ref Freq`) Measured First (`pandora-core`, `pandora-gui`)**:
+  - Added user-configurable `Ref Amp` alongside `Ref Freq` in `AcFlatnessSweepConfig` and the `DUT AC Flatness` / `DUT WBV Test` panels across `Pandora-57xx` and `Pandora-Datron`.
+  - Regardless of whether `(Ref Amp, Ref Freq)` lies inside the configured `(Start A .. Stop B)` × `(Start C .. Stop D)` sweep grid, the engine now measures the configured reference point first (`is_reference_point = true`) and computes all relative flatness (`Δppm`) and logarithmic gain (`mdB`) metrics against that measured reference.
+- **HP 3458A `APER` (Aperture in Seconds) for ACV & ACI (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added `APER` (`5e-7 ..= 1.0` s, default `0.01` s) support to `Hp3458ADriver`, `Sim3458AState`, `Meter3458ALiveState`, `RunConfiguration`, `AcFlatnessSweepConfig`, `EditableTestPoint` (`aper_override`), and `.pps` Protocol Spell parsing/export (`aper=...`).
+  - Exposed HP 3458A `APER (s)` controls in Calibration Settings, `Test Points Editor` (`NPLC / APER(s)` column switching automatically to `APER (s)` for `ACV`/`ACI`/`WBV` rows), `DUT AC Flatness`, `DUT WBV Test`, and the embedded Web Console.
+- **Pandora Protocol Spell (`.pps`) Language & Formatting Guide (`docs/PROTOCOL_SPELL_GUIDE.md`, `docs/PROTOCOL_SPELL_GUIDE.pdf`, `pandora-core`, `pandora-gui`)**:
+  - Added a comprehensive `.pps` language reference and formatting guide covering `@spell` headers, `STEP` attributes (`nplc` vs `aper`), standalone/inline `GATE` prompts, `@for` list/linear/logarithmic loops, `@macro`/`@call` repeat operations, and end-to-end Fluke/Datron examples.
+  - Added `write_protocol_spell_guide_pdf()` and a `Spell Guide (PDF)` export button in `Test Points Editor`.
+- **Full-Parity Embedded Web Console Across App Variants (`pandora-gui`)**:
+  - Mirrored live `DUT AC Flatness`, `DUT WBV Test`, `Fluke 5790A`, `RunConfiguration`, `Test Points Editor`, `I/O Stream Log`, and pause/progress state into `SharedWebSnapshot` and `/api/state`.
+  - Added authenticated, sequence-checked control endpoints (`/api/config/update`, `/api/campaign/start`, `/api/campaign/pause`, `/api/ac-flatness/start`) and upgraded `web_ui.html` to reflect the active app variant with interactive settings, sweep controls, live progress/settling bar, and live AC Flatness / WBV plots and tables.
+
+### Changed
+- **Exported PDF for DUT AC 2D Flatness (`pandora-core`)**:
+  - Increased color gradient legend resolution to 11 labeled ticks (`0..=10`) recalculated strictly from captured min..max deviation with a high-contrast 7-stop color ramp.
+  - Added dashed approximation lines connecting datapoints per amplitude trace on the Deviation from Programmed Amplitude chart.
+  - Locked the 2D Interpolated Deviation Surface X and Y coordinate scales strictly to configured `Start C .. Stop D` frequencies and `Start A .. Stop B` amplitudes with a low-contrast dashed grid.
+- **Test Points Editor & Clean Pane Naming (`pandora-gui`)**:
+  - Renamed `Test Point Protocol` to `Test Points Editor` across calibrator apps and removed legacy `Protocol CSV` import/export controls in favor of the Protocol Spell (`.pps`) engine.
+  - Redesigned `GATE` rows in `Test Points Editor` to remove inapplicable measurement parameter columns (`Range`, `Value`, `Freq`, `Detector`, `NPLC/APER`, `Soak`, `Ref Unc`, `DMM Range`, `Samples`, `Reject`, `Retries`) and provide a wide, multiline operator prompt field spanning the freed table space.
+  - Removed numeric prefixes (`1. `, `2. `, ...) from sidebar and workspace pane names across the GUI and Web Console.
+
+### Fixed
+- **DUT 2D Freq × Amp Color Scatter Scale Limits (`pandora-gui`)**:
+  - Fixed X and Y axis scale limits in the `2D Freq × Amp Color Scatter` view to strictly match the configured `Start C .. Stop D` frequency and `Start A .. Stop B` amplitude bounds.
+- **DUT WBV Test Calibrator Ranges (`pandora-gui`)**:
+  - Restricted the `Calibrator Range` selector in `DUT WBV Test` strictly to wideband-port ranges (Fluke Option 03 `WB1.1MV`..`WB3.5V`; Datron 4808 Option 70 `R3` 10 mV .. `R6` 10 V).
+
+## [0.6.56] - 2026-12-19
+
+### Added
+- **Full RAW Sample Storage, `Export RAW data`, and `Import RAW data` Across All Applications (`pandora-core`, `pandora-gui`)**:
+  - Extended `SampleBurstStats` (`full_raw_readings`, `full_discarded_readings`, `all_raw_kept_readings()`, `all_raw_discarded_readings()`) so every captured individual reading is preserved losslessly even for bursts exceeding `4096` samples while keeping GUI plot vectors responsive.
+  - Extended `LinearityPointRecord`, `LinearityMeterReading`, and `AcFlatnessPointRecord` (for both DUT AC Flatness and WBV sweeps) to store all captured primary and auxiliary `raw_readings` and `discarded_readings`.
+  - Added portable `PandoraRawDataFile` (`pandora_core::raw_data`) serialization and exposed `Export RAW data` and `Import RAW data` buttons across `Pandora-57xx`, `Pandora-Datron` (Test Point Protocol Results, Linearity/INL Sweep, DUT AC Flatness, and WBV Test), `Pandora-3458A` (Stability Monitor and Continuous Datalogger), and `Pandora-PPA` (V-I Tracer).
+- **Real-Time `"Samples to settle"` Algorithm & Controls Across All Sampling Apps (`pandora-core`, `pandora-gui`)**:
+  - Added `pandora_core::settling` (`SamplesToSettleConfig`, `SamplesToSettleEvaluator`, `SettlingStatus`) to analyze incoming kept samples in real time over a configurable trailing sample window (`window_samples`) and stop collecting additional samples early once the window reaches a flat response area with minimized OLS linear drift.
+  - Defaults the stability and drift limiter automatically to the active reference detector's short-term uncertainty (`ref_uncert_ppm`) while allowing an explicit operator-configured ppm threshold override (`0 = auto`).
+  - Wired `"Samples to settle"` Enabled/disabled toggle, integer window parameter, and optional threshold control into `Pandora-57xx`, `Pandora-Datron` (Test Point Protocol, Linearity, AC Flatness, WBV), `Pandora-3458A` (Datalogger), and `Pandora-PPA` (V-I Tracer), with real-time early-stop integration in the HP 3458A and Fluke 5790A burst sampling loops.
+- **Hover Data-Value Callouts & Right-Click Context Menus Across All Charts (`pandora-gui`)**:
+  - Added shared `GenericPlotPoint`, `snap_generic_plot_point`, and `handle_generic_plot_hover_and_context_menu` in `pandora-gui::theme` and wired them into Test Point Protocol Overview (`plots.rs`), Linearity/INL Sweep (`calcheck_service.rs`), DUT AC Flatness & WBV (`ac_flatness.rs`), 3458A Datalogger Combined Summary (`datalogger_3458a.rs`), and PPA V-I Tracer (`multi_vi.rs`), bringing datapoint hover readouts and 3458A-style right-click menus (`Copy Point Values`, `Copy Raw Value`, `Show in Table / Select Point`, `Reset Plot Zoom / Auto-Fit`) to all apps without interfering with pan or box-zoom.
+
+### Changed
+- **Compact Engineering SI Suffix Formatting on I/O Stream & Activity Log Badges (`pandora-gui`)**:
+  - Added `format_count_eng` (`19538` -> `"19.5k"`, `20000000` -> `"20.0M"`) and applied it to I/O Stream Log and Activity & Fault Log badges/tabs across `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA`, with exact uncapped counts shown in hover tooltips.
+
+### Fixed
+- **Scrollbar Active-Zone Containment Across All Applications (`pandora-gui`)**:
+  - Replaced unbounded `TableBuilder::max_scroll_height(f32::INFINITY)` and default 800 px table heights with `bounded_table_scroll_height` clamped to `ui.available_height()` across Results Matrix, I/O Stream Log, GPIB Scanner, Activity Log, Vault, 3458A Summary Matrix, and Datalogger tables.
+  - Bounded `begin_plot_safe_scroll_area` to finite available height (`ScrollBarVisibility::VisibleWhenNeeded`) and tightened global `ScrollStyle` (`bar_width = 12.0`, `handle_min_length = 24.0`, `bar_outer_margin = 1.0`) so scrollbars stay strictly within their active scrolled areas across all apps.
+
+## [0.6.55] - 2026-12-18
+
+### Added
+- **Selectable Record UTC Timestamp & Elapsed-Since-Epoch X-Axis Mode Across All Time-Series Graphs (`pandora-core`, `pandora-gui`)**:
+  - Added a shared `GraphTimeAxisMode` enum (`ElapsedSinceEpoch` default to preserve existing elapsed-time bench graph behavior, with `Timestamp` as a persisted option) in `pandora_core::time_axis`, persisted in `.local.json` settings (`LastSessionSnapshot.graph_time_axis_mode`) and accessible from both the `Options` drawer and compact `[ Elapsed | Timestamp ]` toolbar toggles directly on time-series graph panels.
+  - Wired both `ElapsedSinceEpoch` (adaptive engineering units `s`, `min`, `h`, `d`, `mo` relative to session start or custom right-click `Set as Epoch` origin) and `Timestamp` (adaptive, non-overlapping UTC tick labels `HH:MM:SS`, `MM-DD HH:MM`, `YYYY-MM-DD` with explicit UTC axis label) consistently across the desktop GUI, embedded web dashboard, and vector PDF exports:
+    - **`Pandora-3458A` Stability Monitor**: Stacked CAL? 72 drift, internal `TEMP?`, Lab THP environmental overlay, ADC noise/linearity, and per-unit cards.
+    - **`Pandora-3458A` Unit Deep Analyzers**: Stability, `TEMP?`, Reference/Constants (`CAL? 2,1` / `CAL? 1,1`), OLS Residuals, Detrended Step Innovations, and 30-Day Forward Forecast (extending smoothly into future UTC dates in Timestamp mode).
+    - **`Pandora-3458A` Datalogger (GUI & Vector PDF Reports)**: Combined Summary, Per-Meter, and Environmental (T/RH/P) time-series charts, with manual `T Min` / `T Max` / `Auto-Fit` controls working in both modes.
+    - **`Pandora-57xx` / `Pandora-Datron` / `Pandora-PPA` & Embedded Web Dashboard**: Live strip chart time mode, CALCHECK PDF history chart, and all web dashboard time-series canvases (`cv-stack-*`, `cv-deep-drift`, `cv-deep-temp`, `cv-deep-resid`).
+  - Preserved all plot interactions (left-click jump to Raw Log row, right-click `Set as Epoch` / `Reset Epoch`, hover tooltips displaying both exact UTC timestamp and elapsed time, zoom/pan) and kept all drift, regression, and forecast math invariant to the display mode; non-time physical plots (Tempco °C scatter, TEMP? histogram, Allan deviation τ, Test Point #, Frequency Hz, Linearity %FS, I-V sweeps) remain on their natural physical X-axes.
+  - Updated `DESIGN.md` and `docs/SETTINGS-AND-LIMITS.md` and added unit tests covering default `ElapsedSinceEpoch` mode, `.local.json` persistence round-trip, adaptive UTC tick formatting, default/custom epoch origins, and PDF vector chart rendering in both modes.
+
+## [0.6.54] - 2026-12-18
+
+### Changed
+- **Pipe-Delimited (`|`) Log Format Across All Applications (`pandora-transport`, `pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Standardized all Pandora logs across `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA` on the pipe bar (`|`) field delimiter with explicit `# pandora_schema_version=<N>` headers and lossless single-line escaping (`\\`, `\|`, `\r`, `\n`) via `pandora_transport::pipe_log`, retaining uncapped retention and 100 MiB line-boundary rotation (with schema and column headers repeated at the top of every rotated `.partNNNN` segment).
+  - Converted **Activity & Fault Logs** (`<app>_activity_*.log`, schema `v2`) from space/bracket lines to `timestamp_utc|level|message`.
+  - Converted **Flight Logs, Bus Session Journals & Session Recordings** (`<app>_flight_*.log` and `BusMonitor` session logs, schema `v2`) from JSONL to `seq|timestamp_utc|backend|target|direction|payload|eoi|stb|elapsed_us`, while keeping `BusMonitor::load_recorded_events` compatible with both migrated pipe-delimited files and legacy JSONL files across rotated segments.
+  - Bumped **Per-Run Record Journals** (`pandora_records_<run_id>.log`, `JOURNAL_SCHEMA_VERSION` `3 -> 4`) to pipe-delimited `schema|kind|run_id|timestamp_utc|meta|payload_json` with a lossless `v3 -> v4` upgrade step in `record_upgrade.rs`, golden `journal.v3.jsonl.txt` fixture, and full round-trip of `run_start` (including `resolved_plan`), `point`, and `run_end` records.
+  - Bumped **3458A Stability-Monitor Slot Logs** (`SLOT_CSV_SCHEMA_VERSION` `2 -> 3`), **253 Cal Constants DSV Logs** (`*_cal_constants_latest.dsv` / `*_cal_constants_history.dsv`, schema `v2`), and **Continuous Datalogger Session Logs** (`datalog_session_*.log`, schema `v2`) to pipe-delimited (`|`) format with a `v2 -> v3` upgrade step and golden `slot_csv.v2.csv` fixture, while preserving external third-party log import parsers and explicit user-initiated spreadsheet CSV exports.
+  - Updated **Saved Debug Logs & Diagnostic Bundle `.log` Files** (`diagnostics.rs`, `app.rs`) to emit `# pandora_schema_version=2` and pipe-delimited activity and I/O stream rows.
+
+### Added
+- **Safe, Atomic, Idempotent Automatic Startup Log Migration (`pandora-core::log_migration`)**:
+  - On startup of all four applications (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA`), automatically scans active `diagnostics`, `reports`, and `cal72_logs` directories for legacy/pre-pipe Pandora logs (including rotated `.partNNNN` segments) and converts them to the current pipe-delimited schema.
+  - Preserves a non-destructive byte-identical `<filename>.pre-migration` backup before atomically replacing each file via temporary file + `flush` + `sync_all` + rename, skips files already at the current schema version on subsequent startups, and surfaces any failure via the standing storage-fault indicator and Activity Log without crashing or blocking startup.
+  - Updated `DESIGN.md`, `docs/RECORD-FORMATS.md`, `docs/RECORD-JOURNAL.md`, and `docs/SETTINGS-AND-LIMITS.md` with pipe-delimited schema specifications, escaping rules, and startup migration guarantees.
+
+## [0.6.53] - 2026-12-17
+
+### Changed
+- **Uncapped Log Retention Across All Apps & Layers (`pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Removed all arbitrary in-memory entry-count caps on bus traces and activity/fault logs across `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, `Pandora-PPA`, the embedded web server, and the MCP server (`MAX_IN_MEMORY_BUS_EVENTS`, `MAX_UI_BUS_EVENTS`, `MAX_UI_ACTIVITY_LOG`, `MAX_PPA_BUS_EVENTS`, `MAX_WEB_BUS_EVENTS`, `MAX_WEB_ACTIVITY_LOG`, `persist_local_state` trim, and hardcoded MCP `bus_events`/`activity_log` caps and `pandora_get_bus_events` 250-entry ceiling), preserving full session history while keeping UI log tables virtualized (`body.rows` / `show_rows`) and adding `offset` pagination to `pandora_get_bus_events`.
+- **100 MiB Line-Boundary Log Rotation With No Deletion (`pandora-transport::rotating_log`, `pandora-core::record_journal`)**:
+  - Added a shared `RotatingLineWriter` (`DEFAULT_LOG_ROTATION_BYTES = 100 * 1024 * 1024`) that rolls over cleanly on line boundaries into deterministic sequential segments (`<base>.<ext>`, `<base>.part0002.<ext>`, `<base>.part0003.<ext>`, ...) with no file-count cap, no overwrites, and no deletion of rotated segments, preserving storage-fault reporting and recovery.
+  - Wired 100 MiB line-boundary rotation across all continuous on-disk logs: per-session `.jsonl` flight logs, optional bus session journals (`BusMonitor::journal_path`), session recordings, per-run record journals (`pandora_records_<run_id>.jsonl`), and new always-on per-session Activity & Fault Logs (`<app>_activity_<timestamp>.log` in `diagnostics/`) across all four applications (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA`).
+  - Updated `BusMonitor::load_recorded_events`, `load_activity_log_lines`, `record_upgrade::upgrade_journal_path`, and `--upgrade-records` to read and replay multi-segment rotated logs seamlessly in chronological order.
+  - Updated `DESIGN.md`, `docs/RECORD-JOURNAL.md`, and `docs/SETTINGS-AND-LIMITS.md` and replaced cap-enforcement tests with uncapped retention and line-boundary rotation unit tests.
+
+## [0.6.52] - 2026-12-17
+
+### Fixed
+- **Transport & Safety Gate Hardening (`pandora-transport`, `pandora-core`)**:
+  - Added stateful per-session Datron 4708/4808 R2D2 gate tracking (`DatronSessionGateState`, seeded from `V2=` status replies) so splitting function, range, magnitude, cardinal, or frequency tokens across separate GPIB writes cannot bypass `> 100 V` HV interlocks or HP 3458A input limits.
+  - Serialized all `TransportHub` sessions per physical bus using a reentrant bus lock (`BusSerializedSession`) so out-of-band emergency standby and background monitors cannot interleave mid-transaction with active campaign workers on VISA/VXI-11 links.
+  - Re-issued hardware `LIMIT` on Fluke 57xx calibrators immediately after mid-run operator `> 100 V` HV approval and aligned current `LIMIT` with `CurrentPostChoice::Boost5725A` + shunt (`11 A`).
+  - Scoped `CalibrationPhase::Meter3458AArtifactCal` in mixed-phase campaigns to confirm calibrator `STBY`, temporarily switch the 3458A session to `Meter3458AArtifactCalUnlocked`, and unconditionally restore the prior gate mode afterward.
+  - Filtered Datron 4708/4808 AutoCal execution by the selected calibration phase(s) and enabled functions instead of running the entire AutoCal table on any unlock-class phase.
+  - Preserved a partial-adjustment record and best-effort post-partial-adjustment 3458A backup when an artifact adjustment stops mid-sequence; handled `AbortToStandby` and `SkipStep` at the closing `ACAL ALL` gate and avoided stamping `CALSTR` when required closing `ACAL ALL` was skipped.
+  - Aligned 5-wire/6-wire harness operator prompts with the DCV unified-harness policy and removed dead DCV peak calculation code.
+  - Clamped VISA `VI_ATTR_TMO_VALUE` to `u32::MAX - 1` (preventing accidental `VI_TMO_INFINITE`), bounded VXI-11 total RPC reply size/fragment counts and `device_read` total bytes/empty chunks/deadline, and guarded `wait_with_countdown_and_abort` against huge finite settle times.
+- **Instrument Drivers & Metrology Math (`pandora-instruments`, `pandora-core`)**:
+  - Aligned `human_datron_range_label` and `default_source_digits` resistance labels with `DatronResistanceRangeBase::R2ToR9` (`R2 = 10 Ω` .. `R9 = 100 MΩ`).
+  - Scaled `%`/`PCT` values by `10,000` in the fallback `CAL_RPT? CHECK` parser, propagated `CAL_RPT? CHECK` transport errors instead of storing empty/zero shifts, and avoided writing `0.000000` for empty shift summaries.
+  - Rejected unknown `UNCERT?` unit strings in `parse_and_normalize_uncert` instead of silently scaling by `1.0`, and rejected AC/Wideband sourcing at `0 Hz` (or DC/Resistance at non-zero frequency).
+  - Scaled SI units (`MV`/`UV`/`KV`/`MA`/`UA`/`MOHM`) before safety, `CUR_POST`, and `EXTSENSE` checks in `begin_range_cal_with_post`, stored `effective_ext_sense`, and made `query_limits` fail closed on parse errors.
+  - Restored `DIAGFLT` on every exit path of `execute_diagnostics_monitored`, and restored `INBUF OFF` after HP 3458A `ACAL` completes.
+  - Removed the duplicate VXI-11 `InteractiveConsole` pre-probe loop in `ScanGpibBus` and added passive `read_stb()` listener detection in `scan_gpib_bus` so non-listening addresses receive no `clear()` or writes.
+  - Added sanity bounds for non-range-tweak constants during full calibrator vault restores and documented `payload_sha256` as accidental-corruption detection.
+- **Data Integrity, GUI Responsiveness & Web/MCP Hardening (`pandora-core`, `pandora-gui`)**:
+  - Cleared `artifact_3458a.security_code` before persisting local settings snapshots and surfaced settings save failures via storage faults instead of silently repointing `profiles_path` to `%APPDATA%`.
+  - Logged and emitted `EngineEvent::StorageFault` when service report or CSV/DSV writes fail instead of silently ignoring errors.
+  - Reconciled all slot-index UI state in `Cal5700App::remove_cal72_slot` and clamped `cal72_import_slot_idx` so removing a 3458A slot cannot misdirect imports; aligned `cal72_monitor`'s All 253 Constants viewer with `effective_epoch_idx()`.
+  - Eliminated per-frame full-history sorts in collapsed Recent Readings, shared `Arc<Vec<u64>>` row IDs in `Grid::new_shared`, cached directory listings in the 3458A file browser and CalRAM backup picker, moved native dataset file dialogs off the UI thread, and added RAII panic recovery on 3458A Service workers.
+  - Bounded `Pandora-PPA` in-memory `bus_events` (`VecDeque`, 5,000 cap), virtualized the PPA I/O log with `show_rows`, and made `Pandora-PPA.local.json` saves atomic with error logging.
+  - Raised web server connection limits with per-IP capping and loopback emergency headroom so idle connections cannot starve emergency standby, and enforced Host header validation on unspecified (`0.0.0.0`/`::`) binds.
+  - Confined MCP `pandora_export_reports` `output_dir` to the configured output directory, correlated `ManualEndpointQuery` / `ManualQueryReply` by monotonic `request_id`, and validated MCP endpoint numeric arguments with `try_from`.
+
+## [0.6.51] - 2026-12-17
+
+### Added
+- **Immutable Resolved Test Plan Persistence (`pandora-core::resolved_plan`, `DESIGN.md` Section 5.2)**: Every calibration and verification campaign now resolves and freezes its complete test plan (`ResolvedTestPlan`) at run start before the first instrument command is sent, sealed with a canonical SHA-256 digest (`plan_sha256`):
+  - **Complete Plan Capture**: Records every resolved test point and explicit operator `GATE` row in execution order (`ResolvedTestPoint`: `point_id`, function, range token, nominal, unit, frequency, detector route, effective clamped NPLC/samples/reject/soak/retries, specification limit, HV interlock requirement, parallel triggers), deduplicated range summaries (`ResolvedRangeSummary`), effective metrology & procedure settings (`ResolvedRunSettings`), and active hardware/safety limits (`ResolvedRunLimits`).
+  - **Privacy-Safe by Construction**: Stores model/family labels, points, ranges, settings, and limits only — never serial numbers, VISA/IP addresses, host/user names, or calibration passcodes/security codes.
+  - **Persisted Across Run Records**: Written into the `run_start` line of every per-run record journal (`pandora_records_<run_id>.jsonl`), emitted via `EngineEvent::RunPlanResolved`, and persisted in `resolved_plans` on saved calibration dataset files (`Save Data` / `CalibrationDatasetFile`) and `ExportCsvJson` bundles (`JsonBundle`), including MCP exports.
+
+### Changed
+- **Record Schema v3 & Non-Destructive Upgrade Chain**: Bumped `JOURNAL_SCHEMA_VERSION` and `DATASET_SCHEMA_VERSION` from `2` to `3` in `pandora-core::record_upgrade` with lossless `v2 -> v3` upgrade steps (leaving `resolved_plan` / `resolved_plans` absent on legacy v1/v2 records rather than inventing data), golden v2 fixtures (`dataset.v2.json`, `journal.v2.jsonl.txt`), and updated `docs/RECORD-FORMATS.md` and `docs/RECORD-JOURNAL.md`.
+
+## [0.6.50] - 2026-12-17
+
+### Added
+- **Standalone Keithley Model 2002 SCPI & Options Library (`pandora-instruments::keithley2002`)**: Added a standalone, manual-verified IEEE-488.2 / SCPI-1991.0 driver, capabilities, and options library for the Keithley Model 2002 8½-digit multimeter (`crates/pandora-instruments/src/keithley2002/`):
+  - **Capabilities & Range Tables**: Full range tables for DCV (`200 mV..1000 V`), ACV (`200 mV..750 V`), DCI/ACI (`200 µA..2 A`), 2-wire ohms (`20 Ω..1 GΩ`), and 4-wire ohms (`20 Ω..2 MΩ`), with canonical range covering, metrology range labels, and input ceiling validation (`±1100 V` peak DCV, `750 V rms` ACV, `2 A` fused current).
+  - **Hardware Options Decoder (`*OPT?`)**: Typed parsing and enforcement for `STD` (8 kB volatile, 1 setup), `2002/MEM1` (32 kB NV, 5 setups), `2002/MEM2` (128 kB NV, 10 setups), and internal scanner cards (`2001-SCAN` 10-channel, `2001-TCSCAN` 9-channel) including `*SAV`/`*RCL` slot bounds and `:ROUT:CLOS` channel validation.
+  - **Protocol, Measurement & Service Operations**: `*IDN?` validation, idle-gated `:SYST:AZER` updates (`:INIT:CONT OFF; :ABOR`), `:SYST:FRSW?`, `:SYST:LFR?`, `:SYST:ERR?` FIFO draining, `+9.9E37` overload detection, offset-compensated ohms (`:OCOM`), digital filter (`MOV`/`REP`), VFD display control, trace buffer operations, `*TST?` self-test, calibration lock inspection (`:CAL:PROT:SWIT?`, `:CAL:PROT:LLEV:SWIT?`), non-destructive `:CAL:PROT:DATA?` backup, unprotected `:CAL:UNPR:ACC` AC self-calibration, and typed comprehensive calibration step builders.
+  - **Embedded Offline Reference Docs & Unit Tests**: Added `docs/operation.md`, `docs/communication.md`, and `docs/service.md` (included in `all_reference_docs()`) plus unit and mock-session integration tests.
+
+## [0.6.49] - 2026-12-17
+
+### Added
+- **Pre-Populated Explicit `GATE` Rows in Default Protocols**: Default editable verification protocols across `Pandora-57xx` (`ServiceManual`, `Dmm3458AAligned`, `Fluke5790AAcv`), `Pandora-Datron`, and Fluke 5790A AC tables now pre-populate explicit, editable `GATE` rows (`insert_required_protocol_gates`) at every required physical lead change and high-voltage (`> 200 V`) / high-current (`> 1.05 A`) safety boundary, while automatically pruning orphaned `GATE` rows when a subset of functions is selected.
+- **Plain Left-Click Graph-to-Table Jump on `Pandora-3458A` Plots**: Stationary primary left-clicking on any snapped datapoint across `Pandora-3458A` `Stacked Monitor` and `Unit Deep Analyzers` plots now immediately jumps to, highlights, and scrolls to that exact sample's row in the Raw Log / CSV table without interfering with left-drag pan, double-click zoom reset, or right-click point context menus.
+
+### Changed
+- **Fluke 5790A/5790B `1200.0 V rms` Input Ceiling Alignment & OEM Spec Documentation**: Aligned the `fluke5790a` driver `INPUT1`/`INPUT2` software ceiling (`FLUKE_5790A_MAX_INPUT_RMS_V`) to `1200.0 V rms` to match `WriteGateMode::ExtendedStandardOutput` in `gate.rs`, and documented the Fluke 5790A/5790B OEM manual ratings (`1000 V` top nominal range, `1050 V rms` upper range limit, `1200 V rms` Maximum Non-destructive Input, `1 × 10⁸ V·Hz` product) in `docs/SETTINGS-AND-LIMITS.md` and `crates/pandora-instruments/src/fluke5790a/docs/`.
+- **Dual PDF Certificate Naming (`<base>_summary.pdf` + `<base>_full.pdf`)**: Standardized full PDF certificate exports to `<base>_full.pdf` alongside `<base>_summary.pdf` (`full_pdf_path_for` / `summary_pdf_path_for`) and updated export tooltips.
+- **Architecture Documentation Cleanup**: Removed the stale top-bar `REC` session recording reference from `DESIGN.md` to match the `.jsonl` streaming toggle inside `Options`.
+
+## [0.6.48] - 2026-12-17
+
+### Added
+- **Shared `pandora-environmentals` Crate**: Created the canonical `pandora-environmentals` workspace library unifying laboratory identity (`LabIdentity`), standardized environmental sensors (`LabSensorsConfig`), opt-in offline-safe location weather (`WeatherConfig`, `WeatherReading`), explicit sample freshness/staleness tracking (`FreshnessState`: `FRESH` / `STALE` / `UNKNOWN`, never synthetic `0.0`), tolerance checking, and OLS environmental correlation helpers (`compute_env_correlation`), while preserving full backward compatibility for existing `pandora_instruments::thp_sensor` APIs and saved `.local.json` configurations.
+- **Unified `Lab Configuration` Menu Across All Four Pandora Applications**: Added a dedicated `Lab Config` button and non-modal **Lab Configuration** panel to `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA` as the single visible home for:
+  - **Static Laboratory Details**: Lab Name, Location (room/bench, city/region, or optional lat/lon), Operator / Metrologist Name, and Facility Notes (empty by default; unconfigured fields omitted cleanly from reports).
+  - **Standardized Lab Sensors (T / RH / P)**: Supports Combined THP probes (LAN TCP DewK / BME280, SCPI over TCP, HTTP JSON/CSV, Simulated), Separate per-channel sensors (independent Temperature, Relative Humidity, and Barometric Pressure probes), and Manual Ambient Fallback, with non-blocking live `"Test Lab Sensor"` verification and freshness badges.
+  - **Optional Location-Based General Weather**: Strictly opt-in (`enabled: false` by default) asynchronous background outdoor weather recording (outdoor T/RH/P, conditions, timestamp, and Open-Meteo source attribution) that degrades cleanly to `UNKNOWN` when offline with zero UI or measurement stalls.
+  - **Operator-Controlled Inclusion & Tolerance Flagging**: Independent checkboxes controlling inclusion of Lab Sensors and General Weather in **Analysis**, **Graphs**, and **Reports & Exports**, plus optional environmental tolerance limits.
+
+### Changed
+- **Single Visible Home for Environmental Controls**: Consolidated duplicated inline THP sensor editors out of `1. Bench Connection` and `3458A Meters & Schedule` into compact status summaries linking directly to **Lab Configuration**, and wired calibration/verification PDF reports, `Pandora-PPA` PDF reports, and `3458A` Datalogger environmental charts to respect `LabIdentity` and `EnvInclusionPolicy` settings.
+
+## [0.6.47] - 2026-12-17
+
+### Security
+- **Results CSV Spreadsheet Formula Protection**: Protected exported CSV text cells across `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA` (calibration results, editable point lists, linearity/flatness sweeps, datalogger exports, VI-Tracer curve families, and 3458A slot CSVs) by prefixing text fields starting with `=`, `+`, `-`, or `@` with a leading apostrophe (`'`) while leaving true numeric columns unchanged.
+
+### Fixed
+- **3458A Monitor Fixed-Rate Scheduling**: Scheduled the next `CAL? 72` monitor due time from the planned cycle start time instead of cycle completion time so hourly and periodic runs stay aligned to the clock instead of drifting by ACAL duration.
+- **3458A Monitor Pause When No Slots Enabled**: Paused the monitor and cleared `next_due_utc` when all slots are disabled instead of retrying every 250 ms.
+- **3458A Atomic "New Fresh Session" Archive Rollback**: Rolled back any previously moved slot CSVs if moving a later slot's CSV fails (e.g. locked by another process) so disk files and in-memory histories never fall out of sync.
+- **3458A Slot CSV Sanitization, Multiline Round-Trip & Torn-Line Recovery**: Stripped ASCII control bytes and replacement characters on CSV write, switched slot CSV loading to an RFC-4180 multiline record parser so notes containing newlines never lose rows, and checked for a trailing newline before appending so a torn last line from a crash cannot swallow the next sample.
+- **Consistent Outlier-Free Sample Set for Conformance Verdicts & Type A Uncertainty**: Evaluated `stage_verdict`, `stage_pct_of_uut_spec`, `stage_pct_of_total_uncert`, and Type A repeatability (`u_A` and Welch-Satterthwaite degrees of freedom) over the exact same outlier-free sample set (`effective_mean_ppm`, `outlier_free_stdev_ppm`, `effective_clean_count`), lowered the outlier floor from `2.0 ppm` to `0.25 ppm` to catch sub-2 ppm glitches on quiet bursts, and added `conformance_sample_set_label()`.
+- **57xx Linearity & AC Flatness 3458A Sample Count**: Read `samples_per_step + reject_first_samples` on the HP 3458A linearity and AC flatness paths (matching the Fluke 5790A path) so the full requested number of samples is kept after rejecting initial readings.
+- **Campaign In-Flight Command Deferral**: Queued non-abort commands received during an active campaign into `deferred_cmds` so manual queries, exports, and disconnects run cleanly after the campaign completes instead of being silently dropped.
+- **Bounded In-Memory Log Queues & Single Per-Meter Constants Snapshot**: Capped in-memory bus event and activity log queues in `BusMonitor` (5,000 events; full unbounded history remains on disk in the session journal/flight log), GUI state (4,000 bus / 2,000 log), and web state (2,000 / 2,000), and switched 253-constant DSV dumps to atomically update one `<meter>_cal_constants_latest.dsv` file alongside the rolling `<meter>_cal_constants_history.dsv` instead of creating unbounded per-cycle snapshot files.
+
+## [0.6.46] - 2026-12-16
+
+### Security
+- **Enforce `WriteGateMode::ReadOnly` on MCP Read-Only Query Tool**: Routed `pandora_manual_readonly_query` (and `ManualEndpointQuery` / `ManualReadOnlyQuery`) through `WriteGateMode::ReadOnly` instead of `InteractiveConsole`, refusing state-changing commands such as `OUT 10 V`, `OPER`, and `DCV 10` while permitting read-only queries (`TEMP?`, `ID?`, `*IDN?`, `OUT?`).
+- **Unified PIN Brute-Force Lockout Across Header and `/api/auth`**: Consolidated PIN verification and exponential lockout accounting into a single shared check (`verify_pin_with_lockout`) covering both `POST /api/auth` and the `X-Pandora-Pin` / `X-Cal5700-Pin` request headers, returning `429 Too Many Requests` on both paths once locked out.
+- **Enforce Custom PIN Requirement on Live Non-Loopback Web Binds**: Refused clearing the Control PIN or resetting it to the factory default (`901`) in Options while bound to a non-loopback address, and stopped any running non-loopback server immediately inside `sync_shared_web_security` if its PIN policy is violated.
+- **PIN-Protected Telemetry & Incremental Sample Delta Streaming on `/api/state`**: Required PIN authentication for `/api/state`, `/api/deep`, and `/api/csv/*` whenever a Control PIN is configured (updating the browser UI to authenticate CSV downloads and handle 401 prompts cleanly), and added per-slot incremental sample and completed-results delta streaming (`slot_counts`, `slot_epochs`, `results_len`, `results_epoch`) so idle 1.5 s polls transmit zero redundant history.
+- **Enforce `Origin` Check on Emergency Standby Endpoints**: Removed the `Origin` exemption on `POST /api/emergency-standby` and `POST /api/reset-all` so cross-origin web pages cannot trigger standby while keeping same-origin and direct native requests PIN-free.
+- **Validate Non-Loopback PIN Policy Before OS Service Install**: Checked the configured Control PIN policy inside `install_os_service` before registering a Windows Service or Linux systemd unit so `--install-service` with default LAN binding refuses early with remediation instructions instead of creating a service that fails on startup.
+
+## [0.6.45] - 2026-12-16
+
+### Fixed
+- **Calibrator-Only Mode (Both HP 3458A and Fluke 5790A Disabled)**: Fixed an issue in `Pandora-57xx` and `Pandora-Datron` where disabling both reference standards in `1. Bench Connection` still populated the default Fluke 5790A `HostVisa` endpoint (`GPIB0::6::INSTR`) and attempted to open a VISA session. Disabling both reference meters now keeps `meter_5790a_endpoint` as `None`, stops auto-enabling Fluke 5790A when HP 3458A is unchecked, updates connection labels/readiness and reference bezel status for calibrator-only checks and backups, and passes `PrecheckBench` and `CaptureCalibratorBackup` with zero bus traffic to disabled meters.
+- **Process-Lifetime Caching for Host VISA Runtime (`visa64.dll` / `libvisa`)**: Pinned the dynamically loaded host VISA library handle in a process-lifetime cache inside `pandora-transport` so failed or closed VISA sessions no longer invoke `FreeLibrary` on `visa64.dll` mid-process, preventing foreign SEH/C++ exceptions (`fatal runtime error: Rust cannot catch foreign exceptions, aborting`) on Windows hosts.
+
+## [0.6.44] - 2026-12-16
+
+### Fixed
+- **3458A Monitor Idle CPU & Event-Driven Wake-Up**: Replaced the fixed 100 ms idle GUI redraw timer when the web server is active with an event-driven wake-up forwarder for engine events and mutating web/MCP requests, cached per-slot available calibration constants (computed in a single O(N) pass), switched `epoch_samples()` to return a borrowed slice with zero per-frame deep copies, and made `--web` ephemeral for the current run only instead of persisting as enabled.
+- **3458A Failed First Cycle Baseline Integrity**: Stopped writing synthetic `1.0` / `35.0 °C` placeholder values into `FAULT` rows; `FAULT` rows now write empty numeric fields in CSV and are excluded from baseline selection, `cal72_ppm` renormalization, temperature histograms, and drift/tempco fits.
+- **3458A Transient Communication Fault Resilience**: Stopped aborting unattended multi-meter monitoring permanently on a single failed connect or `ID?` query; transient faults now record a `FAULT` row, allow other healthy meters in the cycle to continue, and keep the schedule active until 5 consecutive completely failed cycles occur.
+- **3458A Slot CSV Lossy Recovery & Diagnostics**: Switched slot CSV loading to read raw bytes with lossy UTF-8 recovery and per-line fault skipping so a single truncated/corrupt byte from a crash no longer discards the entire recorded history; skipped lines and load failures are logged and surfaced without silently wiping in-memory history.
+- **3458A Auto-Resume Preservation Across Shutdown, `Esc`, and Calibrator Emergency Stop**: Separated the independent 3458A stability monitor stop signal from calibrator `EmergencyStandby`, checked the app shutdown flag before `handle_stop()` in every in-cycle wait/poll check so closing the app mid-cycle preserves auto-resume, and ignored `Esc` while a text field or widget wants keyboard input.
+- **3458A ACAL Wait Re-Entrancy Protection**: Queued non-stop commands received during `wait_acal_interruptible` and datalogger trigger waits so a web or UI `Poll Now`, import, or reload cannot start a second cycle on top of an active ACAL cycle.
+- **3458A Service Tab Shared Bus Lock**: Wired all 3458A Service tab workers (footprint, self-test, reset, CalRAM backup/write/verify, constants dump) to share the engine's `TransportHub` per-bus locks and disabled Service hardware actions while a monitor cycle is actively polling.
+- **Atomic Settings Persistence & Corrupt Load Protection**: Switched settings file writes (`save_to`) to atomic temp-file + `sync_all` + rename, preserved unreadable/corrupt settings files under unique dated `.corrupt.<timestamp>.json` backups, and paused auto-save with a clear UI warning banner until the operator explicitly confirms saving new settings.
+- **3458A External Log Import Backup & Merge Deduplication**: Always archive any existing slot CSV to a unique dated copy in `archive/` before an import rewrites it (refusing to overwrite if the backup fails), and deduplicate rows sharing the same timestamp and meter identity when merging imported logs.
+
+## [0.6.43] - 2026-12-16
+
+### Fixed
+- **3458A Stacked Monitor Vertical Scrollbar**: Removed the tall-viewport bypass that omitted the vertical `ScrollArea` on `Pandora-3458A` Stacked Monitor and made the plot-safe vertical scrollbar always visible so operators can scroll through all charts and recent readings during analysis.
+- **Scroll-Invariant Stacked Chart Layout**: Switched `StackedMonitor` chart height allocation to use scroll-invariant remaining viewport height so charts maintain steady heights without stretching or jumping while scrolling.
+
+## [0.6.42] - 2026-12-16
+
+### Added
+- **3458A Datalogger Combined All-Meters Summary Chart**: Added a combined multi-meter overlay chart in `Pandora-3458A` using the global minimum and maximum across all active meters, with manual controls to force and adjust vertical (`Y Min` / `Y Max`) and horizontal time (`T Min` / `T Max`) scales plus an `Auto-Fit` reset. Included in both PDF and CSV exports.
+- **Right-Side Relative PPM Scale & Bracketed PPM Uncertainty Budget**: Time-series charts (both live GUI and vector PDF) now display a second vertical axis on the right showing ppm deviation relative to the median of the first 4 captured samples. Statistics and GUM uncertainty budgets (`Mean`, `Std Dev s`, `Pk-Pk`, `u_A`, `U(k=2)`, `U_95`) display relative ppm in square brackets (`[... ppm]`) alongside SI units.
+- **Time-Aligned THP Environmental & Tempco Analysis Charts**: Added time-aligned ambient Temperature / Relative Humidity / Barometric Pressure charts and an OLS Tempco scatter + linear trendline analysis (`ppm/°C` and `R²`) in both the live Datalogger UI and exported PDF reports whenever THP environmental data is available.
+- **Collapsible Per-Meter Configuration & Resizable Chart Panes**: Added a `Hide` / `Show` toggle inside the Per-Meter Datalogger Configuration pane and draggable vertical resize handles (plus pixel height controls) on all Datalogger chart panes.
+
+### Changed
+- **Timestamp-Aligned Wide-Format Combined Datalogger CSV**: `datalog_combined_*.csv` now aligns rows chronologically by timestamp with one data column per active meter and shared THP environmental sensor columns.
+- **3458A `SCAL` Adjustment Timeout**: Reduced `HP3458A_SCAL_TIMEOUT_SECS` from `180 s` to `15 s` to match the 10-second maximum duration of HP 3458A high-frequency `SCAL` steps.
+
+### Fixed
+- **Combined Summary PDF Shows All Active Meters**: Fixed the 4-meter cap in the combined Datalogger PDF report by paginating per-meter vector time-series panes across continuation pages so all 6+ active meters are rendered.
+- **Engineering Timescale Ticks Without Overlap**: Added equally-spaced major timescale ticks in engineering units (`s`, `min`, `h`, `d`, `mo`) with overlap prevention on all Datalogger charts.
+- **PDF Summary Table Text Contrast**: Fixed a PDF fill-color bug where summary table text inherited the light-blue header rectangle fill color; all summary text now renders in high-contrast dark ink on light backgrounds.
+- **Suncal Export Generates HTML Results**: Fixed YAML indentation in Datalogger Suncal `.yaml` exports so host `suncalf` parses them cleanly and produces `.html` reports, with a built-in GUM HTML results fallback whenever `suncalf` is unavailable.
+- **3458A Web Console OFF by Default**: Ensured the embedded web console server stays OFF by default in `Pandora-3458A` (including when loading legacy local config files from earlier versions) unless explicitly enabled by the operator in Options or via `--web`.
+
+## [0.6.41] - 2026-12-16
+
+### Added
+- **Older record files are upgraded, never changed**: Every saved record format now carries a schema version. Results files, record journals and stability-monitor slot CSVs from earlier releases are upgraded step by step when read; a field that cannot be worked out from the old file stays empty and is shown as unknown. `--upgrade-records <file-or-folder>` (all four applications) and an **Upgrade file...** button in the results window write an upgraded copy named `<name>.v<N>.<ext>` beside the original, which is left byte-for-byte unchanged. A file written by a newer Pandora is refused with a clear message. `docs/RECORD-FORMATS.md` lists every format and the procedure for the next change.
+- **More in each measurement record**: a stable point ID (the same across runs of the same plan), the time of the readback, and every failed attempt with its time and reason.
+- **Earlier As-Returned results are shown**: a row whose As-Returned stage was rerun is marked `R×N` and lists the earlier results on hover; the results CSV writes them as extra rows marked `superseded`.
+- **3458A CalRAM write takes a backup first and verifies afterwards**: the current image is saved before anything is written (no write if the backup fails), and all 2048 bytes are read back and compared after the write; a mismatch names the first differing offset and the backup file.
+- **`Pandora-PPA` update check**: the About window can check for a newer release, like the other applications.
+- **Stale browser tabs cannot send commands**: the web page's control commands carry a sequence number; a request from an out-of-date tab, or a replayed Start, is refused with "This tab is out of date - reload". Stop and emergency stop are always accepted.
+
+### Changed
+- **One flight log per session**: the always-on bus flight log is now `<app>_flight_<UTC start>.jsonl`, one file per session, never rotated or overwritten (previously one file, rotated at 25 MB).
+- **Storage failures are reported, and a campaign pauses if its record cannot be written**: failed journal, flight-log and diagnostics writes now show a lasting `STORAGE ERROR` in the header and an Error log entry. If the record journal cannot be written, the campaign pauses; points not yet written are kept and written on Resume.
+- **Automatic diagnostics bundles are saved in `diagnostics/` next to the executable.**
+- **Datron 4708 / 4808 output is put in standby when its driver is dropped** after the output was engaged, so an unexpected exit does not leave the output on.
+- **Results CSV**: six columns added at the end (`row_kind`, `point_id`, `run_id`, `attempt`, `readback_at_utc`, `failed_attempts`).
+- **Stability-monitor slot CSVs** begin with a `# pandora_schema_version=2` line.
+- **Web token header** is now `X-Pandora-Token`; `X-Cal5700-Token` is still accepted. Scripts that call the web control API directly must send the `X-Pandora-Seq` value from the latest state snapshot.
+- **Retries column** reads "Retries (attempts = retries + 1)".
+- **Documentation**: `DESIGN.md`, `README.md` and the design principles now describe four applications, the retry count, and the rule that an instrument is set up for one application at a time; `Pandora-PPA` is added to the release checksum instructions.
+
+## [0.6.40] - 2026-12-16
+
+### Added
+- **32-bit release builds for legacy hosts**: Releases now include 32-bit Windows (`*-windows-i386.exe`), 32-bit x86 Linux (`*-linux-i386`) and 32-bit ARMv7 Linux (`*-linux-armhf`, for a Raspberry Pi 2, 3 or 4 running a 32-bit OS) files for all four applications, each with its `.sha256` file. The two x86 builds run the full test suite as 32-bit code before release; the ARMv7 build is smoke-checked under emulation. The Linux builds need glibc 2.35 or newer. ARMv6 boards (Raspberry Pi 1 and Zero) are not covered. These builds have not yet been tried on real 32-bit hardware. While a platform is new its build cannot hold back a release, so its files appear on a release only when that build passed; check the release's file list.
+- **In-app update check on 32-bit builds**: The update check recognises the three new platforms and offers the matching file.
+- **VISA library search on 32-bit Linux**: The loader also looks in the 32-bit x86 and ARM library folders.
+
+### Fixed
+- **Linux ARM64 files were missing from v0.6.39**: The first Linux ARM64 build stopped on a lint error in a test helper that only exists where C characters are unsigned, so v0.6.39 was published without its `*-linux-arm64` files. The helper is corrected and the files are built from this release on.
+- **Idle-repaint test no longer fails at random**: The test checked a single frame, so a background status query finishing on that frame failed it. It now fails only on a run of immediate repaints, which is what a repaint loop looks like.
+
+### Changed
+- **Platform documentation**: `README.md`, `DESIGN.md` and `CODE_SIGNING_POLICY.md` list the 32-bit files, their baselines and how to verify them.
+
+## [0.6.39] - 2026-12-16
+
+### Added
+- **Linux ARM64 release builds (Raspberry Pi 4 / 5 with a 64-bit OS)**: Releases now include `Pandora-57xx-linux-arm64`, `Pandora-Datron-linux-arm64`, `Pandora-3458A-linux-arm64` and `Pandora-PPA-linux-arm64`, each with a `.sha256` file. They are built and tested on a native ARM64 Linux runner and need glibc 2.35 or newer (Raspberry Pi OS Bookworm or newer, Debian 12+, Ubuntu 22.04+); the build fails if a binary needs a newer glibc. The in-app update check already looks for these file names on ARM64 Linux. Not yet tried on Raspberry Pi hardware.
+- **A new platform cannot hold back a release**: while Linux ARM64 is new, a failure of its build is reported but the Windows and Linux x86-64 files are still published.
+
+### Changed
+- **Platform documentation**: `README.md`, `DESIGN.md` and `CODE_SIGNING_POLICY.md` list the Linux ARM64 files, their glibc baseline and how to verify them.
+
+## [0.6.38] - 2026-12-16
+
+### Added
+- **Sort the results table by any column**: Click a column header of the results table, or of the constants comparison table, to sort ascending; click again for descending, and a third time to return to procedure order. A small triangle after the header text shows the direction. Sorting changes only what is shown: the recorded results, saved datasets, exports and the order in which the procedure runs are untouched. Empty values sort last and equal values keep procedure order. The sort is not saved.
+- **Click a plot point to find its row on the AC flatness and linearity plots**: A plain left click on a point selects its row in the table beside the plot and scrolls to it, and the selected point is outlined. New points arriving during a sweep do not move the selection; a `Follow live` button appears while a row is selected and returns to the newest row.
+
+### Changed
+- **Selecting a whole column on the two sortable tables is now Ctrl+click on its header**, because a plain click sorts.
+- **Full-precision copy (`Ctrl+Shift+D`) now protects header and unit cells**: a header or unit that starts with `=`, `+`, `-` or `@` is written so that a spreadsheet treats it as text, as text cells already were. Numbers are unchanged.
+
+## [0.6.37] - 2026-12-16
+
+### Fixed
+- **Windows CI stability for simulated campaign tests**: Widened simulated multi-point campaign test deadlines in `pandora-core` (`extended_calibration_and_3458a_artifact_adjustment_run_cleanly` and sibling campaign tests) so parallel CI test contention with per-point record journal disk flushes does not cut runs short.
+- **Explicit campaign-completion check in Extended Calibration test**: Added an explicit `CampaignFinished` assertion in `extended_calibration_and_3458a_artifact_adjustment_run_cleanly` so any future test timeout reports the missed completion event directly instead of failing downstream point assertions.
+
+## [0.6.36] - 2026-12-16
+
+### Added
+- **Click a plot to find its row**: A left click on a bar of the % of spec plot, or on a point of the temperature, humidity or pressure plots, selects that result and scrolls the results table to it. The selected mark is outlined. Ctrl+click, right-click and middle-click keep their cursor and zoom functions.
+- **Per-run record journal**: Every calibration run writes `pandora_records_<run id>.jsonl` to its output folder while it runs: a start line, one line per point as it completes, and an end line that says whether the run was aborted. Each line is flushed as it is written, so a crash or power loss keeps every point already taken. The log names the file. A journal that cannot be written never stops a run. See `docs/RECORD-JOURNAL.md`.
+- **More context on each point record**: Point records now state what their ppm values are relative to (`units_basis`), which instrument took the readings (`readback_source`), the role each instrument played (`instrument_roles`, model labels only), and the age of the environment reading (`env_age_secs`). Files written by earlier releases load unchanged.
+- **Datalogger marks missed readings**: When readings are missed, the next good sample records the length of the gap and the number of failed reads. The plot line breaks at the gap and both CSV files gain a trailing `gap_before_s` column. Statistics are unchanged.
+- **Stability monitor remembers carried-forward temperatures**: Slot files gain a trailing `temp_imputed` column, so a temperature that was carried forward from an earlier sample stays excluded from the regression after the file is reloaded.
+
+### Changed
+- **An As-Returned rerun keeps the earlier result**: Repeating the As-Returned stage of a point still shows the newest result, and the result it replaced is now kept in the saved dataset (`superseded_post`) with the run it came from. Earlier releases discarded it.
+- **Selection follows the record**: A selected result stays selected when new points arrive, when an As-Returned result is merged into its row, and when a dataset is appended.
+- **Stability monitor slot files written by earlier releases are upgraded on the next sample**: the header and every row gain the new column, no value changes, and the untouched original is kept beside the file as `<name>.pre-migration`. If that copy cannot be made the file is left as it is and a warning is logged.
+- **Each instrument driver is split into capability, protocol, operation and service files**: code moved without change; the drivers' public names are the same.
+- **`docs/SETTINGS-AND-LIMITS.md`** source locations now refer to this release, and the rows for the 3458A calibration stamp, the 3458A calibration timeouts and the sweep soak time state what the code enforces today.
+
+## [0.6.35] - 2026-12-16
+
+### Added
+- **Instrument reference inside the applications**: The `Help & Wiring` window in `Pandora-57xx`, `Pandora-Datron` and `Pandora-3458A` gains an `Instrument Reference` tab with Operation, Communication and Service pages for the 3458A, the 5700A/5720A/5730A, the Datron 4708/4808 and the 5790A. The pages are built into the application; browsing them sends nothing to an instrument and starts no network listener. The Operation and Service pages are new and were written from, and checked against, the driver code.
+- **Run identity on point records**: Each calibration point record now carries the run it came from (`run_id`), which try produced it (`attempt`) and the capture stage of that run (`capture_stage`). They are saved in dataset and export JSON. Files written by earlier releases load unchanged.
+
+### Changed
+- **Printable help opens without the web server**: `Open Printable View in Browser` and the service panel's printable help link now open a local copy of the built-in guide from the temporary folder. They no longer start the embedded web server. The `/help` page is still served when the web server is running.
+- **Instrument command references moved beside their drivers**: The four command reference documents moved from `docs/commands/` to `crates/pandora-instruments/src/<family>/docs/communication.md`, so each instrument family keeps its driver and its documents together. `docs/commands/README.md` links to the new places.
+- **Internal structure, no change in behaviour**: Each instrument driver now has its own folder, and the table model (cells, selection rules, summaries and clipboard text) moved into a new `pandora-datavisualization` crate that does not depend on the GUI toolkit.
+
+### Fixed
+- **Linux build checks**: Two lint errors in the channel mapping panel made the Linux lint step fail; the build checks pass on Linux again.
+
+## [0.6.34] - 2026-12-16
+
+### Fixed
+- **Cross-platform Linux/macOS CI build (`dead_code` under `-D warnings`)**: Gated `cli_args_need_console` in `crates/pandora-gui/src/lib.rs` with `#[cfg(any(windows, test))]` so non-Windows builds no longer fail with an unused-function error when compiling `pandora-gui` under `-D warnings`.
+- **Cross-platform unit test coverage preserved**: Kept `cli_args_need_console` enabled under `#[cfg(test)]` on all platforms so the `entrypoint_tests` CLI console-attachment regression suite continues to run on Linux, macOS, and Windows.
+
+## [0.6.33] - 2026-12-16
+
+### Changed
+- **Renamed to Pandora Parametric Analyzer (`Pandora-PPA`)**: Renamed the standalone characterization application, binary, window title, CLI banners, and release assets from `Pandora-Characterization` to `Pandora Parametric Analyzer (PPA)` (`Pandora-PPA`), with automatic local settings migration from `Pandora-Characterization.local.json` to `Pandora-PPA.local.json`.
+- **Flexible Keithley 2400 Series & 2600 Series multi-model / multi-instrument support**: Replaced fixed single-model Keithley 2400, 2602, and 2635A entries with universal **Keithley 2400 Series** (11 models: 2400, 2401, 2410, 2420, 2425, 2430, 2440, 2450, 2460, 2461, 2470; up to 4 stacked units) and **Keithley 2600 Series** (10 single- and dual-channel models: 2601A/B, 2602A/B, 2604B, 2611A/B, 2612A/B, 2614B, 2635A/B, 2636A/B, 2651A, 2657A; up to 4 TSP-Link nodes / 8 channels) with per-model SOA envelopes and `*IDN?` model auto-detection.
+
+### Added
+- **Virtual Channel Mapping & Slot Rewiring workspace**: Added a dedicated `Channel Mapping & Rewiring` tab in `Pandora-PPA` so operators can map any installed physical mainframe slot, SMU channel, or stacked unit to Primary Sweep, Secondary Step, Common/Return (LO/GNDU), and Voltage Sense/VMU roles with custom bench terminal labels.
+- **PDF and Excel (`.xlsx`) export + Clear All Data**: Added Landscape A4 vector PDF characterization report export (with header metadata, extracted KPIs, vector I-V curve plot, and paginated measurement table), multi-sheet OOXML Excel (`.xlsx`) export (`Summary` + `Measurements` with full-precision numeric cells), and a `Clear All Data` action in `Data Table & Export`.
+- **GPIB Bus Scanner & Manual I/O Console in PPA**: Upgraded the `I/O Stream Log` workspace in `Pandora-PPA` to match `Pandora-57xx` with a `GPIB Bus Scanner` subtab (with `Use as Primary` / `Use as Detector` assignment), `.log` diagnostic export, `Clear Interface (DCL)`, and a persistent manual `Query` / `Write` / `Read` / `Clear` console.
+- **Rendered Markdown Reference Docs**: Replaced raw plain-text rendering in `Reference Docs` with a native Markdown renderer supporting headings, striped tables, fenced code blocks with copy buttons, lists, blockquotes, and inline bold/code spans.
+- **Keithley 6517 Series, 6485/6487, and 487 Electrometers**: Added support for Keithley 6517 / 6517A / 6517B electrometers, 6485 and 6487 picoammeters, and legacy IEEE-488.1 DDC Keithley 487 picoammeters/voltage sources, complete with Zero Check / HV interlock handling and embedded offline reference docs.
+- **Keithley 6430 Sub-Femtoamp Remote SourceMeter**: Added support for Keithley 6430 in both **Mainframe Only** (10 pA resolution) and **Mainframe + Remote PreAmp** (10 aA / 1 pA range) configurations with embedded offline reference docs.
+- **Delta-Mode Low-Resistance configuration**: Added a `Delta-Mode Low-R` topology and universal external detector pairing (Keithley 2182 / 2182A nanovoltmeter, HP 3458A, Keithley 2001/2002, or generic SCPI voltmeter) usable with any supported current source, implementing 3-point alternating `+I / -I / +I` thermal EMF and linear drift cancellation.
+
+### Fixed
+- **VI-Tracer plot overflow and stale instrument axis labels**: Fixed `Multi-VI` pane width/height allocation in `Pandora-PPA` so plots never overflow off the right edge of the window across Single, Dual, and 8-pane Multi-VI layouts (enforced in the `--smoke` check), and synchronized pane titles, bound channels, and axis labels immediately whenever the active instrument family, model, or modular slot configuration changes.
+
+## [0.6.32] - 2026-12-16
+
+### Fixed
+- **Silent desktop GUI launch from console / batch scripts**: Launching `Pandora-3458A`, `Pandora-57xx`, `Pandora-Datron`, or `Pandora-Characterization` from a Windows console or batch script no longer attaches to the parent console or prints startup title/credits back into the command prompt. Explicit CLI subcommands (`--help`, `--version`, `--smoke`, `--headless`, `--mcp`, `--export-qa-pack`, and service commands) still attach to the parent console and print their expected output.
+
+### Added
+- **Web UI offline host indicator**: When the browser remote loses connection to the running Pandora host application, the header now displays `Offline, missing connection to the host app` while preserving the last received state. On reconnect, the badge clears automatically and the browser refreshes to the host's live state; the host application continues running uninterrupted regardless of browser disconnects.
+
+### Changed
+- **Architecture & platform documentation**: Updated `DESIGN.md` and `docs/architecture/design-principles.md` to record 32-bit platform support as a required target (legacy 32-bit Raspberry Pi and older PC hosts), document shared GPIB controller busy-wait behavior (waiting and respecting configured per-app I/O timeouts), and specify the browser remote offline header and host continuity behavior.
+
+## [0.6.31] - 2026-12-16
+
+### Fixed
+- **Datron sweeps shortened the soak time**: On Datron calibrators the linearity sweep waited at most 30 s and the AC flatness sweep at most 60 s per step, whatever soak was set (the sweep panels allow up to 600 s). Both now wait the full requested time, show the countdown, and can be aborted during the wait; the source is driven to standby on abort. Fluke sweeps already honoured the full soak and are unchanged.
+- **Settings loaded from files used different limits from their controls**: Readings per point from a workflow preset was capped at 2,000 (control: 1,000,000), OCOMP delay was accepted up to 10 s (control: 5 s), and the high-current shunt value had no bound when loaded. Each now uses its control's limit.
+
+### Added
+- **File format tests**: New tests and fixture files pin every file format the applications read back or write (dataset and export JSON, slot CSV, bus journal, and the results, linearity, AC flatness, datalog and curve-trace exports), so existing files keep loading as record fields are added.
+
+### Changed
+- **Design document corrected**: `DESIGN.md` now gives the `ACAL ALL` driver timeout as 1500 s and names the web interface's start setting as it is in the configuration (`web_security.enabled`, off by default), matching the code.
+
+## [0.6.30] - 2026-12-16
+
+### Fixed
+- **Emergency-standby settling abort test stability on loaded Windows CI runners**: Relaxed the wall-clock upper bound in `engine_emergency_standby_aborts_settling_immediately` from `500 ms` to `3 s` (against the 10-second `DC220MV` settling window being aborted) and widened channel receive timeouts so scheduler jitter under parallel test load does not cause spurious failures.
+- **Parallel 3458A `ACAL` monitor test deadline stability**: Extended the 4-slot constant-readback collection deadline and blackhole VXI-11 abort window in `parallel_acal_broadcasts_before_readback_records_all_constants_and_aborts_on_blackhole_vxi11` so parallel Windows test runs complete all 4 simulated slots cleanly while preserving `ACAL ALL` bus-ordering and 2-second I/O timeout checks.
+
+## [0.6.29] - 2026-12-16
+
+### Fixed
+- **Lost meter link marked the wrong instrument**: When the HP 3458A link failed during a measurement point, the calibrator was shown as `STATE UNKNOWN` instead of the meter. The instrument whose link failed is now the one marked. The meter is still sent its safe state (trigger hold, 1000 V DC range) and the source is still driven to standby.
+- **Settings loaded from files bypassed the control limits**: Per-point retries (0 to 10), HP 3458A NPLC (0.001 to 1000), the HP 3458A 10 V and 10 kΩ artifact values (9.5 to 10.5 V, 9500 to 10500 Ω) and the external shunt resistance (0.001 to 10 Ω) are now held to the same limits as their controls when read from saved settings, presets or imported plans. A value that is not a number falls back to the default.
+
+### Changed
+- **Design: cross-process device lock dropped**: `DESIGN.md` no longer plans a lock between separate applications. An instrument is set up for one experiment and driven by one application at a time; access to a shared bus stays serialized within an application.
+
+## [0.6.28] - 2026-12-16
+
+### Changed
+- **Workspace crates renamed to the `pandora-` prefix**: `cal5700-transport`, `cal5700-instruments`, `cal5700-core` and `cal5700-gui` are now `pandora-transport`, `pandora-instruments`, `pandora-core` and `pandora-gui` (Rust imports `pandora_*`), completing the crate naming migration of `DESIGN.md` section 3.1. Executable names, release asset names and application behaviour are unchanged.
+  - Names stored on users' machines are deliberately kept: the `.cal5700.json` backup extension, legacy settings locations, web PIN hashing, request headers, environment variables and default output file names. Existing backups, settings and PINs keep working.
+  - Developers: build and smoke commands now use `-p pandora-gui` (see `CONTRIBUTING.md`).
+
+### Added
+- **Stored-name guard tests**: New tests in `pandora-core` and `pandora-gui` fail if any name stored on users' machines or exchanged with their browsers changes.
+- **Regression tests**: An unselected reference endpoint receives no bus traffic on connect, precheck or run; interrupted runs (emergency standby, transport loss mid-point) keep completed points and leave the source in standby; header controls do not overlap at narrow window widths.
+- **Settings and limits inventory**: New `docs/SETTINGS-AND-LIMITS.md` lists configurable parameters with unit, default, enforced bounds and source location.
+
+## [0.6.27] - 2026-12-16
+
+### Added
+- **HP 3458A Parallel Multi-Meter Datalogger Workspace (`Pandora-3458A`)**:
+  - Added the **Datalogger** pane between **Meters & Schedule** and **Tempco & CSV Logs** for timed parallel sampling across all active 3458A meters.
+  - Added unique per-meter configuration parameters: Function (`DCV`, `ACV`, `OHM` 2W, `OHMF` 4W, `DCI`, `ACI`, `FREQ`), human-readable fixed or `AUTO` Range, floating-point `NPLC`, `OCOMP` (`ON`/`OFF`), `Delay` (`ON`/`OFF` + seconds), Input Impedance (`10M` via `FIXEDZ ON` / `HiZ` via `FIXEDZ OFF`), ACV Mode (`SYNC`, `Random`, `Analog`), floating-point `Aperture` (`APER`), and ACV Bandwidth (`ACBAND <start>,<stop>`).
+  - Implemented one-time per-meter configuration followed by parallel `INBUF ON; TARM SGL` triggering, STB readiness polling, parallel readback, live Time-Series + GUM Type A uncertainty distribution charts, and per-sample LAN THP environmental capture when enabled.
+  - Integrated automatic ACAL schedule coordination: when a scheduled `ACAL` cycle becomes due during active datalogging, datalogging pauses cleanly, executes the full `ACAL` & constant-capture cycle, reconfigures every active meter with its user-defined parameters, and resumes datalogging seamlessly.
+  - Added **PDF** (vector time-series + GUM histogram/PDF), **Sandia Suncal** (`.yaml` + host `suncalf` runner), and **CSV** exporters producing both individual per-meter files and a combined multi-meter summary report.
+- **HP 3458A High-Frequency AC Service Calibration (`SCAL`) & Standalone `CALSTR` Programming**:
+  - Added `03458-90017` Page 32 High-Frequency AC Service Adjustment steps (`Line A: SCAL 1E5`, `Lines B-D: SCAL 10`, `Lines E-F: SCAL 1`, `Lines G-H: SCAL .1`) placed between `10000 Ω Resistance External Reference (CAL 10000)` and post-adjustment `ACAL ALL`, with explicit manual connection/synthesizer operator gates, vector wiring diagram, and `WriteGateMode::Meter3458AArtifactCalUnlocked` validation.
+  - Added HP 3458A `CALSTR` manual validation (1-75 printable ASCII characters, excluding quotes and `;`) with live character counter and a password-protected **Program CALSTR Stamp** button that writes and verifies via `CALSTR?`.
+- **10 kΩ Resistance Adjustment `OCOMP` & `DELAY` Sequencing**:
+  - Added `OCOMP ON/OFF` toggle (default `ON`) and floating-point `DELAY` setting (default `0.2 s`) to the 10 kΩ resistance adjustment step, unconditionally transmitted in order (`OCOMP` -> `DELAY` -> `CAL`) before every resistance calibration step.
+
+### Changed
+- **HP 3458A Adjustment Timeouts, Labels & Plain-Text Security Inputs**:
+  - Updated adjustment procedure timeouts to fit full hardware durations: `CAL 0` (Front & Rear) = `430 s`, `CAL 10` = `180 s`, `CAL 10000` = `680 s`, `SCAL` = `180 s`, and `ACAL ALL` >= `900 s`.
+  - Displayed the Adjustment Unlock Password and 3458A Security Code in plain text instead of masked wildcard characters.
+  - Renamed step labels to `10 V DC External Reference (CAL 10):` and `10000 Ω Resistance External Reference (CAL 10000):`.
+
+## [0.6.26] - 2026-12-15
+
+### Changed
+- **Emergency Stop Redesigned into True "Reset All" Across All Pandora Applications (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, `Pandora-Characterization`, Web UI, MCP)**:
+  - Raised a monotonic abort/epoch fence (`reset_epoch`) and discarded pending queued commands in both the calibration/verification and `CAL? 72` monitor workers the instant **Reset All** (or `Esc` / `POST /api/reset-all` / `POST /api/emergency-standby` / `pandora_reset_all`) is triggered, preventing any aborted worker from sending trailing hardware commands.
+  - Issued OEM dialect-specific Standby/Output-OFF -> IEEE-488 Device Clear (`clear()`) -> Reset sequences across every supported instrument family: SCPI (`STBY` / `:OUTP OFF` -> `clear()` -> `*RST` + `*CLS`, parking Fluke 5790A/B safely on `1000 V`), HP 3458A HPL (`clear()` -> `RESET`, never `*RST`), Datron 4708/4808 R2D2 (`O0=` -> `clear()` -> `O0=`, never `*RST`), Keithley 2602/2635A TSP (`smua/smub.source.output = 0` -> `clear()` -> `reset()`), Keithley 237 DDC (`N0X` -> `clear()` -> `J0X`), and HP 4142B (`CL` -> `clear()` -> `DZ` + `*RST` + `*CLS` + `CL`).
+  - Returned application state cleanly to Start/Idle with zero subsequent bus polling or keep-alive traffic and renamed Emergency Stop controls consistently to **Reset All** across desktop headers, left rails, Characterization, Web UI, and MCP.
+
+### Fixed
+- **Hardware Safety, Interlocks, Calibration Backups & Transport Hardening**:
+  - **Paused Emergency Stop Safety (`engine.rs`)**: Made `wait_if_paused()` return `Result<(), CampaignAbort>` and checked abort immediately at all 6 pause sites so pressing Reset All while paused never energizes (`OPER`) the next point.
+  - **Mandatory Pre-Calibration Backups (`engine.rs`, `vault.rs`)**: Enforced actual capture and on-disk verification of mandatory calibrator EEPROM backups inside `PreflightAndBackup` (aborting if backup fails), switched Datron X0..X8 store backups to checked atomic temp-file write + rename + read-back verification, and sanitized pre-restore backup filenames using the live unit's serial with checked `fs::rename`.
+  - **Honest Standby & Post-Fault Verification (`fluke5700.rs`, `engine.rs`)**: Stopped `standby()` from treating unparseable `ISR?` replies as confirmed standby, fixed the real-hardware retry branch, propagated write/readback errors from `reset_safe_after_fault()` so unconfirmed standby reports `InstrumentStateUnknown` instead of "halted safely", and always attempted calibrator `standby()` before clearing the bus on point timeouts even with "Don't stop on faults" enabled.
+  - **Real Electrical HV 2-Wire Sense-Lead Interlock (`engine.rs`)**: Implemented the passive `10 kOhm` 2-wire (`OHM`) vs 4-wire (`OHMF`) electrical interlock before `> 200 V` 2-wire HV energization so connected 3458A `HI/LO SENSE` leads trip a safety abort.
+  - **Self-Test, Zero & 3458A Backup Integrity (`fluke5700.rs`, `fluke5790a.rs`, `hp3458a.rs`)**: Treated unreadable `*TST?` / `AUXERR?` replies and 5790A `DIAG ALL` / `CAL_ZERO` timeouts as errors instead of pass, and failed 3458A calibration backups if `CALNUM?`, `TEMP?`, or any requested `CAL?` constant fails to query or parse.
+  - **Write Gate, Instrument Limits & Polarity (`gate.rs`, `fluke5790a.rs`, `engine.rs`, `smu/mod.rs`)**: Blocked embedded CR/LF newlines inside GPIB commands in `check_gate()`, enforced the Fluke 5790A/B `1000 V` INPUT 1/2 ceiling, preserved true signed DC readings from the 5790A instead of forcing nominal sign, rejected unsupported functions in Datron linearity sweeps instead of falling through to DC volts, and kept `SmuOutputGuard` armed until all output-OFF writes succeed.
+  - **VXI-11 & Prologix `clear()` Recovery (`vxi11.rs`, `prologix.rs`)**: Reconnected broken VXI-11 links inside `clear()` before sending `DEVICE_CLEAR` (never clearing `desync_suspected` on failure), and updated Prologix `clear()` to send `++clr` without bus-wide `++ifc` by default, drain until quiet, restore shared timeouts, and preserve `desync_suspected` on I/O errors.
+
+## [0.6.25] - 2026-12-15
+
+### Changed
+- **Clean Application, CLI & Web Page Titles Across All Pandora Applications (`Pandora-57xx`, `Pandora-3458A`, `Pandora-Datron`, `Pandora-Characterization`, Web UI)**:
+  - Removed the `— Made possible by instock901.com` attribution suffix from desktop window title bars, `--version` / startup title banners, and embedded Web UI static `<title>` and dynamic `document.title` values.
+  - Preserved `instock901.com` credits in `README.md` and the in-app `About` dialogs.
+
+## [0.6.24] - 2026-12-15
+
+### Changed
+- **Refined Attribution & Technical Reference Placement Across All Pandora Applications (`Pandora-57xx`, `Pandora-3458A`, `Pandora-Datron`, `Pandora-Characterization`, Web UI, README)**:
+  - Removed `xDevs.com` from desktop window title bars, browser `<title>` / `document.title`, Web UI About badge chips, CLI startup/help/version/headless banners, and the top `README.md` banner, keeping `instock901.com` (and BCC shoutout) in those placements.
+  - Scoped `xDevs.com` mentions in the desktop/Web `About` dialogs and `README.md` to citing used technical reference materials and published metrology articles (matching `PANDORA.md`).
+
+## [0.6.23] - 2026-12-15
+
+### Added
+- **Point & Row Annotations Across Graphs, Tables, Exports, and Reports (`Pandora-3458A`, `Pandora-57xx`, `Pandora-Datron`, `Pandora-Characterization`, Web UI)**:
+  - Added optional backward-compatible `annotation: Option<String>` (`#[serde(default)]`) fields to `Cal72Sample`, `RangePointResult`, `LinearityPointRecord`, `AcFlatnessPointRecord`, and `ViSamplePoint`, persisted in a trailing optional `annotation` CSV column (existing logs without the column load cleanly) and included in JSON datasets, CSV/TSV copy-paste, CSV exports, and PDF certificate notes.
+  - Added an **`Annotate`** action to the graph-point right-click context menu (both native desktop `egui_plot` and embedded Web UI canvas) that jumps to the exact row in the data table and focuses its inline **Annotation** editor for immediate text entry.
+  - Added inline **`Annotation`** editing columns to the `Pandora-3458A` Raw Log / CSV table (persisted atomically via `EngineCommand::SetCal72SampleAnnotation` and `POST /api/cal72/annotate`), `Pandora-57xx` / `Pandora-Datron` Calibration Results matrix (respecting `wants_keyboard_input()` so grid shortcuts and drag-selection copy continue to work seamlessly), and `Pandora-Characterization` Data Table.
+  - Displayed existing point annotations in graph hover tooltips and marked annotated points with diamond cues on `Pandora-3458A` drift plots.
+
+### Changed
+- **Credits, Window Titles, About Dialogs, README & CLI Launch Banners Across All Pandora Applications**:
+  - Credited **instock901.com** (`http://instock901.com/` — thanking the awesome team there with a shoutout to **BCC**) alongside **xDevs.com** (`https://xdevs.com/`) with clickable links in the desktop `About` dialogs (`Pandora-57xx`, `Pandora-3458A`, `Pandora-Datron`, `Pandora-Characterization`), embedded Web UI `About` modal, and repository `README.md`.
+  - Updated window title bars, browser `<title>` / `document.title`, and compact CLI startup/help/version/headless banners across all four Pandora executables to credit both **`xDevs.com`** and **`instock901.com`** (with shoutout to **BCC** in CLI banners).
+
+### Fixed
+- **HP 3458A VFD Display State Sync on Restart / Upgrade (`Pandora-3458A`)**:
+  - Updated `Cal72Worker::handle_load_or_resume()` and delayed-start monitoring to synchronize every enabled 3458A slot's front-panel VFD state asynchronously off the UI thread (respecting `prepare_for_queries()` and `release_to_free_run_keeping_display()`), re-applying persisted `DISP OFF,' '` blanking (verified via `DISP?`) when resuming with blanking enabled or polling `DISP?` non-destructively so the UI immediately reflects the physical meter's live VFD state on startup/upgrade and on every subsequent cycle.
+
+## [0.6.22] - 2026-12-15
+
+### Added
+- **Keithley 237 High-Voltage SMU Driver Library & Offline Reference Docs (`cal5700-instruments::smu::keithley237`, `Pandora-Characterization`)**:
+  - Added full native IEEE-488.1 Device-Dependent Command (DDC) driver support for the **Keithley 237** High-Voltage Source-Measure Unit (`236 / 237 / 238` family): `U0X` identification, `N0X`/`N1X` Standby/Operate, `O0X`/`O1X` 2-wire Local / 4-wire Kelvin Remote sense, `F0,0X`/`F1,0X` DC and `F0,1X`/`F1,1X` Sweep modes, `V0X`/`V1X` 1100 V range control, `L` compliance, `B` bias, `Q1`/`Q2` linear and logarithmic sweeps, `S0X`–`S3X` integration times, `G5,0,0X` Source+Measure parsing with hardware `N`/`O` compliance prefix detection, `H0X` immediate trigger, and read-only `U1X`–`U9X` status/error diagnostics.
+  - Modeled the two-tier Keithley 237 Safe Operating Area (`±110 V` @ `±100 mA` and `±1100 V` @ `±10 mA`, `11 W` max, `10 fA` 5-digit resolution), Triax Driven Guard wiring schematics, and 3-pin mini-DIN lid Interlock safety checklist, plus embedded offline `operation.md`, `communication.md`, and `service.md` documentation.
+  - Extended `WriteGateMode::SmuCharacterization` to unconditionally permit `N0X` emergency standby, block `C<step>X` calibration writes, and require explicit `> 100 V` high-voltage unlock for `V1X`, `B`/`A`/`L` > 100 V, and `Q` sweeps > 100 V.
+- **Configurable Single / Dual / Multi-VI Curve Display Grid (`Pandora-Characterization`)**:
+  - Replaced the single-plot VI-Tracer view with a configurable **Single VI**, **Dual VI (Side-by-Side)**, **Dual VI (Stacked)**, and **Multi-VI Grid** workspace scaling up to **`8` concurrent VI plots** to match maximum modular mainframe / multi-SMU channel capacity (including a one-click **`Match HW Channels`** action).
+  - Added independent per-pane configuration (`⚙`): bound hardware channel/slot, X/Y physical quantities (`Voltage`, `Current`, `Power`, `Step`, `Conductance`), Linear or Log10 scaling on either axis, Auto vs Fixed plot bounds, Compliance Limit badges (`I-LIMIT` / `V-LIMIT`) with cross markers, and dashed **Golden Reference** trace overlays (`Pin Golden Ref` / `Clear Ref`).
+
+### Changed
+- **xDevs Attribution Across All Pandora Applications (`Pandora-57xx`, `Pandora-3458A`, `Pandora-Datron`, `Pandora-Characterization`, Web UI)**:
+  - Added **`Made possible by xDevs`** to every desktop window title bar, embedded Web UI `<title>` / `document.title` and About modal, and CLI launch/help/version/headless startup banners across all four Pandora executables.
+
+## [0.6.21] - 2026-12-15
+
+### Added
+- **New Standalone Application: `Pandora - Characterization` (`Pandora-Characterization`, first function: `VI-Tracer`)**:
+  - Added a standalone interactive I-V curve tracer and semiconductor/component characterization executable (`Pandora-Characterization`) with independent local settings (`Pandora-Characterization.local.json`), non-blocking background sweep worker, and headless `--smoke` verification.
+  - **Multi-Family SMU Driver Library & Embedded Offline Docs (`cal5700-instruments::smu`)**:
+    - Added typed capabilities, compliance/power SOA envelopes, command generators, reply parsers, RAII drop-to-output-off guards (`SmuOutputGuard`), and co-located offline reference guides (`operation.md`, `communication.md`, `service.md`) for:
+      - **Keithley 2400** (SCPI, ±210 V / ±1.05 A / 22 W, 2W/4W Kelvin, Guard)
+      - **HP / Agilent 4142B** (Modular 8-slot DC Source/Monitor mainframe + plug-in module catalog: `41420A` HPSMU, `41421B` MPSMU, `41422A` HCU, `41423A` HVU, `41424A` VS/VMU, `41425A` AFU, and `GNDU`, with `UNT?` slot parsing)
+      - **Keithley 2602** (Dual-Channel TSP/Lua `smua`/`smub`, ±40.4 V / ±3.03 A / 40.4 W per channel)
+      - **Keithley 2635A** (Low-Current TSP/Lua `smua`, ±202 V / ±1.515 A, `1 fA` resolution, Triax Guarded Force/Sense, mandatory hardware Safety Interlock above 40 V)
+      - **Keysight / Agilent U2722A** (3-Channel USB Modular SMU SCPI `@1`/`@2`/`@3`, ±20 V / ±120 mA per channel)
+  - **VI-Tracer Core Sweep Engine & Parameter Extraction (`cal5700-core::vi_tracer`)**:
+    - Supports 2-terminal topologies (Diode/LED, Zener/Breakdown, Resistor/Linear) and 3-terminal transistor families (BJT `Ic` vs `Vce` stepped `Ib`, MOSFET `Id` vs `Vds` stepped `Vgs`, JFET `Id` vs `Vds` stepped `Vgs`) with Linear, Dual/Hysteresis, and Logarithmic sweep spacing, automatic parameter extraction (`R`, `Vf`, `Vz`, `hFE`, `gm`, `Idss`, `Pmax`, compliance count), physics-based offline simulated DUT bench, and full-precision CSV/JSON export.
+  - **Test-Specific Connection & Wiring Diagrams (`Pandora-Characterization`)**:
+    - Added an interactive visual schematic workspace tailored to the active SMU family, plug-in module, 2-wire vs 4-wire Kelvin sense, driven guard/triax shield, and 2-terminal or 3-terminal DUT pinout, paired with a pre-output compliance & interlock safety checklist.
+  - **SMU Transport Safety Gate (`cal5700-transport`)**:
+    - Added `WriteGateMode::SmuCharacterization { allow_hv_above_100v }` enforcing `> 100 V` high-voltage unlock across SCPI, HP 4142B native, and TSP/Lua voltage commands, blocking calibration/NVM writes, and unconditionally permitting emergency output-off commands (`:OUTP OFF`, `CL`, `smua/smub.source.output = OUTPUT_OFF`, `OUTP OFF, (@1:3)`) in every mode.
+
+## [0.6.20] - 2026-12-15
+
+### Added
+- **Non-Destructive `Set as Epoch / Origin` & `Reset Epoch / Origin to Start` (`Pandora-3458A`, `cal5700-core`, Web UI)**:
+  - Added **`Set as Epoch / Origin`** to the graph-point right-click context menu across all `Pandora-3458A` Stacked Monitor and Unit Deep Analyzer plots (both desktop and embedded Web UI).
+  - Non-destructively re-anchors elapsed time (`Day 0.000` / `0.0 h`) and baseline constant `c0` (`Δ = 0.000 ppm`) to the selected sample, recalculating all drift regressions (`ppm/day`, `ppm/yr`), SN18A verdicts, confidence bands, residuals, projections, Allan deviation, 253-constant deltas, and Raw Log / Sample Log table `Δ ppm` from that origin forward while keeping underlying CSV logs completely untouched.
+  - Added a discoverable **`Reset Epoch / Origin to Start`** control in both the plot right-click menu and the analysis toolbars (alongside `Full Session` / `Reset Zoom` in `Stacked Monitor`, `Unit Deep Analyzers`, Raw CSV Log, and Web UI), paired with an unmistakable active origin badge displaying the exact origin sample number and UTC timestamp whenever a custom epoch is active.
+
+### Changed
+- **Unnumbered Peer Navigation Labels (`Pandora-3458A`, Web UI)**:
+  - Removed sequential numeric prefixes (`1.`, `2.`, ..., `7.`) from `Pandora-3458A` left-rail navigation items (`Stacked Monitor`, `Meters & Schedule`, `Tempco & CSV Logs`, `I/O Stream Log`, `Session & Data Import`, `Adjustment`, `Service`), collapsed header view selector, section headings, inline help cross-references, and the embedded Web UI rail.
+
+## [0.6.19] - 2026-12-15
+
+### Added
+- **LAN THP Environmental Stability Correlation & Charts (`Pandora-3458A`, `cal5700-core`)**:
+  - Wired active LAN THP sensor polling (`env_temp_c`, `env_rh_pct`, `env_pressure_hpa`) into every scheduled `Pandora-3458A` capture cycle when enabled.
+  - Added `ThpEnvironmentalAnalysis` to `DeepSlotAnalysis` computing OLS sensitivity (`ppm/°C`, `ppm/%RH`, `ppm/hPa`), `R²`, and internal-minus-ambient thermal rise (`TEMP? - env_temp_c`).
+  - Added a dedicated **`THP`** mode to the Deep Analyzer Tab 1 bottom-right chart with Ambient °C / Humidity %RH / Pressure hPa scatter plots and OLS trend lines.
+- **Mouse-Wheel Selector Stepping (`Pandora-3458A`)**:
+  - Rolling the mouse wheel while hovering over dropdown selectors (`Constant:` in Deep Analyzer and Stacked Monitor, `Cycle Mode:`, `Focus Unit:`, and `Target 3458A:` in Adjustment/Service) increments/decrements the selected parameter without opening the dropdown (preserving `Ctrl+Wheel` UI zoom).
+- **HP 3458A `6. Adjustment` Workspace (`Pandora-3458A`)**:
+  - Added the password-protected external artifact adjustment procedure (`CAL 0` Front/Rear, `CAL 10`, `CAL 10E3`, post-adjustment `ACAL ALL`, security code, and `CALSTR` stamp) directly into the `Pandora-3458A` left navigation rail.
+- **HP 3458A `7. Service` Workspace: Self-Test, Diagnostics & CalRAM Read/Write (`Pandora-3458A`, `cal5700-instruments`, `cal5700-transport`)**:
+  - Added Instrument Footprint & Condition readout (`ID?`, `REV?`, `OPT?`, `TEMP?`, `CALSTR?`, `CALNUM?`, decoded 15-bit `AUXERR?` register, `ERRSTR?` queue drain, `CAL? 2941` overloads, `CAL? 2,1`, `CAL? 1,1`, `CAL? 72`).
+  - Added non-blocking built-in Self-Test (`TEST`), service `ACAL` actions (`DCV`, `OHMS`, `AC`, `ALL`), `SETACV SYNC` A2 PCBA diagnostic mode, `RESET + PRESET NORM`, 253-constant `.dsv` dump, and a unified Self-Test & Fault/Condition History table.
+  - Added `U132` (`DS1220Y`, 2048-byte) CalRAM **Read/Backup** (open, no password required) and **Test Write / 4-Phase Staged NMI Write / 2048-Byte Verify** (strictly gated by both the unlock password and `WriteGateMode::Meter3458ACalRamWriteUnlocked`), with attribution to Ian Johnston's WinGPIB in the Service workspace and About modal.
+- **`CALSTR?` History Recording (`Pandora-3458A`, `cal5700-core`)**:
+  - Queries `CALSTR?` during monitoring cycles, persists it in a backward-compatible `calstr` CSV column on `Cal72Sample`, and displays it in the Deep Analyzer header and Raw Log table.
+
+### Changed
+- **Idle State Label (`Pandora-3458A`, `cal5700-core`)**:
+  - Renamed scheduled idle/pending state displays from `"SOAK"` / `"WARMING UP"` to **`"Idle, pending"`** (and `"IDLE"` in compact rail badges).
+- **Streamlined Left Navigation Rail (`Pandora-3458A`, `Pandora-57xx`, `Pandora-Datron`)**:
+  - Removed the duplicate `"5. Web & OS Service"` left-rail pane in `Pandora-3458A` (covered by the right-side **Options** drawer).
+  - Removed the duplicate `"◀ Hide"` button inside the left panel, keeping the header **`◀ Panels`** toggle as the single collapse/expand control.
+
+### Fixed
+- **Non-Aborting Fault Capture During Monitoring Runs (`cal5700-core`)**:
+  - Cycle faults and `ERRSTR?` errors are now captured directly into the affected meter's history log (`event_kind = "FAULT"`, `err_codes`) without aborting the multi-meter monitoring schedule when instruments remain responsive.
+
+## [0.6.18] - 2026-12-14
+
+### Changed
+- **Intuitive Front-Panel VFD `ON` / `OFF` Toggle (`Pandora-3458A`, `Pandora-57xx`, `Pandora-Datron`)**:
+  - Replaced the `"Blank VFD (DISP OFF,' ')"` checkbox and separate `"VFD ON"` badge with a unified segmented **`Front Panel VFD: [ ON | OFF ]`** toggle control across `Pandora-3458A` slot cards and the HP 3458A settings panel in `Pandora-57xx` / `Pandora-Datron`.
+  - Directly reflects confirmed hardware `DISP?` state and displays explicit **`Pending...`** / **`Pending (cycle)...`** or **`UNKNOWN`** status pills whenever a command is queued/in-flight or hardware state is unverified.
+
+### Fixed
+- **HP 3458A Front-Panel VFD Command Ordering, Error Visibility & Trigger Release (`cal5700-instruments`, `cal5700-core`, `Pandora-3458A`)**:
+  - Fixed a Device Clear ordering race where toggling VFD blanking on a fresh `Hp3458ADriver` session wrote `DISP OFF,' '` before `prepare_for_queries()`, causing the subsequent `DISP?` query to issue IEEE-488 Selected Device Clear right on top of `DISP OFF,' '` and read back `1` (`VFD ON`). `prepare_for_queries()` now runs strictly before `DISP OFF,' '` / `DISP ON`.
+  - Restored free-running trigger arm (`TARM AUTO`) after every live VFD toggle via `release_to_free_run_keeping_display()` (when blanked) or `release_to_free_run()` (when ON) so the 3458A is never left stuck in `TARM HOLD`.
+  - Eliminated silent swallowing of leased-meter, bus-lock timeout, connection, write, and `DISP?` verification failures: all failures now log explicit warnings and set hardware VFD state to `UNKNOWN` rather than leaving a stale `VFD ON` indicator.
+  - Persisted `Pandora-3458A` per-slot VFD preference via `persist_local_state()` on toggle and preserved a slot's `OFF` preference across one-shot `Capture Now` runs while still restoring `DISP ON` on Stop, Abort, Disconnect, and Release to Local.
+
+## [0.6.17] - 2026-12-14
+
+### Fixed
+- **Datron 4708 / 4808 Combined `FxRx=` Function & Range Switching (`cal5700-instruments`)**:
+  - Updated `Datron4708Driver` to emit atomic combined `FxRx=` R2D2 strings (e.g. `F2R1=` for `100 µA` DCI, `F3R1=` for `100 µA` ACI, `F0R6=` for `10 V` DCV, `F4R2=` for `10 Ω` Resistance) whenever switching function or range in `O0=` standby, preventing Option 40 DCI/ACI function-switch rejections when transitioning from higher-numbered voltage/resistance ranges (`R6..R9`), while preserving single-range linearity sweeps without redundant `FxRx=` writes.
+- **Datron `RS1` & `RS3` Wiring Diagrams and Operator Prompts (`Pandora-Datron`)**:
+  - Fixed `RS1` 4-Wire Kelvin DCV/ACV wiring diagram and help text so Datron `I+` and `I-` route to `INPUT HI` and `INPUT LO` on the 3458A for 4-wire Kelvin voltage sensing (while keeping `RS1-4W` resistance routing `I+`/`I-` to `HI SENSE`/`LO SENSE`).
+  - Fixed `RS3` Direct Current and `RS3` External Shunt (`A40B` / `4600`) wiring diagrams and help text so return current routes from Datron `I-` (not `Lo`) to `3458A INPUT LO` and `Shunt I-`.
+- **Fluke 5790A / 5790B Bench Connection & Independent Alternate ACV / ACI Suites (`Pandora-Datron`, `Pandora-57xx`)**:
+  - Restored the `Fluke 5790A / 5790B AC Measurement Standard` configuration card in `1. Bench Connection -> Optional Configurations` for `Pandora-Datron` alongside `Datron Model & Installed Options`.
+  - Prevented `Connect & Verify` from attempting to open a VISA/GPIB session to a Fluke 5790A/5790B when 5790A is not enabled or selected.
+  - Restored independent separation between standard HP 3458A `ACV`/`ACI` suites and `Alternate ACV via Fluke 5790A` / `Alternate ACI via Fluke 5790A` so operators can run standard 3458A ACV/ACI alone, Alternate 5790A ACV/ACI alone, or both in the same campaign.
+  - Hidden Fluke 5790A/5790B configuration rows (`5790A Input`, `5790A Guard`, `5790A Resolution`, `5790A Digital Filter`, and `Fluke 5790A pre-run commands`) inside `Reference Measurement & Timing` whenever 5790A is inactive.
+- **Top Header Narrow-Screen Wrapping & Deduplicated Controls (`Pandora-Datron`, `Pandora-57xx`)**:
+  - Switched the wrapped right-hand top-bar control cluster to `horizontal_wrapped` on narrow/tiny viewports so top-bar buttons wrap cleanly across rows without overlapping.
+  - Kept a single left-panel hide/show control on calibrator suites (`◀ Hide` in the left rail / `☰ Show Panels ▶` in the top bar) and removed duplicate `Config` / `Session` actions from `Options` and `Tools` on calibrator suites.
+
+## [0.6.16] - 2026-12-14
+
+### Added
+- **Fluke 5790B Support & Auto-Detection (`Pandora-57xx`, `Pandora-Datron`)**:
+  - Added `Fluke5790Model` (`Fluke 5790A` / `Fluke 5790B`) selection in `1. Bench Connection` with automatic `*IDN?` model detection during GPIB bus scans and bench connection.
+- **Fluke 5790A / 5790B Maintenance & Diagnostics (`Service & Backups`)**:
+  - Added dedicated controls for **Self-Test** (`*TST?` + `DIAG ALL` with `DIAGFLT CONT`), **Calibration Report Readback** (`CAL_DATE?` + `CAL_RPT?` with extended 120 s timeout and `.txt` export + inline viewer), and **Internal DC Zero** (`CAL_ZERO`) across both `Pandora-57xx` and `Pandora-Datron`.
+- **Dual PDF Certificate Export (`Results & Plots`)**:
+  - Saving a PDF certificate from `Results & Plots` now writes two paired files in the same output directory: a **Simplified Summary PDF** (`*_summary.pdf`, containing the Calibration & Verification Certificate table and Performance Overview chart) and the **Full PDF** (`*.pdf`, adding the Per-Point Sample Readings & Measurement Uncertainty pages).
+- **New `8. DUT WBV Test` Workspace (Option 03 Wideband ACV Flatness)**:
+  - Added a dedicated `DUT WBV Test` section between `DUT AC Flatness` and `Service & Backups` for `10 Hz .. 30 MHz` Wideband ACV flatness characterization using calibrator Option 03 (`WIDEBAND ON`) / Datron Option 70 and Fluke 5790A/5790B Option 03 `WBND` input (`<= 7.0 V RMS`).
+- **Explicit Standalone `GATE` Rows in `3. Test Point Protocol`**:
+  - Added a `+ Add Gate` button and `GATE` function row type in `3. Test Point Protocol` (reorderable via drag handle and editable inline) so operator wiring/safety pauses can be authored explicitly inside any protocol.
+
+### Changed
+- **Fluke 5790A / 5790B AC Voltage Envelope Raised to 1200 V RMS**:
+  - Raised `WriteGateMode::ExtendedStandardOutput` (Fluke `OUT` and Datron `F1`) and `Fluke5790ADriver` `INPUT1`/`INPUT2` ACV ceilings to `1200 V RMS` (`~1697 V pk`) while keeping HP 3458A `VerificationOutput` strictly locked at `700 V RMS / 1000 V pk`.
+- **DUT AC Flatness & WBV Interpolated 2D Surface, Minor Ticks & Log10 PDF Report**:
+  - Replaced the round-dot 2D `Freq x Amp` scatter plot with a smooth inverse-distance interpolated 2D color surface (with measured grid markers overlaid) and added minor ticks on both logarithmic and linear frequency axes.
+  - Updated `write_ac_flatness_pdf_report` with a dedicated Page 2 interpolated 2D surface chart and an enforced `log10` horizontal frequency scale (`1 Hz .. 1.2 MHz` for AC Flatness; `10 Hz .. 30 MHz` for WBV).
+- **Cleaner Header Bar, Table Cell Margins & Context-Aware `NPLC`**:
+  - Removed trailing `v` indicators from header dropdown buttons, deduplicated `Config` vs `Options` menu entries, and removed the redundant `REC` button from the top header.
+  - Added 2 px inner cell margins around all table text in `Grid` and bumped protocol row heights to prevent clipping.
+  - Disabled/grayed out `NPLC` controls (with explanatory tooltip) across `2. Calibration Settings`, `3. Test Point Protocol`, `DUT Linearity`, `DUT AC Flatness`, and `DUT WBV Test` whenever Fluke 5790A/5790B is the active detector and HP 3458A is not used.
+
+### Fixed
+- **DUT AC Flatness Frequency Readback Mismatch**:
+  - Rounded logarithmic and sweep programmed frequencies to integer Hz and aligned Fluke 57xx frequency readback verification tolerance with hardware 4-significant-digit quantization so valid points no longer fail with false `Output readback verification failed` errors.
+- **HV Gate Wiring Input Respecting Configured `INPUT 1` / `INPUT 2`**:
+  - Fixed `WiringGroup::Extended5790AAcv` to respect the user's configured `meter_5790a_input` (`INPUT 1` vs `INPUT 2`) instead of prompting `INPUT 2` above `220 V` when `INPUT 1` is selected for all points.
+- **Header Notification Banner Padding & Truncation**:
+  - Expanded the header toast clip region to prevent border stroke clipping, aligned vertical height with header buttons, and explicitly bounded label width so long notifications truncate cleanly with `...` without clipping the dismiss button.
+
+## [0.6.15] - 2026-12-14
+
+### Fixed
+- **Cross-Platform Linux/macOS Compilation (`cal5700-gui`)**:
+  - Split `hidden_command` in `service_manager.rs` into explicit `#[cfg(windows)]` and `#[cfg(not(windows))]` implementations so non-Windows builds with `-D warnings` no longer fail on an unused `mut` binding when `CREATE_NO_WINDOW` is omitted.
+
+## [0.6.14] - 2026-12-14
+
+### Added
+- **Graph Point Right-Click Context Menu (`Pandora-3458A` Desktop & Web UI)**:
+  - Stationary right-clicks on plotted datapoints (without interfering with right-drag box zoom) open a context menu displaying **`Time Stamp`** (exact UTC timestamp + elapsed day; clicking copies to clipboard) and **`Show in table`** (jumps to the Raw Log / CSV table, scrolls to the exact sample row, and highlights it).
+- **`6. Session & Data Import` Workflow Step (`Pandora-3458A`)**:
+  - Added a dedicated numbered left-panel step consolidating **Session Data Reload** (reload saved CSV histories), **New Fresh Session** (archive CSVs & reset Day-0), and **Import Data for Analysis** (all supported external log importers and example templates).
+
+### Changed
+- **Upright Horizontal Y-Axis Labels (`Pandora-3458A`)**:
+  - Replaced sideways 90°-CCW vertical Y-axis text with crisp upright horizontal axis labels positioned cleanly above the left Y-axis gutter across Stacked Monitor, Small Multiples, and Unit Deep Analyzer plots.
+- **Streamlined `Pandora-3458A` Top Bar & Left Panel**:
+  - Moved the **Background Daemon** status card to the top of the left rail and removed redundant left-panel banner text and the redundant `"Resumed active background CAL? 72 monitoring schedule"` status line.
+  - Removed the top-bar `Session` and `Import Log` dropdowns (eliminating the duplicate `Stop Monitoring` entry), consolidated diagnostic log saving into the `Options` drawer, and moved the live **`Next cycle: HH:MM:SS`** countdown to the left side of the top bar.
+  - Renamed **`Capture Cycle`** to **`Capture Now`** across the desktop header, embedded Web UI, and empty-plot guidance text.
+
+### Fixed
+- **Non-Blocking OS Service Queries & Controls (`Pandora-3458A`, `Pandora-57xx`, `Pandora-Datron`)**:
+  - Moved OS service status queries (`sc.exe`, `systemctl`, `launchctl`) and service install/start/stop/restart/uninstall actions onto background worker threads with `CREATE_NO_WINDOW` on Windows, eliminating the first-click stall when opening the `Options` drawer or `Web & OS Service` panel and showing an explicit `CHECKING...` indicator while queries run.
+
+## [0.6.13] - 2026-12-14
+
+### Added
+- **HP 3458A Front-Panel VFD Display Blanking (`Pandora-3458A`, `Pandora-57xx`, `Pandora-Datron`)**:
+  - Added HPL `DISP OFF,' '`, `DISP ON`, and `DISP?` support in the `Hp3458ADriver` and behavioral simulator (including `WriteGateMode::ReadOnly` allowance so passive monitoring and cleanup paths can always query and restore the VFD).
+  - Exposed a persisted **`Blank VFD during runs (DISP OFF,' ')`** option (default OFF / display ON) per-slot in `Pandora-3458A` (`2. Meters & Schedule`) and in `HP 3458A Metrology Settings` (`1. Bench Connection`) in `Pandora-57xx` and `Pandora-Datron`.
+  - Supports live toggling during active remote runs and monitoring, displays the queried/known `VFD OFF` / `VFD ON` state in settings and on the 3458A readout header, and always restores `DISP ON` cleanly on Stop, Abort, Disconnect, and **Release Instruments to Local Control**.
+- **ARM64 & Intel macOS Release Asset Mapping**:
+  - Extended the on-demand GitHub Releases updater (`updater.rs`) with explicit platform labels and binary asset mappings for `linux-arm64`, `windows-arm64`, and `macos-amd64` alongside existing `windows-amd64`, `linux-amd64`, and `macos-arm64` targets.
+
+### Fixed
+- **Live Scheduled Interval Rescheduling (`Pandora-3458A`)**:
+  - Changing the scheduled ACAL/monitoring interval (or simulated accelerated tick) in `2. Meters & Schedule` while a session is already running now propagates immediately to the active monitor worker via `UpdateCal72Schedule`, recalculating `next_due_utc` from `last_cycle_utc + new_interval` (running promptly if already past due), persisting the updated checkpoint, and refreshing the live countdown without requiring Stop and Restart.
+- **Linux ARM64 (`aarch64-unknown-linux-gnu`) VISA FFI Portability**:
+  - Switched VISA C-string function pointers and description buffers in `cal5700-transport/src/visa.rs` from `i8` to `std::ffi::c_char` (while keeping binary I/O payloads as `u8`) and added `/usr/lib/aarch64-linux-gnu/libvisa.so` to the Linux VISA search list so ARM64 builds compile cleanly without `E0308` signedness mismatches.
+- **`Same-TEMP? Match` Legend Entry (`Pandora-3458A`)**:
+  - Added the gold open-circle **`Same-TEMP? Match`** marker to the external legend of Deep Analyzer Tab 1 (`1. Performance metrics`) whenever iso-thermal matched points are plotted.
+
+## [0.6.12] - 2026-12-14
+
+### Added
+- **Novice Mode & Cleaner Header (`Pandora-57xx` & `Pandora-Datron`)**:
+  - Added a **`Novice Mode`** toggle button in the top header that hides advanced workspace sections (`Test Point Protocol`, `Adjustments`, `DUT AC Flatness`, `Service & Backups`, `I/O Stream Log`, and `Web & OS Service`) for simplified beginner operation without altering underlying functionality.
+  - Removed duplicated settings controls from the top header (Zoom, Dark/Light, Display Bezel, ENG/SCI, and Enter Full Screen) since they are already managed inside the `Options` drawer.
+- **PPS Loops, Macros, Parallel Triggers & Explicit Protocol Gates**:
+  - Added `@macro` / `@call` and `@for` (`in` list, linear `step`, and logarithmic `log`) expansion to the Pandora Protocol Script (`.pps`) parser.
+  - Added `PARALLEL <dev1> <dev2>` / `parallel=...` multi-device trigger directives in `.pps` scripts and `EditableTestPoint`.
+  - Added `GATE "<prompt>"` / `gate=...` operator confirmation gates in `.pps` scripts AND an explicit **`Gate`** column in `3. Test Point Protocol` so operators can insert STBY pause/confirmation gates directly inside any verification protocol.
+- **Protocol Editor Drag-Reorder & Contextual Row Insertion (`Pandora-57xx` & `Pandora-Datron`)**:
+  - Added a `≡` drag handle in the `Action` column of `3. Test Point Protocol` to reorder test points by dragging.
+  - Clicking **`+ Add Point`** now inserts the new row directly beneath the currently selected row.
+- **Fluke 5725A Amplifier Self-Diagnostics & Per-Calibrator Fault History**:
+  - Added dedicated **`5725A Voltage Diag (DV5725)`** and **`5725A Current Diag (DI5725)`** buttons in `Service & Backups`.
+  - Switched self-diagnostics to **`DIAGFLT CONT`** with realistic duration estimates (`~12 min` for mainframe, `~20 min` with `5725A`, `~7 min` for dedicated `5725A` tests), automatic `5725A` detection from `*OPT?`, and per-calibrator fault history CSV logging (`<model>_<serial>_diag_history.csv`).
+- **`I/O Stream Log` Command & Fault Highlighting**:
+  - Color-highlighted `OPER` (green), `STBY` (amber), and `OUT` / `OUT?` (cyan) commands in `I/O Stream Log`, and colored error and fault rows in light red across both the Bus Trace and Activity Log tables.
+
+### Changed
+- **GPIB I/O Timeout in Floating-Point Seconds**:
+  - Changed `GPIB I/O Timeout` in `1. Bench Connection` and `2. Calibration Settings` from milliseconds back to floating-point seconds (`s`).
+- **Lab Ambient Temp Moved to `1. Bench Connection`**:
+  - Moved the manual `Lab Ambient Temp` setting out of `Reference Measurements & Bus Timing` into the `LAN THP Environmental Sensor` card in `1. Bench Connection`.
+- **Unified `Sample Chart` Tab**:
+  - Combined `Live / Strip Chart` and `Sample Detail` into a single unified **`Sample Chart`** tab in `Results & Plots`.
+- **Embedded Web Server Auto-Start Off by Default**:
+  - Changed `WebSecurityConfig::default().enabled` to `false` so the embedded Web UI server does not start automatically on launch unless enabled by the user.
+- **Full-Width Stacked `Service & Backups` Layout**:
+  - Repositioned `Instrument Fault Queue Viewer` below `CalCheck History Records` as stacked full-width cards with horizontally auto-scaling columns.
+- **5790A Keep-Alive Amplitude (`1 mV`)**:
+  - Updated the Alternate `5790A` ACV keep-alive output from `0.1 mV` to **`1 mV`** (`OUT 0.001 V, <freq> HZ; *WAI`).
+- **Removed Duplicated `5790A Pre-Run Cmds` Field**:
+  - Removed the redundant single-line `5790A Pre-Run Cmds:` control in `2. Calibration Settings` (retained in `Pre-Run Custom SCPI / GPIB Commands`).
+
+### Fixed
+- **Header Notification Box Clipping & Auto-Dismiss**:
+  - Anchored and clipped the top header notification banner strictly inside the empty horizontal gap between existing header buttons so it never overlaps controls, and added automatic dismissal timeouts for all live messages.
+- **DMM Range Significant Digits in Test Point Protocol**:
+  - Fixed the `DMM Range` editor in `3. Test Point Protocol` to display full significant digits (e.g. `0.0022` instead of `0.00`).
+- **Opaque, Consistent-Width GUM Histogram Bins**:
+  - Enforced opaque (`alpha = 255`) histogram bars with a consistent minimum width floor relative to the X-axis span so bins never collapse into thin vertical lines on tight distributions.
+- **Captured Resistance Points Display Calibrator `OUT?` Readback**:
+  - Fixed `compute_point_gum_mc` for `OHM` / `OHM2W` points to use the actual calibrator `OUT?` resistance readback (`point.nominal`) instead of the rounded nominal setpoint when inspecting captured points in SI units.
+- **No `RANGELCK ON/OFF` During ACV / ACI Tests**:
+  - Suppressed `RANGELCK ON` and `RANGELCK OFF` commands on AC voltage and AC current functions where calibrators do not support range locking.
+- **Default 57xx Protocol `DC1100V` Minimum Voltage & `10 MΩ` / `19 MΩ` 4-Wire Support**:
+  - Removed the invalid `0 V` locked-range zero point on `DC1100V` (minimum output on the `1100 V` range is `±100 V`, preventing Fault `804`).
+  - Raised the `OHM` 2-wire guarded wiring threshold from `10 MΩ` to `50 MΩ` so `10 MΩ` and `19 MΩ` run in 4-wire `EXTSENSE ON` (`OHMF`) configuration while `100 MΩ` remains 2-wire guarded.
+- **Out-of-Band Transport Error Recovery**:
+  - On out-of-band transport/timeout errors during long operations (`CAL_CHK`, `*TST?`, `DIAG`, or verification points), Pandora now clears the interface (e.g. VXI-11 `DEVICE_ABORT` + `DEVICE_CLEAR`) and returns immediately to idle with the error message instead of issuing follow-up `STBY`/`ISR?` commands that stall the bus.
+
+## [0.6.11] - 2026-12-13
+
+### Added
+- **Per-Point Measurement Retries (`Test Point Protocol`)**:
+  - Added a configurable `Retries` column (default `2`, range `0..=10`) to each test point row in `3. Test Point Protocol` so transient measurement faults retry cleanly before aborting or recording a fault.
+- **Alternate `Fluke 5790A` Source Keep-Alive (`"Do not turn off source"`)**:
+  - Added `"Do not turn off source (0.1 mV keep-alive between 5790A AC points)"` under `2. Calibration Settings` for Alternate 5790A ACV/ACI runs to hold a `0.1 mV` low-potential output between points instead of dropping to `STBY`, avoiding floating cables during range and frequency transitions.
+
+### Changed
+- **Simplified Desktop Table Chrome**:
+  - Removed the extra `Copy`, `Copy with Headers`, `Copy Data`, and `Copy Table with Headers` toolbar buttons, the white focus outline around tables, and extra right-click context-menu chrome so desktop tables retain the clean `v0.6.9` appearance while preserving mouse click-and-drag multi-row/cell selection and `Ctrl+C` (`Cmd+C`) keyboard copy.
+- **Global Session-Only Diagnostics Mode (`"Don't stop with faults or errors"`)**:
+  - Made `dont_stop_on_faults` strictly session-only (`#[serde(skip)]`, always **OFF** on application launch) and wired it globally across **Performance Verification**, **DUT AC Flatness**, and **DUT Linearity** sweeps in both `Pandora-57xx` and `Pandora-Datron`.
+- **Explicit Units in CalCheck Shift Reports & Tables**:
+  - Formatted every shift entry in both the CalCheck PDF report and the `Service & Backups` CalCheck History table with explicit `ppm` or `%` units.
+
+### Fixed
+- **Full-Width Header Notification Banner**:
+  - Removed the 80-character text cap on the top header notification box so messages fill the full available horizontal space between `Help & Wiring` and `Web Off`, ellipsizing only when text genuinely exceeds the available pixel width.
+- **`Fluke 5790A` Transient Low-Level `Underrange` (`status = 5`) Recovery**:
+  - Added automatic transient `status = 5` (`Underrange`) retries in `Fluke5790ADriver::measure_settled()` when the commanded nominal voltage is above the `600 µV` thermal RMS floor, absorbed transient underrange conversions during `reject_first` settling discards, and skipped redundant `INPUT`/`RANGE`/`DFILT` bus re-writes when staying on the same locked range across adjacent frequencies.
+
+## [0.6.10] - 2026-12-13
+
+### Added
+- **Unified Spreadsheet-Grade Table Selection & Copy (`Grid` engine)** across `Results & Plots`, `Test Point Protocol`, `DUT AC Flatness`, `Service & Backups` (CalCheck, Fault Queue, Calibration Vault), `I/O Stream Log`, `Activity Log`, and `Pandora-3458A` `CAL? 72` / `Recent Readings`:
+  - Single-cell click selection (synchronized with active plot point in `Results`), rectangular range drag, column-1 whole-row drag, `Ctrl+Click` / `Cmd+Click` disjoint row toggle, `Shift+Click` / `Shift+Arrows` range extension, `Ctrl+A` / `Cmd+A` visible dataset selection, `Shift+Space` current-row selection, and `F2` / double-click / right-click inline substring inspection.
+  - Three structured clipboard modes: `Ctrl+C` / `Cmd+C` (exact displayed text without headers, including single `1×1` cells), `Ctrl+Shift+H` / `Cmd+Shift+H` (displayed text with headers), and `Ctrl+Shift+D` / `Cmd+Shift+D` (**Copy Data** — full-precision IEEE-754 numeric values for spreadsheets and `pandas`, unit headers or companion unit columns for mixed ranges, split THP columns, and formula-injection protection on text starting with `=`, `+`, `-`, `@`).
+  - Selection and copy keyboard shortcut documentation in [`README.md`](README.md#selecting-measurements-and-copying-tables).
+- **Web UI Structured Table Copy & Incremental Log Polling**:
+  - Multi-cell selection + TSV copy (`Ctrl+C`, `Copy`, `Copy Data`), live-update deferral during active drag/selection, and stale-response rejection in the embedded Web UI, covered by `crates/cal5700-gui/tests/web_copy.cjs`.
+  - Monotonic `activity_log_seq` and optional `?log_seq=<N>` incremental delta responses (`activity_log_delta: true`) on `GET /api/state` while keeping bare `GET /api/state` full-history compatible.
+- **Embedded Unicode PDF Typography**:
+  - Embedded `DejaVuSans.ttf`, `DejaVuSans-Bold.ttf`, and updated `DejaVuSansMono.ttf` with glyph-advance measurement across regular, bold, and monospace faces for clean `±`, `Ω`, `µ`, and `°C` rendering and copy-paste across PyMuPDF, PDFium, and `pypdf`.
+
+### Changed
+- **Uncapped Full-Session I/O Stream & Activity Logs**:
+  - Removed the 5,000-entry hard cap from `BusMonitor`, desktop `I/O Stream Log`, `Activity Log`, abort diagnostics, and Web UI history so full multi-hour sessions remain inspectable and exportable until cleared.
+  - Added `O(1)` pure-append and `O(|selected|)` pure-prepend selection remapping for 50k+ live traces, zero-allocation ASCII case-insensitive filtering with cached filtered indices in `I/O Stream Log`, and pre-sized diagnostic export buffers.
+
+### Fixed
+- Fixed missing top/left outer selection borders on row `0` and column `0` in `Grid`.
+- Fixed `Escape` leaking from grid selection clearing into fullscreen-exit handlers, focus surrender when clicking/resizing column headers, and keyboard interception while another text widget is editing.
+- Fixed stale selections and synchronized plot highlights surviving dataset/profile/snapshot switches with reused `0..N` indices.
+- Fixed PDF banner title collisions with the right status badge (`232 mm`), adjacent header collisions (`Test Point` / `Cal Range`) via `1.55 mm` inter-column gutters and per-column alignment, and AC Flatness / Linearity X-axis tick labels overflowing past the `287 mm` border.
+
+## [0.6.9] - 2026-12-12
+
+- Added slide-out `Options` drawer and hideable left navigation rail across the desktop suite.
+- Fixed swapped `Dark` / `Light` theme toggle labels.
+- Added explicit empty-plot placeholders before first sample capture and a collapsible `Recent Readings` table chevron (default 5 rows, configurable) on the `Pandora-3458A` Stacked Monitor.
+
+## [0.6.8] - 2026-12-12
+
+- Rendered `Pandora-3458A` Stacked Monitor graphs and controls immediately on Day-0 and 1-sample baselines.
+
+## [0.6.7] - 2026-12-12
+
+- Added immediate GPIB bus clear recovery and `Fluke 5790A` `1000 V` safety range parking on stop, abort, or timeout.
+- Introduced **Pandora Protocol Script (PPS)** v1.0 (`docs/PPS-SPEC.md`) and Draw.io architecture diagrams (`docs/architecture/`).
+
+## [0.6.6] - 2026-12-12
+
+- Expanded full-range calibration protocols, `Fluke 5790A` granular AC suites, `Datron 4808` protocol fixes, password-free dry-run adjustment preview, and full-screen tablet mode (`Escape` / exit button).
+
+## [0.6.5] - 2026-12-11
+
+- Added selectable VFD display themes, redesigned `Connect the Bench` UX with inline simulator profiles and collapsible optional hardware settings, embedded MCP server support, and live plot / results selection fixes.
+
+## [0.6.4] - 2026-12-11
+
+- Enforced hardware state certainty checks on connect/test across `HP 3458A`, `Datron 4708/4808`, and `Fluke 5790A`, and cleared cold `3458A` FIFO replies in the GPIB scanner.
+
+## [0.6.3] - 2026-12-11
+
+- Added macOS Apple Silicon (`macos-arm64`) standalone release builds and deduplicated slot updates in concurrent `CAL? 72` stability tests.
+
+## [0.6.2] - 2026-12-11
+
+- Shipped the 10-section workspace architecture, standalone `Fluke 5790A` operation, 2D `DUT AC Flatness` sweeps, full `*TST? + DIAG` self-diagnostics, and `SunCAL` CLI + PDF certificate unit/range fixes.
+- Removed redundant legacy binary aliases from release artifacts (strictly `Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`).
+
+## [0.6.1] - 2026-12-11
+
+- Added Datron bench defaults, PAD 16 presets, model persistence, and headless/web SimBench connect support.
+
+## [0.6.0] - 2026-12-11
+
+- Renamed the suite to **Pandora** (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`), added [`PANDORA.md`](PANDORA.md), aligned `5725A` / `5730A` / `Datron` / `SunCAL` protocol compliance, and updated per-model help documentation.
+
+## [0.5.6] - 2026-12-10
+
+- Added `Fluke 5790A` ACV/ACI workflow, `OHM 2W` and `RANGELCK` zero checks, `CAL_RPT` / `CAL_ZERO` service tools, real-sample GUM plots, and `DejaVu Sans Mono` PDF gauges.
+
+## [0.5.5] - 2026-12-09
+
+- Locked modal window widths to prevent horizontal creep on About and dialog windows, backed by a 40-frame modal QA gate.
+
+## [0.5.4] - 2026-12-09
+
+- Fixed top readout deck height feedback loop in `57xx` and `Datron` desktop apps and added multi-frame layout QA verification.
+
+## [0.5.3] - 2026-12-09
+
+- Applied `HP 3458A` and `Fluke 5720A` protocol and HFL tier fixes, host `SunCAL` PDF links, and streamlined INL caps.
+
+## [0.5.2] - 2026-12-09
+
+- Metrology, UI, and protocol updates across `57xx`, `Datron`, and `3458A` applications, including full 253-constant `HP 3458A` `CAL?` viewer support.
+
+## [0.5.1] - 2026-12-08
+
+- Added `xdg-open` and `open` support for opening report directories in OS file managers on Unix systems.
+
+## [0.5.0] - 2026-12-07
+
+- Enabled cross-platform OS service helpers and full Linux/Windows build parity.
+
+## [0.3.0] - 2026-12-06
+
+- Added parallel `HP 3458A` `ACAL`, 2×2 stability & tempco charts, integrated HTML help, and OS service integration.
+
+## [0.2.0] - 2026-12-05
+
+- Initial standalone multi-binary release (`v0.2.0`–`v0.2.4`) with `HP 3458A` input protection notice, Pentahose/Hexahose cabling guides, live in-gate harness selector, and on-demand GitHub update checker.
+
+## [0.1.0] - 2026-12-03
+
+- Initial release with Rust workspace (`cal5700-transport`, `cal5700-instruments`, `cal5700-core`, `cal5700-gui`) and Linux Wayland/X11 + Windows desktop support.
+
+[0.6.10]: https://github.com/Cyclotronic/Pandora/compare/v0.6.9...v0.6.10
+[0.6.9]: https://github.com/Cyclotronic/Pandora/compare/v0.6.8...v0.6.9
+[0.6.8]: https://github.com/Cyclotronic/Pandora/compare/v0.6.7...v0.6.8
+[0.6.7]: https://github.com/Cyclotronic/Pandora/compare/v0.6.6...v0.6.7
+[0.6.6]: https://github.com/Cyclotronic/Pandora/compare/v0.6.5...v0.6.6
+[0.6.5]: https://github.com/Cyclotronic/Pandora/compare/v0.6.4...v0.6.5
+[0.6.4]: https://github.com/Cyclotronic/Pandora/compare/v0.6.3...v0.6.4
+[0.6.3]: https://github.com/Cyclotronic/Pandora/compare/v0.6.2...v0.6.3
+[0.6.2]: https://github.com/Cyclotronic/Pandora/compare/v0.6.1...v0.6.2
+[0.6.1]: https://github.com/Cyclotronic/Pandora/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/Cyclotronic/Pandora/compare/v0.5.6...v0.6.0
+[0.5.6]: https://github.com/Cyclotronic/Pandora/compare/v0.5.5...v0.5.6
+[0.5.5]: https://github.com/Cyclotronic/Pandora/compare/v0.5.4...v0.5.5
+[0.5.4]: https://github.com/Cyclotronic/Pandora/compare/v0.5.3...v0.5.4
+[0.5.3]: https://github.com/Cyclotronic/Pandora/compare/v0.5.2...v0.5.3
+[0.5.2]: https://github.com/Cyclotronic/Pandora/compare/v0.5.1...v0.5.2
+[0.5.1]: https://github.com/Cyclotronic/Pandora/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/Cyclotronic/Pandora/compare/v0.3.0...v0.5.0
+[0.3.0]: https://github.com/Cyclotronic/Pandora/compare/v0.2.4...v0.3.0
+[0.2.0]: https://github.com/Cyclotronic/Pandora/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/Cyclotronic/Pandora/releases/tag/v0.1.0

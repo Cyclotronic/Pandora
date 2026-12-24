@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "family": "keithley2600_series",
+  "endpoint": {
+    "backend": "simulated",
+    "profile": "Keithley 2600 Series",
+    "pad": 26
+  },
+  "hp4142_slots": {
+    "slots": [
+      "hp41420_a_hpsmu",
+      "empty",
+      "hp41421_b_mpsmu",
+      "hp41421_b_mpsmu",
+      "hp41424_a_vs_vmu",
+      "empty",
+      "empty",
+      "empty"
+    ]
+  },
+  "k2400_series": {
+    "units": [
+      {
+        "unit_index": 1,
+        "model": "k2400",
+        "gpib_pad": 24
+      }
+    ]
+  },
+  "k2600_series": {
+    "nodes": [
+      {
+        "node_id": 1,
+        "model": "k2602_a_b",
+        "gpib_pad": 26
+      }
+    ]
+  },
+  "electrometer_model": "k6517_b",
+  "k6430_option": "mainframe_with_pre_amp",
+  "channel_map": {
+    "common_return_channel": null,
+    "sense_monitor_channel": null,
+    "guard_channel": null,
+    "custom_terminal_notes": {}
+  },
+  "delta_mode": {
+    "enabled": false,
+    "detector": "keithley2182_a",
+    "detector_endpoint": {
+      "backend": "simulated",
+      "profile": "Keithley 2182A",
+      "pad": 7
+    },
+    "detector_channel": 1,
+    "detector_nplc": 1.0,
+    "alternating_cycles": 3,
+    "source_delay_ms": 10,
+    "cancel_thermal_emf": true
+  },
+  "topology": "three_terminal_bjt_output",
+  "sim_dut": "npn_bjt2_n2222",
+  "primary": {
+    "channel_id": 1,
+    "source_mode": "voltage",
+    "scale": "linear",
+    "start": 0.0,
+    "stop": 10.0,
+    "points": 41,
+    "compliance_limit": 0.05,
+    "sense_mode": "four_wire_kelvin",
+    "guard_enabled": true,
+    "nplc": 1.0,
+    "settling_ms": 5,
+    "pulse_mode": false,
+    "pulse_width_ms": 1.0
+  },
+  "secondary": {
+    "enabled": true,
+    "channel_id": 2,
+    "source_mode": "current",
+    "start": 0.00002,
+    "step": 0.00004,
+    "count": 5,
+    "compliance_limit": 5.0
+  },
+  "allow_hv_above_100v": false,
+  "interlock_state": "closed_ready"
+}

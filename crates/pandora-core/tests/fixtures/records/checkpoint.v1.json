@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "updated_at_utc": "2026-03-14T09:00:00Z",
+  "monitoring_active": true,
+  "last_cycle_utc": "2026-03-14T08:00:00Z",
+  "next_due_utc": "2026-03-14T12:00:00Z",
+  "config": {
+    "slots": [
+      {
+        "slot_id": "slot_1",
+        "label": "3458A #1 (Primary)",
+        "enabled": true,
+        "endpoint": {
+          "backend": "visa",
+          "resource": "GPIB0::22::INSTR"
+        },
+        "csv_override": null,
+        "blank_display": false
+      },
+      {
+        "slot_id": "slot_2",
+        "label": "3458A #2",
+        "enabled": false,
+        "endpoint": {
+          "backend": "visa",
+          "resource": "GPIB0::23::INSTR"
+        },
+        "csv_override": null,
+        "blank_display": false
+      },
+      {
+        "slot_id": "slot_3",
+        "label": "3458A #3",
+        "enabled": false,
+        "endpoint": {
+          "backend": "visa",
+          "resource": "GPIB0::24::INSTR"
+        },
+        "csv_override": null,
+        "blank_display": false
+      },
+      {
+        "slot_id": "slot_4",
+        "label": "3458A #4",
+        "enabled": false,
+        "endpoint": {
+          "backend": "visa",
+          "resource": "GPIB0::25::INSTR"
+        },
+        "csv_override": null,
+        "blank_display": false
+      }
+    ],
+    "poll_mode": "acal_dcv_and_query",
+    "interval_minutes": 240,
+    "sim_accelerated_secs": 4,
+    "run_noise_probe": false,
+    "noise_nplc": 100.0,
+    "noise_samples": 10,
+    "run_aperture_linearity_probe": false,
+    "log_dir": "cal72_logs",
+    "auto_resume_on_launch": true,
+    "io_timeout_secs": 10,
+    "acal_dcv_wait_secs": 130,
+    "acal_all_wait_secs": 780,
+    "drift_limit_ppm_per_day": 0.05,
+    "save_all_253_constants": true,
+    "thp_sensor": {
+      "enabled": false,
+      "host": "127.0.0.1",
+      "port": 10001,
+      "timeout_ms": 1500
+    }
+  }
+}

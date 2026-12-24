@@ -1,0 +1,17 @@
+[package]
+name = "pandora-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Shared ratatui + crossterm terminal UI library for the Pandora electrical metrology suite."
+
+[dependencies]
+ratatui.workspace = true
+crossterm.workspace = true
+chrono.workspace = true
+serde.workspace = true
+pandora-core.workspace = true
+pandora-datavisualization.workspace = true

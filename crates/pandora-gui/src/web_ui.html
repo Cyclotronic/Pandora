@@ -1,0 +1,3467 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Pandora - Electrical Metrology &amp; 3458A Stability Console</title>
+<style>
+  :root[data-theme="dark"] {
+    --top-bg: #070b12;
+    --top-border: #26344a;
+    --bg: #0a0e17;
+    --rail-bg: #0e1420;
+    --card-bg: #141d2d;
+    --card-alt: #0f1623;
+    --border: #2c3c56;
+    --border-strong: #566c8c;
+    --fg: #f8fafc;
+    --fg-sec: #cbd5e1;
+    --fg-muted: #94a3b8;
+    --accent: #0ea5e9;
+    --accent-soft: rgba(14, 165, 233, 0.18);
+    --good: #10b981;
+    --pass: #0284c7;
+    --warn: #f59e0b;
+    --bad: #ef4444;
+    --grid: rgba(148, 163, 184, 0.16);
+    --shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+  }
+  :root[data-theme="light"] {
+    --top-bg: #0f172a;
+    --top-border: #334155;
+    --bg: #cfd8e4;
+    --rail-bg: #dde5f0;
+    --card-bg: #ffffff;
+    --card-alt: #eef3f9;
+    --border: #8fa1b8;
+    --border-strong: #475569;
+    --fg: #090e17;
+    --fg-sec: #1e293b;
+    --fg-muted: #475569;
+    --accent: #026ac7;
+    --accent-soft: rgba(2, 106, 199, 0.14);
+    --good: #057a55;
+    --pass: #0369a1;
+    --warn: #b45309;
+    --bad: #b91c1c;
+    --grid: rgba(71, 85, 105, 0.22);
+    --shadow: 0 3px 10px rgba(15, 23, 42, 0.12);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 14px;
+    line-height: 1.4;
+  }
+  .mono { font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace; }
+  header.topbar {
+    background: var(--top-bg);
+    border-bottom: 1px solid var(--top-border);
+    color: #f1f5f9;
+    padding: 8px 16px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    position: sticky;
+    top: 0;
+    z-index: 40;
+  }
+  .brand {
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    color: #38bdf8;
+    font-size: 16px;
+    margin-right: 6px;
+  }
+  .spacer { flex: 1 1 auto; }
+  button, select, input[type="text"], input[type="password"], input[type="number"] {
+    font: inherit;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--card-alt);
+    color: var(--fg);
+    padding: 5px 11px;
+  }
+  header.topbar button {
+    background: #182234;
+    border-color: #384a66;
+    color: #f1f5f9;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 13px;
+  }
+  header.topbar button.active-area {
+    background: #0284c7;
+    border-color: #7dd3fc;
+    color: #ffffff;
+  }
+  button { cursor: pointer; font-weight: 600; transition: filter 0.12s; }
+  button:hover { filter: brightness(1.1); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-good { background: #059669 !important; border-color: #34d399 !important; color: #fff !important; }
+  .btn-warn { background: #d97706 !important; border-color: #fbbf24 !important; color: #fff !important; }
+  .btn-danger { background: #dc2626 !important; border-color: #f87171 !important; color: #fff !important; }
+  .btn-accent { background: var(--accent) !important; border-color: var(--accent) !important; color: #fff !important; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 5px; font-size: 11.5px; font-weight: 700;
+  }
+  .chip-good { background: var(--good); color: #fff; }
+  .chip-pass { background: var(--pass); color: #fff; }
+  .chip-warn { background: var(--warn); color: #111; }
+  .chip-bad { background: var(--bad); color: #fff; }
+  .chip-muted { background: var(--card-alt); border: 1px solid var(--border); color: var(--fg-sec); }
+
+  .shell {
+    display: grid;
+    grid-template-columns: 256px minmax(0, 1fr);
+    min-height: calc(100vh - 50px);
+  }
+  @media (max-width: 920px) {
+    .shell { grid-template-columns: 1fr; }
+    aside.rail { border-right: none !important; border-bottom: 1px solid var(--border); }
+  }
+  aside.rail {
+    background: var(--rail-bg);
+    border-right: 1px solid var(--border);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .rail-sec {
+    font-size: 11px; font-weight: 700; letter-spacing: 0.06em;
+    color: var(--fg-muted); margin: 8px 4px 2px;
+  }
+  .rail-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 10px; border-radius: 7px; cursor: pointer;
+    border: 1px solid transparent; font-weight: 600; color: var(--fg);
+    background: transparent; text-align: left; width: 100%;
+  }
+  .rail-item:hover { background: var(--accent-soft); }
+  .rail-item.sel { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 7px; flex-shrink: 0; }
+
+  main.content { padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
+  .card {
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 13px 15px;
+    box-shadow: var(--shadow);
+  }
+  .card-title { font-size: 15.5px; font-weight: 700; margin: 0 0 8px 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 600px) { .kpi-grid { grid-template-columns: 1fr; } }
+  .kpi {
+    background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; box-shadow: var(--shadow);
+  }
+  .kpi-lbl { font-size: 12px; font-weight: 700; color: var(--fg-sec); }
+  .kpi-val { font-size: 19px; font-weight: 800; margin: 3px 0; }
+  .kpi-sub { font-size: 11.5px; color: var(--fg-muted); }
+
+  .bezel-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 900px) { .bezel-grid { grid-template-columns: 1fr; } }
+  .bezel {
+    background: #06090f; border: 1px solid #384a66; border-radius: 9px;
+    padding: 12px 16px; color: #cbd5e1;
+  }
+  .bezel-digits-src { font-size: 26px; font-weight: 800; color: #fbbf24; margin: 4px 0; }
+  .bezel-digits-dmm { font-size: 26px; font-weight: 800; color: #38e0f8; margin: 4px 0; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12.8px; }
+  th, td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--fg-sec); font-weight: 700; background: var(--card-alt); position: sticky; top: 0; }
+  tr:hover td { background: var(--accent-soft); }
+  tr.row-highlight td { background: rgba(56, 189, 248, 0.28) !important; font-weight: 700; }
+  .tbl-wrap { overflow-x: auto; max-height: 250px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
+  canvas.plot { width: 100%; display: block; border: 1px solid var(--border); border-radius: 6px; background: var(--card-alt); }
+  #plot-ctx-menu {
+    position: fixed; display: none; z-index: 250; min-width: 230px;
+    background: var(--card-bg); border: 1px solid var(--border-strong); border-radius: 7px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45); padding: 6px;
+  }
+  #plot-ctx-menu .ctx-hdr {
+    display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700;
+    color: var(--fg); padding: 4px 6px 6px 6px; border-bottom: 1px solid var(--border); margin-bottom: 4px;
+  }
+  #plot-ctx-menu button {
+    display: block; width: 100%; text-align: left; border: none; background: transparent;
+    padding: 6px 8px; border-radius: 5px; font-size: 12.2px; color: var(--fg); cursor: pointer;
+  }
+  #plot-ctx-menu button:hover { background: var(--accent-soft); }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-bottom: 6px; }
+  .pill-btn { padding: 4px 10px; font-size: 12.5px; border-radius: 6px; }
+  .pill-btn.sel { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(5, 8, 15, 0.72);
+    display: none; align-items: center; justify-content: center; z-index: 100; padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    background: var(--card-bg); border: 1px solid var(--border-strong);
+    border-radius: 10px; padding: 18px 20px; width: 100%; max-width: 560px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 1000px) { .two-col { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <span class="brand" id="app-brand">Pandora</span>
+  <button id="btn-version" onclick="openAboutModal()" title="View build revision &amp; check GitHub for updates" style="font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:4px 9px;border-color:#38bdf8;color:#bae6fd">v0.6.0</button>
+  <span id="hdr-stale-tab" class="chip chip-bad" style="display:none" role="alert" aria-live="assertive">This tab is out of date — reload</span>
+  <span id="hdr-host-offline" class="chip chip-bad" style="display:none" role="status" aria-live="polite">Offline, missing connection to the host app</span>
+  <button id="tab-drift" class="active-area" onclick="setArea('drift')">3458A Drift &amp; U180 Lab <span id="hdr-drift-tag"></span></button>
+  <button id="tab-cal" onclick="setArea('cal')">5700 / 5720A Calibration <span id="hdr-cal-tag"></span></button>
+  <button id="btn-import-log" onclick="openImportModal()">Import 3458A Log...</button>
+  <button onclick="exportConfigBundle()" id="btn-exp-cfg">Export Config</button>
+  <button id="btn-fresh-session" class="btn-warn" onclick="openFreshModal()">New Fresh Session...</button>
+  <button id="btn-wiring-help" onclick="window.open('/help','_blank')">Help &amp; Wiring ↗</button>
+  <div class="spacer"></div>
+  <button id="btn-mon-toggle" class="btn-good" onclick="toggleMonitor()">Start New Session</button>
+  <button id="btn-poll-now" onclick="pollMonitorNow()">Capture Now</button>
+  <button id="btn-pin" onclick="openPinModal()">PIN Status</button>
+  <button onclick="toggleTheme()" id="btn-theme">Light</button>
+  <button id="btn-emg-stby" class="btn-danger" onclick="emergencyStandby()" title="Reset All: immediately aborts all workers, drops outputs to STANDBY, sends GPIB Clear/Reset, and returns to Start/Idle">Reset All</button>
+</header>
+
+<div id="hdr-endpoint-conflict" role="alert" aria-live="assertive" style="display:none;background:#7f1d1d;color:#fecaca;border-bottom:2px solid #ef4444;padding:8px 16px;font-size:13px;font-weight:600"></div>
+
+<div class="shell">
+  <aside class="rail" id="left-rail"></aside>
+  <main class="content" id="main-view"></main>
+</div>
+
+<!-- About & Check for Updates Modal -->
+<div class="modal-backdrop" id="about-modal">
+  <div class="modal" style="max-width:640px">
+    <h3 style="margin-top:0" id="about-title">About &amp; Software Updates</h3>
+    <div id="about-identity" class="card" style="padding:10px 12px;margin-bottom:10px;background:var(--card-alt);font-size:13px"></div>
+    <div class="toolbar" style="margin-bottom:10px">
+      <button class="btn-accent" id="btn-run-upd-check" onclick="runWebUpdateCheck(true)">Check GitHub for Updates</button>
+      <button onclick="window.open('https://github.com/Cyclotronic/Pandora/releases','_blank')">Open Releases Page ↗</button>
+      <button id="btn-about-help" onclick="window.open('/help','_blank')">Wiring &amp; Procedure Help ↗</button>
+    </div>
+    <div id="about-upd-result" class="card" style="padding:12px;background:var(--card-alt);font-size:13px;color:var(--fg-sec)">
+      On-demand update check (no background telemetry). Click <strong>Check GitHub for Updates</strong> to compare this build against the latest published release.
+    </div>
+    <div class="toolbar" style="justify-content:flex-end;margin-top:12px">
+      <button onclick="closeModals()">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- New Fresh Session Modal -->
+<div class="modal-backdrop" id="fresh-modal">
+  <div class="modal">
+    <h3 style="margin-top:0" id="fresh-title">Start New Fresh Session</h3>
+    <p id="fresh-desc" style="color:var(--fg-sec);font-size:13px"></p>
+    <div id="fresh-err" style="color:var(--bad);font-size:12.5px;margin:6px 0"></div>
+    <div class="toolbar" id="fresh-actions" style="justify-content:flex-end;margin-top:10px"></div>
+  </div>
+</div>
+
+<!-- PIN Unlock Modal -->
+<div class="modal-backdrop" id="pin-modal">
+  <div class="modal">
+    <h3 style="margin-top:0">Unlock Operator Control</h3>
+    <p style="color:var(--fg-sec);font-size:13px">
+      This instance has a Control PIN configured (factory default: <code>901</code>). Viewing live readouts, 2x2 Deep Analyzer charts, iso-thermal matching, and CSV downloads work in Read-Only mode; enter your PIN to unlock instrument control and imports.
+    </p>
+    <div class="toolbar">
+      <input type="password" id="pin-input" placeholder="Enter Control PIN (default: 901)..." style="flex:1" onkeydown="if(event.key==='Enter')submitPin()" />
+      <button class="btn-accent" onclick="submitPin()">Unlock</button>
+      <button onclick="closeModals()">Cancel</button>
+    </div>
+    <div id="pin-err" style="color:var(--bad);font-size:12.5px;margin-top:6px"></div>
+  </div>
+</div>
+
+<!-- External Log Upload & Session Seed Modal -->
+<div class="modal-backdrop" id="import-modal">
+  <div class="modal">
+    <h3 style="margin-top:0">Import External 3458A Log / Dump</h3>
+    <p style="color:var(--fg-sec);font-size:12.5px">
+      Supports Ian Johnston WinGPIB CSVs, <code>tin-/3458a_diag</code> logs &amp; cal dumps, xDevs X18 pipe/semicolon DSVs, and TestController exports.
+    </p>
+    <div class="toolbar">
+      <label>Format:</label>
+      <select id="imp-fmt">
+        <option value="auto">Auto-Detect External 3458A Log</option>
+        <option value="wingpib">Ian Johnston WinGPIB 3458A CSV</option>
+        <option value="3458a_diag">tin-/3458a_diag Log / Cal Dump</option>
+        <option value="x18">xDevs X18 Pipe / Semicolon DSV</option>
+        <option value="xdevs_legacy">xDevs legacy (do not use)</option>
+        <option value="testcontroller">TestController CSV / TAB</option>
+        <option value="generic">Generic Timestamp + CAL? 72 CSV</option>
+      </select>
+      <label>Into:</label>
+      <select id="imp-slot"></select>
+    </div>
+    <div class="toolbar" style="margin-top:8px">
+      <input type="file" id="imp-file" accept=".csv,.dsv,.tsv,.txt,.log" />
+      <label><input type="checkbox" id="imp-merge" checked /> Merge with existing</label>
+    </div>
+    <div id="imp-msg" style="font-size:12.5px;margin:8px 0;color:var(--fg-sec)"></div>
+    <div class="toolbar" style="justify-content:flex-end">
+      <button onclick="submitImport(false)">Import Only</button>
+      <button class="btn-good" onclick="submitImport(true)">Import &amp; Start Session</button>
+      <button onclick="closeModals()">Close</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const SLOT_COLORS = ['#56b4e9', '#00c48f', '#e69f00', '#cc79a7', '#38bdf8', '#f06e34'];
+const SLOT_COLORS_LIGHT = ['#0072b2', '#00946c', '#c65d00', '#a23b80', '#0369a1', '#b9380c'];
+
+let S = {
+  area: 'drift',
+  driftSub: 'stack', // 'stack' | number (unit index)
+  calSub: 'status',
+  token: localStorage.getItem('cal5700_token') || '',
+  theme: localStorage.getItem('cal5700_web_theme') || 'dark',
+  vis: {},
+  showTempComp: true,
+  showCone: false,
+  constKey: 'CAL72',
+  compLtz: true,
+  deepSlot: 0,
+  deepSub: 0,
+  winMode: 'full',
+  winA: 0,
+  winB: 10,
+  rezero: false,
+  isoTarget: null,
+  isoTol: 0.055,
+  state: null,
+  hostOffline: false,
+  controlSeq: 0,
+  staleTab: false,
+  activityLogFull: [],
+  activityLogSeq: null,
+  busEventsFull: [],
+  busEventsSeq: null,
+  ioFilterText: '',
+  ioFilterDir: 'ALL',
+  tpDraft: null,
+  tpDirty: false,
+  tpMsg: '',
+  cfgMsg: '',
+  resMsg: '',
+  flatMsg: '',
+  linMsg: '',
+  slotSamplesFull: [],
+  slotSamplesEpochs: [],
+  completedResultsFull: [],
+  completedResultsEpoch: null,
+  deep: null,
+  deepKey: '',
+  epochOrigin: {},
+  timeAxisMode: (typeof localStorage !== 'undefined' && localStorage.getItem('pandora_time_axis_mode')) || 'elapsed_since_epoch',
+  timeAxisUserOverride: (typeof localStorage !== 'undefined' && !!localStorage.getItem('pandora_time_axis_mode'))
+};
+
+function setTimeAxisMode(mode) {
+  S.timeAxisMode = (mode === 'timestamp') ? 'timestamp' : 'elapsed_since_epoch';
+  S.timeAxisUserOverride = true;
+  try { localStorage.setItem('pandora_time_axis_mode', S.timeAxisMode); } catch (_) {}
+  render();
+}
+
+function timeAxisToggleHtml() {
+  const isTs = S.timeAxisMode === 'timestamp';
+  return `<span style="display:inline-flex;gap:3px;align-items:center;border:1px solid var(--border);border-radius:6px;padding:2px 4px;background:var(--card-alt)">
+    <button class="pill-btn ${!isTs ? 'btn-primary' : ''}" style="padding:2px 8px;font-size:11.5px" onclick="setTimeAxisMode('elapsed_since_epoch')">${!isTs ? '● ' : ''}Elapsed</button>
+    <button class="pill-btn ${isTs ? 'btn-primary' : ''}" style="padding:2px 8px;font-size:11.5px" onclick="setTimeAxisMode('timestamp')">${isTs ? '● ' : ''}Timestamp</button>
+  </span>`;
+}
+
+function parseUtcSecs(tsStr, fallbackSecs) {
+  if (!tsStr) return fallbackSecs;
+  const ms = Date.parse(tsStr);
+  return Number.isFinite(ms) ? ms / 1000 : fallbackSecs;
+}
+
+function formatUtcTick(unixSecs, spanSecs) {
+  const d = new Date(unixSecs * 1000);
+  if (!Number.isFinite(d.getTime())) return '';
+  const pad = n => String(n).padStart(2, '0');
+  const yr = d.getUTCFullYear(), mo = pad(d.getUTCMonth() + 1), dy = pad(d.getUTCDate());
+  const hh = pad(d.getUTCHours()), mm = pad(d.getUTCMinutes()), ss = pad(d.getUTCSeconds());
+  if (spanSecs < 6 * 3600) return `${hh}:${mm}:${ss}`;
+  if (spanSecs < 14 * 86400) return `${mo}-${dy} ${hh}:${mm}`;
+  return `${yr}-${mo}-${dy}`;
+}
+
+function formatElapsedTick(secs, spanSecs) {
+  const sp = Math.abs(spanSecs);
+  let unit = 's', div = 1;
+  if (sp >= 7776000) { unit = 'mo'; div = 2592000; }
+  else if (sp >= 172800) { unit = 'd'; div = 86400; }
+  else if (sp >= 7200) { unit = 'h'; div = 3600; }
+  else if (sp >= 120) { unit = 'min'; div = 60; }
+  const v = secs / div;
+  const dec = (sp / div) < 2 ? 2 : ((sp / div) < 20 ? 1 : 0);
+  return `${v.toFixed(dec)} ${unit}`;
+}
+
+function getSlotEpochIdx(slotIdx) {
+  const sl = S.state && S.state.cal72_slots && S.state.cal72_slots[slotIdx];
+  if (!sl || !sl.samples || !sl.samples.length) return 0;
+  const idx = S.epochOrigin[slotIdx];
+  return (typeof idx === 'number' && idx > 0 && idx < sl.samples.length) ? idx : 0;
+}
+
+function getSlotEpochLabel(slotIdx) {
+  const idx = getSlotEpochIdx(slotIdx);
+  if (idx <= 0) return null;
+  const s = S.state.cal72_slots[slotIdx].samples[idx];
+  const ts = (s.timestamp_utc || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC');
+  return `Sample #${idx + 1} (${ts})`;
+}
+
+function getEpochSamples(sl, slotIdx) {
+  const ep = getSlotEpochIdx(slotIdx);
+  if (ep <= 0) {
+    return sl.samples.map((p, si) => ({
+      origIdx: si,
+      p,
+      elapsed_hours: p.elapsed_hours,
+      cal72_ppm: p.cal72_ppm
+    }));
+  }
+  const orig = sl.samples[ep];
+  const t0Ms = Date.parse(orig.timestamp_utc || '') || 0;
+  const c0 = (orig.cal72_value != null && Math.abs(orig.cal72_value) > 1e-12) ? orig.cal72_value : null;
+  const baseH = orig.elapsed_hours || 0;
+  const basePpm = orig.cal72_ppm || 0;
+  return sl.samples.slice(ep).map((p, k) => {
+    const tMs = Date.parse(p.timestamp_utc || '') || 0;
+    const eh = (t0Ms && tMs) ? Math.max(0, (tMs - t0Ms) / 3600000) : Math.max(0, (p.elapsed_hours || 0) - baseH);
+    const ppm = (c0 != null && p.cal72_value != null)
+      ? ((p.cal72_value - c0) / c0) * 1e6
+      : ((p.cal72_ppm || 0) - basePpm);
+    return { origIdx: ep + k, p, elapsed_hours: eh, cal72_ppm: ppm };
+  });
+}
+
+function setSlotEpochOrigin(slotIdx, sampleIdx) {
+  const sl = S.state && S.state.cal72_slots && S.state.cal72_slots[slotIdx];
+  if (!sl || !sl.samples || !sl.samples.length) return;
+  const clamped = Math.max(0, Math.min(sampleIdx, sl.samples.length - 1));
+  if (clamped === 0) {
+    delete S.epochOrigin[slotIdx];
+  } else {
+    S.epochOrigin[slotIdx] = clamped;
+  }
+  S.deepKey = '';
+  if (typeof S.driftSub === 'number') {
+    fetchDeepAndRender();
+  } else {
+    const stackCard = document.getElementById('cv-stack-1');
+    if (stackCard) stackCard.closest('.card').remove();
+    render();
+  }
+}
+
+function resetSlotEpochOrigin(slotIdx) {
+  if (slotIdx == null) {
+    S.epochOrigin = {};
+  } else {
+    delete S.epochOrigin[slotIdx];
+  }
+  S.deepKey = '';
+  if (typeof S.driftSub === 'number') {
+    fetchDeepAndRender();
+  } else {
+    const stackCard = document.getElementById('cv-stack-1');
+    if (stackCard) stackCard.closest('.card').remove();
+    render();
+  }
+}
+
+document.documentElement.setAttribute('data-theme', S.theme);
+document.getElementById('btn-theme').textContent = S.theme === 'dark' ? 'Light Mode' : 'Dark Mode';
+
+function slotColor(i) {
+  const arr = S.theme === 'dark' ? SLOT_COLORS : SLOT_COLORS_LIGHT;
+  return arr[i % arr.length];
+}
+
+function verdictClass(v) {
+  if (!v) return 'chip-muted';
+  if (v === 'ReferenceGrade') return 'chip-good';
+  if (v === 'HealthyPass') return 'chip-pass';
+  if (v === 'MarginalWatch') return 'chip-warn';
+  if (v === 'Sn18aDriftFail' || v === 'CriticalHardwareFault') return 'chip-bad';
+  return 'chip-muted';
+}
+function verdictLabel(v) {
+  return ({
+    CollectingBaseline: 'BASELINE',
+    WarmingUpNominal: 'WARMING UP',
+    ReferenceGrade: 'REF GRADE',
+    HealthyPass: 'SN18A PASS',
+    MarginalWatch: 'WATCH',
+    Sn18aDriftFail: 'SN18A FAIL (U180)',
+    CriticalHardwareFault: 'A3 FAULT'
+  })[v] || v || '—';
+}
+
+async function api(path, method='GET', body=null) {
+  const opts = { method, headers: {} };
+  if (S.token) opts.headers['X-Pandora-Token'] = S.token;
+  if (method !== 'GET') opts.headers['X-Pandora-Seq'] = String(S.controlSeq);
+  if (body !== null) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  if (res.status === 401 && path !== '/api/auth') {
+    openPinModal();
+    throw new Error('PIN required');
+  }
+  if (res.status === 409) {
+    // The server refuses a control request whose sequence is not the current one.
+    let info = null;
+    try { info = await res.clone().json(); } catch (_) {}
+    if (info && (info.code === 'stale_control_seq' || info.code === 'missing_control_seq')) {
+      S.staleTab = true;
+      updateStaleTabBanner();
+      throw new Error('STALE_TAB');
+    }
+  }
+  if (!res.ok) {
+    throw new Error('HTTP ' + res.status);
+  }
+  const out = await res.json();
+  if (out && typeof out.control_seq === 'number') noteControlSeq(out.control_seq);
+  return out;
+}
+
+function noteControlSeq(n) {
+  // Sequence numbers only move forward; a late poll must not move the tab backwards.
+  if (n > S.controlSeq) S.controlSeq = n;
+}
+
+function updateStaleTabBanner() {
+  const el = document.getElementById('hdr-stale-tab');
+  if (el) el.style.display = S.staleTab ? 'inline-flex' : 'none';
+}
+
+function toggleTheme() {
+  S.theme = S.theme === 'dark' ? 'light' : 'dark';
+  localStorage.setItem('cal5700_web_theme', S.theme);
+  document.documentElement.setAttribute('data-theme', S.theme);
+  document.getElementById('btn-theme').textContent = S.theme === 'dark' ? 'Light Mode' : 'Dark Mode';
+  render();
+}
+
+function setArea(a) {
+  S.area = a;
+  document.getElementById('tab-drift').classList.toggle('active-area', a === 'drift');
+  document.getElementById('tab-cal').classList.toggle('active-area', a === 'cal');
+  render();
+}
+
+function openDeep(idx) {
+  S.area = 'drift';
+  S.driftSub = idx;
+  S.deepSlot = idx;
+  S.isoTarget = null;
+  S.deepKey = '';
+  document.getElementById('tab-drift').classList.add('active-area');
+  document.getElementById('tab-cal').classList.remove('active-area');
+  fetchDeepAndRender();
+}
+
+let stateSeq = 0;
+let deepSeq = 0;
+let isTableDragging = false;
+let activeDragTable = null;
+let pendingTableUpdate = false;
+
+function tableToTSV(table) {
+  if (!table) return '';
+  const rows = Array.from(table.querySelectorAll('tr'));
+  return rows.map(tr => {
+    const cells = Array.from(tr.querySelectorAll('th, td'));
+    return cells.map(cell => {
+      let txt = (cell.innerText !== undefined ? cell.innerText : cell.textContent) || '';
+      return txt.trim().replace(/\t/g, ' ').replace(/[\r\n]+/g, ' ');
+    }).join('\t');
+  }).filter(r => r.length > 0).join('\n');
+}
+
+function fallbackCopyText(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  ta.style.top = '-9999px';
+  ta.style.opacity = '0';
+  ta.setAttribute('readonly', '');
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch (_) {
+    ok = false;
+  }
+  document.body.removeChild(ta);
+  return ok;
+}
+
+async function copyTextToClipboard(text) {
+  if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText && (typeof window === 'undefined' || window.isSecureContext !== false)) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      return fallbackCopyText(text);
+    }
+  }
+  return fallbackCopyText(text);
+}
+
+async function copyTableWithHeadersTSV(tableOrSelector, btn) {
+  const table = (typeof tableOrSelector === 'string')
+    ? document.querySelector(tableOrSelector)
+    : (tableOrSelector && tableOrSelector.tagName === 'TABLE'
+        ? tableOrSelector
+        : (tableOrSelector && tableOrSelector.closest ? tableOrSelector.closest('table') : null));
+  if (!table) return '';
+  const tsv = tableToTSV(table);
+  await copyTextToClipboard(tsv);
+  if (btn) {
+    const orig = btn.textContent;
+    btn.textContent = 'Copied TSV!';
+    setTimeout(() => { btn.textContent = orig; }, 1500);
+  }
+  return tsv;
+}
+
+function isTableSelectionLive(table) {
+  if (!table) return false;
+  if (isTableDragging && (activeDragTable === table || !activeDragTable)) return true;
+  const sel = (typeof window !== 'undefined' && window.getSelection) ? window.getSelection() : null;
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  try {
+    const range = sel.getRangeAt(0);
+    if (!range) return false;
+    if (table.contains(sel.anchorNode) || table.contains(sel.focusNode)) return true;
+    const common = range.commonAncestorContainer;
+    if (common && (table.contains(common) || table === common)) return true;
+    if (range.intersectsNode && range.intersectsNode(table)) return true;
+  } catch (_) {}
+  return false;
+}
+
+function isAnyTableSelectionLive() {
+  if (isTableDragging) return true;
+  const sel = (typeof window !== 'undefined' && window.getSelection) ? window.getSelection() : null;
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  try {
+    const range = sel.getRangeAt(0);
+    if (!range) return false;
+    const common = range.commonAncestorContainer;
+    const el = (common && common.nodeType === 1) ? common : (common ? common.parentElement : null);
+    if (el && el.closest('table')) return true;
+    if (sel.anchorNode) {
+      const aEl = (sel.anchorNode.nodeType === 1) ? sel.anchorNode : sel.anchorNode.parentElement;
+      if (aEl && aEl.closest('table')) return true;
+    }
+    if (sel.focusNode) {
+      const fEl = (sel.focusNode.nodeType === 1) ? sel.focusNode : sel.focusNode.parentElement;
+      if (fEl && fEl.closest('table')) return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+function coalescePendingUpdates() {
+  if (pendingTableUpdate) {
+    pendingTableUpdate = false;
+    render();
+  }
+}
+
+function handleGridCopyEvent(e) {
+  const sel = (typeof window !== 'undefined' && window.getSelection) ? window.getSelection() : null;
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+
+  let range;
+  try {
+    range = sel.getRangeAt(0);
+  } catch (_) {
+    return;
+  }
+  if (!range) return;
+
+  const startNode = range.startContainer;
+  const endNode = range.endContainer;
+  const startEl = (startNode && startNode.nodeType === 1) ? startNode : (startNode ? startNode.parentElement : null);
+  const endEl = (endNode && endNode.nodeType === 1) ? endNode : (endNode ? endNode.parentElement : null);
+
+  const startCell = startEl ? startEl.closest('th, td') : null;
+  const endCell = endEl ? endEl.closest('th, td') : null;
+
+  // If outside of a table, let native copy handle it
+  if (!startCell && !endCell && !(startEl && startEl.closest('table'))) return;
+
+  // Single cell selection (or native substring inside a single cell):
+  // Scope is strictly grid multi-cell selections, preserving native substring!
+  if (startCell && endCell && startCell === endCell) {
+    return;
+  }
+
+  // Find the common table
+  const table = (startCell && startCell.closest('table')) || (endCell && endCell.closest('table')) || startEl.closest('table');
+  if (!table) return;
+
+  // If cells belong to different tables, let native copy handle it
+  if (!startEl || !endEl || startEl.closest('table') !== endEl.closest('table')) return;
+
+  // Multi-cell grid selection: extract rows and columns as TSV
+  const rows = Array.from(table.querySelectorAll('tr'));
+  const tsvRows = [];
+
+  for (const tr of rows) {
+    const cells = Array.from(tr.querySelectorAll('th, td')).filter(cell => {
+      try {
+        if (range.intersectsNode) {
+          return range.intersectsNode(cell);
+        }
+        if (sel.containsNode) {
+          return sel.containsNode(cell, true);
+        }
+      } catch (_) {}
+      return false;
+    });
+
+    if (cells.length > 0) {
+      const rowTxt = cells.map(c => {
+        let t = (c.innerText !== undefined ? c.innerText : c.textContent) || '';
+        return t.trim().replace(/\t/g, ' ').replace(/[\r\n]+/g, ' ');
+      }).join('\t');
+      tsvRows.push(rowTxt);
+    }
+  }
+
+  if (tsvRows.length > 0) {
+    const tsv = tsvRows.join('\n');
+    if (e && e.clipboardData && e.clipboardData.setData) {
+      e.clipboardData.setData('text/plain', tsv);
+      if (typeof e.preventDefault === 'function') {
+        e.preventDefault();
+      }
+    }
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('mousedown', (e) => {
+    const tbl = e.target && e.target.closest && e.target.closest('table');
+    if (tbl) {
+      isTableDragging = true;
+      activeDragTable = tbl;
+    }
+  });
+
+  const releaseTable = () => {
+    const wasDragging = isTableDragging;
+    isTableDragging = false;
+    activeDragTable = null;
+    if (wasDragging && !isAnyTableSelectionLive() && pendingTableUpdate) {
+      coalescePendingUpdates();
+    }
+  };
+  document.addEventListener('mouseup', releaseTable);
+  document.addEventListener('pointercancel', releaseTable);
+  if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('blur',releaseTable);
+
+  document.addEventListener('selectionchange', () => {
+    if (!isTableDragging && !isAnyTableSelectionLive() && pendingTableUpdate) {
+      coalescePendingUpdates();
+    }
+  });
+
+  document.addEventListener('copy', (e) => {
+    handleGridCopyEvent(e);
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.tableToTSV = tableToTSV;
+  window.fallbackCopyText = fallbackCopyText;
+  window.copyTextToClipboard = copyTextToClipboard;
+  window.copyTableWithHeadersTSV = copyTableWithHeadersTSV;
+  window.handleGridCopyEvent = handleGridCopyEvent;
+  window.isTableSelectionLive = isTableSelectionLive;
+  window.isAnyTableSelectionLive = isAnyTableSelectionLive;
+  window.coalescePendingUpdates = coalescePendingUpdates;
+}
+
+async function fetchDeepAndRender() {
+  if (typeof S.driftSub !== 'number') { render(); return; }
+  const req = {
+    slot_idx: S.driftSub,
+    constant_key: S.constKey,
+    compensate_ltz_steps: S.compLtz,
+    mode: S.winMode,
+    param_a: S.winA,
+    param_b: S.winB,
+    rezero: S.rezero,
+    ref_temp_c: null,
+    iso_target_c: S.isoTarget,
+    iso_tol_c: S.isoTol,
+    epoch_origin_idx: getSlotEpochIdx(S.driftSub) || null
+  };
+  const key = JSON.stringify(req) + ':' + ((S.state && S.state.cal72_slots[S.driftSub]) ? S.state.cal72_slots[S.driftSub].samples.length : 0);
+  if (key !== S.deepKey) {
+    const seq = ++deepSeq;
+    try {
+      const res = await api('/api/deep', 'POST', req);
+      if (seq < deepSeq) return;
+      S.deep = res;
+      S.deepKey = key;
+    } catch (_) {}
+  }
+  render();
+}
+
+function updateHostOfflineBanner() {
+  const el = document.getElementById('hdr-host-offline');
+  if (!el) return;
+  el.style.display = S.hostOffline ? 'inline-flex' : 'none';
+}
+
+async function pollState() {
+  const seq = ++stateSeq;
+  try {
+    const qs = [];
+    if (S.activityLogSeq !== null) qs.push('log_seq=' + S.activityLogSeq);
+    if (S.busEventsSeq !== null) qs.push('io_seq=' + S.busEventsSeq);
+    if (S.slotSamplesEpochs.length > 0 && S.slotSamplesFull.length === S.slotSamplesEpochs.length) {
+      qs.push('slot_counts=' + S.slotSamplesFull.map(arr => arr.length).join(','));
+      qs.push('slot_epochs=' + S.slotSamplesEpochs.join(','));
+    }
+    if (S.completedResultsEpoch !== null) {
+      qs.push('results_len=' + S.completedResultsFull.length);
+      qs.push('results_epoch=' + S.completedResultsEpoch);
+    }
+    const stateUrl = qs.length > 0 ? ('/api/state?' + qs.join('&')) : '/api/state';
+    const st = await api(stateUrl);
+    if (seq < stateSeq) return;
+    if (st && st.activity_log_delta) {
+      if (Array.isArray(st.activity_log) && st.activity_log.length > 0) {
+        S.activityLogFull = st.activity_log.concat(S.activityLogFull);
+      }
+    } else if (st) {
+      S.activityLogFull = Array.isArray(st.activity_log) ? st.activity_log.slice() : [];
+    }
+    if (st && st.bus_events_delta) {
+      if (Array.isArray(st.bus_events_tail) && st.bus_events_tail.length > 0) {
+        S.busEventsFull = st.bus_events_tail.concat(S.busEventsFull);
+      }
+    } else if (st) {
+      S.busEventsFull = Array.isArray(st.bus_events_tail) ? st.bus_events_tail.slice() : [];
+    }
+    if (st) {
+      S.activityLogSeq = (typeof st.activity_log_seq === 'number') ? st.activity_log_seq : null;
+      st.activity_log = S.activityLogFull;
+      S.busEventsSeq = (typeof st.bus_events_seq === 'number') ? st.bus_events_seq : null;
+      st.bus_events_tail = S.busEventsFull;
+      if (st.completed_results_delta) {
+        if (Array.isArray(st.completed_results) && st.completed_results.length > 0) {
+          S.completedResultsFull = S.completedResultsFull.concat(st.completed_results);
+        }
+      } else {
+        S.completedResultsFull = Array.isArray(st.completed_results) ? st.completed_results.slice() : [];
+      }
+      S.completedResultsEpoch = (typeof st.completed_results_epoch === 'number') ? st.completed_results_epoch : null;
+      st.completed_results = S.completedResultsFull;
+      if (Array.isArray(st.cal72_slots)) {
+        const nextFull = [];
+        const nextEpochs = [];
+        st.cal72_slots.forEach((sl, idx) => {
+          const prev = Array.isArray(S.slotSamplesFull[idx]) ? S.slotSamplesFull[idx] : [];
+          let merged;
+          if (sl.samples_delta) {
+            merged = (Array.isArray(sl.samples) && sl.samples.length > 0) ? prev.concat(sl.samples) : prev;
+          } else {
+            merged = Array.isArray(sl.samples) ? sl.samples.slice() : [];
+          }
+          nextFull.push(merged);
+          nextEpochs.push(typeof sl.samples_epoch === 'number' ? sl.samples_epoch : 0);
+          sl.samples = merged;
+        });
+        S.slotSamplesFull = nextFull;
+        S.slotSamplesEpochs = nextEpochs;
+      }
+    }
+    S.state = st;
+    if (st && typeof st.control_seq === 'number' && !S.staleTab) {
+      // A page that keeps polling has seen the current state; one that was asleep or is
+      // replaying an old request has not, and the server rejects it.
+      noteControlSeq(st.control_seq);
+    }
+    S.hostOffline = false;
+    updateHostOfflineBanner();
+    updateHeader();
+    if (typeof S.driftSub === 'number') {
+      await fetchDeepAndRender();
+    } else {
+      render();
+    }
+  } catch (err) {
+    if (seq < stateSeq) return;
+    if (err && err.message === 'PIN required') {
+      S.hostOffline = false;
+      updateHostOfflineBanner();
+      return;
+    }
+    S.hostOffline = true;
+    updateHostOfflineBanner();
+  }
+}
+
+function updateHeader() {
+  const st = S.state;
+  if (!st) return;
+  const brand = document.getElementById('app-brand');
+  const verBtn = document.getElementById('btn-version');
+  if (verBtn && st.app_version && !S.updBadgeCustom) {
+    verBtn.textContent = 'v' + st.app_version;
+  }
+  const tabDrift = document.getElementById('tab-drift');
+  const tabCal = document.getElementById('tab-cal');
+  const btnImport = document.getElementById('btn-import-log');
+  const btnMon = document.getElementById('btn-mon-toggle');
+  const btnPoll = document.getElementById('btn-poll-now');
+  const btnFresh = document.getElementById('btn-fresh-session');
+  const btnEmg = document.getElementById('btn-emg-stby');
+  const conflictBanner = document.getElementById('hdr-endpoint-conflict');
+  const conflicts = Array.isArray(st.endpoint_conflicts) ? st.endpoint_conflicts : [];
+  if (conflictBanner) {
+    if (conflicts.length > 0) {
+      conflictBanner.style.display = 'block';
+      conflictBanner.textContent = conflicts.map(c => c.message).join(' | ');
+    } else {
+      conflictBanner.style.display = 'none';
+      conflictBanner.textContent = '';
+    }
+  }
+  if (btnPoll) btnPoll.disabled = conflicts.length > 0;
+  if (btnMon && !st.cal72_active) btnMon.disabled = conflicts.length > 0;
+
+  if (st.app_flavor === 'study3458a') {
+    document.title = 'Pandora - 3458A Stability Lab';
+    if (brand) brand.textContent = 'Pandora - 3458A Stability Lab';
+    S.area = 'drift';
+    if (tabDrift) tabDrift.style.display = 'none';
+    if (tabCal) tabCal.style.display = 'none';
+    if (btnEmg) btnEmg.style.display = 'none';
+    if (btnImport) btnImport.style.display = '';
+    if (btnMon) btnMon.style.display = '';
+    if (btnPoll) btnPoll.style.display = '';
+    if (btnFresh) btnFresh.style.display = '';
+  } else if (st.app_flavor === 'cal57xx' || st.app_flavor === 'datron4708') {
+    const subTitle = st.app_flavor === 'datron4708'
+      ? 'Pandora - Datron 4708 / 4808 Metrology'
+      : 'Pandora - 5700A / 5720A / 5730A Metrology';
+    document.title = subTitle;
+    if (brand) brand.textContent = subTitle;
+    S.area = 'cal';
+    if (tabDrift) tabDrift.style.display = 'none';
+    if (tabCal) tabCal.style.display = 'none';
+    if (btnImport) btnImport.style.display = 'none';
+    if (btnMon) btnMon.style.display = 'none';
+    if (btnPoll) btnPoll.style.display = 'none';
+    if (btnFresh) btnFresh.style.display = '';
+    if (btnEmg) btnEmg.style.display = '';
+  }
+
+  document.getElementById('hdr-drift-tag').textContent = st.cal72_polling_now ? '• ACAL' : (st.cal72_active ? '• LIVE' : '');
+  document.getElementById('hdr-cal-tag').textContent = st.phase_running ? `(${Math.round(st.phase_progress*100)}%)` : '';
+  const totSamples = (st.cal72_slots || []).reduce((a, s) => a + (s.samples ? s.samples.length : 0), 0);
+  if (st.cal72_active) {
+    btnMon.textContent = 'Stop (Local)';
+    btnMon.className = 'btn-warn';
+  } else {
+    btnMon.textContent = totSamples > 0 ? 'Resume Session' : 'Start New Session';
+    btnMon.className = 'btn-good';
+  }
+  const pBtn = document.getElementById('btn-pin');
+  if (!st.pin_required) {
+    pBtn.textContent = 'Control: Open';
+    pBtn.className = '';
+  } else if (st.authenticated) {
+    pBtn.textContent = 'PIN Unlocked';
+    pBtn.className = 'btn-good';
+  } else {
+    pBtn.textContent = 'Locked (Enter PIN)';
+    pBtn.className = 'btn-warn';
+  }
+}
+
+function renderRail() {
+  const rail = document.getElementById('left-rail');
+  const st = S.state;
+  if (!st) { rail.innerHTML = '<div class="rail-sec">Connecting...</div>'; return; }
+
+  if (S.area === 'drift') {
+    let html = `<div class="rail-sec">3458A DRIFT &amp; U180 LAB</div>`;
+    const totPts = st.cal72_slots.reduce((a, s) => a + s.samples.length, 0);
+    html += `<button class="rail-item ${S.driftSub==='stack'?'sel':''}" onclick="S.driftSub='stack';render()">
+      <span>Stacked Monitor</span><span class="chip chip-muted">${st.cal72_active?'LIVE':totPts+' pts'}</span>
+    </button>`;
+    html += `<div class="rail-sec">UNIT DEEP ANALYZERS</div>`;
+    st.cal72_slots.forEach((sl, i) => {
+      const sel = S.driftSub === i ? 'sel' : '';
+      const vc = verdictClass(sl.analysis.verdict);
+      const vl = verdictLabel(sl.analysis.verdict).split(' ')[0];
+      html += `<button class="rail-item ${sel}" onclick="openDeep(${i})">
+        <span style="display:flex;align-items:center;overflow:hidden;text-overflow:ellipsis"><span class="dot" style="background:${slotColor(i)}"></span>${esc(sl.label)}</span>
+        <span class="chip ${vc}">${vl}</span>
+      </button>`;
+    });
+    html += `<div class="spacer"></div>
+      <div class="card" style="padding:10px;font-size:12px">
+        <div style="font-weight:700;color:${st.cal72_active?'var(--good)':'var(--fg-muted)'}">
+          ${st.cal72_active ? 'BACKGROUND DAEMON: ACTIVE' : 'BACKGROUND DAEMON: IDLE'}
+        </div>
+        ${st.cal72_next_due_secs != null && st.cal72_active ? `<div class="mono" style="margin-top:3px;color:var(--accent)">Next cycle: ${fmtDur(st.cal72_next_due_secs)}</div>` : ''}
+        <div style="color:var(--fg-muted);margin-top:3px">${esc(st.cal72_status_text)}</div>
+      </div>`;
+    rail.innerHTML = html;
+  } else {
+    const flatPts = (st.ac_flatness_records || []).length;
+    const wbvPts = (st.wbv_records || []).length;
+    const linPts = (st.linearity_records || []).length;
+    const cfgPts = (st.run_config && st.run_config.custom_points_count) || 0;
+    const ioPts = st.bus_events_total ?? (st.bus_events_tail || []).length;
+    rail.innerHTML = `
+      <div class="rail-sec">CALIBRATION WORKFLOW</div>
+      <button class="rail-item ${S.calSub==='status'?'sel':''}" onclick="S.calSub='status';render()"><span>Bench Connection &amp; Status</span><span class="chip ${st.phase_running?'chip-warn':'chip-muted'}">${st.phase_running?'RUN':'IDLE'}</span></button>
+      <button class="rail-item ${S.calSub==='settings'?'sel':''}" onclick="S.calSub='settings';render()"><span>Calibration Settings</span></button>
+      <button class="rail-item ${S.calSub==='protocol'?'sel':''}" onclick="S.calSub='protocol';render()"><span>Test Points Editor</span><span class="chip chip-muted">${cfgPts}</span></button>
+      <button class="rail-item ${S.calSub==='results'?'sel':''}" onclick="S.calSub='results';render()"><span>Results &amp; Plots</span><span class="chip chip-muted">${st.completed_results.length}</span></button>
+      <button class="rail-item ${S.calSub==='ac_flatness'?'sel':''}" onclick="S.calSub='ac_flatness';render()"><span>DUT AC Flatness</span><span class="chip ${st.ac_flatness_running?'chip-warn':'chip-muted'}">${st.ac_flatness_running?'RUN':flatPts+' pts'}</span></button>
+      <button class="rail-item ${S.calSub==='wbv'?'sel':''}" onclick="S.calSub='wbv';render()"><span>DUT WBV Test</span><span class="chip ${st.wbv_running?'chip-warn':'chip-muted'}">${st.wbv_running?'RUN':wbvPts+' pts'}</span></button>
+      <button class="rail-item ${S.calSub==='linearity'?'sel':''}" onclick="S.calSub='linearity';render()"><span>DUT Linearity</span><span class="chip ${st.linearity_running?'chip-warn':'chip-muted'}">${st.linearity_running?'RUN':linPts+' pts'}</span></button>
+      <button class="rail-item ${S.calSub==='io_log'?'sel':''}" onclick="S.calSub='io_log';render()"><span>I/O Stream Log</span><span class="chip chip-muted">${ioPts}</span></button>
+      <button class="rail-item ${S.calSub==='log'?'sel':''}" onclick="S.calSub='log';render()"><span>Activity Log</span></button>
+      <div class="spacer"></div>
+      <div class="card" style="padding:9px;font-size:12px;margin-bottom:6px">
+        <div style="font-weight:700;color:${st.phase_running?'var(--warn)':'var(--fg-muted)'}">${st.phase_running ? (st.campaign_paused ? 'PAUSED' : 'RUNNING') : 'IDLE'} • ${Math.round((st.phase_progress||0)*100)}%</div>
+        <div style="color:var(--fg-sec);margin-top:3px;word-break:break-word">${esc(st.phase_title || 'Ready')}</div>
+      </div>
+      <button onclick="benchConnect()" class="btn-accent" style="padding:8px">Connect &amp; Poll Bench</button>
+      ${st.phase_running ? `<button onclick="toggleCampaignPause()" class="btn-warn" style="padding:8px;margin-top:4px">${st.campaign_paused ? 'Resume Run' : 'Pause Run'}</button>` : ''}
+      <button onclick="benchDisconnect()" style="padding:8px;margin-top:4px">Disconnect (GTL Local)</button>
+    `;
+  }
+}
+
+function render() {
+  renderRail();
+  const main = document.getElementById('main-view');
+  const st = S.state;
+  if (!st) { main.innerHTML = '<div class="card">Loading live telemetry...</div>'; return; }
+
+  if (S.area === 'cal') {
+    renderCalArea(main, st);
+  } else if (typeof S.driftSub === 'number') {
+    if (isAnyTableSelectionLive()) { pendingTableUpdate = true; return; }
+    renderDeepAnalyzer(main, st, S.driftSub);
+    for (const table of main.querySelectorAll('table')) {
+      const button = document.createElement('button');
+      button.textContent = 'Copy Table with Headers TSV';
+      button.className = 'pill-btn';
+      button.onclick = () => copyTableWithHeadersTSV(table, button);
+      table.before(button);
+    }
+  } else {
+    renderStackedMonitor(main, st);
+  }
+}
+
+function renderStackedMonitor(main, st) {
+  let unitChecks = st.cal72_slots.map((sl, i) => {
+    if (S.vis[i] === undefined) S.vis[i] = true;
+    return `<label style="display:inline-flex;align-items:center;gap:4px;font-weight:700;color:${slotColor(i)}">
+      <input type="checkbox" ${S.vis[i]?'checked':''} onchange="S.vis[${i}]=this.checked;drawStackedPlots()" />
+      ${esc(sl.label)} (${sl.samples.length})
+    </label>
+    <button class="pill-btn" style="color:${slotColor(i)}" onclick="openDeep(${i})">Analyze -&gt;</button>`;
+  }).join(' ');
+
+  let totSamples = 0;
+  let rows = st.cal72_slots.map((sl, i) => {
+    totSamples += sl.samples ? sl.samples.length : 0;
+    const a = sl.analysis;
+    const alpha = a.temp_decoupled_ppm_per_day;
+    const alphaCi = a.alpha_ci95_ppm_per_day;
+    const alphaCol = alpha == null ? 'inherit' : (Math.abs(alpha) > 0.43 ? 'var(--bad)' : (Math.abs(alpha) > 0.20 ? 'var(--warn)' : 'var(--good)'));
+    const alphaTxt = alpha != null
+      ? `${fmtSigned(alpha,3)}${alphaCi != null ? ' ± ' + alphaCi.toFixed(3) : ''} ppm/d`
+      : '—';
+    return `<tr>
+      <td><span class="dot" style="background:${slotColor(i)}"></span><strong>${esc(sl.label)}</strong></td>
+      <td><span class="chip ${verdictClass(a.verdict)}">${verdictLabel(a.verdict)}</span></td>
+      <td class="mono">${a.elapsed_days.toFixed(1)}d (${a.sample_count})</td>
+      <td class="mono">${a.latest_cal72 != null ? a.latest_cal72.toFixed(8) : '—'}</td>
+      <td class="mono">${a.net_delta_ppm != null ? fmtSigned(a.net_delta_ppm,3)+' ppm' : '—'}</td>
+      <td class="mono">${a.sn18a_endpoint_ppm_per_day != null ? fmtSigned(a.sn18a_endpoint_ppm_per_day,3)+'/d' : '—'}</td>
+      <td class="mono" style="font-weight:700;color:${alphaCol}">${alphaTxt}</td>
+      <td class="mono">${a.tempco_ppm_per_c != null ? fmtSigned(a.tempco_ppm_per_c,2)+'/°C' : '—'}</td>
+      <td class="mono">${a.modal_temp_c != null ? a.modal_temp_c.toFixed(1)+' °C' : '—'}</td>
+      <td class="mono">${a.mean_rms_noise_ppm != null ? a.mean_rms_noise_ppm.toFixed(3)+' ppm' : '—'}</td>
+      <td>
+        <button class="pill-btn btn-accent" onclick="openDeep(${i})">Analyze -&gt;</button>
+        <button class="pill-btn" onclick="downloadSlotCsv(${i})">CSV</button>
+      </td>
+    </tr>`;
+  }).join('');
+
+  const existingTable = document.getElementById('tbl-health-summary');
+  const existingBody = document.getElementById('tbl-health-summary-body');
+  const isTableLive = existingTable && isTableSelectionLive(existingTable);
+
+  if (existingTable && existingBody && document.getElementById('cv-stack-1')) {
+    if (isTableLive) {
+      pendingTableUpdate = true;
+    } else {
+      existingBody.innerHTML = rows;
+    }
+  } else {
+    main.innerHTML = `
+      <div class="card">
+        <div class="toolbar">
+          <span class="card-title" style="margin:0">Synchronized Stacked Stability Graphs</span>
+          ${unitChecks}
+          <div class="spacer"></div>
+          ${totSamples > 0 ? `<button class="pill-btn btn-warn" onclick="openFreshModal()">New Fresh Session...</button>` : ''}
+        </div>
+        <div class="toolbar" style="font-size:12.5px;color:var(--fg-sec)">
+          <label><input type="checkbox" ${S.showTempComp?'checked':''} onchange="S.showTempComp=this.checked;drawStackedPlots()" /> Temp-Normalized (dashed)</label>
+          <label><input type="checkbox" ${S.showCone?'checked':''} onchange="S.showCone=this.checked;drawStackedPlots()" /> Show ±Limit Cone</label>
+          ${timeAxisToggleHtml()}
+          ${(() => {
+            const activeEps = st.cal72_slots.map((sl, i) => {
+              const lbl = getSlotEpochLabel(i);
+              return lbl ? `${esc(sl.label)}: ${esc(lbl)}` : null;
+            }).filter(Boolean);
+            return activeEps.length ? `<span class="chip chip-warn">Custom Epoch / Origin — ${activeEps.join(' | ')}</span> <button class="pill-btn btn-warn" onclick="resetSlotEpochOrigin(null)">Reset Epoch / Origin to Start</button>` : '';
+          })()}
+        </div>
+        <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:4px 0 3px">1. Multi-Meter CAL? 72 Drift from Baseline (ppm)</div>
+        <canvas id="cv-stack-1" class="plot" height="135"></canvas>
+        <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:7px 0 3px">2. Internal Multimeter Temperature (TEMP? °C)</div>
+        <canvas id="cv-stack-2" class="plot" height="92"></canvas>
+        <div style="font-size:12px;font-weight:700;color:var(--fg-sec);margin:7px 0 3px">3. A3 ADC 10 V Short-Term RMS Noise (ppm)</div>
+        <canvas id="cv-stack-3" class="plot" height="92"></canvas>
+      </div>
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+          <div class="card-title" style="margin:0">Unit Health &amp; Service Note 3458A-18A Summary</div>
+          <button class="pill-btn copy-tsv-btn" onclick="copyTableWithHeadersTSV(this.closest('.card').querySelector('table'), this)">Copy Table with Headers TSV</button>
+        </div>
+        <div class="tbl-wrap">
+          <table id="tbl-health-summary">
+            <thead><tr>
+              <th>3458A Unit</th><th>U180 Verdict</th><th>Span</th><th>Latest CAL? 72</th>
+              <th>Net Δ</th><th>SN18A Raw</th><th>Temp-Comp U180</th><th>Tempco</th>
+              <th>Modal T</th><th>10V Noise</th><th>Actions</th>
+            </tr></thead>
+            <tbody id="tbl-health-summary-body">${rows}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card" id="sample-log-card" style="display:none">
+        <div class="card-title"><span id="sample-log-title">Sample Log</span></div>
+        <div class="tbl-wrap" id="sample-log-wrap">
+          <table id="tbl-sample-log">
+            <thead><tr>
+              <th>#</th><th>UTC Timestamp</th><th>Elapsed</th><th>TEMP?</th><th>CAL? 72</th><th>Δ ppm</th><th>Noise RMS</th><th>Annotation</th>
+            </tr></thead>
+            <tbody id="tbl-sample-log-body"></tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+  requestAnimationFrame(drawStackedPlots);
+}
+
+function renderDeepAnalyzer(main, st, idx) {
+  const sl = st.cal72_slots[idx];
+  const d = S.deep;
+  if (!sl || !d) { main.innerHTML = '<div class="card">Computing deep analysis...</div>'; return; }
+  const dr = d.drift;
+  const iso = d.iso_thermal;
+  const colRate = v => v == null ? 'var(--fg-muted)' : (Math.abs(v) > 0.43 ? 'var(--bad)' : (Math.abs(v) > 0.20 ? 'var(--warn)' : 'var(--good)'));
+  const fmtRate = v => v != null ? `${fmtSigned(v,4)} ppm/d` : 'Need span';
+
+  const bandChips = iso.recurring_bands.slice(0, 5).map(b => {
+    const sel = S.isoTarget != null && Math.abs(S.isoTarget - b.center_temp_c) < 0.04;
+    return `<button class="pill-btn ${sel?'sel':''}" onclick="S.isoTarget=${b.center_temp_c};fetchDeepAndRender()">
+      ${b.center_temp_c.toFixed(1)}°C (${b.sample_count} pts, ${(b.span_hours/24).toFixed(1)}d)
+    </button>`;
+  }).join('');
+
+  let subBody = '';
+  if (S.deepSub === 0) {
+    const mRows = iso.matched_rows.map(r => `<tr>
+      <td class="mono">${r.original_index + 1}</td>
+      <td class="mono">${esc(r.timestamp_utc.slice(5,16).replace('T',' '))}</td>
+      <td class="mono">${(r.hours_from_first_match/24).toFixed(2)}d</td>
+      <td class="mono">${r.temp_c.toFixed(1)}°C</td>
+      <td class="mono">${r.cal72.toFixed(8)}</td>
+      <td class="mono">${fmtSigned(r.delta_ppm_from_first_match,3)} ppm</td>
+      <td class="mono">${r.step_ppm_per_day_from_prev != null ? fmtSigned(r.step_ppm_per_day_from_prev,2)+'/d' : 'base'}</td>
+    </tr>`).join('');
+    const bRows = iso.recurring_bands.map(b => `<tr style="cursor:pointer" onclick="S.isoTarget=${b.center_temp_c};fetchDeepAndRender()">
+      <td class="mono"><strong>${b.center_temp_c.toFixed(1)} °C</strong></td>
+      <td class="mono">${b.sample_count}</td>
+      <td class="mono">${(b.span_hours/24).toFixed(2)} d</td>
+      <td class="mono">${fmtSigned(b.net_delta_ppm,3)} ppm</td>
+      <td class="mono">${b.ols_drift_ppm_per_day != null ? fmtSigned(b.ols_drift_ppm_per_day,3)+' ppm/d' : '—'}</td>
+      <td class="mono">${b.r2 != null ? b.r2.toFixed(3) : '—'}</td>
+    </tr>`).join('');
+    const constLbl = esc(d.active_constant_label || 'CAL? 72');
+    const meterHdr = esc(sl.label + (d.meter_id ? ' [' + d.meter_id + ']' : ''));
+    subBody = `
+      <div class="toolbar" style="margin-bottom:6px;font-size:12px;color:var(--fg-sec)">
+        <span>Time-Series X-Axis:</span> ${timeAxisToggleHtml()}
+      </div>
+      <div class="two-col">
+        <div>
+          <div style="font-size:12.5px;font-weight:700;margin-bottom:2px">${meterHdr} — ${constLbl} Stability</div>
+          <div style="font-size:11.5px;color:var(--fg-sec);margin-bottom:4px">
+            ○ Raw • ▲ Temp+LTZ Corrected (${dr.bivariate_ols_ppm_per_day!=null?fmtSigned(dr.bivariate_ols_ppm_per_day*365.25,2)+' ppm/yr':'—'}) • ◆ LTZ1000 (${d.ltz_drift_ppm_per_year!=null?fmtSigned(d.ltz_drift_ppm_per_year,2)+' ppm/yr':'—'}) • TC: ${dr.tempco_ppm_per_c!=null?fmtSigned(dr.tempco_ppm_per_c,2)+' ppm/K':'—'}
+          </div>
+          <canvas id="cv-deep-drift" class="plot" height="190"></canvas>
+        </div>
+        <div>
+          <div style="font-size:12.5px;font-weight:700;margin-bottom:2px">${meterHdr} — ppms vs TEMP? (°C)</div>
+          <div style="font-size:11.5px;color:var(--fg-sec);margin-bottom:4px">
+            ● Detrended Points • Dashed Green = Linear Tempco Fit (${dr.tempco_ppm_per_c!=null?fmtSigned(dr.tempco_ppm_per_c,3)+' ppm/K':'—'})
+          </div>
+          <canvas id="cv-deep-tempco" class="plot" height="190"></canvas>
+        </div>
+      </div>
+      <div class="two-col" style="margin-top:8px">
+        <div>
+          <div style="font-size:12.5px;font-weight:700;margin-bottom:2px">${meterHdr} — Internal Temperature TEMP? (°C)</div>
+          <div style="font-size:11.5px;color:var(--fg-sec);margin-bottom:4px">
+            Purple = TEMP? (°C) • Gold Rings = Same-TEMP? Band (${iso.target_temp_c.toFixed(1)} ± ${iso.tolerance_c.toFixed(2)}°C)
+          </div>
+          <canvas id="cv-deep-temp" class="plot" height="155"></canvas>
+        </div>
+        <div>
+          <div style="font-size:12.5px;font-weight:700;margin-bottom:2px">${meterHdr} — LTZ1000 (CAL? 2,1) &amp; OLS Residuals (ppm)</div>
+          <div style="font-size:11.5px;color:var(--fg-sec);margin-bottom:4px">
+            Red = LTZ1000 Shift • Blue = OLS Residual (RMS ${(dr.bivariate_residual_rms_ppm || 0).toFixed(4)} ppm)
+          </div>
+          <canvas id="cv-deep-resid" class="plot" height="155"></canvas>
+        </div>
+      </div>
+      <div class="two-col" style="margin-top:10px">
+        <div>
+          <div style="font-weight:700;margin-bottom:4px">Matched Environmental Records (TEMP? = ${iso.target_temp_c.toFixed(1)} ± ${iso.tolerance_c.toFixed(2)} °C)</div>
+          <div class="tbl-wrap"><table>
+            <thead><tr><th>#</th><th>UTC</th><th>Span</th><th>TEMP?</th><th>Value</th><th>Δ First</th><th>Slope</th></tr></thead>
+            <tbody>${mRows}</tbody>
+          </table></div>
+        </div>
+        <div>
+          <div style="font-weight:700;margin-bottom:4px">All Recurring Constant-TEMP? Strata (Click to Filter)</div>
+          <div class="tbl-wrap"><table>
+            <thead><tr><th>Band</th><th>Pts</th><th>Span</th><th>Net Δ</th><th>Iso Slope</th><th>R²</th></tr></thead>
+            <tbody>${bRows}</tbody>
+          </table></div>
+        </div>
+      </div>`;
+  } else if (S.deepSub === 1) {
+    const hRows = d.projections.horizons.map(h => `<tr>
+      <td><strong>${esc(h.label)}</strong></td>
+      <td class="mono">${fmtSigned(h.delta_from_now_ppm,2)} ppm</td>
+      <td class="mono">±${h.stat_ci95_ppm.toFixed(2)} ppm</td>
+      <td class="mono">±${h.worst_case_with_temp_guard_ppm.toFixed(2)} ppm</td>
+      <td class="mono">${h.projected_cal72.toFixed(8)}</td>
+    </tr>`).join('');
+    const bRows = d.projections.budgets.map(b => `<tr>
+      <td>${esc(b.budget_name)}</td>
+      <td class="mono">±${b.limit_ppm.toFixed(2)} ppm</td>
+      <td><strong>${esc(b.status_note)}</strong></td>
+    </tr>`).join('');
+    subBody = `<div class="two-col">
+      <div><div style="font-weight:700;margin-bottom:4px">Forward Drift Horizons (+1d to +1 Year)</div>
+        <div class="tbl-wrap"><table><thead><tr><th>Horizon</th><th>Δ Now</th><th>±95% CI</th><th>Worst w/ ±ΔT</th><th>Proj CAL? 72</th></tr></thead><tbody>${hRows}</tbody></table></div>
+      </div>
+      <div><div style="font-weight:700;margin-bottom:4px">Time to Consume 3458A DCV 10 V Budgets</div>
+        <div class="tbl-wrap"><table><thead><tr><th>Budget</th><th>Limit</th><th>Projected Hold</th></tr></thead><tbody>${bRows}</tbody></table></div>
+      </div>
+    </div>`;
+  } else {
+    const aRows = d.stability.allan_strides.map(a => {
+      const ciTxt = (a.norm_ci_low_ppm != null && a.norm_ci_high_ppm != null)
+        ? `[${a.norm_ci_low_ppm.toFixed(4)}, ${a.norm_ci_high_ppm.toFixed(4)}]`
+        : '—';
+      const edfTxt = a.edf != null ? a.edf.toFixed(1) : '—';
+      return `<tr>
+      <td class="mono">m = ${a.stride_m}</td>
+      <td class="mono">${a.tau_hours.toFixed(2)} h</td>
+      <td class="mono">${a.raw_allan_ppm.toFixed(4)} ppm</td>
+      <td class="mono"><strong>${a.temp_norm_allan_ppm.toFixed(4)} ppm</strong></td>
+      <td class="mono">${ciTxt}</td>
+      <td class="mono">${edfTxt}</td>
+      <td class="mono">${a.pair_count}</td>
+    </tr>`;
+    }).join('');
+    const jRows = d.stability.step_jumps.length === 0
+      ? `<tr><td colspan="5" style="color:var(--good);font-weight:700">Zero discrete step discontinuities detected in this window.</td></tr>`
+      : d.stability.step_jumps.map(j => `<tr>
+          <td class="mono">#${j.original_index+1}</td>
+          <td class="mono">${esc(j.timestamp_utc.slice(5,16).replace('T',' '))}</td>
+          <td class="mono">${fmtSigned(j.raw_step_ppm,2)} ppm</td>
+          <td class="mono" style="color:var(--bad);font-weight:700">${fmtSigned(j.temp_adjusted_step_ppm,2)} ppm</td>
+          <td class="mono">${j.robust_z_score.toFixed(1)}σ</td>
+        </tr>`).join('');
+    const notes = d.expert_notes.map(n => `<li style="margin-bottom:4px">${esc(n)}</li>`).join('');
+    subBody = `
+      <div style="font-size:12px;color:var(--fg-sec);margin-bottom:4px">
+        Log-Log Overlapping Allan Deviation σy(τ) • Bars = 95% χ² CI • Dashed = τ^-1/2 White FM • Dotted = τ^+1/2 Drift • Dimmed = Low EDF (&lt;3)
+      </div>
+      <canvas id="cv-deep-allan" class="plot" height="170" style="margin-bottom:10px"></canvas>
+      <div class="two-col">
+      <div><div style="font-weight:700;margin-bottom:4px">Multi-Stride Overlapping Allan Deviation σy(τ)</div>
+        <div class="tbl-wrap"><table><thead><tr><th>Stride</th><th>τ</th><th>Raw σy</th><th>Temp-Norm σy</th><th>[95% CI]</th><th>EDF</th><th>Pairs</th></tr></thead><tbody>${aRows}</tbody></table></div>
+      </div>
+      <div><div style="font-weight:700;margin-bottom:4px">Discrete Step Jumps (Popcorn Detector)</div>
+        <div class="tbl-wrap"><table><thead><tr><th>Row</th><th>UTC</th><th>Raw Step</th><th>Temp-Adj Step</th><th>z-MAD</th></tr></thead><tbody>${jRows}</tbody></table></div>
+      </div>
+    </div>
+    <ul style="margin:10px 0 0;padding-left:18px;font-size:12.8px">${notes}</ul>`;
+  }
+
+  main.innerHTML = `
+    <div class="card">
+      <div class="toolbar">
+        <button onclick="S.driftSub='stack';render()">&lt;- Stacked Monitor</button>
+        <span class="dot" style="background:${slotColor(idx)}"></span>
+        <span class="card-title" style="margin:0">Deep Stability Analyzer — ${esc(sl.label)}</span>
+        <span class="chip ${verdictClass(dr.window_verdict)}">${verdictLabel(dr.window_verdict)}</span>
+        <div class="spacer"></div>
+        <button onclick="downloadSlotCsv(${idx})">Download CSV</button>
+      </div>
+      <div style="font-size:12px;color:var(--fg-muted)">
+        ${esc(d.meter_id)} • Window: ${(d.window_start_hours/24).toFixed(2)}d .. ${(d.window_end_hours/24).toFixed(2)}d (${d.points.length}/${d.total_session_samples} pts) • Baseline: ${d.baseline_cal72.toFixed(8)} • Latest: ${d.latest_cal72.toFixed(8)}
+      </div>
+      <div class="toolbar" style="margin-top:8px">
+        <strong>Constant:</strong>
+        <select onchange="S.constKey=this.value;fetchDeepAndRender()">
+          ${(d.available_constants || [['CAL72','CAL? 72 (10V DCV Gain)']]).map(c => `<option value="${esc(c[0])}" ${S.constKey===c[0]?'selected':''}>${esc(c[1])}</option>`).join('')}
+        </select>
+        <label style="margin-left:6px"><input type="checkbox" ${S.compLtz?'checked':''} onchange="S.compLtz=this.checked;fetchDeepAndRender()" /> LTZ1000 / 40kΩ Step Rescaling</label>
+      </div>
+      <div class="toolbar" style="margin-top:4px">
+        <strong>Window:</strong>
+        <button class="pill-btn ${S.winMode==='full'?'sel':''}" onclick="S.winMode='full';fetchDeepAndRender()">Full</button>
+        <button class="pill-btn ${S.winMode==='skip_h'&&S.winA===12?'sel':''}" onclick="S.winMode='skip_h';S.winA=12;fetchDeepAndRender()">Skip 12h Soak</button>
+        <button class="pill-btn ${S.winMode==='skip_h'&&S.winA===24?'sel':''}" onclick="S.winMode='skip_h';S.winA=24;fetchDeepAndRender()">Skip 24h Soak</button>
+        <button class="pill-btn ${S.winMode==='trail_h'&&S.winA===24?'sel':''}" onclick="S.winMode='trail_h';S.winA=24;fetchDeepAndRender()">Last 24h</button>
+        <button class="pill-btn ${S.winMode==='trail_h'&&S.winA===168?'sel':''}" onclick="S.winMode='trail_h';S.winA=168;fetchDeepAndRender()">Last 7d</button>
+        <button class="pill-btn ${S.winMode==='trail_h'&&S.winA===240?'sel':''}" onclick="S.winMode='trail_h';S.winA=240;fetchDeepAndRender()">Last 10d</button>
+        <label style="margin-left:6px"><input type="checkbox" ${S.rezero?'checked':''} onchange="S.rezero=this.checked;fetchDeepAndRender()" /> Re-zero Δppm</label>
+        ${(() => {
+          const epLbl = getSlotEpochLabel(idx);
+          return epLbl ? `<span class="chip chip-warn" style="margin-left:6px">Custom Epoch / Origin: ${esc(epLbl)}</span> <button class="pill-btn btn-warn" onclick="resetSlotEpochOrigin(${idx})">Reset Epoch / Origin to Start</button>` : '';
+        })()}
+      </div>
+      <div class="toolbar">
+        <strong>Match Same TEMP?:</strong>
+        <button class="pill-btn ${S.isoTarget==null?'sel':''}" onclick="S.isoTarget=null;fetchDeepAndRender()">Auto (${iso.target_temp_c.toFixed(1)}°C)</button>
+        ${bandChips}
+        <span style="margin-left:6px">Tol:</span>
+        <button class="pill-btn ${Math.abs(S.isoTol-0.055)<0.01?'sel':''}" onclick="S.isoTol=0.055;fetchDeepAndRender()">±0.05°C</button>
+        <button class="pill-btn ${Math.abs(S.isoTol-0.105)<0.01?'sel':''}" onclick="S.isoTol=0.105;fetchDeepAndRender()">±0.10°C</button>
+        <button class="pill-btn ${Math.abs(S.isoTol-0.255)<0.01?'sel':''}" onclick="S.isoTol=0.255;fetchDeepAndRender()">±0.25°C</button>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-lbl">1. Temp-Normalized Drift (OLS)</div>
+        <div class="kpi-val mono" style="color:${colRate(dr.bivariate_ols_ppm_per_day)}">${fmtRate(dr.bivariate_ols_ppm_per_day)}</div>
+        <div class="kpi-sub">±${dr.bivariate_ols_ci95_ppm_per_day!=null?dr.bivariate_ols_ci95_ppm_per_day.toFixed(3):'—'} (95% CI) • β = ${dr.tempco_ppm_per_c!=null?fmtSigned(dr.tempco_ppm_per_c,3)+' ppm/°C':'—'}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">2. Same-TEMP? Match (${iso.target_temp_c.toFixed(1)}±${iso.tolerance_c.toFixed(2)}°C)</div>
+        <div class="kpi-val mono" style="color:${colRate(dr.iso_single_band_ppm_per_day)}">${fmtRate(dr.iso_single_band_ppm_per_day)}</div>
+        <div class="kpi-sub">${iso.matched_rows.length} pts • Pooled ${iso.multi_band_count} strata: ${dr.iso_multi_band_ppm_per_day!=null?fmtSigned(dr.iso_multi_band_ppm_per_day,3)+'/d':'—'}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">3. Step-Immune Continuous Slope</div>
+        <div class="kpi-val mono" style="color:${colRate(dr.robust_theil_sen_ppm_per_day)}">${fmtRate(dr.robust_theil_sen_ppm_per_day)}</div>
+        <div class="kpi-sub">${d.stability.step_jumps.length} step jump(s) • ACAL floor: ${d.stability.robust_acal_floor_ppm!=null?d.stability.robust_acal_floor_ppm.toFixed(3)+' ppm':'—'}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">4. Unadjusted Raw SN18A Slope</div>
+        <div class="kpi-val mono" style="color:${colRate(dr.raw_endpoint_ppm_per_day)}">${fmtRate(dr.raw_endpoint_ppm_per_day)}</div>
+        <div class="kpi-sub">Endpoint ΔT = ${dr.endpoint_temp_mismatch_c!=null?fmtSigned(dr.endpoint_temp_mismatch_c,2)+'°C':'0°C'} • Limit: ±0.4300/d</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="toolbar">
+        <button class="pill-btn ${S.deepSub===0?'sel':''}" onclick="S.deepSub=0;render()">Windowed Drift &amp; Same-TEMP? Matches</button>
+        <button class="pill-btn ${S.deepSub===1?'sel':''}" onclick="S.deepSub=1;render()">Drift Projections &amp; Spec Budgets</button>
+        <button class="pill-btn ${S.deepSub===2?'sel':''}" onclick="S.deepSub=2;render()">Allan Dev, Step Jumps &amp; Notes</button>
+      </div>
+      ${subBody}
+    </div>`;
+  if (S.deepSub === 0) requestAnimationFrame(() => drawDeepPlots(idx));
+  else if (S.deepSub === 2) requestAnimationFrame(() => drawAllanLogLogPlot(idx));
+}
+
+function parseWiringGroupKey(g) {
+  if (typeof g === 'string') return { kind: g, param: null };
+  if (g && typeof g === 'object') {
+    const k = Object.keys(g)[0];
+    return { kind: k, param: g[k] };
+  }
+  return { kind: 'OpenTerminals', param: null };
+}
+
+function isSelectableDmmGroup(parsed) {
+  if (parsed.kind === 'DmmVoltageLeads' || parsed.kind === 'DmmResistance4WLeads' || parsed.kind === 'DmmPentahose5Wire' || parsed.kind === 'DmmHexahose6Wire') return true;
+  if (parsed.kind === 'DmmCurrentLeads' && (!parsed.param || parsed.param.external_shunt_ohms == null)) return true;
+  return false;
+}
+
+function renderGateSvg(effKind, param) {
+  if (effKind.startsWith('Meter3458A') || effKind.startsWith('Extended')) return '';
+  if (effKind === 'OpenTerminals') {
+    return `<svg viewBox="0 0 540 190" style="width:100%;max-width:640px;background:#0d1524;border:1px solid #334155;border-radius:8px;display:block;margin:8px 0">
+      <rect x="14" y="14" width="180" height="162" rx="6" fill="#1b2740" stroke="#475569"/>
+      <text x="24" y="34" fill="#cbd5e1" font-size="12" font-weight="700">FLUKE 5700 / 5720A</text>
+      <rect x="330" y="14" width="196" height="162" rx="6" fill="#162231" stroke="#4ade80"/>
+      <text x="428" y="88" fill="#4ade80" font-size="14" font-weight="700" text-anchor="middle">OPEN TERMINALS</text>
+      <text x="428" y="112" fill="#cbd5e1" font-size="11.5" text-anchor="middle">Disconnect all front leads</text>
+    </svg>`;
+  }
+  const isHex = effKind === 'DmmHexahose6Wire';
+  const isPenta = effKind === 'DmmPentahose5Wire' || isHex;
+  const isHv = effKind === 'DmmHighVoltage2WireLeads';
+  const isHighR = effKind === 'DmmHighResistance2WGuarded';
+  const guarded = isHex || isHighR || effKind === 'DmmVoltageLeads' || effKind === 'DmmResistance4WLeads';
+  const isArtifact = effKind === 'Artifact10V' || effKind === 'ArtifactResistance4W';
+  const is4w = effKind === 'DmmResistance4WLeads';
+  const isCur = effKind === 'DmmCurrentLeads' && (!param || param.external_shunt_ohms == null);
+  const shunt = (effKind === 'DmmCurrentLeads' && param && param.external_shunt_ohms != null) ? param.external_shunt_ohms : null;
+
+  let wires = '';
+  if (shunt != null) {
+    wires = `
+      <rect x="220" y="88" width="100" height="66" rx="6" fill="#1e293b" stroke="#facc15" stroke-width="1.5"/>
+      <text x="270" y="118" fill="#facc15" font-size="11" font-family="monospace" text-anchor="middle">SHUNT ${shunt} Ω</text>
+      <line x1="172" y1="196" x2="220" y2="104" stroke="#facc15" stroke-width="3.5"/>
+      <line x1="172" y1="100" x2="220" y2="138" stroke="#cbd5e1" stroke-width="3.5"/>
+      <line x1="320" y1="104" x2="368" y2="68" stroke="#ef4444" stroke-width="3.5"/>
+      <line x1="320" y1="138" x2="368" y2="100" stroke="#cbd5e1" stroke-width="3.5"/>`;
+  } else {
+    if (isPenta || is4w || effKind === 'DmmVoltageLeads' || isHighR || isHv || effKind === 'Artifact10V' || effKind === 'ArtifactResistance4W') {
+      wires += `<line x1="172" y1="68" x2="368" y2="68" stroke="#ef4444" stroke-width="3.8"/>`;
+      wires += `<line x1="172" y1="100" x2="368" y2="100" stroke="#cbd5e1" stroke-width="3.8"/>`;
+    }
+    if (isPenta || is4w || effKind === 'Artifact10V' || effKind === 'ArtifactResistance4W') {
+      wires += `<line x1="172" y1="132" x2="368" y2="132" stroke="#f97316" stroke-width="3.6"/>`;
+      wires += `<line x1="172" y1="164" x2="368" y2="164" stroke="#38bdf8" stroke-width="3.6"/>`;
+    }
+    if (isPenta || isCur) {
+      wires += `<line x1="172" y1="196" x2="368" y2="196" stroke="#facc15" stroke-width="4.0"/>`;
+      if (isCur) wires += `<line x1="172" y1="100" x2="368" y2="100" stroke="#cbd5e1" stroke-width="3.8"/>`;
+    }
+    if (guarded) {
+      wires += `<line x1="172" y1="228" x2="368" y2="228" stroke="#34d399" stroke-width="3.4" stroke-dasharray="7,4"/>`;
+    }
+  }
+  const hvWarn = isHv ? `<rect x="378" y="122" width="142" height="44" rx="5" fill="#451a1a" stroke="#f87171"/>
+    <text x="449" y="141" fill="#fca5a5" font-size="10" font-family="monospace" font-weight="700" text-anchor="middle">UNPLUG SENSE HI/LO!</text>
+    <text x="449" y="157" fill="#fbbf24" font-size="9.5" font-family="monospace" text-anchor="middle">(3458A ≤ 200 Vpk)</text>` : '';
+
+  return `<svg viewBox="0 0 540 256" style="width:100%;max-width:660px;background:#0d1524;border:1px solid #334155;border-radius:8px;display:block;margin:8px 0">
+    <rect x="12" y="12" width="176" height="232" rx="6" fill="#1b2740" stroke="#475569"/>
+    <text x="22" y="32" fill="#e2e8f0" font-size="11.5" font-weight="700">FLUKE 5700 / 5720A (MFC)</text>
+    <rect x="352" y="12" width="176" height="232" rx="6" fill="#1b2740" stroke="#475569"/>
+    <text x="362" y="32" fill="#e2e8f0" font-size="11.5" font-weight="700">HP / KEYSIGHT 3458A</text>
+    ${wires}
+    <circle cx="172" cy="68" r="6" fill="#ef4444"/><text x="158" y="72" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">OUTPUT HI</text>
+    <circle cx="172" cy="100" r="6" fill="#cbd5e1"/><text x="158" y="104" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">OUTPUT LO</text>
+    <circle cx="172" cy="132" r="6" fill="#f97316"/><text x="158" y="136" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">SENSE HI</text>
+    <circle cx="172" cy="164" r="6" fill="#38bdf8"/><text x="158" y="168" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">SENSE LO</text>
+    <circle cx="172" cy="196" r="6" fill="#facc15"/><text x="158" y="200" fill="#f1f5f9" font-size="10.5" font-family="monospace" text-anchor="end">MFC AUX (I)</text>
+    <circle cx="172" cy="228" r="6" fill="${guarded?'#34d399':'#475569'}"/><text x="158" y="232" fill="${guarded?'#f1f5f9':'#64748b'}" font-size="10.5" font-family="monospace" text-anchor="end">V-GUARD/GND</text>
+    <circle cx="368" cy="68" r="6" fill="#ef4444"/><text x="382" y="72" fill="#f1f5f9" font-size="10.5" font-family="monospace">INPUT HI</text>
+    <circle cx="368" cy="100" r="6" fill="#cbd5e1"/><text x="382" y="104" fill="#f1f5f9" font-size="10.5" font-family="monospace">INPUT LO</text>
+    ${isHv ? hvWarn : `<circle cx="368" cy="132" r="6" fill="#f97316"/><text x="382" y="136" fill="#f1f5f9" font-size="10.5" font-family="monospace">HI SENSE (≤200Vp)</text>
+    <circle cx="368" cy="164" r="6" fill="#38bdf8"/><text x="382" y="168" fill="#f1f5f9" font-size="10.5" font-family="monospace">LO SENSE</text>`}
+    <circle cx="368" cy="196" r="6" fill="#facc15"/><text x="382" y="200" fill="#f1f5f9" font-size="10.5" font-family="monospace">AMPS (I, 1A)</text>
+    <circle cx="368" cy="228" r="6" fill="${guarded?'#34d399':'#475569'}"/><text x="382" y="232" fill="${guarded?'#f1f5f9':'#64748b'}" font-size="10.5" font-family="monospace">GUARD</text>
+    ${isArtifact ? '' : `<text x="270" y="250" fill="#cbd5e1" font-size="10" font-family="monospace" text-anchor="middle">3458A GUARD switch: ${guarded ? 'OPEN' : 'TO LO'}</text>`}
+  </svg>`;
+}
+
+function selectWebHarness(h) { S.selectedHarness = h; render(); }
+
+function renderPendingGateCard(st) {
+  const pg = st.pending_gate;
+  if (!pg) return '';
+  if (pg.WiringChange) {
+    const wc = pg.WiringChange;
+    const parsed = parseWiringGroupKey(wc.group);
+    const gc = st.pending_gate_context || {};
+    const isDatron = gc.calibrator === 'Datron';
+    const selectable = !isDatron && isSelectableDmmGroup(parsed);
+    const activeH = S.selectedHarness || st.cable_harness || 'individual_leads';
+    let effKind = parsed.kind;
+    let title = wc.title;
+    let inst = wc.instructions;
+    let helpAnchor = '#individual';
+
+    if (selectable) {
+      if (activeH === 'pentahose5_wire') {
+        effKind = 'DmmPentahose5Wire';
+        title = 'Connect 5-Wire Pentahose Harness (HI/LO + SENSE HI/LO + MFC AUX -> 3458A I)';
+        inst = '1. Wire 1 & 2: MFC OUTPUT HI -> 3458A INPUT HI;  MFC OUTPUT LO -> 3458A INPUT LO.\n2. Wire 3 & 4: MFC SENSE HI -> 3458A HI SENSE;  MFC SENSE LO -> 3458A LO SENSE.\n3. Wire 5: MFC AUX (current post) -> 3458A AMPS (I, 1 A fused post). Leave GUARD unconnected, GUARD switch TO LO.\n4. Runs <= 200 V pk DCV/ACV, OHM, and <= 1.05 A DCI/ACI hands-free; pauses in STBY before any > 200 V pk HV step.';
+        helpAnchor = '#pentahose';
+      } else if (activeH === 'hexahose6_wire_guard') {
+        effKind = 'DmmHexahose6Wire';
+        title = 'Connect 6-Wire Hexahose Harness (Pentahose 5-Wire + V-GUARD / Shield Ground)';
+        inst = '1. Wires 1..5: OUTPUT HI/LO -> INPUT HI/LO, SENSE HI/LO -> HI/LO SENSE, and MFC AUX -> 3458A AMPS (I).\n2. Wire 6 (Guard / Shield): MFC V-GUARD (plus shield drain at MFC end only) -> 3458A GUARD, GUARD switch OPEN.\n3. Runs <= 200 V pk DCV/ACV, OHM, and <= 1.05 A DCI/ACI hands-free; pauses in STBY before any > 200 V pk HV step.';
+        helpAnchor = '#hexahose';
+      }
+    } else if (parsed.kind === 'OpenTerminals') helpAnchor = '#zero';
+    else if (parsed.kind === 'Artifact10V' || parsed.kind === 'ArtifactResistance4W') helpAnchor = '#artifacts';
+    else if (parsed.kind === 'DmmHighVoltage2WireLeads' || parsed.kind === 'DmmCurrentLeads') helpAnchor = '#hv-shunt';
+
+    const chooserHtml = selectable ? `<div style="background:var(--accent-soft);border:1px solid var(--accent);border-radius:6px;padding:8px 10px;margin:8px 0">
+      <div style="font-size:12.5px;font-weight:700;margin-bottom:6px">Which cable configuration is connected between MFC and HP 3458A?</div>
+      <div class="toolbar" style="margin:0">
+        <button class="pill-btn ${activeH==='individual_leads'?'sel':''}" onclick="selectWebHarness('individual_leads')">Individual Leads (2W / 4W / AUX)</button>
+        <button class="pill-btn ${activeH==='pentahose5_wire'?'sel':''}" onclick="selectWebHarness('pentahose5_wire')">5-Wire Pentahose (AUX -&gt; 3458A I)</button>
+        <button class="pill-btn ${activeH==='hexahose6_wire_guard'?'sel':''}" onclick="selectWebHarness('hexahose6_wire_guard')">6-Wire Hexahose (+ Guard / Shield)</button>
+      </div>
+    </div>` : '';
+
+    const instLines = String(inst || '').split('\n').map(l => `<div style="margin:3px 0">${esc(l)}</div>`).join('');
+    const hArg = selectable ? `'${activeH}'` : 'null';
+
+    return `<div class="card" style="border-color:var(--warn)">
+      <div class="card-title" style="justify-content:space-between">
+        <span>${gc.simulated ? '<span class="chip">SIMULATION</span> ' : ''}<span class="chip ${gc.calibrator === 'NotUsed' ? '' : gc.standby_confirmed ? 'chip-good' : 'chip-bad'}">${gc.calibrator === 'NotUsed' ? 'CALIBRATOR NOT USED IN THIS STEP' : gc.standby_confirmed ? 'CALIBRATOR VERIFIED IN STANDBY' : 'STANDBY NOT CONFIRMED: CHECK THE CALIBRATOR'}</span> <span style="margin-left:6px">${esc(title)}</span></span>
+        <a href="/help${helpAnchor}" target="_blank" style="font-size:12.5px;color:var(--accent);text-decoration:none;font-weight:700">Open Illustrated Wiring &amp; Procedure Help ↗</a>
+      </div>
+      ${chooserHtml}
+      ${isDatron ? '<div style="margin:8px 0">No wiring diagram for the Datron 4708 / 4808. Follow the written steps.</div>' : (gc.calibrator === 'NotUsed' && effKind === 'OpenTerminals') ? '' : renderGateSvg(effKind, parsed.param)}
+      <div style="background:var(--card-alt);border:1px solid var(--border);border-radius:6px;padding:10px 12px;font-size:13.5px;margin-bottom:10px">${instLines}</div>
+      <div class="toolbar">
+        <button class="btn-good" onclick="resolveGate('proceed', ${hArg})">Confirm Leads Connected &amp; Proceed</button>
+        <button onclick="resolveGate('skip', null)">Skip Step</button>
+        <button class="btn-danger" onclick="resolveGate('abort', null)">Abort to STANDBY</button>
+      </div>
+    </div>`;
+  }
+  if (pg.AcalRecommended) {
+    const ac = pg.AcalRecommended;
+    return `<div class="card" style="border-color:var(--warn)">
+      <div class="card-title" style="justify-content:space-between">
+        <span style="color:var(--warn)">HP 3458A Auto-Calibration (ACAL) Recommended</span>
+        <a href="/help#overview" target="_blank" style="font-size:12.5px;color:var(--accent);text-decoration:none">Procedure Help ↗</a>
+      </div>
+      <div style="margin-bottom:8px;font-size:13.5px">Current 3458A TEMP?: <strong>${Number(ac.current_temp_c||0).toFixed(2)} °C</strong> | Confirm no external active source (732B) is connected before running ACAL ALL.</div>
+      <div class="toolbar">
+        <button class="btn-good" onclick="resolveGate('acal', null)">Run ACAL ALL Now &amp; Proceed</button>
+        <button onclick="resolveGate('proceed', null)">Proceed Without ACAL</button>
+        <button class="btn-danger" onclick="resolveGate('abort', null)">Abort to STANDBY</button>
+      </div>
+    </div>`;
+  }
+  if (pg.ConfirmCalStore) {
+    return `<div class="card" style="border-color:var(--bad)">
+      <div class="card-title" style="color:var(--bad)">Review Calibration Shifts Before CAL_STORE</div>
+      <pre class="mono" style="white-space:pre-wrap;font-size:12px;max-height:200px;overflow:auto">${esc(pg.ConfirmCalStore.shift_report)}</pre>
+      <div class="toolbar">
+        <button class="btn-good" onclick="resolveGate('proceed', null)">Commit CAL_STORE to EEPROM</button>
+        <button onclick="resolveGate('skip', null)">Skip Commit</button>
+        <button class="btn-danger" onclick="resolveGate('abort', null)">Abort to STANDBY</button>
+      </div>
+    </div>`;
+  }
+  if (pg.ConfirmHighVoltage) {
+    const hv = pg.ConfirmHighVoltage;
+    const gc = st.pending_gate_context || {};
+    const isDatron = gc.calibrator === 'Datron';
+    const maxV = Number(hv.max_voltage_v || 0).toFixed(0);
+    const fnName = hv.function || 'HV';
+    const leadNote = isDatron
+      ? 'LETHAL HIGH VOLTAGE: Verify 1000 V-rated 2-wire leads on Datron Hi / Lo -> Standard INPUT HI / LO with Datron I+ & I- explicitly OPEN (full lethal potential appears on I+, I-, Hi, and Lo!).'
+      : 'LETHAL HIGH VOLTAGE: Verify 1000 V-rated leads on 57xx OUTPUT HI / LO -> Standard INPUT HI / LO (and unclip 3458A HI/LO SENSE before > 140 V RMS AC).';
+    return `<div class="card" style="border-color:var(--bad)">
+      <div class="card-title" style="justify-content:space-between">
+        <span>${gc.simulated ? '<span class="chip">SIMULATION</span> ' : ''}<span class="chip chip-bad">HIGH VOLTAGE SAFETY INTERLOCK (&gt; 100 V)</span> <span class="chip ${gc.standby_confirmed ? 'chip-good' : 'chip-bad'}">${gc.standby_confirmed ? 'CALIBRATOR VERIFIED IN STANDBY' : 'STANDBY NOT CONFIRMED: CHECK THE CALIBRATOR'}</span></span>
+        <a href="/help#hv-shunt" target="_blank" style="font-size:12.5px;color:var(--accent);text-decoration:none;font-weight:700">HV Lead Help ↗</a>
+      </div>
+      <div style="font-size:15px;font-weight:700;margin:6px 0">Authorize High-Voltage ${esc(fnName)} Output (up to ${esc(maxV)} V)</div>
+      <div style="background:var(--card-alt);border:1px solid var(--bad);border-radius:6px;padding:10px 12px;font-size:13.5px;margin-bottom:10px">
+        <div style="margin:3px 0">${esc(leadNote)}</div>
+        <div style="margin:3px 0;color:var(--muted)">Choose Proceed to authorize &gt; 100 V test points for this run, Skip &gt; 100 V Points to continue at &lt;= 100 V only, or Abort to return to STANDBY.</div>
+      </div>
+      <div class="toolbar">
+        <button class="btn-good" onclick="resolveGate('proceed', null)">Proceed (Unlock &gt; 100 V)</button>
+        <button onclick="resolveGate('skip', null)">Skip &gt; 100 V Points</button>
+        <button class="btn-danger" onclick="resolveGate('abort', null)">Abort to STANDBY</button>
+      </div>
+    </div>`;
+  }
+  if (pg.DiagnosticFaultHalt) {
+    const df = pg.DiagnosticFaultHalt;
+    const faults = Array.isArray(df.faults) ? df.faults : [];
+    const faultLines = faults.length
+      ? faults.map(f => `Fault ${f[0]}: ${f[1]}`).join('\n')
+      : 'STATE? = 2 (Halted on fault; fault queue drained)';
+    return `<div class="card" style="border-color:var(--bad)">
+      <div class="card-title"><span class="chip chip-bad">SELF-DIAGNOSTIC FAULT HALT (DIAGFLT HALT)</span> <span style="margin-left:6px;color:var(--bad)">Calibrator Halted on Self-Diagnostic Fault</span></div>
+      <div style="margin-bottom:8px;font-size:13.5px">Active diagnostic substate: <strong>${esc(df.substate || 'Unknown')}</strong>. Choose whether to continue remaining self-test steps (DIAG CONT) or abort to STANDBY (DIAG ABORT).</div>
+      <pre class="mono" style="white-space:pre-wrap;font-size:12px;max-height:180px;overflow:auto;color:var(--bad)">${esc(faultLines)}</pre>
+      <div class="toolbar">
+        <button class="btn-good" onclick="resolveGate('proceed', null)">Continue Diagnostics (DIAG CONT)</button>
+        <button class="btn-danger" onclick="resolveGate('abort', null)">Abort Diagnostics (DIAG ABORT)</button>
+      </div>
+    </div>`;
+  }
+  if (pg.ProtocolStepGate) {
+    const ps = pg.ProtocolStepGate;
+    const gc = st.pending_gate_context || {};
+    const msgLines = String(ps.message || '').split('\n').map(l => `<div style="margin:3px 0">${esc(l)}</div>`).join('');
+    return `<div class="card" style="border-color:var(--accent)">
+      <div class="card-title">
+        <span>${gc.simulated ? '<span class="chip">SIMULATION</span> ' : ''}<span class="chip">PROTOCOL OPERATOR GATE</span> <span class="chip ${gc.calibrator === 'NotUsed' ? '' : gc.standby_confirmed ? 'chip-good' : 'chip-bad'}">${gc.calibrator === 'NotUsed' ? 'CALIBRATOR NOT USED IN THIS STEP' : gc.standby_confirmed ? 'CALIBRATOR VERIFIED IN STANDBY' : 'STANDBY NOT CONFIRMED: CHECK THE CALIBRATOR'}</span></span>
+      </div>
+      <div style="font-size:15px;font-weight:700;margin:6px 0">Paused before step: ${esc(ps.point_label || 'Protocol Step')}</div>
+      <div style="background:var(--card-alt);border:1px solid var(--accent);border-radius:6px;padding:10px 12px;font-size:13.5px;margin-bottom:10px">${msgLines}</div>
+      <div class="toolbar">
+        <button class="btn-good" onclick="resolveGate('proceed', null)">Proceed</button>
+        <button onclick="resolveGate('skip', null)">Skip Step</button>
+        <button class="btn-danger" onclick="resolveGate('abort', null)">Abort to STANDBY</button>
+      </div>
+    </div>`;
+  }
+  const fallbackKey = Object.keys(pg)[0] || 'Operator Prompt';
+  return `<div class="card" style="border-color:var(--warn)">
+    <div class="card-title"><span class="chip">OPERATOR PROMPT</span> <span style="margin-left:6px">${esc(fallbackKey)}</span></div>
+    <pre class="mono" style="white-space:pre-wrap;font-size:12px;max-height:180px;overflow:auto">${esc(JSON.stringify(pg, null, 2))}</pre>
+    <div class="toolbar">
+      <button class="btn-good" onclick="resolveGate('proceed', null)">Proceed</button>
+      <button onclick="resolveGate('skip', null)">Skip Step</button>
+      <button class="btn-danger" onclick="resolveGate('abort', null)">Abort to STANDBY</button>
+    </div>
+  </div>`;
+}
+
+async function downloadAuthFile(url, fallbackName, statusKey) {
+  try {
+    const res = await fetch(url, { headers: S.token ? {'X-Pandora-Token': S.token} : {} });
+    if (res.status === 401) { openPinModal(); return; }
+    if (!res.ok) {
+      let msg = 'HTTP ' + res.status;
+      try { const j = await res.json(); if (j && j.error) msg = j.error; } catch (_) {}
+      if (statusKey) { S[statusKey] = 'Export error: ' + msg; if (statusKey === 'tpMsg') S._lastCalSub = null; render(); }
+      return;
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get('Content-Disposition') || '';
+    const m = disp.match(/filename="([^"]+)"/);
+    const fname = (m && m[1]) ? m[1] : fallbackName;
+    const a = document.createElement('a');
+    const objUrl = URL.createObjectURL(blob);
+    a.href = objUrl;
+    a.download = fname;
+    a.click();
+    URL.revokeObjectURL(objUrl);
+    if (statusKey) { S[statusKey] = 'Downloaded ' + fname; if (statusKey === 'tpMsg') S._lastCalSub = null; render(); }
+  } catch (e) {
+    if (statusKey) { S[statusKey] = 'Export failed: ' + (e.message || e); if (statusKey === 'tpMsg') S._lastCalSub = null; render(); }
+  }
+}
+
+async function saveWebConfig() {
+  const nplc = parseFloat(document.getElementById('cfg-nplc')?.value || '10');
+  const aper = parseFloat(document.getElementById('cfg-aper')?.value || '0.01');
+  const reads = parseInt(document.getElementById('cfg-reads')?.value || '10', 10);
+  const rej = parseInt(document.getElementById('cfg-rej')?.value || '2', 10);
+  const hv = !!document.getElementById('cfg-hv')?.checked;
+  const fns = ['DCV','ACV','OHM','OHM2W','DCI','ACI'].filter(f => document.getElementById('cfg-fn-' + f)?.checked);
+  const m3458a = !!document.getElementById('cfg-m3458a')?.checked;
+  const m5790a = !!document.getElementById('cfg-m5790a')?.checked;
+  const u5790Acv = !!document.getElementById('cfg-5790-acv')?.checked;
+  const u5790Aci = !!document.getElementById('cfg-5790-aci')?.checked;
+  const keepAlive = !!document.getElementById('cfg-keep-alive')?.checked;
+  const model5790 = document.getElementById('cfg-5790-model')?.value || 'fluke5790_a';
+  const inp5790 = document.getElementById('cfg-5790-in')?.value || 'input1';
+  const guard5790 = !!document.getElementById('cfg-5790-guard')?.checked;
+  const hires5790 = !!document.getElementById('cfg-5790-hires')?.checked;
+  const dfiltMode = document.getElementById('cfg-5790-dfilt')?.value || 'auto';
+  const dfiltRestart = document.getElementById('cfg-5790-drestart')?.value || 'auto';
+  const stage = document.getElementById('cfg-stage')?.value || 'as_found';
+  const harness = document.getElementById('cfg-harness')?.value || 'individual_leads';
+  const refUncRaw = document.getElementById('cfg-ref-unc')?.value?.trim() || '';
+  const soakRaw = document.getElementById('cfg-global-soak')?.value?.trim() || '';
+  const stsEn = !!document.getElementById('cfg-sts-en')?.checked;
+  const stsWin = parseInt(document.getElementById('cfg-sts-win')?.value || '8', 10);
+  const stsThrRaw = document.getElementById('cfg-sts-thr')?.value?.trim() || '';
+  const stsThr = stsThrRaw === '' ? null : Math.max(0.01, parseFloat(stsThrRaw) || 0.5);
+
+  const payload = {
+    nplc, ac_aperture_secs: aper, readings_per_point: reads, discard_first_readings: rej,
+    allow_hv_above_100v: hv, enabled_functions: fns,
+    meter_3458a_enabled: m3458a, meter_5790a_enabled: m5790a,
+    use_5790a_for_acv: u5790Acv, use_5790a_for_aci: u5790Aci,
+    keep_source_alive_5790a: keepAlive,
+    fluke_5790_model: model5790,
+    meter_5790a_input: inp5790,
+    meter_5790a_ext_guard: guard5790,
+    meter_5790a_hires: hires5790,
+    meter_5790a_dfilt_mode: dfiltMode,
+    meter_5790a_dfilt_restart: dfiltRestart,
+    capture_stage: stage,
+    cable_harness: harness,
+    samples_to_settle: { enabled: stsEn, window_samples: Math.max(3, stsWin || 8), threshold_ppm: stsThr }
+  };
+  if (refUncRaw === '') payload.clear_custom_ref_uncert = true;
+  else payload.custom_ref_uncert_ppm = parseFloat(refUncRaw);
+  if (soakRaw === '') payload.clear_global_soak_delay = true;
+  else payload.global_soak_delay_secs = parseFloat(soakRaw);
+
+  await api('/api/config/update', 'POST', payload);
+  S.cfgMsg = 'Calibration settings saved to host.';
+  S._lastCalSub = null;
+  await pollState();
+}
+
+async function startWebCampaign() {
+  await saveWebConfig();
+  await api('/api/campaign/start', 'POST', {});
+  S.calSub = 'results';
+  pollState();
+}
+
+async function toggleCampaignPause() {
+  await api('/api/campaign/pause', 'POST', {});
+  pollState();
+}
+
+function ensureTpDraft(st) {
+  if (!S.tpDraft || !S.tpDirty) {
+    const pts = (st && st.run_config && st.run_config.custom_points) || [];
+    S.tpDraft = JSON.parse(JSON.stringify(pts));
+    S.tpDirty = false;
+  }
+  return S.tpDraft;
+}
+
+function tpEditField(idx, field, val) {
+  if (!S.tpDraft || !S.tpDraft[idx]) return;
+  const pt = S.tpDraft[idx];
+  pt[field] = val;
+  if (field === 'function') {
+    const fn = String(val).toUpperCase();
+    if (fn === 'GATE') {
+      pt.range_token = 'GATE';
+      pt.unit = '';
+      pt.value = 0;
+      pt.freq_hz = 0;
+      if (!pt.gate_before) pt.gate_before = 'Verify wiring / safety connections before continuing';
+    } else {
+      pt.unit = (fn === 'OHM' || fn === 'OHM2W') ? 'OHM' : ((fn === 'DCI' || fn === 'ACI') ? 'A' : 'V');
+      if (pt.range_token === 'GATE' || !pt.range_token) pt.range_token = 'AUTO';
+    }
+  }
+  S.tpDirty = true;
+  if (field === 'function') { S._lastCalSub = null; render(); }
+  else {
+    const b = document.getElementById('tp-dirty-badge'); if (b) b.style.display = 'inline-flex';
+    const dBtn = document.getElementById('tp-discard-btn'); if (dBtn) dBtn.disabled = false;
+  }
+}
+
+function tpAddRow(isGate) {
+  const st = S.state;
+  const draft = ensureTpDraft(st);
+  const isDatron = st && st.app_flavor === 'datron4708';
+  draft.push(isGate ? {
+    enabled: true, function: 'GATE', range_token: 'GATE', value: 0, unit: '', freq_hz: 0,
+    detector_override: 'auto', max_retries: 0, gate_before: 'Verify wiring / safety connections before continuing'
+  } : {
+    enabled: true, function: 'DCV', range_token: isDatron ? 'R6' : 'DC11V', value: 10.0, unit: 'V', freq_hz: 0,
+    detector_override: 'auto', max_retries: 2, gate_before: null
+  });
+  S.tpDirty = true;
+  S._lastCalSub = null;
+  render();
+}
+
+function tpDeleteRow(idx) {
+  if (!S.tpDraft || idx < 0 || idx >= S.tpDraft.length) return;
+  S.tpDraft.splice(idx, 1);
+  S.tpDirty = true;
+  S._lastCalSub = null;
+  render();
+}
+
+function tpMoveRow(idx, dir) {
+  if (!S.tpDraft) return;
+  const target = idx + dir;
+  if (target < 0 || target >= S.tpDraft.length) return;
+  const tmp = S.tpDraft[idx];
+  S.tpDraft[idx] = S.tpDraft[target];
+  S.tpDraft[target] = tmp;
+  S.tpDirty = true;
+  S._lastCalSub = null;
+  render();
+}
+
+function tpBulkToggle(mode) {
+  const draft = ensureTpDraft(S.state);
+  draft.forEach(p => {
+    if (mode === 'all') p.enabled = true;
+    else if (mode === 'no_hv' && String(p.unit || '').toUpperCase() === 'V' && Math.abs(Number(p.value || 0)) > 100) p.enabled = false;
+  });
+  S.tpDirty = true;
+  S._lastCalSub = null;
+  render();
+}
+
+async function tpSaveToHost() {
+  if (!S.tpDraft) return;
+  try {
+    const res = await api('/api/test-points', 'POST', { action: 'replace', points: S.tpDraft });
+    S.tpDraft = JSON.parse(JSON.stringify(res.custom_points || S.tpDraft));
+    S.tpDirty = false;
+    S.tpMsg = 'Saved ' + S.tpDraft.length + ' test points to host.';
+    S._lastCalSub = null;
+    await pollState();
+  } catch (e) {
+    S.tpMsg = 'Save failed: ' + (e.message || e);
+    S._lastCalSub = null;
+    render();
+  }
+}
+
+function tpDiscardDraft() {
+  S.tpDraft = null;
+  S.tpDirty = false;
+  S.tpMsg = 'Reverted unsaved edits.';
+  S._lastCalSub = null;
+  render();
+}
+
+async function tpLoadProfile(profile) {
+  try {
+    const res = await api('/api/test-points', 'POST', { action: 'load_profile', profile });
+    S.tpDraft = JSON.parse(JSON.stringify(res.custom_points || []));
+    S.tpDirty = false;
+    S.tpMsg = 'Loaded profile (' + S.tpDraft.length + ' rows).';
+    S._lastCalSub = null;
+    await pollState();
+  } catch (e) {
+    S.tpMsg = 'Load failed: ' + (e.message || e);
+    S._lastCalSub = null;
+    render();
+  }
+}
+
+async function tpToggleHv(checked) {
+  await api('/api/config/update', 'POST', { allow_hv_above_100v: !!checked });
+  await pollState();
+}
+
+async function tpImportPps(inputEl) {
+  if (!inputEl.files || !inputEl.files[0]) return;
+  const spell_text = await inputEl.files[0].text();
+  try {
+    const res = await api('/api/test-points/import', 'POST', { spell_text });
+    S.tpDraft = null;
+    S.tpDirty = false;
+    S.tpMsg = 'Imported .pps spell (' + (res.custom_points_count || 0) + ' rows).';
+    S._lastCalSub = null;
+    await pollState();
+  } catch (e) {
+    S.tpMsg = 'PPS import failed: ' + (e.message || e);
+    S._lastCalSub = null;
+    render();
+  } finally {
+    inputEl.value = '';
+  }
+}
+
+async function importResultsJson(inputEl) {
+  if (!inputEl.files || !inputEl.files[0]) return;
+  const json_text = await inputEl.files[0].text();
+  try {
+    const res = await api('/api/results/import', 'POST', { json_text, append: false });
+    S.resMsg = 'Imported ' + (res.completed_results_total || 0) + ' result(s).';
+    await pollState();
+  } catch (e) {
+    S.resMsg = 'Import failed: ' + (e.message || e);
+    render();
+  } finally {
+    inputEl.value = '';
+  }
+}
+
+function collectAcFlatnessFromDom(isWbv) {
+  const pfx = isWbv ? 'wbv' : 'acf';
+  const base = JSON.parse(JSON.stringify((isWbv ? S.state?.wbv_config : S.state?.ac_flatness_config) || {}));
+  base.function = isWbv ? 'WBV' : (document.getElementById(pfx + '-func')?.value || 'ACV');
+  base.unit = base.function === 'ACI' ? 'A' : 'V';
+  base.ref_meter = document.getElementById(pfx + '-meter')?.value || 'hp3458_a';
+  base.range_token = document.getElementById(pfx + '-rng')?.value || 'AUTO';
+  base.range_lock = base.range_token !== 'AUTO';
+  const dmmOvr = document.getElementById(pfx + '-dmmrng')?.value || '';
+  base.dmm_range_override = dmmOvr ? parseFloat(dmmOvr) : null;
+  const el5790In = document.getElementById(pfx + '-5790in');
+  if (el5790In) base.meter_5790a_input = el5790In.value;
+  const el5790Guard = document.getElementById(pfx + '-5790guard');
+  if (el5790Guard) base.meter_5790a_ext_guard = !!el5790Guard.checked;
+  const el5790Hires = document.getElementById(pfx + '-5790hires');
+  if (el5790Hires) base.meter_5790a_hires = !!el5790Hires.checked;
+  const el5790Dfilt = document.getElementById(pfx + '-5790dfilt');
+  if (el5790Dfilt) base.meter_5790a_dfilt_mode = el5790Dfilt.value;
+  const el5790Drestart = document.getElementById(pfx + '-5790drestart');
+  if (el5790Drestart) base.meter_5790a_dfilt_restart = el5790Drestart.value;
+  const elPreAcal = document.getElementById(pfx + '-preacal');
+  if (elPreAcal) base.pre_acal = elPreAcal.value;
+  base.amp_start = parseFloat(document.getElementById(pfx + '-a0')?.value || '1.0');
+  base.amp_stop = parseFloat(document.getElementById(pfx + '-a1')?.value || '1.0');
+  base.amp_step = parseFloat(document.getElementById(pfx + '-ax')?.value || '0.5');
+  base.freq_scale = document.getElementById(pfx + '-fscale')?.value || 'logarithmic';
+  base.freq_start_hz = parseFloat(document.getElementById(pfx + '-f0')?.value || '40');
+  base.freq_stop_hz = parseFloat(document.getElementById(pfx + '-f1')?.value || '100000');
+  base.freq_log_points = parseInt(document.getElementById(pfx + '-fpts')?.value || '15', 10);
+  base.freq_step_hz = parseFloat(document.getElementById(pfx + '-fstep')?.value || '1000');
+  base.ref_amp = parseFloat(document.getElementById(pfx + '-refa')?.value || '1.0');
+  base.ref_freq_hz = parseFloat(document.getElementById(pfx + '-reff')?.value || '1000');
+  base.soak_secs = parseFloat(document.getElementById(pfx + '-soak')?.value || '2.0');
+  base.samples_per_step = parseInt(document.getElementById(pfx + '-samp')?.value || '5', 10);
+  base.reject_first_samples = parseInt(document.getElementById(pfx + '-rej')?.value || '1', 10);
+  base.ac_aperture_secs = parseFloat(document.getElementById(pfx + '-aper')?.value || '0.01');
+  base.keep_source_live = !!document.getElementById(pfx + '-keeplive')?.checked;
+  base.keep_data_on_reruns = !!document.getElementById(pfx + '-keepdata')?.checked;
+  return base;
+}
+
+async function saveWebAcFlatnessConfig(isWbv) {
+  const cfg = collectAcFlatnessFromDom(isWbv);
+  await api('/api/ac-flatness/config', 'POST', cfg);
+  S.flatMsg = 'Sweep settings saved.';
+  S._lastCalSub = null;
+  await pollState();
+}
+
+async function startWebAcFlatness(isWbv) {
+  const base = collectAcFlatnessFromDom(isWbv);
+  await api('/api/ac-flatness/start', 'POST', base);
+  await pollState();
+}
+
+async function clearWebAcFlatness(isWbv) {
+  await api('/api/ac-flatness/clear', 'POST', { wbv: !!isWbv });
+  await pollState();
+}
+
+function collectLinearityFromDom() {
+  const base = JSON.parse(JSON.stringify(S.state?.linearity_config || {}));
+  base.function = document.getElementById('lin-func')?.value || 'DCV';
+  base.unit = (base.function === 'OHM') ? 'OHM' : ((base.function === 'DCI' || base.function === 'ACI') ? 'A' : 'V');
+  base.ref_meter = document.getElementById('lin-meter')?.value || 'hp3458_a';
+  base.range_token = document.getElementById('lin-rng')?.value || 'DC11V';
+  base.range_lock = !!document.getElementById('lin-rlock')?.checked;
+  const dmmOvr = document.getElementById('lin-dmmrng')?.value || '';
+  base.dmm_range_override = dmmOvr ? parseFloat(dmmOvr) : null;
+  const elLin5790In = document.getElementById('lin-5790in');
+  if (elLin5790In) base.meter_5790a_input = elLin5790In.value;
+  const elLin5790Guard = document.getElementById('lin-5790guard');
+  if (elLin5790Guard) base.meter_5790a_ext_guard = !!elLin5790Guard.checked;
+  const elLin5790Hires = document.getElementById('lin-5790hires');
+  if (elLin5790Hires) base.meter_5790a_hires = !!elLin5790Hires.checked;
+  const elLinPreAcal = document.getElementById('lin-preacal');
+  if (elLinPreAcal) base.pre_acal = elLinPreAcal.value;
+  base.full_scale_value = parseFloat(document.getElementById('lin-fs')?.value || '10');
+  base.freq_hz = parseFloat(document.getElementById('lin-freq')?.value || '0');
+  base.start_pct_fs = parseFloat(document.getElementById('lin-p0')?.value || '-100');
+  base.stop_pct_fs = parseFloat(document.getElementById('lin-p1')?.value || '100');
+  base.step_count = parseInt(document.getElementById('lin-steps')?.value || '21', 10);
+  base.randomized_order = !!document.getElementById('lin-rand')?.checked;
+  base.source_digits = parseFloat(document.getElementById('lin-digits')?.value || '7.5');
+  base.soak_secs = parseFloat(document.getElementById('lin-soak')?.value || '5');
+  base.samples_per_step = parseInt(document.getElementById('lin-samp')?.value || '16', 10);
+  base.reject_first_samples = parseInt(document.getElementById('lin-rej')?.value || '4', 10);
+  base.nplc = parseFloat(document.getElementById('lin-nplc')?.value || '10');
+  base.keep_data_on_reruns = !!document.getElementById('lin-keepdata')?.checked;
+  return base;
+}
+
+async function saveWebLinearityConfig() {
+  const cfg = collectLinearityFromDom();
+  await api('/api/linearity/config', 'POST', cfg);
+  S.linMsg = 'Linearity settings saved.';
+  S._lastCalSub = null;
+  await pollState();
+}
+
+async function startWebLinearity() {
+  const cfg = collectLinearityFromDom();
+  await api('/api/linearity/start', 'POST', cfg);
+  await pollState();
+}
+
+async function clearWebLinearity() {
+  await api('/api/linearity/clear', 'POST', {});
+  await pollState();
+}
+
+function renderAcFlatnessTitleInner(st, isWbv) {
+  const recs = (isWbv ? st.wbv_records : st.ac_flatness_records) || [];
+  const running = isWbv ? !!st.wbv_running : !!st.ac_flatness_running;
+  return `${isWbv ? 'DUT Wideband ACV (WBV) Flatness Test' : 'DUT 2D AC Flatness Sweep'}
+    <span class="chip ${running?'chip-warn':'chip-muted'}">${running ? 'RUNNING' : (recs.length + ' pts')}</span>
+    ${S.flatMsg ? `<span class="chip chip-pass">${esc(S.flatMsg)}</span>` : ''}`;
+}
+
+function renderAcFlatnessActionsInner(st, isWbv) {
+  const pfx = isWbv ? 'wbv' : 'acf';
+  const recs = (isWbv ? st.wbv_records : st.ac_flatness_records) || [];
+  const running = isWbv ? !!st.wbv_running : !!st.ac_flatness_running;
+  return `<button onclick="saveWebAcFlatnessConfig(${isWbv})">Save Settings</button>
+    <button class="btn-good" ${running || st.phase_running ? 'disabled' : ''} onclick="startWebAcFlatness(${isWbv})">${isWbv ? 'Start WBV Sweep' : 'Start AC Flatness Sweep'}</button>
+    <button class="btn-warn" ${!(running || st.phase_running) ? 'disabled' : ''} onclick="toggleCampaignPause()">${st.campaign_paused ? 'Resume' : 'Pause'}</button>
+    <button class="btn-danger" ${!(running || st.phase_running) ? 'disabled' : ''} onclick="emergencyStandby()">Stop &amp; Standby</button>
+    <button ${running || st.phase_running || !recs.length ? 'disabled' : ''} onclick="clearWebAcFlatness(${isWbv})">Clear Data</button>
+    <div class="spacer"></div>
+    <button ${!recs.length?'disabled':''} onclick="downloadAuthFile('/api/ac-flatness/export?format=csv&wbv=${isWbv?1:0}','${pfx}.csv','flatMsg')">Export CSV</button>
+    <button ${!recs.length?'disabled':''} onclick="downloadAuthFile('/api/ac-flatness/export?format=dsv&wbv=${isWbv?1:0}','${pfx}.dsv','flatMsg')">Export DSV</button>
+    <button class="btn-accent" ${!recs.length?'disabled':''} onclick="downloadAuthFile('/api/ac-flatness/export?format=pdf&wbv=${isWbv?1:0}','${pfx}_report.pdf','flatMsg')">Save PDF Report</button>`;
+}
+
+function renderAcFlatnessTabHtml(st, isWbv) {
+  const pfx = isWbv ? 'wbv' : 'acf';
+  const sw = (isWbv ? st.wbv_config : st.ac_flatness_config) || {};
+  const recs = (isWbv ? st.wbv_records : st.ac_flatness_records) || [];
+  const isDatron = st.app_flavor === 'datron4708';
+  const is5790 = sw.ref_meter === 'fluke5790_a';
+  const ranges = isWbv
+    ? (isDatron
+        ? [['AUTO','Auto (Opt 70 Wideband)'],['R3','10 mV (R3)'],['R4','100 mV (R4)'],['R5','1 V (R5)'],['R6','10 V (R6)']]
+        : [['AUTO','Auto (Wideband)'],['WB1.1MV','1.1 mV'],['WB3.3MV','3.3 mV'],['WB11MV','11 mV'],['WB33MV','33 mV'],['WB110MV','110 mV'],['WB330MV','330 mV'],['WB1.1V','1.1 V'],['WB3.5V','3.5 V']])
+    : (isDatron
+        ? [['AUTO','Auto'],['R3','10 mV'],['R4','100 mV'],['R5','1 V'],['R6','10 V'],['R7','100 V'],['R8','1000 V']]
+        : [['AUTO','Auto'],['AC2.2MV','2.2 mV'],['AC22MV','22 mV'],['AC220MV','220 mV'],['AC2.2V','2.2 V'],['AC22V','22 V'],['AC220V','220 V'],['AC1100V','1100 V']]);
+  const dmmRanges = is5790
+    ? [['','Auto'],['0.0022','2.2 mV'],['0.007','7 mV'],['0.022','22 mV'],['0.07','70 mV'],['0.22','220 mV'],['0.7','700 mV'],['2.2','2.2 V'],['7','7 V'],['22','22 V'],['70','70 V'],['220','220 V'],['700','700 V'],['1000','1000 V']]
+    : (sw.function === 'ACI'
+        ? [['','Auto'],['0.001','1 mA'],['0.01','10 mA'],['0.1','100 mA'],['1','1 A']]
+        : [['','Auto'],['0.01','10 mV'],['0.1','100 mV'],['1','1 V'],['10','10 V'],['100','100 V'],['1000','1000 V']]);
+  const fScale = String(sw.freq_scale || 'logarithmic').toLowerCase();
+  const rowsHtml = recs.map((r, idx) => `<tr>
+    <td>${r.is_reference_point ? '<span class="chip chip-pass">REF</span>' : (idx + 1)}</td>
+    <td class="mono">${Number(r.programmed_amplitude||0).toPrecision(5)} ${esc(r.unit||'V')}</td>
+    <td class="mono">${Number(r.programmed_freq_hz||0).toFixed(1)} Hz</td>
+    <td class="mono">${Number(r.measured_mean||0).toPrecision(8)}</td>
+    <td class="mono">${fmtSigned(r.error_ppm||0, 2)} ppm</td>
+    <td class="mono">${r.flatness_vs_ref_ppm != null ? fmtSigned(r.flatness_vs_ref_ppm, 2)+' ppm' : '—'}</td>
+    <td class="mono">${fmtSigned((r.error_db||0)*1000, 2)} mdB</td>
+    <td class="mono">${Number(r.stdev_ppm||0).toFixed(2)} ppm</td>
+  </tr>`).join('');
+  return `
+    <div class="card">
+      <div class="card-title" id="${pfx}-card-title">${renderAcFlatnessTitleInner(st, isWbv)}</div>
+      <div class="toolbar" style="font-size:12.5px">
+        ${isWbv ? '' : `<label>Func: <select id="${pfx}-func"><option value="ACV" ${sw.function!=='ACI'?'selected':''}>ACV</option><option value="ACI" ${sw.function==='ACI'?'selected':''}>ACI</option></select></label>`}
+        <label>Detector: <select id="${pfx}-meter" onchange="saveWebAcFlatnessConfig(${isWbv})"><option value="hp3458_a" ${!is5790?'selected':''}>HP 3458A</option><option value="fluke5790_a" ${is5790?'selected':''}>Fluke 5790A/B</option></select></label>
+        <label>Meter Range: <select id="${pfx}-dmmrng">${dmmRanges.map(([v,l])=>`<option value="${v}" ${String(sw.dmm_range_override ?? '')===v?'selected':''}>${esc(l)}</option>`).join('')}</select></label>
+        ${is5790 ? `
+          <label>5790A Input: <select id="${pfx}-5790in">
+            ${isWbv ? `<option value="wbnd" selected>WBND (Opt 03)</option>` : `
+            <option value="input1" ${sw.meter_5790a_input==='input1'?'selected':''}>INPUT 1</option>
+            <option value="input2" ${sw.meter_5790a_input==='input2'?'selected':''}>INPUT 2</option>
+            <option value="wbnd" ${sw.meter_5790a_input==='wbnd'?'selected':''}>WBND (Opt 03)</option>`}
+          </select></label>
+          <label><input id="${pfx}-5790guard" type="checkbox" ${sw.meter_5790a_ext_guard?'checked':''}/> Guard</label>
+          <label><input id="${pfx}-5790hires" type="checkbox" ${sw.meter_5790a_hires!==false?'checked':''}/> HIRES</label>
+          <label>DFILT: <select id="${pfx}-5790dfilt">
+            ${[['auto','Auto'],['off','OFF'],['fast','FAST'],['medium','MEDIUM'],['slow','SLOW']].map(([k,l])=>`<option value="${k}" ${(sw.meter_5790a_dfilt_mode||'auto')===k?'selected':''}>${l}</option>`).join('')}
+          </select></label>
+          <label>Restart: <select id="${pfx}-5790drestart">
+            ${[['auto','Auto'],['fine','FINE'],['medium','MEDIUM'],['coarse','COARSE']].map(([k,l])=>`<option value="${k}" ${(sw.meter_5790a_dfilt_restart||'auto')===k?'selected':''}>${l}</option>`).join('')}
+          </select></label>
+        ` : `
+          <label>Pre-ACAL: <select id="${pfx}-preacal">
+            ${[['Off','Off'],['Dcv','DCV'],['All','All']].map(([k,l])=>`<option value="${k}" ${(sw.pre_acal||'Off')===k?'selected':''}>${l}</option>`).join('')}
+          </select></label>
+        `}
+        <label>Cal Range: <select id="${pfx}-rng">${ranges.map(([k,l])=>`<option value="${k}" ${sw.range_token===k?'selected':''}>${esc(l)}</option>`).join('')}</select></label>
+        <label>Scale: <select id="${pfx}-fscale"><option value="logarithmic" ${fScale.includes('log')?'selected':''}>Logarithmic</option><option value="linear_step" ${!fScale.includes('log')?'selected':''}>Linear</option></select></label>
+      </div>
+      <div class="toolbar" style="font-size:12.5px">
+        <label>Start A: <input id="${pfx}-a0" type="number" step="any" style="width:82px" value="${sw.amp_start ?? 1.0}"/></label>
+        <label>Stop B: <input id="${pfx}-a1" type="number" step="any" style="width:82px" value="${sw.amp_stop ?? 1.0}"/></label>
+        <label>Step X: <input id="${pfx}-ax" type="number" step="any" style="width:74px" value="${sw.amp_step ?? 0.5}"/></label>
+        <label>Start C (Hz): <input id="${pfx}-f0" type="number" step="any" style="width:88px" value="${sw.freq_start_hz ?? 40}"/></label>
+        <label>Stop D (Hz): <input id="${pfx}-f1" type="number" step="any" style="width:96px" value="${sw.freq_stop_hz ?? 100000}"/></label>
+        <label>Log Pts: <input id="${pfx}-fpts" type="number" style="width:62px" value="${sw.freq_log_points ?? 15}"/></label>
+        <label>Step Y (Hz): <input id="${pfx}-fstep" type="number" step="any" style="width:84px" value="${sw.freq_step_hz ?? 1000}"/></label>
+      </div>
+      <div class="toolbar" style="font-size:12.5px">
+        <label><strong>Ref Amp:</strong> <input id="${pfx}-refa" type="number" step="any" style="width:82px" value="${sw.ref_amp ?? 1.0}"/></label>
+        <label><strong>Ref Freq (Hz):</strong> <input id="${pfx}-reff" type="number" step="any" style="width:88px" value="${sw.ref_freq_hz ?? 1000}"/></label>
+        <label>Soak (s): <input id="${pfx}-soak" type="number" step="any" style="width:64px" value="${sw.soak_secs ?? 2.0}"/></label>
+        <label>Samples: <input id="${pfx}-samp" type="number" style="width:64px" value="${sw.samples_per_step ?? 5}"/></label>
+        <label>Reject: <input id="${pfx}-rej" type="number" style="width:56px" value="${sw.reject_first_samples ?? 1}"/></label>
+        <label>3458A APER (s): <input id="${pfx}-aper" type="number" step="any" style="width:82px" value="${sw.ac_aperture_secs ?? 0.01}" ${is5790?'disabled':''}/></label>
+        <label><input id="${pfx}-keeplive" type="checkbox" ${sw.keep_source_live?'checked':''}/> Keep source live</label>
+        <label><input id="${pfx}-keepdata" type="checkbox" ${sw.keep_data_on_reruns?'checked':''}/> Keep data on reruns</label>
+      </div>
+      <div class="toolbar" id="${pfx}-actions-bar">${renderAcFlatnessActionsInner(st, isWbv)}</div>
+    </div>
+    <div class="card">
+      <div class="card-title">Live Deviation vs Frequency (ppm)</div>
+      <canvas id="cv-${pfx}-plot" class="plot" height="200"></canvas>
+    </div>
+    <div class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+        <div class="card-title" id="${pfx}-tbl-title" style="margin:0">Captured ${isWbv ? 'WBV' : 'AC Flatness'} Points (${recs.length})</div>
+        <button class="pill-btn copy-tsv-btn" onclick="copyTableWithHeadersTSV(this.closest('.card').querySelector('table'), this)">Copy Table with Headers TSV</button>
+      </div>
+      <div class="tbl-wrap"><table id="tbl-${pfx}-results">
+        <thead><tr><th>#</th><th>Amp</th><th>Freq</th><th>Measured</th><th>Dev (ppm)</th><th>Flatness vs Ref</th><th>Gain (mdB)</th><th>1σ</th></tr></thead>
+        <tbody id="tbl-${pfx}-results-body">${rowsHtml}</tbody>
+      </table></div>
+    </div>`;
+}
+
+function renderLinearityTitleInner(st) {
+  const recs = st.linearity_records || [];
+  const running = !!st.linearity_running;
+  return `DUT Linearity (Best-Fit INL) Sweep
+    <span class="chip ${running?'chip-warn':'chip-muted'}">${running ? 'RUNNING' : (recs.length + ' pts')}</span>
+    ${S.linMsg ? `<span class="chip chip-pass">${esc(S.linMsg)}</span>` : ''}`;
+}
+
+function renderLinearityActionsInner(st) {
+  const recs = st.linearity_records || [];
+  const running = !!st.linearity_running;
+  return `<button onclick="saveWebLinearityConfig()">Save Settings</button>
+    <button class="btn-good" ${running || st.phase_running ? 'disabled' : ''} onclick="startWebLinearity()">Start Linearity Sweep</button>
+    <button class="btn-warn" ${!(running || st.phase_running) ? 'disabled' : ''} onclick="toggleCampaignPause()">${st.campaign_paused ? 'Resume' : 'Pause'}</button>
+    <button class="btn-danger" ${!(running || st.phase_running) ? 'disabled' : ''} onclick="emergencyStandby()">Stop &amp; Standby</button>
+    <button ${running || st.phase_running || !recs.length ? 'disabled' : ''} onclick="clearWebLinearity()">Clear Data</button>
+    <div class="spacer"></div>
+    <button ${!recs.length?'disabled':''} onclick="downloadAuthFile('/api/linearity/export?format=csv','linearity.csv','linMsg')">Export CSV</button>
+    <button ${!recs.length?'disabled':''} onclick="downloadAuthFile('/api/linearity/export?format=dsv','linearity.dsv','linMsg')">Export DSV</button>
+    <button class="btn-accent" ${!recs.length?'disabled':''} onclick="downloadAuthFile('/api/linearity/export?format=pdf','linearity_report.pdf','linMsg')">Export PDF</button>`;
+}
+
+function renderLinearityTabHtml(st) {
+  const sw = st.linearity_config || {};
+  const recs = st.linearity_records || [];
+  const is5790 = sw.ref_meter === 'fluke5790_a';
+  const rowsHtml = recs.map((r, idx) => `<tr>
+    <td>${idx + 1}</td>
+    <td class="mono">${Number(r.pct_full_scale||0).toFixed(1)}%</td>
+    <td class="mono">${Number(r.nominal||0).toPrecision(7)} ${esc(r.unit||'V')}</td>
+    <td class="mono">${Number(r.measured_mean||0).toPrecision(9)}</td>
+    <td class="mono">${fmtSigned(r.raw_error_ppm_fs||0, 3)} ppm</td>
+    <td class="mono">${fmtSigned(r.inl_residual_ppm_fs||0, 3)} ppm</td>
+    <td class="mono">${Number(r.stdev_ppm_fs||0).toFixed(3)} ppm</td>
+  </tr>`).join('');
+  return `
+    <div class="card">
+      <div class="card-title" id="lin-card-title">${renderLinearityTitleInner(st)}</div>
+      <div class="toolbar" style="font-size:12.5px">
+        <label>Func: <select id="lin-func">${['DCV','ACV','OHM','DCI','ACI'].map(f=>`<option value="${f}" ${sw.function===f?'selected':''}>${f}</option>`).join('')}</select></label>
+        <label>Detector: <select id="lin-meter" onchange="saveWebLinearityConfig()"><option value="hp3458_a" ${!is5790?'selected':''}>HP 3458A</option><option value="fluke5790_a" ${is5790?'selected':''}>Fluke 5790A/B</option></select></label>
+        <label>Cal Range: <input id="lin-rng" type="text" style="width:92px" value="${esc(sw.range_token || 'DC11V')}"/></label>
+        <label><input id="lin-rlock" type="checkbox" ${sw.range_lock!==false?'checked':''}/> Range Lock</label>
+        <label>Meter Range: <input id="lin-dmmrng" type="text" placeholder="Auto" style="width:78px" value="${sw.dmm_range_override ?? ''}"/></label>
+        ${is5790 ? `
+          <label>5790A Input: <select id="lin-5790in">
+            <option value="input1" ${sw.meter_5790a_input==='input1'?'selected':''}>INPUT 1</option>
+            <option value="input2" ${sw.meter_5790a_input==='input2'?'selected':''}>INPUT 2</option>
+          </select></label>
+          <label><input id="lin-5790guard" type="checkbox" ${sw.meter_5790a_ext_guard?'checked':''}/> Ext Guard</label>
+          <label><input id="lin-5790hires" type="checkbox" ${sw.meter_5790a_hires!==false?'checked':''}/> HIRES</label>
+        ` : `
+          <label>Pre-ACAL: <select id="lin-preacal">
+            ${[['Off','Off'],['Dcv','DCV'],['All','All']].map(([k,l])=>`<option value="${k}" ${(sw.pre_acal||'Off')===k?'selected':''}>${l}</option>`).join('')}
+          </select></label>
+        `}
+      </div>
+      <div class="toolbar" style="font-size:12.5px">
+        <label>FS: <input id="lin-fs" type="number" step="any" style="width:80px" value="${sw.full_scale_value ?? 10}"/></label>
+        <label>Freq (Hz): <input id="lin-freq" type="number" step="any" style="width:76px" value="${sw.freq_hz ?? 0}"/></label>
+        <label>Start %FS: <input id="lin-p0" type="number" step="any" style="width:70px" value="${sw.start_pct_fs ?? -100}"/></label>
+        <label>Stop %FS: <input id="lin-p1" type="number" step="any" style="width:70px" value="${sw.stop_pct_fs ?? 100}"/></label>
+        <label>Steps: <input id="lin-steps" type="number" style="width:60px" value="${sw.step_count ?? 21}"/></label>
+        <label>Digits: <select id="lin-digits">${[4.5,5.5,6.5,7.5,8.5].map(d=>`<option value="${d}" ${Math.abs((sw.source_digits||7.5)-d)<0.1?'selected':''}>${d.toFixed(1)}</option>`).join('')}</select></label>
+        <label><input id="lin-rand" type="checkbox" ${sw.randomized_order?'checked':''}/> Randomize</label>
+      </div>
+      <div class="toolbar" style="font-size:12.5px">
+        <label>Soak (s): <input id="lin-soak" type="number" step="any" style="width:66px" value="${sw.soak_secs ?? 5}"/></label>
+        <label>Samples: <input id="lin-samp" type="number" style="width:64px" value="${sw.samples_per_step ?? 16}"/></label>
+        <label>Reject: <input id="lin-rej" type="number" style="width:56px" value="${sw.reject_first_samples ?? 4}"/></label>
+        <label>NPLC: <input id="lin-nplc" type="number" step="any" style="width:68px" value="${sw.nplc ?? 10}"/></label>
+        <label><input id="lin-keepdata" type="checkbox" ${sw.keep_data_on_reruns?'checked':''}/> Keep data on reruns</label>
+      </div>
+      <div class="toolbar" id="lin-actions-bar">${renderLinearityActionsInner(st)}</div>
+    </div>
+    <div class="card">
+      <div class="card-title">INL Residual vs % Full Scale (ppm FS)</div>
+      <canvas id="cv-lin-plot" class="plot" height="200"></canvas>
+    </div>
+    <div class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+        <div class="card-title" id="lin-tbl-title" style="margin:0">Captured Linearity Points (${recs.length})</div>
+        <button class="pill-btn copy-tsv-btn" onclick="copyTableWithHeadersTSV(this.closest('.card').querySelector('table'), this)">Copy Table with Headers TSV</button>
+      </div>
+      <div class="tbl-wrap"><table id="tbl-lin-results">
+        <thead><tr><th>#</th><th>% FS</th><th>Nominal</th><th>Measured</th><th>Raw Err (ppm FS)</th><th>INL Residual</th><th>1σ</th></tr></thead>
+        <tbody id="tbl-lin-results-body">${rowsHtml}</tbody>
+      </table></div>
+    </div>`;
+}
+
+function isResultSkipped(r) {
+  if (r.skipped_reason) return true;
+  const kept = r.pre_stats ? (r.pre_stats.total_kept_count || (Array.isArray(r.pre_stats.readings) ? r.pre_stats.readings.length : 0)) : 0;
+  return kept === 0 && r.post_stats == null && typeof r.notes === 'string' && r.notes.startsWith('FAULT (continued):');
+}
+
+function resultSkipReason(r) {
+  if (r.skipped_reason) return r.skipped_reason;
+  if (isResultSkipped(r)) return r.notes || 'Skipped';
+  return '';
+}
+
+function renderResultsTitleInner(st) {
+  const all = st.completed_results || [];
+  const skipped = all.filter(isResultSkipped).length;
+  const tested = all.length - skipped;
+  const countTxt = skipped > 0 ? `${tested} tested, ${skipped} skipped` : `${all.length}`;
+  return `Results &amp; Plots — Completed Points (${countTxt}) ${S.resMsg ? `<span class="chip chip-pass">${esc(S.resMsg)}</span>` : ''}`;
+}
+
+function renderResultsExportBtnsHtml(st, hasPost) {
+  return `<button ${!st.completed_results.length?'disabled':''} onclick="downloadAuthFile('/api/results/export?format=csv','pandora_results.csv','resMsg')">Export CSV</button>
+    <button ${!st.completed_results.length?'disabled':''} onclick="downloadAuthFile('/api/results/export?format=json','pandora_results.json','resMsg')">Export JSON</button>
+    <button class="btn-accent" ${!st.completed_results.length?'disabled':''} onclick="downloadAuthFile('/api/results/export?format=pdf&stage=as_found','pandora_certificate_as_found.pdf','resMsg')">Save PDF: As-Found</button>
+    ${hasPost ? `<button class="btn-accent" onclick="downloadAuthFile('/api/results/export?format=pdf&stage=as_returned','pandora_certificate_as_returned.pdf','resMsg')">Save PDF: As-Returned</button>` : ''}`;
+}
+
+function filterIoRows(rows) {
+  const q = (S.ioFilterText || '').trim().toLowerCase();
+  const dirF = S.ioFilterDir || 'ALL';
+  return (rows || []).filter(([ep, dir, pay, err]) => {
+    if (dirF !== 'ALL' && dir !== dirF) return false;
+    if (!q) return true;
+    return String(ep||'').toLowerCase().includes(q)
+      || String(dir||'').toLowerCase().includes(q)
+      || String(pay||'').toLowerCase().includes(q)
+      || String(err||'').toLowerCase().includes(q);
+  });
+}
+
+function buildIoRowsHtml(filtered) {
+  return filtered.map(([ep,dir,pay,err]) => `<tr><td class="mono">${esc(ep)}</td><td><span class="chip ${dir==='ERR'?'chip-bad':(dir==='TX'?'chip-pass':'chip-muted')}">${esc(dir)}</span></td><td class="mono">${esc(pay)}</td><td style="color:var(--bad)">${esc(err)}</td></tr>`).join('');
+}
+
+function refreshIoLogRows() {
+  const st = S.state;
+  if (!st) return;
+  const all = st.bus_events_tail || [];
+  const total = st.bus_events_total ?? all.length;
+  const filtered = filterIoRows(all);
+  const tbody = document.getElementById('tbl-cal-iolog-body');
+  if (tbody) tbody.innerHTML = buildIoRowsHtml(filtered);
+  const cntEl = document.getElementById('io-log-count');
+  if (cntEl) cntEl.textContent = (S.ioFilterText || S.ioFilterDir !== 'ALL') ? `${filtered.length} / ${total} entries` : `${total} total entries (uncapped)`;
+}
+
+function renderCalArea(main, st) {
+  const cs = st.calibrator_state;
+  const ms = st.meter_state;
+  const f5790 = st.meter_5790a_state;
+  const gateHtml = renderPendingGateCard(st);
+
+  let subHtml = '';
+  let activeTableId = '';
+  let activeBodyId = '';
+  let newRowsHtml = '';
+
+  if (S.calSub === 'settings') {
+    const rc = st.run_config || {};
+    const fns = rc.enabled_functions || [];
+    const sts = rc.samples_to_settle || {};
+    const inp5790 = String(rc.meter_5790a_input || 'input1').toLowerCase();
+    const dfiltM = String(rc.meter_5790a_dfilt_mode || 'auto').toLowerCase();
+    const dfiltR = String(rc.meter_5790a_dfilt_restart || 'auto').toLowerCase();
+    const stage = String(rc.capture_stage || 'as_found').toLowerCase();
+    const harness = String(st.cable_harness ?? rc.cable_harness ?? 'individual_leads').toLowerCase();
+    subHtml = `<div class="card">
+      <div class="card-title">Calibration Settings ${S.cfgMsg ? `<span class="chip chip-pass">${esc(S.cfgMsg)}</span>` : ''}</div>
+      <div class="toolbar" style="font-size:13px">
+        <label>DC / Ohms NPLC: <input id="cfg-nplc" type="number" step="any" style="width:86px" value="${rc.nplc ?? 10}"/></label>
+        <label>3458A AC Aperture (APER s): <input id="cfg-aper" type="number" step="any" style="width:94px" value="${rc.ac_aperture_secs ?? 0.01}"/></label>
+        <label>Samples: <input id="cfg-reads" type="number" style="width:72px" value="${rc.readings_per_point ?? 10}"/></label>
+        <label>Reject First: <input id="cfg-rej" type="number" style="width:68px" value="${rc.discard_first_readings ?? 2}"/></label>
+        <label><input id="cfg-hv" type="checkbox" ${rc.allow_hv_above_100v?'checked':''}/> Unlock HV (&gt;100 V)</label>
+      </div>
+      <div class="toolbar" style="font-size:13px">
+        <strong>Functions:</strong>
+        ${['DCV','ACV','OHM','OHM2W','DCI','ACI'].map(f => `<label><input id="cfg-fn-${f}" type="checkbox" ${fns.includes(f)?'checked':''}/> ${f}</label>`).join(' ')}
+      </div>
+      <div class="toolbar" style="font-size:13px">
+        <strong>Detectors &amp; 5790A:</strong>
+        <label><input id="cfg-m3458a" type="checkbox" ${rc.meter_3458a_enabled!==false?'checked':''}/> HP 3458A</label>
+        <label><input id="cfg-m5790a" type="checkbox" ${rc.meter_5790a_enabled?'checked':''}/> Fluke 5790A/B</label>
+        <label><input id="cfg-5790-acv" type="checkbox" ${rc.use_5790a_for_acv?'checked':''}/> 5790A for ACV</label>
+        <label><input id="cfg-5790-aci" type="checkbox" ${rc.use_5790a_for_aci?'checked':''}/> 5790A for ACI</label>
+        <label><input id="cfg-keep-alive" type="checkbox" ${rc.keep_source_alive_5790a?'checked':''}/> Keep source live (1 mV 5790A)</label>
+      </div>
+      <div class="toolbar" style="font-size:12.5px">
+        <label>5790 Model: <select id="cfg-5790-model"><option value="fluke5790_a" ${rc.fluke_5790_model!=='fluke5790_b'?'selected':''}>5790A</option><option value="fluke5790_b" ${rc.fluke_5790_model==='fluke5790_b'?'selected':''}>5790B</option></select></label>
+        <label>5790A Input: <select id="cfg-5790-in"><option value="input1" ${inp5790==='input1'?'selected':''}>INPUT 1 (Type-N)</option><option value="input2" ${inp5790==='input2'?'selected':''}>INPUT 2 (Posts)</option><option value="wbnd" ${inp5790==='wbnd'?'selected':''}>WBND (Opt 03)</option></select></label>
+        <label><input id="cfg-5790-guard" type="checkbox" ${rc.meter_5790a_ext_guard?'checked':''}/> External Guard</label>
+        <label><input id="cfg-5790-hires" type="checkbox" ${rc.meter_5790a_hires!==false?'checked':''}/> HIRES</label>
+        <label>DFILT: <select id="cfg-5790-dfilt">${[['auto','Auto'],['off','OFF'],['fast','FAST'],['medium','MEDIUM'],['slow','SLOW']].map(([k,l])=>`<option value="${k}" ${dfiltM===k?'selected':''}>${l}</option>`).join('')}</select></label>
+        <label>Restart: <select id="cfg-5790-drestart">${[['auto','Auto'],['fine','FINE'],['medium','MEDIUM'],['coarse','COARSE']].map(([k,l])=>`<option value="${k}" ${dfiltR===k?'selected':''}>${l}</option>`).join('')}</select></label>
+      </div>
+      <div class="toolbar" style="font-size:12.5px">
+        <label>Stage: <select id="cfg-stage"><option value="as_found" ${stage==='as_found'?'selected':''}>As-Found</option><option value="as_returned" ${stage==='as_returned'?'selected':''}>As-Returned</option></select></label>
+        <label>Harness: <select id="cfg-harness"><option value="individual_leads" ${harness==='individual_leads'?'selected':''}>Individual Leads</option><option value="shielded_service_manual" ${harness==='shielded_service_manual'?'selected':''}>Shielded Leads</option><option value="pentahose5_wire" ${harness==='pentahose5_wire'?'selected':''}>5-Wire Pentahose</option><option value="hexahose6_wire_guard" ${harness==='hexahose6_wire_guard'?'selected':''}>6-Wire Hexahose</option></select></label>
+        <label>Ref Uncert (ppm): <input id="cfg-ref-unc" type="number" step="any" placeholder="Auto" style="width:80px" value="${rc.custom_ref_uncert_ppm ?? ''}"/></label>
+        <label>Global Soak (s): <input id="cfg-global-soak" type="number" step="any" placeholder="Auto" style="width:76px" value="${rc.global_soak_delay_secs ?? ''}"/></label>
+        <label><input id="cfg-sts-en" type="checkbox" ${sts.enabled?'checked':''}/> Auto-Settle</label>
+        <label>Win: <input id="cfg-sts-win" type="number" style="width:54px" value="${sts.window_samples ?? 8}"/></label>
+        <label>Thr (ppm): <input id="cfg-sts-thr" type="number" step="any" placeholder="Auto" style="width:64px" value="${sts.threshold_ppm ?? ''}"/></label>
+      </div>
+      <div class="toolbar">
+        <button class="btn-accent" onclick="saveWebConfig()">Save Settings</button>
+        <button class="btn-good" ${st.phase_running?'disabled':''} onclick="startWebCampaign()">Start Verification Campaign</button>
+        <button class="btn-warn" ${!st.phase_running?'disabled':''} onclick="toggleCampaignPause()">${st.campaign_paused?'Resume':'Pause'}</button>
+        <button class="btn-danger" ${!st.phase_running?'disabled':''} onclick="emergencyStandby()">Stop &amp; Standby</button>
+      </div>
+    </div>`;
+  } else if (S.calSub === 'protocol') {
+    const rc = st.run_config || {};
+    const draft = ensureTpDraft(st);
+    const locked = !!st.phase_running;
+    const dis = locked ? 'disabled' : '';
+    const detChoices = [['auto','Auto'],['hp3458_a_dcv','3458A DCV'],['hp3458_a_acv','3458A ACV'],['hp3458_a_ohmf4_w','3458A OHMF'],['hp3458_a_ohm2_w','3458A OHM2W'],['hp3458_a_dci','3458A DCI'],['hp3458_a_aci','3458A ACI'],['fluke5790_a','Fluke 5790A']];
+    newRowsHtml = draft.map((p, i) => {
+      const fnUp = String(p.function || 'DCV').toUpperCase();
+      const detVal = String(p.detector_override || 'auto').toLowerCase();
+      if (fnUp === 'GATE') {
+        return `<tr>
+          <td class="mono">${i+1}</td>
+          <td><input type="checkbox" ${p.enabled?'checked':''} ${dis} onchange="tpEditField(${i},'enabled',this.checked)"/></td>
+          <td><select ${dis} onchange="tpEditField(${i},'function',this.value)">${['DCV','ACV','OHM','OHM2W','DCI','ACI','GATE'].map(f=>`<option value="${f}" ${fnUp===f?'selected':''}>${f}</option>`).join('')}</select></td>
+          <td colspan="7"><input type="text" style="width:100%" ${dis} value="${esc(p.gate_before || '')}" placeholder="Operator Gate prompt..." onchange="tpEditField(${i},'gate_before',this.value)"/></td>
+          <td>
+            <button class="pill-btn" ${dis} onclick="tpMoveRow(${i},-1)" title="Move up">↑</button>
+            <button class="pill-btn" ${dis} onclick="tpMoveRow(${i},1)" title="Move down">↓</button>
+            <button class="pill-btn btn-danger" ${dis} onclick="tpDeleteRow(${i})">Del</button>
+          </td>
+        </tr>`;
+      }
+      const isAc = fnUp === 'ACV' || fnUp === 'ACI' || fnUp === 'WBV';
+      const intVal = isAc ? (p.aper_override ?? '') : (p.nplc_override ?? '');
+      const intField = isAc ? 'aper_override' : 'nplc_override';
+      return `<tr>
+        <td class="mono">${i+1}</td>
+        <td><input type="checkbox" ${p.enabled?'checked':''} ${dis} onchange="tpEditField(${i},'enabled',this.checked)"/></td>
+        <td><select ${dis} onchange="tpEditField(${i},'function',this.value)">${['DCV','ACV','OHM','OHM2W','DCI','ACI','GATE'].map(f=>`<option value="${f}" ${fnUp===f?'selected':''}>${f}</option>`).join('')}</select></td>
+        <td><input type="text" style="width:78px" ${dis} value="${esc(p.range_token || 'AUTO')}" onchange="tpEditField(${i},'range_token',this.value)"/></td>
+        <td><input type="number" step="any" style="width:84px" ${dis} value="${p.value ?? 0}" onchange="tpEditField(${i},'value',parseFloat(this.value)||0)"/> <span class="mono">${esc(p.unit||'V')}</span></td>
+        <td><input type="number" step="any" style="width:74px" ${dis} value="${p.freq_hz || 0}" onchange="tpEditField(${i},'freq_hz',parseFloat(this.value)||0)"/></td>
+        <td><select ${dis} onchange="tpEditField(${i},'detector_override',this.value)">${detChoices.map(([k,l])=>`<option value="${k}" ${detVal===k?'selected':''}>${l}</option>`).join('')}</select></td>
+        <td><input type="number" step="any" style="width:70px" ${dis} placeholder="${isAc ? (rc.ac_aperture_secs??0.01)+'s' : (rc.nplc??10)}" value="${intVal}" onchange="tpEditField(${i},'${intField}',this.value===''?null:parseFloat(this.value))"/></td>
+        <td><input type="number" step="any" style="width:62px" ${dis} placeholder="auto" value="${p.soak_delay_secs ?? ''}" onchange="tpEditField(${i},'soak_delay_secs',this.value===''?null:parseFloat(this.value))"/></td>
+        <td><input type="number" step="any" style="width:68px" ${dis} placeholder="auto" value="${p.custom_ref_uncert_ppm ?? ''}" onchange="tpEditField(${i},'custom_ref_uncert_ppm',this.value===''?null:parseFloat(this.value))"/></td>
+        <td>
+          <button class="pill-btn" ${dis} onclick="tpMoveRow(${i},-1)" title="Move up">↑</button>
+          <button class="pill-btn" ${dis} onclick="tpMoveRow(${i},1)" title="Move down">↓</button>
+          <button class="pill-btn btn-danger" ${dis} onclick="tpDeleteRow(${i})">Del</button>
+        </td>
+      </tr>`;
+    }).join('');
+    subHtml = `<div class="card">
+      <div class="card-title">Test Points Editor
+        <span class="chip chip-muted">${esc(rc.point_profile || 'Custom')} • ${draft.length} rows</span>
+        <span id="tp-dirty-badge" class="chip chip-warn" style="display:${S.tpDirty?'inline-flex':'none'}">Unsaved edits</span>
+        ${locked ? `<span class="chip chip-bad">WRITE LOCKED (Run Active)</span>` : ''}
+        ${S.tpMsg ? `<span class="chip chip-pass">${esc(S.tpMsg)}</span>` : ''}
+      </div>
+      <div class="toolbar" style="font-size:12.5px">
+        <button class="btn-accent" ${dis} onclick="tpAddRow(false)">+ Add Point</button>
+        <button class="btn-warn" ${dis} onclick="tpAddRow(true)">+ Add Gate</button>
+        <button ${dis} onclick="tpBulkToggle('all')">Enable All</button>
+        <button ${dis} onclick="tpBulkToggle('no_hv')">Disable &gt;100 V</button>
+        <label><input type="checkbox" ${rc.allow_hv_above_100v?'checked':''} ${dis} onchange="tpToggleHv(this.checked)"/> Unlock HV (&gt;100 V)</label>
+        <select id="tp-load-prof" ${dis} onchange="if(this.value){tpLoadProfile(this.value);this.value='';}">
+          <option value="">Load Preset Profile...</option>
+          <option value="service_manual">Service Manual Tables</option>
+          <option value="dmm_3458a_aligned">3458A Aligned (10/50/100%)</option>
+          <option value="5790a_acv">5790A ACV Matrix</option>
+          <option value="5790a_ac">5790A Granular ACV/ACI</option>
+        </select>
+        <div class="spacer"></div>
+        <button onclick="downloadAuthFile('/api/test-points/export','pandora_protocol.pps','tpMsg')">Export .pps</button>
+        <label class="pill-btn" style="border:1px solid var(--border);background:var(--card-alt);cursor:pointer">Import .pps<input type="file" accept=".pps,.txt,.json" style="display:none" ${dis} onchange="tpImportPps(this)"/></label>
+        <button id="tp-discard-btn" ${!S.tpDirty?'disabled':''} onclick="tpDiscardDraft()">Discard</button>
+        <button class="btn-good" ${dis} onclick="tpSaveToHost()">Save / Apply to Host</button>
+      </div>
+      <div class="tbl-wrap" style="max-height:460px"><table id="tbl-cal-proto"><thead><tr><th>#</th><th>On</th><th>Func</th><th>Range</th><th>Setpoint</th><th>Freq (Hz)</th><th>Detector</th><th>NPLC / APER</th><th>Soak (s)</th><th>Limit / Unc (ppm)</th><th>Actions</th></tr></thead><tbody id="tbl-cal-proto-body">${newRowsHtml}</tbody></table></div>
+    </div>`;
+  } else if (S.calSub === 'ac_flatness' || S.calSub === 'wbv') {
+    const isWbv = S.calSub === 'wbv';
+    activeTableId = isWbv ? 'tbl-wbv-results' : 'tbl-acf-results';
+    activeBodyId = isWbv ? 'tbl-wbv-results-body' : 'tbl-acf-results-body';
+    subHtml = renderAcFlatnessTabHtml(st, isWbv);
+    const recs = (isWbv ? st.wbv_records : st.ac_flatness_records) || [];
+    newRowsHtml = recs.map((r, idx) => `<tr>
+      <td>${r.is_reference_point ? '<span class="chip chip-pass">REF</span>' : (idx + 1)}</td>
+      <td class="mono">${Number(r.programmed_amplitude||0).toPrecision(5)} ${esc(r.unit||'V')}</td>
+      <td class="mono">${Number(r.programmed_freq_hz||0).toFixed(1)} Hz</td>
+      <td class="mono">${Number(r.measured_mean||0).toPrecision(8)}</td>
+      <td class="mono">${fmtSigned(r.error_ppm||0, 2)} ppm</td>
+      <td class="mono">${r.flatness_vs_ref_ppm != null ? fmtSigned(r.flatness_vs_ref_ppm, 2)+' ppm' : '—'}</td>
+      <td class="mono">${fmtSigned((r.error_db||0)*1000, 2)} mdB</td>
+      <td class="mono">${Number(r.stdev_ppm||0).toFixed(2)} ppm</td>
+    </tr>`).join('');
+  } else if (S.calSub === 'linearity') {
+    activeTableId = 'tbl-lin-results';
+    activeBodyId = 'tbl-lin-results-body';
+    subHtml = renderLinearityTabHtml(st);
+    const recs = st.linearity_records || [];
+    newRowsHtml = recs.map((r, idx) => `<tr>
+      <td>${idx + 1}</td>
+      <td class="mono">${Number(r.pct_full_scale||0).toFixed(1)}%</td>
+      <td class="mono">${Number(r.nominal||0).toPrecision(7)} ${esc(r.unit||'V')}</td>
+      <td class="mono">${Number(r.measured_mean||0).toPrecision(9)}</td>
+      <td class="mono">${fmtSigned(r.raw_error_ppm_fs||0, 3)} ppm</td>
+      <td class="mono">${fmtSigned(r.inl_residual_ppm_fs||0, 3)} ppm</td>
+      <td class="mono">${Number(r.stdev_ppm_fs||0).toFixed(3)} ppm</td>
+    </tr>`).join('');
+  } else if (S.calSub === 'results') {
+    activeTableId = 'tbl-cal-results';
+    activeBodyId = 'tbl-cal-results-body';
+    const hasPost = st.completed_results.some(r => r.post_stats != null);
+    newRowsHtml = st.completed_results.map(r => {
+      if (isResultSkipped(r)) {
+        const reason = resultSkipReason(r);
+        return `<tr>
+      <td>${r.index + 1}</td><td><strong>${esc(r.point_label)}</strong></td>
+      <td class="mono">—</td>
+      <td class="mono">±${r.spec_ppm.toFixed(2)} ppm</td>
+      <td>—</td>
+      <td><span class="chip chip-muted">SKIP</span></td>
+      <td>${esc(reason)}</td>
+    </tr>`;
+      }
+      const pct = (r.pct_of_spec_post != null ? r.pct_of_spec_post : r.pct_of_spec_pre);
+      const ok = pct != null && pct <= 100;
+      const noteTxt = [r.notes, r.annotation].filter(Boolean).join(' · ');
+      return `<tr>
+      <td>${r.index + 1}</td><td><strong>${esc(r.point_label)}</strong></td>
+      <td class="mono">${r.pre_stats.mean_ppm.toFixed(2)} ppm</td>
+      <td class="mono">±${r.spec_ppm.toFixed(2)} ppm</td>
+      <td><span class="chip ${ok?'chip-good':'chip-bad'}">${pct != null ? pct.toFixed(1)+'%' : '—'}</span></td>
+      <td><span class="chip ${ok?'chip-good':'chip-bad'}">${pct != null ? (ok ? 'PASS' : 'FAIL') : '—'}</span></td>
+      <td>${esc(noteTxt)}</td>
+    </tr>`;
+    }).join('');
+    subHtml = `<div class="card">
+      <div class="toolbar" style="justify-content:space-between;margin-bottom:6px">
+        <div id="results-title-el" class="card-title" style="margin:0">${renderResultsTitleInner(st)}</div>
+        <div class="toolbar" style="margin:0">
+          <span id="results-export-btns" style="display:inline-flex;gap:6px;flex-wrap:wrap">${renderResultsExportBtnsHtml(st, hasPost)}</span>
+          <label class="pill-btn" style="border:1px solid var(--border);background:var(--card-alt);cursor:pointer">Import JSON<input type="file" accept=".json" style="display:none" onchange="importResultsJson(this)"/></label>
+          <button class="pill-btn copy-tsv-btn" onclick="copyTableWithHeadersTSV(this.closest('.card').querySelector('table'), this)">Copy TSV</button>
+        </div>
+      </div>
+      <div class="tbl-wrap"><table id="tbl-cal-results"><thead><tr><th>#</th><th>Point</th><th>Pre Error</th><th>Spec</th><th>% Spec</th><th>Verdict</th><th>Reason / Notes</th></tr></thead><tbody id="tbl-cal-results-body">${newRowsHtml}</tbody></table></div></div>`;
+  } else if (S.calSub === 'io_log') {
+    activeTableId = 'tbl-cal-iolog';
+    activeBodyId = 'tbl-cal-iolog-body';
+    const allIo = st.bus_events_tail || [];
+    const totalIo = st.bus_events_total ?? allIo.length;
+    const filteredIo = filterIoRows(allIo);
+    newRowsHtml = buildIoRowsHtml(filteredIo);
+    const cntText = (S.ioFilterText || S.ioFilterDir !== 'ALL')
+      ? `${filteredIo.length} / ${totalIo} entries`
+      : `${totalIo} total entries (uncapped)`;
+    subHtml = `<div class="card">
+      <div class="toolbar" style="justify-content:space-between;margin-bottom:6px">
+        <div class="card-title" style="margin:0">I/O Stream Log <span id="io-log-count" class="chip chip-muted">${cntText}</span></div>
+        <div class="toolbar" style="margin:0">
+          <input id="io-filter-text" type="text" placeholder="Search endpoint/payload..." value="${esc(S.ioFilterText)}" oninput="S.ioFilterText=this.value;refreshIoLogRows()" style="min-width:190px"/>
+          <select id="io-filter-dir" onchange="S.ioFilterDir=this.value;refreshIoLogRows()">
+            ${['ALL','TX','RX','ERR','SPOLL','CLR','GTL','ADDR','GATE'].map(d=>`<option value="${d}" ${S.ioFilterDir===d?'selected':''}>${d}</option>`).join('')}
+          </select>
+          <button class="pill-btn copy-tsv-btn" onclick="copyTableWithHeadersTSV(this.closest('.card').querySelector('table'), this)">Copy TSV</button>
+          <button class="pill-btn" onclick="downloadAuthFile('/api/io-log/export','pandora_io_stream.log')">Export .log</button>
+        </div>
+      </div>
+      <div class="tbl-wrap" style="max-height:460px"><table id="tbl-cal-iolog"><thead><tr><th>Endpoint</th><th>Dir</th><th>Payload</th><th>Backend</th></tr></thead><tbody id="tbl-cal-iolog-body">${newRowsHtml}</tbody></table></div></div>`;
+  } else if (S.calSub === 'log') {
+    activeTableId = 'tbl-cal-log';
+    activeBodyId = 'tbl-cal-log-body';
+    newRowsHtml = st.activity_log.map(([t,l,m]) => `<tr><td class="mono">${esc(t)}</td><td>${esc(l)}</td><td>${esc(m)}</td></tr>`).join('');
+    subHtml = `<div class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+        <div class="card-title" style="margin:0">Engine Activity Log</div>
+        <button class="pill-btn copy-tsv-btn" onclick="copyTableWithHeadersTSV(this.closest('.card').querySelector('table'), this)">Copy Table with Headers TSV</button>
+      </div>
+      <div class="tbl-wrap"><table id="tbl-cal-log"><thead><tr><th>UTC</th><th>Level</th><th>Message</th></tr></thead><tbody id="tbl-cal-log-body">${newRowsHtml}</tbody></table></div></div>`;
+  }
+
+  const isDatronApp = st.app_flavor === 'datron4708';
+  const srcOfflineTitle = isDatronApp ? 'Datron / Wavetek 4708 / 4808' : 'Fluke 5700 / 5720 / 5730A';
+  const srcOnlineTitle = cs
+    ? ((String(cs.model || '').startsWith('Datron') || isDatronApp)
+        ? `${esc(String(cs.model || 'Datron'))} • FW ${esc(cs.firmware || '')}`
+        : `Fluke ${esc(cs.model)} • SN ${esc(cs.serial)}`)
+    : srcOfflineTitle;
+  const msIntLbl = ms
+    ? (ms.aperture_secs != null ? `APER ${ms.aperture_secs} s` : `${ms.nplc} NPLC`)
+    : '';
+  const settlingHtml = st.settling_countdown
+    ? `<span class="chip chip-warn">Settling ${esc(st.settling_countdown[0])}: ${Number(st.settling_countdown[1]).toFixed(1)}s / ${Number(st.settling_countdown[2]).toFixed(1)}s</span>`
+    : '';
+  const progressPct = Math.max(0, Math.min(100, Math.round((st.phase_progress || 0) * 100)));
+
+  const bezelHtml = `
+    <div id="cal-bezel-grid">
+      <div class="bezel-grid">
+        <div class="bezel">
+          <div style="display:flex;justify-content:space-between">
+            <strong>${srcOnlineTitle}</strong>
+            <span class="chip ${cs ? (cs.operate?'chip-warn':'chip-good') : 'chip-muted'}">${cs ? (cs.operate?'OPERATE':'STANDBY') : 'OFFLINE'}</span>
+          </div>
+          <div class="bezel-digits-src mono">${cs ? `${cs.output_value.toPrecision(8)} ${esc(cs.output_unit)}` : 'Not Connected'}</div>
+          <div style="font-size:12px;color:#94a3b8">${cs ? `Range: ${esc(cs.active_range)} • ${cs.ext_sense?'4-Wire Sense':'2-Wire'}` : 'Click Connect & Poll Bench in left menu'}</div>
+        </div>
+        <div class="bezel">
+          <div style="display:flex;justify-content:space-between">
+            <strong>${ms ? `${esc(ms.id_string||'HP 3458A')} • ${esc(ms.active_function)} (${esc(msIntLbl)})` : (f5790 ? `Fluke ${esc(f5790.model || '5790A')} Reference` : 'HP / Keysight 3458A Reference')}</strong>
+            <span class="chip ${(ms || f5790) ? 'chip-good' : 'chip-muted'}">${ms && ms.internal_temp_c ? `${ms.internal_temp_c.toFixed(1)}°C` : (f5790 ? 'ONLINE' : 'OFFLINE')}</span>
+          </div>
+          <div class="bezel-digits-dmm mono">${ms && ms.latest_reading != null ? ms.latest_reading.toPrecision(9) : (f5790 && f5790.latest_reading != null ? f5790.latest_reading.toPrecision(8) : 'Not Connected')}</div>
+          <div style="font-size:12px;color:#94a3b8">Status: ${esc(st.phase_title)}</div>
+        </div>
+      </div>
+      <div class="card" style="margin-top:8px;padding:8px 12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span class="chip ${st.phase_running ? (st.campaign_paused ? 'chip-warn' : 'chip-pass') : 'chip-muted'}">${st.phase_running ? (st.campaign_paused ? 'PAUSED' : 'ACTIVE') : 'IDLE'}</span>
+        <strong style="font-size:13px">${esc(st.phase_title || 'Ready')}</strong>
+        ${settlingHtml}
+        <div style="flex:1;min-width:120px;height:8px;background:var(--card-alt);border:1px solid var(--border);border-radius:4px;overflow:hidden">
+          <div style="width:${progressPct}%;height:100%;background:var(--accent)"></div>
+        </div>
+        <span class="mono" style="font-size:12px">${progressPct}%</span>
+      </div>
+    </div>`;
+
+  const existingTable = activeTableId ? document.getElementById(activeTableId) : null;
+  const isTableLive = existingTable && isTableSelectionLive(existingTable);
+
+  const existingBezel = document.getElementById('cal-bezel-grid');
+  const existingGate = document.getElementById('cal-gate-container');
+  const existingSub = document.getElementById('cal-sub-container');
+
+  if (existingBezel && existingGate && existingSub) {
+    existingBezel.outerHTML = bezelHtml;
+    existingGate.innerHTML = gateHtml;
+
+    if (isTableLive) {
+      pendingTableUpdate = true;
+    } else if (S.calSub === 'io_log' && S._lastCalSub === 'io_log') {
+      refreshIoLogRows();
+    } else if ((S.calSub === 'protocol' || S.calSub === 'settings') && S._lastCalSub === S.calSub) {
+      // Preserve in-progress form edits on Settings and Test Points Editor across 1.5s polls
+    } else {
+      const existingBody = activeBodyId ? document.getElementById(activeBodyId) : null;
+      if (existingTable && existingBody && S._lastCalSub === S.calSub) {
+        if (S.calSub === 'ac_flatness' || S.calSub === 'wbv') {
+          const isWbv = S.calSub === 'wbv';
+          const pfx = isWbv ? 'wbv' : 'acf';
+          const recs = (isWbv ? st.wbv_records : st.ac_flatness_records) || [];
+          const ct = document.getElementById(pfx + '-card-title');
+          if (ct) ct.innerHTML = renderAcFlatnessTitleInner(st, isWbv);
+          const ab = document.getElementById(pfx + '-actions-bar');
+          if (ab) ab.innerHTML = renderAcFlatnessActionsInner(st, isWbv);
+          const tt = document.getElementById(pfx + '-tbl-title');
+          if (tt) tt.textContent = `Captured ${isWbv ? 'WBV' : 'AC Flatness'} Points (${recs.length})`;
+        } else if (S.calSub === 'linearity') {
+          const recs = st.linearity_records || [];
+          const ct = document.getElementById('lin-card-title');
+          if (ct) ct.innerHTML = renderLinearityTitleInner(st);
+          const ab = document.getElementById('lin-actions-bar');
+          if (ab) ab.innerHTML = renderLinearityActionsInner(st);
+          const tt = document.getElementById('lin-tbl-title');
+          if (tt) tt.textContent = `Captured Linearity Points (${recs.length})`;
+        } else if (S.calSub === 'results') {
+          const hasPost = st.completed_results.some(r => r.post_stats != null);
+          const rt = document.getElementById('results-title-el');
+          if (rt) rt.innerHTML = renderResultsTitleInner(st);
+          const rb = document.getElementById('results-export-btns');
+          if (rb) rb.innerHTML = renderResultsExportBtnsHtml(st, hasPost);
+        }
+        existingBody.innerHTML = newRowsHtml;
+      } else {
+        existingSub.innerHTML = subHtml;
+      }
+    }
+  } else {
+    main.innerHTML = `
+      ${bezelHtml}
+      <div id="cal-gate-container">${gateHtml}</div>
+      <div id="cal-sub-container">${subHtml}</div>`;
+  }
+  S._lastCalSub = S.calSub;
+  if (S.calSub === 'ac_flatness' || S.calSub === 'wbv') {
+    const isWbv = S.calSub === 'wbv';
+    const pfx = isWbv ? 'wbv' : 'acf';
+    const recs = (isWbv ? st.wbv_records : st.ac_flatness_records) || [];
+    requestAnimationFrame(() => {
+      const pts = recs.map(r => [Math.log10(Math.max(1, r.programmed_freq_hz || 1)), r.error_ppm || 0]);
+      drawMultiSeries('cv-' + pfx + '-plot', [{ name: 'Dev (ppm)', pts, color: '#38bdf8', width: 1.8, dots: true, radius: 3.4 }], 'ppm', [{ y: 0, color: '#64748b', dash: [3,3] }], [], 'log_hz');
+    });
+  } else if (S.calSub === 'linearity') {
+    const recs = st.linearity_records || [];
+    requestAnimationFrame(() => {
+      const pts = recs.map(r => [r.pct_full_scale || 0, r.inl_residual_ppm_fs || 0]);
+      drawMultiSeries('cv-lin-plot', [{ name: 'INL (ppm FS)', pts, color: '#10b981', width: 1.8, dots: true, radius: 3.4 }], 'ppm FS', [{ y: 0, color: '#64748b', dash: [3,3] }], [], 'pct_fs');
+    });
+  }
+}
+
+function arrMinMax(arr) {
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < arr.length; i++) {
+    const v = arr[i];
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  return [lo, hi];
+}
+function setupCanvas(id) {
+  const cv = document.getElementById(id);
+  if (!cv) return null;
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth || 700;
+  if (!cv.dataset.baseHeight) {
+    cv.dataset.baseHeight = cv.getAttribute('height') || '140';
+  }
+  const h = parseInt(cv.dataset.baseHeight, 10) || 140;
+  cv.style.height = h + 'px';
+  cv.width = Math.round(w * dpr);
+  cv.height = Math.round(h * dpr);
+  const ctx = cv.getContext('2d');
+  ctx.scale(dpr, dpr);
+  return { ctx, w, h };
+}
+
+function drawMultiSeries(id, seriesList, yLabel, hLines=[], bands=[], xMode='elapsed_since_epoch') {
+  const c = setupCanvas(id);
+  if (!c) return;
+  const { ctx, w, h } = c;
+  const padL = 58, padR = 16, padT = 10, padB = 24;
+  const pw = Math.max(10, w - padL - padR), ph = Math.max(10, h - padT - padB);
+  ctx.clearRect(0, 0, w, h);
+
+  let xs = [], ys = [];
+  seriesList.forEach(s => s.pts.forEach(p => { xs.push(p[0]); ys.push(p[1]); }));
+  bands.forEach(b => b.pts.forEach(p => { xs.push(p[0]); ys.push(p[1], p[2]); }));
+  hLines.forEach(hl => ys.push(hl.y));
+  if (xs.length === 0) return;
+
+  let [xMin, xMax] = arrMinMax(xs);
+  let [yMin, yMax] = arrMinMax(ys);
+  if (xMax - xMin < 1e-6) xMax = xMin + 1;
+  const xSpan = xMax - xMin;
+  const ySpan = Math.max(1e-6, yMax - yMin);
+  yMin -= ySpan * 0.12; yMax += ySpan * 0.12;
+
+  const tx = x => padL + ((x - xMin) / (xMax - xMin)) * pw;
+  const ty = y => padT + (1 - (y - yMin) / (yMax - yMin)) * ph;
+
+  const cs = getComputedStyle(document.documentElement);
+  ctx.strokeStyle = cs.getPropertyValue('--grid').trim();
+  ctx.fillStyle = cs.getPropertyValue('--fg-muted').trim();
+  ctx.font = '11px ui-monospace, monospace';
+  ctx.lineWidth = 1;
+
+  for (let i = 0; i <= 3; i++) {
+    const yv = yMin + (i / 3) * (yMax - yMin);
+    const py = ty(yv);
+    ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(padL + pw, py); ctx.stroke();
+    ctx.fillText(yv.toFixed(Math.abs(yMax) > 10 ? 1 : (Math.abs(yMax) < 0.1 ? 3 : 2)), 4, py + 3);
+  }
+  if (yLabel) {
+    ctx.save();
+    ctx.font = 'bold 10.5px sans-serif';
+    ctx.fillStyle = cs.getPropertyValue('--fg-sec').trim();
+    ctx.fillText(yLabel, 4, 11);
+    ctx.restore();
+  }
+  const nTicks = xMode === 'timestamp' ? 4 : 5;
+  let lastRight = -1e9;
+  for (let i = 0; i <= nTicks; i++) {
+    const xv = xMin + (i / nTicks) * xSpan;
+    const px = tx(xv);
+    ctx.beginPath(); ctx.moveTo(px, padT); ctx.lineTo(px, padT + ph); ctx.stroke();
+    let lbl = '';
+    if (xMode === 'timestamp') lbl = formatUtcTick(xv, xSpan);
+    else if (xMode === 'elapsed_since_epoch') lbl = formatElapsedTick(xv, xSpan);
+    else if (xMode === 'numeric') lbl = xv.toFixed(Math.abs(xSpan) < 10 ? 2 : 1);
+    else if (xMode === 'pct_fs') lbl = xv.toFixed(0) + '%';
+    else if (xMode === 'log_hz') {
+      const hz = Math.pow(10, xv);
+      lbl = hz >= 1000 ? (hz / 1000).toFixed(hz >= 10000 ? 0 : 1) + 'kHz' : hz.toFixed(0) + 'Hz';
+    }
+    else lbl = xv.toFixed(2) + '°C';
+    const tw = ctx.measureText(lbl).width;
+    const lx = Math.max(padL, Math.min(padL + pw - tw, px - tw * 0.5));
+    if (lx >= lastRight + 8) {
+      ctx.fillText(lbl, lx, h - 6);
+      lastRight = lx + tw;
+    }
+  }
+  if (xMode === 'timestamp') {
+    ctx.save();
+    ctx.font = '10px sans-serif';
+    ctx.fillStyle = cs.getPropertyValue('--fg-muted').trim();
+    ctx.fillText('UTC', padL + pw - 20, padT + ph - 4);
+    ctx.restore();
+  }
+
+  bands.forEach(b => {
+    if (b.pts.length < 2) return;
+    ctx.save();
+    ctx.fillStyle = b.color;
+    ctx.beginPath();
+    b.pts.forEach((p, k) => k === 0 ? ctx.moveTo(tx(p[0]), ty(p[2])) : ctx.lineTo(tx(p[0]), ty(p[2])));
+    for (let k = b.pts.length - 1; k >= 0; k--) {
+      ctx.lineTo(tx(b.pts[k][0]), ty(b.pts[k][1]));
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  });
+
+  hLines.forEach(hl => {
+    ctx.save();
+    ctx.strokeStyle = hl.color;
+    ctx.setLineDash(hl.dash || [4, 4]);
+    ctx.beginPath(); ctx.moveTo(padL, ty(hl.y)); ctx.lineTo(padL + pw, ty(hl.y)); ctx.stroke();
+    ctx.restore();
+  });
+
+  const hitPts = [];
+  seriesList.forEach(s => {
+    if (!s.pts.length) return;
+    ctx.save();
+    ctx.strokeStyle = s.color;
+    ctx.fillStyle = s.color;
+    ctx.lineWidth = s.width || 2;
+    if (s.dash) ctx.setLineDash(s.dash);
+    if (!s.pointsOnly) {
+      ctx.beginPath();
+      s.pts.forEach((p, k) => k === 0 ? ctx.moveTo(tx(p[0]), ty(p[1])) : ctx.lineTo(tx(p[0]), ty(p[1])));
+      ctx.stroke();
+    }
+    if (s.dots) {
+      s.pts.forEach(p => {
+        ctx.beginPath(); ctx.arc(tx(p[0]), ty(p[1]), s.radius || 3.5, 0, Math.PI * 2);
+        if (s.openRing) {
+          ctx.lineWidth = s.ringWidth || 1.8;
+          ctx.stroke();
+        } else {
+          ctx.fill();
+        }
+      });
+    }
+    if (s.meta && s.meta.length === s.pts.length) {
+      s.pts.forEach((p, k) => {
+        const m = s.meta[k];
+        if (m) hitPts.push({ px: tx(p[0]), py: ty(p[1]), color: s.color, seriesName: s.name || m.seriesName || '', ts: m.ts, day: m.day, slotIdx: m.slotIdx, sampleIdx: m.sampleIdx });
+      });
+    }
+    ctx.restore();
+  });
+  window._plotHitMaps = window._plotHitMaps || {};
+  window._plotHitMaps[id] = hitPts;
+}
+
+function drawStackedPlots() {
+  const st = S.state;
+  if (!st) return;
+  if (!S.timeAxisUserOverride && st.graph_time_axis_mode) {
+    S.timeAxisMode = st.graph_time_axis_mode;
+  }
+  const mode = S.timeAxisMode;
+  const isTs = mode === 'timestamp';
+  let s1 = [], s2 = [], s3 = [], coneX0 = Infinity, coneX1 = -Infinity;
+  st.cal72_slots.forEach((sl, i) => {
+    if (!S.vis[i] || !sl.samples.length) return;
+    const c = slotColor(i);
+    const epSamples = getEpochSamples(sl, i);
+    const originSecs = epSamples.length ? parseUtcSecs(epSamples[0].p.timestamp_utc, Date.now()/1000) : Date.now()/1000;
+    const xOf = item => isTs ? parseUtcSecs(item.p.timestamp_utc, originSecs + item.elapsed_hours * 3600) : (item.elapsed_hours * 3600);
+    const metaAll = epSamples.map(item => ({ ts: (item.p.timestamp_utc || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC'), day: item.elapsed_hours / 24, slotIdx: i, sampleIdx: item.origIdx, seriesName: sl.label }));
+    const p1 = epSamples.map(item => { const x = xOf(item); if (x < coneX0) coneX0 = x; if (x > coneX1) coneX1 = x; return [x, item.cal72_ppm]; });
+    s1.push({ name: sl.label, pts: p1, meta: metaAll, color: c, width: 2, dots: p1.length <= 60, radius: 2.6 });
+    if (S.showTempComp && getSlotEpochIdx(i) === 0 && sl.analysis.temp_compensated_trace.length >= 2) {
+      s1.push({ pts: sl.analysis.temp_compensated_trace.map(t => [isTs ? (originSecs + t[0]*3600) : (t[0]*3600), t[1]]), color: c, width: 1.7, dash: [6,4] });
+    }
+    s2.push({ name: sl.label + ' TEMP?', pts: epSamples.map(item => [xOf(item), item.p.temp_c]), meta: metaAll, color: c, width: 1.8 });
+    const p3 = [], m3 = [];
+    epSamples.forEach((item, k) => { if (item.p.rms_noise_ppm != null) { p3.push([xOf(item), item.p.rms_noise_ppm]); m3.push(metaAll[k]); } });
+    if (p3.length) s3.push({ name: sl.label + ' Noise', pts: p3, meta: m3, color: c, width: 1.8, dots: true, radius: 2.5 });
+  });
+  if (S.showCone && Number.isFinite(coneX0) && coneX1 > coneX0) {
+    const x0 = isTs ? coneX0 : 0;
+    const maxD = (coneX1 - x0) / 86400;
+    s1.push({ pts: [[x0,0],[coneX1, 0.43*maxD]], color: '#ef4444', width: 1.3, dash: [3,4] });
+    s1.push({ pts: [[x0,0],[coneX1, -0.43*maxD]], color: '#ef4444', width: 1.3, dash: [3,4] });
+  }
+  drawMultiSeries('cv-stack-1', s1, 'ppm', [{ y: 0, color: '#64748b' }], [], mode);
+  drawMultiSeries('cv-stack-2', s2, 'C', [], [], mode);
+  drawMultiSeries('cv-stack-3', s3, 'ppm', [{ y: 0.025, color: '#f59e0b' }], [], mode);
+}
+
+function drawDeepPlots(idx) {
+  const d = S.deep;
+  if (!d || !d.points.length) return;
+  if (!S.timeAxisUserOverride && S.state && S.state.graph_time_axis_mode) {
+    S.timeAxisMode = S.state.graph_time_axis_mode;
+  }
+  const mode = S.timeAxisMode;
+  const isTs = mode === 'timestamp';
+  const dr = d.drift;
+  const c = slotColor(idx);
+  const sl = (S.state && S.state.cal72_slots && S.state.cal72_slots[idx]) || null;
+  const slName = sl ? sl.label : ('Slot ' + (idx + 1));
+  const epOffset = getSlotEpochIdx(idx);
+  const originSecs = parseUtcSecs(d.points[0].timestamp_utc, Date.now()/1000) - (d.points[0].hours || 0) * 3600;
+  const xOf = p => isTs ? parseUtcSecs(p.timestamp_utc, originSecs + (p.hours || 0) * 3600) : ((p.hours || 0) * 3600);
+  const deepMeta = d.points.map((p, k) => {
+    const localIdx = p.original_index != null ? p.original_index : k;
+    const si = epOffset + localIdx;
+    const rawSample = sl && sl.samples && sl.samples[si];
+    const tsRaw = (p.timestamp_utc || (rawSample && rawSample.timestamp_utc) || '');
+    return { ts: tsRaw.replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC'), day: p.hours / 24, slotIdx: idx, sampleIdx: si, seriesName: slName };
+  });
+  const raw = d.points.map(p => [xOf(p), p.raw_ppm]);
+  const norm = d.points.map(p => [xOf(p), p.temp_normalized_ppm]);
+  const ltz = d.points.map(p => [xOf(p), p.ltz_shift_ppm || 0]);
+  const iso = d.points.filter(p => p.is_iso_matched).map(p => [xOf(p), p.temp_normalized_ppm]);
+  const ciBand = d.points
+    .filter(p => p.ols_fitted_ppm != null && p.ols_ci95_band_ppm != null)
+    .map(p => [xOf(p), p.ols_fitted_ppm - p.ols_ci95_band_ppm, p.ols_fitted_ppm + p.ols_ci95_band_ppm]);
+  const olsFit = d.points
+    .filter(p => p.ols_fitted_ppm != null)
+    .map(p => [xOf(p), p.ols_fitted_ppm]);
+  const y0 = olsFit.length ? olsFit[0][1] : 0.0;
+  const s1 = [
+    { name: slName + ' Raw', pts: raw, meta: deepMeta, color: '#94a3b8', width: 1.2, dots: raw.length <= 120, openRing: true, ringWidth: 1.4, radius: 3.0 },
+    { name: slName + ' Temp-Norm', pts: norm, meta: deepMeta, color: '#22c55e', width: 2.0, dots: norm.length <= 120, radius: 3.0 },
+    ...(olsFit.length >= 2 ? [{ pts: olsFit, color: '#22c55e', width: 1.4, dash: [3,3] }] : []),
+    ...(ltz.some(p => Math.abs(p[1]) > 1e-6) ? [{ pts: ltz, color: '#ef4444', width: 1.5, dash: [4,3], dots: ltz.length <= 80, radius: 3.2 }] : []),
+    { pts: iso, color: '#eab308', pointsOnly: true, dots: true, openRing: true, ringWidth: 2.0, radius: 5.0 }
+  ];
+  const bands = ciBand.length >= 2 ? [{ pts: ciBand, color: 'rgba(34, 197, 94, 0.14)' }] : [];
+  drawMultiSeries('cv-deep-drift', s1, 'ppm', [{ y: y0, color: '#64748b' }], bands, mode);
+
+  // [0,1] <Constant> ppms vs TEMP? (°C) Scatter + Linear Fit (non-time physical axis)
+  const scPts = d.points.map(p => [p.temp_c, p.time_detrended_ppm]);
+  const scSeries = [{ name: slName + ' Tempco', pts: scPts, meta: deepMeta, color: c, pointsOnly: true, dots: true, radius: 3.4 }];
+  if (dr.tempco_ppm_per_c != null && d.temp_trends && d.temp_trends.pk_to_pk_c >= 0.15) {
+    const t0 = d.temp_trends.min_c, t1 = d.temp_trends.max_c, tref = dr.reference_temp_c;
+    const meanY = scPts.reduce((a, p) => a + p[1], 0) / scPts.length;
+    const meanU = d.points.reduce((a, p) => a + (p.temp_c - tref), 0) / d.points.length;
+    const ic = meanY - dr.tempco_ppm_per_c * meanU;
+    scSeries.push({ pts: [[t0, ic + dr.tempco_ppm_per_c*(t0 - tref)], [t1, ic + dr.tempco_ppm_per_c*(t1 - tref)]], color: '#22c55e', width: 2.0, dash: [6,4] });
+  }
+  drawMultiSeries('cv-deep-tempco', scSeries, 'ppm', [{ y: 0, color: '#64748b' }], [], 'temp_c');
+
+  const residPts = [], residMeta = [];
+  d.points.forEach((p, k) => { if (p.ols_residual_ppm != null) { residPts.push([xOf(p), p.ols_residual_ppm]); residMeta.push(deepMeta[k]); } });
+  const twoSigma = 2 * (dr.bivariate_residual_rms_ppm || 0);
+  const residHLines = [{ y: 0, color: '#64748b', dash: [2, 3] }];
+  if (twoSigma > 0) {
+    residHLines.push({ y: twoSigma, color: '#f59e0b', dash: [4, 4] });
+    residHLines.push({ y: -twoSigma, color: '#f59e0b', dash: [4, 4] });
+  }
+  const residSeries = [{ name: slName + ' Residual', pts: residPts, meta: residMeta, color: c, width: 1.3, dots: residPts.length <= 120, radius: 2.2 }];
+  if (ltz.some(p => Math.abs(p[1]) > 1e-6)) {
+    residSeries.push({ pts: ltz, color: '#ef4444', width: 1.5 });
+  }
+  drawMultiSeries('cv-deep-resid', residSeries, 'ppm', residHLines, [], mode);
+
+  const tPts = d.points.map(p => [xOf(p), p.temp_c]);
+  const tIso = d.points.filter(p => p.is_iso_matched).map(p => [xOf(p), p.temp_c]);
+  drawMultiSeries('cv-deep-temp', [
+    { name: slName + ' TEMP?', pts: tPts, meta: deepMeta, color: '#a855f7', width: 1.7, dots: tPts.length <= 120, radius: 2.4 },
+    { pts: tIso, color: '#eab308', pointsOnly: true, dots: true, openRing: true, ringWidth: 1.8, radius: 4.2 }
+  ], 'C', [
+    { y: d.iso_thermal.target_temp_c + d.iso_thermal.tolerance_c, color: '#eab308' },
+    { y: d.iso_thermal.target_temp_c - d.iso_thermal.tolerance_c, color: '#eab308' }
+  ], [], mode);
+}
+
+function drawAllanLogLogPlot(idx) {
+  const d = S.deep;
+  const cv = setupCanvas('cv-deep-allan');
+  if (!cv) return;
+  const { ctx, w, h } = cv;
+  ctx.clearRect(0, 0, w, h);
+
+  const strides = (d && d.stability && d.stability.allan_strides) ? d.stability.allan_strides : [];
+  const pts = strides
+    .filter(a => a.tau_hours > 0 && a.temp_norm_allan_ppm > 0)
+    .map(a => {
+      const lx = Math.log10(a.tau_hours);
+      const ly = Math.log10(Math.max(1e-5, a.temp_norm_allan_ppm));
+      const lyLow = a.norm_ci_low_ppm != null ? Math.log10(Math.max(1e-5, a.norm_ci_low_ppm)) : ly;
+      const lyHigh = a.norm_ci_high_ppm != null ? Math.log10(Math.max(1e-5, a.norm_ci_high_ppm)) : ly;
+      return { lx, ly, lyLow, lyHigh, reliable: a.reliable !== false, tau: a.tau_hours, val: a.temp_norm_allan_ppm };
+    });
+
+  const cs = getComputedStyle(document.documentElement);
+  const gridCol = cs.getPropertyValue('--grid').trim();
+  const mutedCol = cs.getPropertyValue('--fg-muted').trim();
+  if (!pts.length) {
+    ctx.fillStyle = mutedCol;
+    ctx.font = '12px sans-serif';
+    ctx.fillText('Need more samples for overlapping Allan deviation.', 16, h / 2);
+    return;
+  }
+
+  const padL = 62, padR = 16, padT = 12, padB = 24;
+  const pw = Math.max(10, w - padL - padR), ph = Math.max(10, h - padT - padB);
+  let xMin = Math.min(...pts.map(p => p.lx)) - 0.14;
+  let xMax = Math.max(...pts.map(p => p.lx)) + 0.14;
+  if (xMax - xMin < 0.2) { xMin -= 0.4; xMax += 0.4; }
+  let yMin = Math.min(...pts.map(p => p.lyLow)) - 0.18;
+  let yMax = Math.max(...pts.map(p => p.lyHigh)) + 0.18;
+  if (yMax - yMin < 0.3) { yMin -= 0.3; yMax += 0.3; }
+
+  const tx = lx => padL + ((lx - xMin) / (xMax - xMin)) * pw;
+  const ty = ly => padT + (1 - (ly - yMin) / (yMax - yMin)) * ph;
+
+  ctx.strokeStyle = gridCol;
+  ctx.fillStyle = mutedCol;
+  ctx.font = '11px ui-monospace, monospace';
+  ctx.lineWidth = 1;
+
+  // Y grid & labels in ppm
+  for (let i = 0; i <= 4; i++) {
+    const lyv = yMin + (i / 4) * (yMax - yMin);
+    const py = ty(lyv);
+    const val = Math.pow(10, lyv);
+    const lbl = val >= 1 ? val.toFixed(2) : (val >= 0.01 ? val.toFixed(3) : val.toFixed(4));
+    ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(padL + pw, py); ctx.stroke();
+    ctx.fillText(lbl, 4, py + 3);
+  }
+
+  // X grid & labels (1h / 6h / 1d / 4d)
+  const stdTaus = [1, 3, 6, 12, 24, 48, 96, 168, 336, 720];
+  let xTicks = stdTaus.filter(t => {
+    const lx = Math.log10(t);
+    return lx >= xMin - 0.01 && lx <= xMax + 0.01;
+  });
+  if (xTicks.length < 2) {
+    xTicks = [0, 1, 2, 3].map(i => Math.pow(10, xMin + (i / 3) * (xMax - xMin)));
+  }
+  xTicks.forEach(t => {
+    const px = tx(Math.log10(t));
+    ctx.beginPath(); ctx.moveTo(px, padT); ctx.lineTo(px, padT + ph); ctx.stroke();
+    const lbl = t >= 24 ? `${(t / 24).toFixed(t % 24 === 0 ? 0 : 1)}d` : `${t.toFixed(t >= 1 ? 0 : 1)}h`;
+    ctx.fillText(lbl, px - 9, h - 6);
+  });
+
+  // Clip slope guides to plot area
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(padL, padT, pw, ph);
+  ctx.clip();
+
+  // White FM slope guide: tau^-1/2 (slope -0.5) from first stride point
+  const p0 = pts[0];
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 1.2;
+  ctx.setLineDash([5, 4]);
+  ctx.beginPath();
+  ctx.moveTo(tx(xMin), ty(p0.ly - 0.5 * (xMin - p0.lx)));
+  ctx.lineTo(tx(xMax), ty(p0.ly - 0.5 * (xMax - p0.lx)));
+  ctx.stroke();
+
+  // Drift slope guide: tau^+1/2 (slope +0.5) from minimum stride point
+  let pMin = pts[0];
+  pts.forEach(p => { if (p.ly < pMin.ly) pMin = p; });
+  ctx.strokeStyle = '#f59e0b';
+  ctx.setLineDash([2, 3]);
+  ctx.beginPath();
+  ctx.moveTo(tx(xMin), ty(pMin.ly + 0.5 * (xMin - pMin.lx)));
+  ctx.lineTo(tx(xMax), ty(pMin.ly + 0.5 * (xMax - pMin.lx)));
+  ctx.stroke();
+  ctx.restore();
+
+  // Connect Allan points
+  const col = slotColor(idx);
+  ctx.save();
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  pts.forEach((p, k) => k === 0 ? ctx.moveTo(tx(p.lx), ty(p.ly)) : ctx.lineTo(tx(p.lx), ty(p.ly)));
+  ctx.stroke();
+  ctx.restore();
+
+  // Draw 95% chi-squared error bars and markers
+  pts.forEach(p => {
+    const px = tx(p.lx), py = ty(p.ly);
+    const pyL = ty(p.lyLow), pyH = ty(p.lyHigh);
+    ctx.save();
+    if (!p.reliable) ctx.globalAlpha = 0.45;
+    ctx.strokeStyle = col;
+    ctx.fillStyle = col;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(px, pyL); ctx.lineTo(px, pyH);
+    ctx.moveTo(px - 4, pyL); ctx.lineTo(px + 4, pyL);
+    ctx.moveTo(px - 4, pyH); ctx.lineTo(px + 4, pyH);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(px, py, 3.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  });
+}
+
+// Actions & Modals
+function openPinModal() {
+  const modal = document.getElementById('pin-modal');
+  if (modal.classList.contains('open')) return;
+  document.getElementById('pin-err').textContent = '';
+  modal.classList.add('open');
+  setTimeout(() => document.getElementById('pin-input').focus(), 40);
+}
+function openImportModal() {
+  if (!S.state) return;
+  const sel = document.getElementById('imp-slot');
+  sel.innerHTML = S.state.cal72_slots.map((s,i) => `<option value="${i}">${esc(s.label)}</option>`).join('');
+  if (typeof S.driftSub === 'number') sel.value = String(S.driftSub);
+  document.getElementById('imp-msg').textContent = '';
+  document.getElementById('import-modal').classList.add('open');
+}
+function openFreshModal() {
+  const isStudy = (S.state && S.state.app_flavor === 'study3458a') || S.area === 'drift';
+  document.getElementById('fresh-err').textContent = '';
+  const titleEl = document.getElementById('fresh-title');
+  const descEl = document.getElementById('fresh-desc');
+  const actEl = document.getElementById('fresh-actions');
+  if (isStudy) {
+    titleEl.textContent = 'Start New Fresh 3458A Study';
+    descEl.textContent = 'All existing CSV logs on disk are safely archived into a timestamped archive_<UTC>/ folder before resetting all meters to a clean Day-0 baseline.';
+    actEl.innerHTML = `
+      <button class="btn-good" onclick="submitFreshSession(true)">Archive &amp; Start Polling Day-0</button>
+      <button class="btn-warn" onclick="submitFreshSession(false)">Archive &amp; Reset to Idle</button>
+      <button onclick="closeModals()">Cancel</button>`;
+  } else {
+    titleEl.textContent = 'Start New Fresh Calibration Session';
+    descEl.textContent = 'Completed points are archived to disk (CSV + JSON) before clearing in-memory results and placing the calibrator in STANDBY.';
+    actEl.innerHTML = `
+      <button class="btn-good" onclick="submitFreshSession(false)">Archive &amp; Start Fresh Session</button>
+      <button onclick="closeModals()">Cancel</button>`;
+  }
+  document.getElementById('fresh-modal').classList.add('open');
+}
+async function submitFreshSession(startImmediately) {
+  try {
+    await api('/api/session/reset', 'POST', { start_immediately: startImmediately });
+    closeModals();
+    S.deepKey = '';
+    S.deep = null;
+    if (S.state && S.state.app_flavor === 'study3458a') S.driftSub = 'stack';
+    setTimeout(pollState, 200);
+  } catch (e) {
+    document.getElementById('fresh-err').textContent = (e && e.message === 'PIN required')
+      ? 'Control locked: enter your Web PIN first.'
+      : 'Session reset failed (check server activity log for locked CSV files).';
+  }
+}
+function openAboutModal() {
+  const st = S.state;
+  const appName = (st && st.app_flavor === 'study3458a')
+    ? 'Pandora - 3458A Stability Lab'
+    : ((st && st.app_flavor === 'datron4708')
+        ? 'Pandora - Datron 4708 / 4808 Metrology'
+        : 'Pandora - 5700A / 5720A / 5730A Metrology');
+  const ver = (st && st.app_version) ? ('v' + st.app_version) : 'v0.6.0';
+  const hash = (st && st.git_hash) ? st.git_hash : 'release';
+  const plat = (st && st.platform) ? st.platform : '';
+  document.getElementById('about-title').textContent = `About ${appName} & Software Updates`;
+  const helpBtn = document.getElementById('btn-about-help');
+  if (helpBtn) helpBtn.style.display = (st && st.app_flavor === 'study3458a') ? 'none' : '';
+  document.getElementById('about-identity').innerHTML = `
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+      <span class="chip chip-pass mono">${esc(appName)} ${esc(ver)}</span>
+      <span class="chip chip-muted">Made possible by instock901.com</span>
+      <span class="chip chip-muted mono">git ${esc(hash)}</span>
+      ${plat ? `<span class="chip chip-muted mono">${esc(plat)}</span>` : ''}
+      <span class="chip chip-muted">MIT License</span>
+    </div>
+    <div style="margin-top:8px;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);font-size:12px;line-height:1.5">
+      <div><strong>Special thanks</strong> to the awesome team at <a href="http://instock901.com/" target="_blank" rel="noopener" style="color:var(--accent)">instock901.com</a> and a huge shoutout to <strong>BCC</strong> — Pandora would not exist without them.</div>
+      <div style="margin-top:4px;color:var(--fg-muted)">Technical references &amp; metrology articles: <a href="https://xdevs.com/" target="_blank" rel="noopener" style="color:var(--accent)">xDevs.com</a> (published teardowns, calibration procedures, and 3458A drift studies).</div>
+    </div>
+    <div style="margin-top:6px;color:var(--fg-muted);font-size:12px">
+      Repository: <a href="https://github.com/Cyclotronic/Pandora" target="_blank" rel="noopener" style="color:var(--accent)">https://github.com/Cyclotronic/Pandora</a>
+    </div>`;
+  document.getElementById('about-modal').classList.add('open');
+}
+
+async function runWebUpdateCheck(force) {
+  const box = document.getElementById('about-upd-result');
+  const btn = document.getElementById('btn-run-upd-check');
+  const verBtn = document.getElementById('btn-version');
+  if (btn) { btn.disabled = true; btn.textContent = 'Checking GitHub…'; }
+  if (box) box.innerHTML = 'Querying <code>api.github.com/repos/Cyclotronic/Pandora/releases/latest</code> …';
+  try {
+    const res = await fetch('/api/check-updates' + (force ? '?force=1' : ''), { method: 'POST' });
+    const js = await res.json();
+    if (!js.ok || !js.report) {
+      if (box) {
+        box.innerHTML = `<span class="chip chip-warn">OFFLINE / UNREACHABLE</span>
+          <div style="margin-top:6px;color:var(--fg)">${esc(js.error || 'Could not reach GitHub Releases API.')}</div>
+          <div style="margin-top:4px;font-size:12px;color:var(--fg-muted)">Check manually at <a href="https://github.com/Cyclotronic/Pandora/releases" target="_blank" rel="noopener" style="color:var(--accent)">github.com/Cyclotronic/Pandora/releases</a>.</div>`;
+      }
+    } else {
+      const r = js.report;
+      let cls = 'chip-good', lbl = 'UP TO DATE', head = `Running latest release (${esc(r.latest_tag)}).`;
+      if (r.availability === 'update_available') {
+        cls = 'chip-warn'; lbl = 'UPDATE AVAILABLE';
+        head = `Newer release available: ${esc(r.latest_tag)} (running v${esc(r.current_version)})`;
+        if (verBtn) { verBtn.textContent = `Update ${r.latest_tag} ↑`; verBtn.className = 'btn-warn'; S.updBadgeCustom = true; }
+      } else {
+        if (r.availability === 'ahead_of_release') {
+          cls = 'chip-pass'; lbl = 'AHEAD OF RELEASE';
+          head = `Running v${esc(r.current_version)} (ahead of ${esc(r.latest_tag)}).`;
+        }
+        if (verBtn) { verBtn.textContent = `v${r.current_version} ✓`; verBtn.className = 'btn-good'; S.updBadgeCustom = true; }
+      }
+      let dlHtml = '';
+      if (r.matched_asset) {
+        const mb = (r.matched_asset.size_bytes / (1024 * 1024)).toFixed(1);
+        dlHtml += `<a href="${esc(r.matched_asset.download_url)}" target="_blank" rel="noopener"><button class="btn-good" type="button">Download ${esc(r.matched_asset.name)} (${mb} MB) ↗</button></a> `;
+      }
+      if (r.sha256_asset_url) {
+        dlHtml += `<a href="${esc(r.sha256_asset_url)}" target="_blank" rel="noopener"><button type="button">SHA-256 ↗</button></a> `;
+      }
+      dlHtml += `<a href="${esc(r.html_url)}" target="_blank" rel="noopener"><button type="button">View ${esc(r.latest_tag)} on GitHub ↗</button></a>`;
+      const notes = r.notes_excerpt ? `<pre style="white-space:pre-wrap;font-size:12px;max-height:170px;overflow:auto;background:var(--bg);padding:8px 10px;border-radius:6px;border:1px solid var(--border);margin-top:8px;color:var(--fg)">${esc(r.notes_excerpt)}</pre>` : '';
+      if (box) {
+        box.innerHTML = `
+          <div><span class="chip ${cls}">${lbl}</span> <strong style="color:var(--fg);margin-left:6px">${head}</strong></div>
+          <div style="font-size:11.5px;color:var(--fg-muted);margin-top:4px">Release: ${esc(r.release_name)} • Published: ${esc(r.published_at)} • Checked: ${esc(r.checked_at_utc)}</div>
+          <div class="toolbar" style="margin-top:8px">${dlHtml}</div>
+          ${notes}`;
+      }
+    }
+  } catch (e) {
+    if (box) box.textContent = 'Update check failed: ' + (e && e.message ? e.message : String(e));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Check GitHub for Updates'; }
+  }
+}
+
+function closeModals() {
+  document.querySelectorAll('.modal-backdrop').forEach(el => el.classList.remove('open'));
+}
+async function submitPin() {
+  const pin = document.getElementById('pin-input').value;
+  const res = await fetch('/api/auth', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({pin}) });
+  const js = await res.json();
+  if (js.ok && js.token) {
+    S.token = js.token;
+    localStorage.setItem('cal5700_token', S.token);
+    document.getElementById('pin-input').value = '';
+    closeModals();
+    pollState();
+  } else {
+    document.getElementById('pin-err').textContent = js.error || 'Incorrect PIN';
+  }
+}
+async function submitImport(startSession) {
+  const fi = document.getElementById('imp-file');
+  const msg = document.getElementById('imp-msg');
+  if (!fi.files || !fi.files[0]) { msg.textContent = 'Choose a local log/CSV file first.'; return; }
+  const text = await fi.files[0].text();
+  try {
+    await api('/api/cal72/import', 'POST', {
+      slot_idx: parseInt(document.getElementById('imp-slot').value, 10),
+      format: document.getElementById('imp-fmt').value,
+      merge: document.getElementById('imp-merge').checked,
+      start_session: startSession,
+      csv_text: text
+    });
+    closeModals();
+    S.deepKey = '';
+    setTimeout(pollState, 250);
+  } catch (e) {
+    msg.textContent = (e && e.message === 'PIN required')
+      ? 'Control locked: enter your Web PIN first.'
+      : 'Import failed: verify CSV/DSV format.';
+  }
+}
+async function toggleMonitor() {
+  if (!S.state) return;
+  await api(S.state.cal72_active ? '/api/cal72/stop' : '/api/cal72/start', 'POST', {});
+  setTimeout(pollState, 200);
+}
+async function pollMonitorNow() { await api('/api/cal72/poll-now', 'POST', {}); setTimeout(pollState, 200); }
+async function emergencyStandby() { await fetch('/api/reset-all', { method: 'POST' }); setTimeout(pollState, 150); }
+async function benchConnect() { await api('/api/bench/connect', 'POST', {}); setTimeout(pollState, 250); }
+async function benchDisconnect() { await api('/api/bench/disconnect', 'POST', {}); setTimeout(pollState, 250); }
+async function resolveGate(decision, cable_harness) {
+  const gate_id = (S.state && S.state.pending_gate_id) || 0;
+  const payload = cable_harness ? { gate_id, decision, cable_harness } : { gate_id, decision };
+  await api('/api/gate/resolve', 'POST', payload);
+  setTimeout(pollState, 200);
+}
+async function downloadSlotCsv(idx) {
+  const res = await fetch('/api/csv/' + idx, { headers: S.token ? {'X-Pandora-Token': S.token} : {} });
+  if (res.status === 401) { openPinModal(); return; }
+  if (!res.ok) return;
+  const blob = await res.blob();
+  const sl = S.state && S.state.cal72_slots && S.state.cal72_slots[idx];
+  const slotId = (sl && sl.slot_id) ? sl.slot_id : ('slot_' + idx);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = slotId + '_cal72.csv';
+  a.click();
+}
+async function exportConfigBundle() {
+  const res = await fetch('/api/config/export', { headers: S.token ? {'X-Pandora-Token': S.token} : {} });
+  if (res.status === 401) { openPinModal(); return; }
+  const blob = await res.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'Pandora-bench.config.json';
+  a.click();
+}
+
+function fmtSigned(v, d) { return (v >= 0 ? '+' : '') + v.toFixed(d); }
+function fmtDur(s) {
+  const h = Math.floor(s/3600), m = Math.floor((s%3600)/60), sec = s%60;
+  return `${String(h).padStart(2,'0')}h ${String(m).padStart(2,'0')}m ${String(sec).padStart(2,'0')}s`;
+}
+function esc(s) { return String(s??'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+window.addEventListener('resize', () => {
+  if (S.area === 'drift') {
+    if (typeof S.driftSub === 'number') {
+      if (S.deepSub === 0) drawDeepPlots(S.driftSub);
+      else if (S.deepSub === 2) drawAllanLogLogPlot(S.driftSub);
+    } else if (S.driftSub === 'stack') {
+      drawStackedPlots();
+    }
+  } else if (S.area === 'cal' && S.state) {
+    if (S.calSub === 'ac_flatness' || S.calSub === 'wbv') {
+      const isWbv = S.calSub === 'wbv';
+      const pfx = isWbv ? 'wbv' : 'acf';
+      const recs = (isWbv ? S.state.wbv_records : S.state.ac_flatness_records) || [];
+      const pts = recs.map(r => [Math.log10(Math.max(1, r.programmed_freq_hz || 1)), r.error_ppm || 0]);
+      drawMultiSeries('cv-' + pfx + '-plot', [{ name: 'Dev (ppm)', pts, color: '#38bdf8', width: 1.8, dots: true, radius: 3.4 }], 'ppm', [{ y: 0, color: '#64748b', dash: [3,3] }], [], 'log_hz');
+    } else if (S.calSub === 'linearity') {
+      const recs = S.state.linearity_records || [];
+      const pts = recs.map(r => [r.pct_full_scale || 0, r.inl_residual_ppm_fs || 0]);
+      drawMultiSeries('cv-lin-plot', [{ name: 'INL (ppm FS)', pts, color: '#10b981', width: 1.8, dots: true, radius: 3.4 }], 'ppm FS', [{ y: 0, color: '#64748b', dash: [3,3] }], [], 'pct_fs');
+    }
+  }
+});
+
+async function saveWebSampleAnnotation(slotIdx, sampleIdx, text) {
+  if (!S.state || !S.state.cal72_slots || !S.state.cal72_slots[slotIdx]) return;
+  const sl = S.state.cal72_slots[slotIdx];
+  const cleaned = String(text || '').trim();
+  if (sl.samples[sampleIdx]) sl.samples[sampleIdx].annotation = cleaned || null;
+  try {
+    await api('/api/cal72/annotate', 'POST', {
+      slot_id: sl.slot_id,
+      sample_index: sampleIdx,
+      annotation: cleaned || null
+    });
+  } catch (e) {
+    // PIN modal opens automatically via api() if unauthorized
+  }
+}
+
+function showSampleInWebTable(slotIdx, sampleIdx, focusAnnotation) {
+  if (!S.state || !S.state.cal72_slots || !S.state.cal72_slots[slotIdx]) return;
+  if (S.driftSub !== 'stack') {
+    S.driftSub = 'stack';
+    render();
+  }
+  const sl = S.state.cal72_slots[slotIdx];
+  const card = document.getElementById('sample-log-card');
+  const title = document.getElementById('sample-log-title');
+  const tbody = document.getElementById('tbl-sample-log-body');
+  if (!card || !tbody) return;
+  card.style.display = 'block';
+  if (title) title.textContent = `${sl.label} — Sample Log (${sl.samples.length} rows, newest first)`;
+  const ep = getSlotEpochIdx(slotIdx);
+  const origSample = ep > 0 ? sl.samples[ep] : null;
+  const origT0Ms = origSample ? (Date.parse(origSample.timestamp_utc || '') || 0) : 0;
+  const origC0 = (origSample && origSample.cal72_value != null && Math.abs(origSample.cal72_value) > 1e-12) ? origSample.cal72_value : null;
+  const n = sl.samples.length;
+  tbody.innerHTML = sl.samples.slice().reverse().map((p, revIdx) => {
+    const origIdx = n - 1 - revIdx;
+    const hl = origIdx === sampleIdx ? ' class="row-highlight"' : '';
+    const isEp = ep > 0 && origIdx === ep;
+    const isPre = ep > 0 && origIdx < ep;
+    const rowStyle = isEp ? ' style="color:var(--warn);font-weight:700"' : (isPre ? ' style="opacity:0.55"' : '');
+    const ts = (p.timestamp_utc || '').replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC') + (isEp ? ' [EPOCH]' : '');
+    const dispHours = origSample
+      ? ((origT0Ms && Date.parse(p.timestamp_utc || '')) ? ((Date.parse(p.timestamp_utc) - origT0Ms) / 3600000) : (p.elapsed_hours - origSample.elapsed_hours))
+      : p.elapsed_hours;
+    const dispPpm = origSample
+      ? ((origC0 != null && p.cal72_value != null) ? ((p.cal72_value - origC0) / origC0) * 1e6 : (p.cal72_ppm - origSample.cal72_ppm))
+      : p.cal72_ppm;
+    return `<tr${hl}${rowStyle} data-sample-idx="${origIdx}">
+      <td class="mono">${origIdx + 1}</td>
+      <td class="mono">${esc(ts)}</td>
+      <td class="mono">${(dispHours / 24).toFixed(3)} d</td>
+      <td class="mono">${p.temp_c.toFixed(2)} °C</td>
+      <td class="mono">${p.cal72_value != null ? p.cal72_value.toFixed(8) : '—'}</td>
+      <td class="mono">${fmtSigned(dispPpm, 4)}</td>
+      <td class="mono">${p.rms_noise_ppm != null ? p.rms_noise_ppm.toFixed(4) : '—'}</td>
+      <td><input type="text" class="ann-input" data-slot-idx="${slotIdx}" data-sample-idx="${origIdx}" value="${esc(p.annotation || '')}" placeholder="Add note…" style="width:100%;min-width:140px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:2px 6px;font-size:12px" /></td>
+    </tr>`;
+  }).join('');
+  tbody.querySelectorAll('input.ann-input').forEach(inp => {
+    const si = Number(inp.dataset.slotIdx);
+    const pi = Number(inp.dataset.sampleIdx);
+    const commit = () => saveWebSampleAnnotation(si, pi, inp.value);
+    inp.addEventListener('blur', commit);
+    inp.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') { ev.preventDefault(); inp.blur(); }
+    });
+  });
+  card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  const targetRow = tbody.querySelector(`tr[data-sample-idx="${sampleIdx}"]`);
+  if (targetRow) {
+    targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (focusAnnotation) {
+      const inp = targetRow.querySelector('input.ann-input');
+      if (inp) { inp.focus(); inp.select(); }
+    }
+  }
+}
+
+(function initPlotContextMenu() {
+  const menu = document.createElement('div');
+  menu.id = 'plot-ctx-menu';
+  document.body.appendChild(menu);
+  const hideMenu = () => { menu.style.display = 'none'; };
+  document.addEventListener('click', e => { if (!menu.contains(e.target)) hideMenu(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') hideMenu(); });
+  document.addEventListener('contextmenu', e => {
+    const cv = e.target && e.target.closest ? e.target.closest('canvas.plot') : null;
+    if (!cv || !window._plotHitMaps || !window._plotHitMaps[cv.id]) { hideMenu(); return; }
+    const rect = cv.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    let best = null, bestD2 = 24 * 24;
+    for (const pt of window._plotHitMaps[cv.id]) {
+      const dx = pt.px - mx, dy = pt.py - my, d2 = dx * dx + dy * dy;
+      if (d2 <= bestD2) { bestD2 = d2; best = pt; }
+    }
+    if (!best) { hideMenu(); return; }
+    e.preventDefault();
+    const tsText = best.ts || `Day ${best.day.toFixed(3)}`;
+    const hasCustomEp = getSlotEpochIdx(best.slotIdx) > 0;
+    const existingAnn = (S.state && S.state.cal72_slots && S.state.cal72_slots[best.slotIdx] && S.state.cal72_slots[best.slotIdx].samples[best.sampleIdx] && S.state.cal72_slots[best.slotIdx].samples[best.sampleIdx].annotation) || '';
+    menu.innerHTML = `
+      <div class="ctx-hdr"><span class="dot" style="background:${esc(best.color)}"></span>${esc(best.seriesName)}</div>
+      ${existingAnn ? `<div style="padding:3px 10px 5px;font-size:11px;color:var(--fg-muted);border-bottom:1px solid var(--border)">Note: ${esc(existingAnn)}</div>` : ''}
+      <button id="ctx-copy-ts" class="mono">Time Stamp: ${esc(tsText)} (Day ${best.day.toFixed(3)})</button>
+      <button id="ctx-show-tbl"><strong>Show in table</strong></button>
+      <button id="ctx-annotate" style="color:var(--accent)"><strong>Annotate</strong></button>
+      <button id="ctx-set-epoch" style="color:var(--good)"><strong>Set as Epoch / Origin</strong></button>
+      ${hasCustomEp ? `<button id="ctx-reset-epoch" style="color:var(--warn)"><strong>Reset Epoch / Origin to Start</strong></button>` : ''}
+    `;
+    menu.style.left = Math.min(e.clientX + 4, window.innerWidth - 260) + 'px';
+    menu.style.top = Math.min(e.clientY + 4, window.innerHeight - 210) + 'px';
+    menu.style.display = 'block';
+    document.getElementById('ctx-copy-ts').onclick = () => {
+      if (navigator.clipboard) navigator.clipboard.writeText(tsText).catch(() => {});
+      hideMenu();
+    };
+    document.getElementById('ctx-show-tbl').onclick = () => {
+      hideMenu();
+      showSampleInWebTable(best.slotIdx, best.sampleIdx, false);
+    };
+    document.getElementById('ctx-annotate').onclick = () => {
+      hideMenu();
+      showSampleInWebTable(best.slotIdx, best.sampleIdx, true);
+    };
+    document.getElementById('ctx-set-epoch').onclick = () => {
+      hideMenu();
+      setSlotEpochOrigin(best.slotIdx, best.sampleIdx);
+    };
+    const resetBtn = document.getElementById('ctx-reset-epoch');
+    if (resetBtn) {
+      resetBtn.onclick = () => {
+        hideMenu();
+        resetSlotEpochOrigin(best.slotIdx);
+      };
+    }
+  });
+})();
+
+window.addEventListener('offline', () => { S.hostOffline = true; updateHostOfflineBanner(); });
+window.addEventListener('online', () => { pollState(); });
+pollState();
+setInterval(pollState, 1500);
+</script>
+</body>
+</html>

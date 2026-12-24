@@ -1,0 +1,53 @@
+[workspace]
+members = [
+    "crates/pandora-transport",
+    "crates/pandora-environmentals",
+    "crates/pandora-instruments",
+    "crates/pandora-core",
+    "crates/pandora-datavisualization",
+    "crates/pandora-tui",
+    "crates/pandora-gui",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.6.90"
+edition = "2021"
+license = "MIT"
+rust-version = "1.80"
+authors = ["Cyclotron"]
+repository = "https://github.com/Cyclotronic/Pandora"
+
+[workspace.dependencies]
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.10"
+hex = "0.4"
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+libloading = "0.8"
+serialport = { version = "4.7", default-features = false }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "persistence", "wayland", "x11"] }
+egui = "0.31"
+egui_plot = "0.31"
+egui_extras = { version = "0.31", features = ["all_loaders"] }
+ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
+printpdf = "0.7"
+ratatui = "0.29"
+crossterm = "0.28"
+
+pandora-transport = { path = "crates/pandora-transport" }
+pandora-environmentals = { path = "crates/pandora-environmentals" }
+pandora-instruments = { path = "crates/pandora-instruments" }
+pandora-core = { path = "crates/pandora-core" }
+pandora-datavisualization = { path = "crates/pandora-datavisualization" }
+pandora-tui = { path = "crates/pandora-tui" }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+strip = "symbols"

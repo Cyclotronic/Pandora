@@ -1,0 +1,976 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Pandora Parametric Analyzer (PPA) — Web Console</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel2: #1c222b; --border: #2d3644;
+    --text: #e6edf3; --muted: #8b949e; --accent: #38bdf8; --ok: #3fb950;
+    --warn: #d29922; --err: #f85149; --btn: #212833; --btn-hover: #2d3748;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  html[data-theme="light"] {
+    --bg: #f4f6f9; --panel: #ffffff; --panel2: #eef2f7; --border: #d0d7de;
+    --text: #1f2328; --muted: #57606a; --accent: #0969da; --ok: #1a7f37;
+    --warn: #9a6700; --err: #cf222e; --btn: #f3f4f6; --btn-hover: #e5e8ec;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); font-size: 13px; }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 10;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { margin: 0; font-size: 16px; letter-spacing: 0.2px; }
+  .badge {
+    display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px;
+    font-weight: 600; border: 1px solid var(--border); background: var(--panel2);
+  }
+  .badge.ok { color: var(--ok); border-color: var(--ok); }
+  .badge.warn { color: var(--warn); border-color: var(--warn); }
+  .badge.err { color: var(--err); border-color: var(--err); }
+  .badge.run { color: var(--accent); border-color: var(--accent); }
+  .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  button, select, input, textarea {
+    font-family: inherit; font-size: 12.5px; color: var(--text);
+    background: var(--btn); border: 1px solid var(--border); border-radius: 5px; padding: 5px 10px;
+  }
+  button { cursor: pointer; font-weight: 600; }
+  button:hover { background: var(--btn-hover); }
+  button.primary { background: #1f6feb; border-color: #388bfd; color: #fff; }
+  button.primary:hover { background: #2c7bf2; }
+  button.danger { background: #b91c1c; border-color: #ef4444; color: #fff; }
+  button.danger:hover { background: #dc2626; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .status-strip {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+    padding: 6px 16px; background: var(--panel2); border-bottom: 1px solid var(--border);
+    font-family: var(--mono); font-size: 12px;
+  }
+  nav.tabs {
+    display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 16px 0;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  nav.tabs button {
+    border-radius: 6px 6px 0 0; border-bottom: none; padding: 7px 14px; background: transparent;
+    color: var(--muted);
+  }
+  nav.tabs button.active {
+    background: var(--bg); color: var(--text); border-color: var(--border);
+    border-bottom: 2px solid var(--accent);
+  }
+  main { padding: 14px 16px 28px; max-width: 1560px; margin: 0 auto; }
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+  .grid2 { display: grid; grid-template-columns: 1fr 340px; gap: 14px; }
+  .grid2-even { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; }
+  @media (max-width: 980px) { .grid2 { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px;
+    margin-bottom: 12px;
+  }
+  .card h2 { margin: 0 0 10px; font-size: 14px; color: var(--accent); }
+  .card h3 { margin: 10px 0 6px; font-size: 12.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+  .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-bottom: 10px; }
+  .kpi {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
+  }
+  .kpi .lbl { font-size: 11px; color: var(--muted); }
+  .kpi .val { font-family: var(--mono); font-size: 15px; font-weight: 700; margin-top: 2px; }
+  .canvas-wrap {
+    position: relative; width: 100%; height: 470px; background: var(--bg);
+    border: 1px solid var(--border); border-radius: 6px; overflow: hidden;
+  }
+  canvas#ivPlot { width: 100%; height: 100%; display: block; cursor: crosshair; }
+  .tooltip {
+    position: absolute; pointer-events: none; background: rgba(13,17,23,0.92); color: #e6edf3;
+    border: 1px solid var(--accent); border-radius: 4px; padding: 5px 8px;
+    font-family: var(--mono); font-size: 11.5px; display: none; white-space: pre;
+  }
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 12px; }
+  .field { display: flex; flex-direction: column; gap: 3px; }
+  .field label { font-size: 11.5px; color: var(--muted); }
+  .field-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; font-family: var(--mono); }
+  th, td { padding: 5px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+  th { background: var(--panel2); position: sticky; top: 0; font-family: var(--sans); font-size: 11.5px; color: var(--muted); }
+  .table-scroll { max-height: 460px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+  .issue-err { color: var(--err); font-weight: 600; margin: 3px 0; }
+  .issue-warn { color: var(--warn); margin: 3px 0; }
+  pre.docs {
+    white-space: pre-wrap; font-family: var(--mono); font-size: 12px; line-height: 1.5;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 14px;
+    max-height: 600px; overflow: auto;
+  }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; font-family: var(--mono); font-size: 11.5px; }
+  .legend-item { display: flex; align-items: center; gap: 5px; }
+  .swatch { width: 12px; height: 3px; display: inline-block; border-radius: 2px; }
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.65); display: none;
+    align-items: center; justify-content: center; z-index: 100;
+  }
+  .modal-bg.open { display: flex; }
+  .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 18px; width: 340px; }
+  .muted { color: var(--muted); }
+  .mono { font-family: var(--mono); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>Pandora Parametric Analyzer (PPA)</h1>
+    <span id="verBadge" class="badge">v0.0.0</span>
+    <span id="runBadge" class="badge ok">STANDBY</span>
+    <span id="hwBadge" class="badge ok">HW: Verified</span>
+    <span id="connBadge" class="badge ok">LINK: Live</span>
+  </div>
+  <div class="controls">
+    <button id="btnRun" class="primary" onclick="apiRun()">Run Sweep</button>
+    <button id="btnStop" onclick="apiStop()" disabled>Stop</button>
+    <button id="btnEstop" class="danger" onclick="apiEmergencyOff()">EMERGENCY OUTPUTS OFF</button>
+    <button onclick="apiIdn()">Query *IDN?</button>
+    <button onclick="toggleTheme()">Theme</button>
+    <button id="btnAuth" onclick="openAuthModal()" style="display:none">Unlock PIN</button>
+  </div>
+</header>
+
+<div class="status-strip">
+  <span id="statusBanner">Connecting to Pandora-PPA...</span>
+  <span id="instSummary" class="muted">--</span>
+</div>
+
+<nav class="tabs">
+  <button class="active" data-tab="tracer" onclick="switchTab('tracer')">1. VI-Tracer</button>
+  <button data-tab="config" onclick="switchTab('config')">2. Instrument &amp; Sweep</button>
+  <button data-tab="mapping" onclick="switchTab('mapping')">3. Channel Map &amp; Delta-Mode</button>
+  <button data-tab="data" onclick="switchTab('data')">4. Data Table &amp; Export</button>
+  <button data-tab="io" onclick="switchTab('io')">5. I/O Stream &amp; Bus Scanner</button>
+  <button data-tab="docs" onclick="switchTab('docs')">6. Reference Docs</button>
+</nav>
+
+<main>
+  <!-- TAB 1: VI-TRACER -->
+  <section id="tab-tracer" class="tab-pane active">
+    <div class="grid2">
+      <div>
+        <div class="card">
+          <div class="field-row" style="justify-content:space-between; margin-bottom:8px;">
+            <h2 id="plotTitle" style="margin:0">I-V Curve Tracer</h2>
+            <div class="field-row">
+              <label><input type="checkbox" id="chkLogY" onchange="drawPlot()"> Log |Y|</label>
+              <label><input type="checkbox" id="chkComp" checked onchange="drawPlot()"> Compliance Markers</label>
+              <select id="quickFamily" onchange="applyQuickPreset()"></select>
+              <select id="quickTopology" onchange="applyQuickPreset()"></select>
+            </div>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="ivPlot"></canvas>
+            <div id="plotTooltip" class="tooltip"></div>
+          </div>
+          <div id="plotLegend" class="legend"></div>
+        </div>
+      </div>
+
+      <div>
+        <div class="card">
+          <h2>Live Readout</h2>
+          <div class="kpi-row">
+            <div class="kpi"><div class="lbl">V Measured</div><div id="kpiV" class="val">--</div></div>
+            <div class="kpi"><div class="lbl">I Measured</div><div id="kpiI" class="val">--</div></div>
+            <div class="kpi"><div class="lbl">Power</div><div id="kpiP" class="val">--</div></div>
+            <div class="kpi"><div class="lbl">Points</div><div id="kpiPts" class="val">0</div></div>
+          </div>
+          <div class="muted mono" style="font-size:11.5px;">IDN: <span id="idnText">--</span></div>
+        </div>
+
+        <div class="card">
+          <h2>Extracted Parameters</h2>
+          <table>
+            <thead><tr><th>Parameter</th><th>Value</th></tr></thead>
+            <tbody id="extractedBody"><tr><td colspan="2" class="muted">Run a sweep to extract parameters.</td></tr></tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <h2>Pre-Launch Validation</h2>
+          <div id="validationBox" class="muted">No issues.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: INSTRUMENT & SWEEP CONFIG -->
+  <section id="tab-config" class="tab-pane">
+    <div class="grid2-even">
+      <div class="card">
+        <h2>Instrument &amp; Endpoint</h2>
+        <div class="form-grid">
+          <div class="field"><label>SMU Family</label><select id="cfgFamily"></select></div>
+          <div class="field"><label>Test Topology</label><select id="cfgTopology"></select></div>
+          <div class="field"><label>Simulated DUT Profile</label><select id="cfgSimDut"></select></div>
+          <div class="field"><label>Endpoint Mode</label>
+            <select id="cfgEpKind" onchange="updateEpVisibility()">
+              <option value="simulated">Simulated</option>
+              <option value="visa">VISA Resource</option>
+              <option value="vxi11">VXI-11 LAN</option>
+              <option value="prologix_eth">Prologix Ethernet</option>
+              <option value="prologix_usb">Prologix USB</option>
+            </select>
+          </div>
+          <div class="field ep-visa"><label>VISA Resource</label><input id="cfgVisa" value="GPIB0::26::INSTR"></div>
+          <div class="field ep-lan"><label>LAN Host</label><input id="cfgLanHost" value="192.0.2.26"></div>
+          <div class="field ep-port"><label>TCP Port</label><input id="cfgLanPort" type="number" value="1234"></div>
+          <div class="field ep-intf"><label>VXI-11 Interface</label><input id="cfgLanIntf" value="gpib0"></div>
+          <div class="field ep-usb"><label>Serial Port</label><input id="cfgUsbPort" value="COM4"></div>
+          <div class="field ep-pad"><label>GPIB PAD</label><input id="cfgGpibPad" type="number" min="0" max="30" value="26"></div>
+        </div>
+        <h3>Safety &amp; Interlock</h3>
+        <div class="field-row">
+          <label><input type="checkbox" id="cfgHvAck"> Allow HV &gt; 100 V (Operator Interlock Ack)</label>
+        </div>
+        <div class="field-row" style="margin-top:12px;">
+          <button class="primary" onclick="saveConfig()">Apply &amp; Save Config</button>
+          <button onclick="applyPresetFromForm()">Load OEM Preset for Family + Topology</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Primary Sweep Channel</h2>
+        <div class="form-grid">
+          <div class="field"><label>Channel ID</label><input id="cfgPCh" type="number" min="1" max="8" value="1"></div>
+          <div class="field"><label>Source Mode</label>
+            <select id="cfgPMode"><option value="voltage">Force Voltage</option><option value="current">Force Current</option></select>
+          </div>
+          <div class="field"><label>Scale</label>
+            <select id="cfgPScale"><option value="linear">Linear</option><option value="dual_linear">Dual Linear (Hysteresis)</option><option value="logarithmic">Logarithmic</option></select>
+          </div>
+          <div class="field"><label>Start (V or A)</label><input id="cfgPStart" type="number" step="any" value="0"></div>
+          <div class="field"><label>Stop (V or A)</label><input id="cfgPStop" type="number" step="any" value="10"></div>
+          <div class="field"><label>Points (2..2001)</label><input id="cfgPPts" type="number" min="2" max="2001" value="51"></div>
+          <div class="field"><label>Compliance Limit (A or V)</label><input id="cfgPComp" type="number" step="any" value="0.05"></div>
+          <div class="field"><label>Sense Mode</label>
+            <select id="cfgPSense"><option value="four_wire_kelvin">4-Wire Kelvin</option><option value="two_wire_local">2-Wire Local</option></select>
+          </div>
+          <div class="field"><label>NPLC</label><input id="cfgPNplc" type="number" step="any" value="1.0"></div>
+          <div class="field"><label>Settling (ms)</label><input id="cfgPSettle" type="number" min="0" value="5"></div>
+        </div>
+        <h3>Secondary Step / Bias Channel</h3>
+        <div class="form-grid">
+          <div class="field"><label>Enabled</label><select id="cfgSEn"><option value="false">Disabled</option><option value="true">Enabled</option></select></div>
+          <div class="field"><label>Channel ID</label><input id="cfgSCh" type="number" min="1" max="8" value="2"></div>
+          <div class="field"><label>Source Mode</label>
+            <select id="cfgSMode"><option value="current">Force Current</option><option value="voltage">Force Voltage</option></select>
+          </div>
+          <div class="field"><label>Start</label><input id="cfgSStart" type="number" step="any" value="0.00001"></div>
+          <div class="field"><label>Step</label><input id="cfgSStep" type="number" step="any" value="0.00001"></div>
+          <div class="field"><label>Count</label><input id="cfgSCount" type="number" min="1" max="20" value="5"></div>
+          <div class="field"><label>Compliance</label><input id="cfgSComp" type="number" step="any" value="5.0"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: CHANNEL MAPPING & DELTA-MODE -->
+  <section id="tab-mapping" class="tab-pane">
+    <div class="grid2-even">
+      <div class="card">
+        <h2>Virtual Channel Mapping &amp; Slot Rewiring</h2>
+        <div class="form-grid">
+          <div class="field"><label>Common / Return Channel (blank = none)</label><input id="cfgMapCommon" type="number" min="1" max="8" placeholder="None"></div>
+          <div class="field"><label>Voltage Sense / Monitor Channel</label><input id="cfgMapSense" type="number" min="1" max="8" placeholder="None"></div>
+          <div class="field"><label>Guard / Auxiliary Channel</label><input id="cfgMapGuard" type="number" min="1" max="8" placeholder="None"></div>
+        </div>
+        <h3>Active Instrument Channels</h3>
+        <div class="table-scroll" style="max-height:240px;">
+          <table><thead><tr><th>CH</th><th>Name</th><th>Max V</th><th>Max I</th><th>Guard</th></tr></thead><tbody id="chanBody"></tbody></table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Delta-Mode Low-Resistance Configuration</h2>
+        <div class="form-grid">
+          <div class="field"><label>Delta-Mode Enabled</label><select id="cfgDeltaEn"><option value="false">Disabled</option><option value="true">Enabled</option></select></div>
+          <div class="field"><label>External Detector</label>
+            <select id="cfgDeltaDet">
+              <option value="keithley2182_a">Keithley 2182 / 2182A Nanovoltmeter</option>
+              <option value="hp3458_a">HP 3458A Multimeter</option>
+              <option value="keithley2001">Keithley 2001 / 2002 Multimeter</option>
+              <option value="generic_scpi">Generic SCPI Voltmeter</option>
+            </select>
+          </div>
+          <div class="field"><label>Detector Channel</label><input id="cfgDeltaCh" type="number" min="1" max="2" value="1"></div>
+          <div class="field"><label>Detector NPLC</label><input id="cfgDeltaNplc" type="number" step="any" value="1.0"></div>
+          <div class="field"><label>Alternating Cycles</label><input id="cfgDeltaCycles" type="number" min="1" max="20" value="3"></div>
+          <div class="field"><label>Source Delay (ms)</label><input id="cfgDeltaDelay" type="number" min="0" value="10"></div>
+        </div>
+        <div class="field-row" style="margin-top:8px;">
+          <label><input type="checkbox" id="cfgDeltaEmf" checked> Cancel Thermal EMF (3-point +I / -I / +I)</label>
+        </div>
+        <div class="field-row" style="margin-top:12px;">
+          <button class="primary" onclick="saveConfig()">Apply &amp; Save Channel Map / Delta-Mode</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: DATA TABLE & EXPORT -->
+  <section id="tab-data" class="tab-pane">
+    <div class="card">
+      <div class="field-row" style="justify-content:space-between; margin-bottom:10px;">
+        <h2 style="margin:0">Captured Measurements &amp; Export</h2>
+        <div class="field-row">
+          <select id="traceFilter" onchange="renderDataTable()"><option value="all">All Traces</option></select>
+          <button onclick="downloadExport('csv')">Export CSV</button>
+          <button onclick="downloadExport('json')">Export JSON</button>
+          <button onclick="downloadExport('pdf')">Export PDF</button>
+          <button onclick="downloadExport('xlsx')">Export Excel (.xlsx)</button>
+          <button class="danger" onclick="apiClearData()">Clear All Data</button>
+        </div>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Trace</th><th>Pt</th><th>Step</th><th>V Forced (V)</th><th>V Meas (V)</th><th>I Meas (A)</th><th>Power (W)</th><th>Comp</th></tr></thead>
+          <tbody id="dataBody"><tr><td colspan="8" class="muted">No points captured yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 5: I/O STREAM & BUS SCANNER -->
+  <section id="tab-io" class="tab-pane">
+    <div class="grid2-even">
+      <div class="card">
+        <h2>GPIB Bus Scanner</h2>
+        <div class="field-row" style="margin-bottom:8px;">
+          <label>Start PAD <input id="scanStart" type="number" min="0" max="30" value="1" style="width:65px"></label>
+          <label>End PAD <input id="scanEnd" type="number" min="0" max="30" value="30" style="width:65px"></label>
+          <label><input type="checkbox" id="scanScpi" checked> Probe *IDN?</label>
+          <button class="primary" onclick="apiBusScan()">Scan Bus</button>
+          <button onclick="apiBusScanCancel()">Cancel</button>
+        </div>
+        <div class="table-scroll" style="max-height:200px;">
+          <table><thead><tr><th>PAD</th><th>Identity / Reply</th></tr></thead><tbody id="scanBody"><tr><td colspan="2" class="muted">No scan hits yet.</td></tr></tbody></table>
+        </div>
+
+        <h2 style="margin-top:14px;">Manual SCPI / DDC Console</h2>
+        <div class="field-row" style="margin-bottom:8px;">
+          <input id="manualCmd" value="*IDN?" style="flex:1; min-width:180px;">
+          <input id="manualTimeout" type="number" value="3000" style="width:85px;" title="Timeout ms">
+          <button class="primary" onclick="apiManualIo('query')">Query</button>
+          <button onclick="apiManualIo('write')">Write</button>
+          <button onclick="apiManualIo('read')">Read</button>
+          <button onclick="apiManualIo('clear')">Clear</button>
+        </div>
+        <div id="manualReply" class="mono muted" style="font-size:12px;">No manual command sent yet.</div>
+      </div>
+
+      <div class="card">
+        <div class="field-row" style="justify-content:space-between; margin-bottom:8px;">
+          <h2 style="margin:0">I/O Stream Log <span id="busCountBadge" class="badge">0 total</span></h2>
+          <input id="busFilter" placeholder="Filter seq/dir/target/payload..." oninput="renderBusTable()" style="min-width:200px;">
+        </div>
+        <div class="table-scroll" style="max-height:430px;">
+          <table><thead><tr><th>Seq</th><th>Dir</th><th>Target</th><th>Payload</th></tr></thead><tbody id="busBody"><tr><td colspan="4" class="muted">No bus traffic yet.</td></tr></tbody></table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 6: REFERENCE DOCS -->
+  <section id="tab-docs" class="tab-pane">
+    <div class="card">
+      <div class="field-row" style="justify-content:space-between; margin-bottom:10px;">
+        <h2 style="margin:0">Offline Instrument Reference Documentation</h2>
+        <div class="field-row">
+          <select id="docFamily" onchange="loadDocs()"></select>
+          <select id="docTab" onchange="loadDocs()">
+            <option value="operation">Operation</option>
+            <option value="communication">Communication</option>
+            <option value="service">Service &amp; Diagnostics</option>
+          </select>
+        </div>
+      </div>
+      <pre id="docsContent" class="docs">Select an instrument family to view offline documentation.</pre>
+    </div>
+  </section>
+</main>
+
+<div id="authModal" class="modal-bg">
+  <div class="modal">
+    <h2 style="margin-top:0">Unlock Control PIN</h2>
+    <p class="muted" style="font-size:12px;">Enter the configured Pandora-PPA Web Control PIN to unlock live telemetry and sweep controls.</p>
+    <input id="pinInput" type="password" placeholder="PIN" style="width:100%; margin-bottom:10px;" onkeydown="if(event.key==='Enter')submitPin()">
+    <div id="pinErr" class="issue-err" style="display:none; margin-bottom:8px;"></div>
+    <div class="field-row" style="justify-content:flex-end;">
+      <button onclick="closeAuthModal()">Cancel</button>
+      <button class="primary" onclick="submitPin()">Unlock</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const PALETTE = ['#38bdf8','#34d399','#f59e0b','#f472b6','#a78bfa','#fb7185','#2dd4bf','#facc15'];
+let appState = null;
+let authToken = localStorage.getItem('ppa_token') || '';
+let formSynced = false;
+let plottedPoints = [];
+
+function apiHeaders(extra = {}) {
+  const h = Object.assign({'Content-Type': 'application/json'}, extra);
+  if (authToken) h['X-Pandora-Token'] = authToken;
+  return h;
+}
+
+async function apiFetch(url, opts = {}) {
+  opts.headers = apiHeaders(opts.headers || {});
+  const res = await fetch(url, opts);
+  if (res.status === 401) {
+    document.getElementById('btnAuth').style.display = 'inline-block';
+    openAuthModal();
+    throw new Error('PIN required');
+  }
+  return res;
+}
+
+function toggleTheme() {
+  const html = document.documentElement;
+  html.dataset.theme = html.dataset.theme === 'dark' ? 'light' : 'dark';
+  drawPlot();
+}
+
+function switchTab(id) {
+  document.querySelectorAll('nav.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === id));
+  document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'tab-' + id));
+  if (id === 'tracer') drawPlot();
+  if (id === 'docs') loadDocs();
+}
+
+function openAuthModal() { document.getElementById('authModal').classList.add('open'); document.getElementById('pinInput').focus(); }
+function closeAuthModal() { document.getElementById('authModal').classList.remove('open'); }
+
+async function submitPin() {
+  const pin = document.getElementById('pinInput').value;
+  const res = await fetch('/api/auth', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({pin})
+  });
+  const data = await res.json();
+  if (res.ok && data.token) {
+    authToken = data.token;
+    localStorage.setItem('ppa_token', authToken);
+    document.getElementById('pinErr').style.display = 'none';
+    document.getElementById('btnAuth').style.display = 'none';
+    closeAuthModal();
+    pollState();
+  } else {
+    const el = document.getElementById('pinErr');
+    el.textContent = data.error || 'Invalid PIN';
+    el.style.display = 'block';
+  }
+}
+
+function fmtEng(val, unit) {
+  if (val === null || val === undefined || !isFinite(val)) return '--';
+  const a = Math.abs(val);
+  if (a === 0) return '0.000 ' + unit;
+  if (a >= 1) return val.toFixed(4) + ' ' + unit;
+  if (a >= 1e-3) return (val * 1e3).toFixed(3) + ' m' + unit;
+  if (a >= 1e-6) return (val * 1e6).toFixed(3) + ' µ' + unit;
+  if (a >= 1e-9) return (val * 1e9).toFixed(3) + ' n' + unit;
+  if (a >= 1e-12) return (val * 1e12).toFixed(3) + ' p' + unit;
+  return val.toExponential(3) + ' ' + unit;
+}
+
+function populateSelect(id, items, selected) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (el.options.length !== items.length) {
+    el.innerHTML = items.map(it => `<option value="${it.id}">${it.label}</option>`).join('');
+  }
+  if (selected !== undefined) el.value = selected;
+}
+
+function updateEpVisibility() {
+  const k = document.getElementById('cfgEpKind').value;
+  document.querySelectorAll('.ep-visa').forEach(e => e.style.display = k === 'visa' ? 'flex' : 'none');
+  document.querySelectorAll('.ep-lan').forEach(e => e.style.display = (k === 'vxi11' || k === 'prologix_eth') ? 'flex' : 'none');
+  document.querySelectorAll('.ep-port').forEach(e => e.style.display = k === 'prologix_eth' ? 'flex' : 'none');
+  document.querySelectorAll('.ep-intf').forEach(e => e.style.display = k === 'vxi11' ? 'flex' : 'none');
+  document.querySelectorAll('.ep-usb').forEach(e => e.style.display = k === 'prologix_usb' ? 'flex' : 'none');
+  document.querySelectorAll('.ep-pad').forEach(e => e.style.display = (k === 'prologix_eth' || k === 'prologix_usb') ? 'flex' : 'none');
+}
+
+function syncFormFromState(s) {
+  const c = s.config;
+  populateSelect('quickFamily', s.meta.families, c.family);
+  populateSelect('quickTopology', s.meta.topologies, c.topology);
+  populateSelect('cfgFamily', s.meta.families, c.family);
+  populateSelect('cfgTopology', s.meta.topologies, c.topology);
+  populateSelect('cfgSimDut', s.meta.sim_duts, c.sim_dut);
+  populateSelect('docFamily', s.meta.families, document.getElementById('docFamily').value || c.family);
+
+  if (c.endpoint.Simulated) {
+    document.getElementById('cfgEpKind').value = 'simulated';
+    document.getElementById('cfgGpibPad').value = c.endpoint.Simulated.pad || 26;
+  } else if (c.endpoint.Visa) {
+    document.getElementById('cfgEpKind').value = 'visa';
+    document.getElementById('cfgVisa').value = c.endpoint.Visa.resource || '';
+  } else if (c.endpoint.Vxi11Lan) {
+    document.getElementById('cfgEpKind').value = 'vxi11';
+    document.getElementById('cfgLanHost').value = c.endpoint.Vxi11Lan.host || '';
+    document.getElementById('cfgLanIntf').value = c.endpoint.Vxi11Lan.interface || 'gpib0';
+    document.getElementById('cfgGpibPad').value = c.endpoint.Vxi11Lan.pad || 26;
+  } else if (c.endpoint.PrologixEthernet) {
+    document.getElementById('cfgEpKind').value = 'prologix_eth';
+    document.getElementById('cfgLanHost').value = c.endpoint.PrologixEthernet.host || '';
+    document.getElementById('cfgLanPort').value = c.endpoint.PrologixEthernet.port || 1234;
+    document.getElementById('cfgGpibPad').value = c.endpoint.PrologixEthernet.pad || 26;
+  } else if (c.endpoint.PrologixUsb) {
+    document.getElementById('cfgEpKind').value = 'prologix_usb';
+    document.getElementById('cfgUsbPort').value = c.endpoint.PrologixUsb.port_name || 'COM4';
+    document.getElementById('cfgGpibPad').value = c.endpoint.PrologixUsb.pad || 26;
+  }
+  updateEpVisibility();
+
+  document.getElementById('cfgHvAck').checked = !!c.allow_hv_above_100v;
+  document.getElementById('cfgPCh').value = c.primary.channel_id;
+  document.getElementById('cfgPMode').value = c.primary.source_mode;
+  document.getElementById('cfgPScale').value = c.primary.scale;
+  document.getElementById('cfgPStart').value = c.primary.start;
+  document.getElementById('cfgPStop').value = c.primary.stop;
+  document.getElementById('cfgPPts').value = c.primary.points;
+  document.getElementById('cfgPComp').value = c.primary.compliance_limit;
+  document.getElementById('cfgPSense').value = c.primary.sense_mode;
+  document.getElementById('cfgPNplc').value = c.primary.nplc;
+  document.getElementById('cfgPSettle').value = c.primary.settling_ms;
+
+  document.getElementById('cfgSEn').value = String(!!c.secondary.enabled);
+  document.getElementById('cfgSCh').value = c.secondary.channel_id;
+  document.getElementById('cfgSMode').value = c.secondary.source_mode;
+  document.getElementById('cfgSStart').value = c.secondary.start;
+  document.getElementById('cfgSStep').value = c.secondary.step;
+  document.getElementById('cfgSCount').value = c.secondary.count;
+  document.getElementById('cfgSComp').value = c.secondary.compliance_limit;
+
+  document.getElementById('cfgMapCommon').value = c.channel_map.common_return_channel ?? '';
+  document.getElementById('cfgMapSense').value = c.channel_map.sense_monitor_channel ?? '';
+  document.getElementById('cfgMapGuard').value = c.channel_map.guard_channel ?? '';
+
+  document.getElementById('cfgDeltaEn').value = String(!!c.delta_mode.enabled);
+  document.getElementById('cfgDeltaDet').value = c.delta_mode.detector;
+  document.getElementById('cfgDeltaCh').value = c.delta_mode.detector_channel;
+  document.getElementById('cfgDeltaNplc').value = c.delta_mode.detector_nplc;
+  document.getElementById('cfgDeltaCycles').value = c.delta_mode.alternating_cycles;
+  document.getElementById('cfgDeltaDelay').value = c.delta_mode.source_delay_ms;
+  document.getElementById('cfgDeltaEmf').checked = !!c.delta_mode.cancel_thermal_emf;
+  formSynced = true;
+}
+
+function buildConfigFromForm() {
+  const c = JSON.parse(JSON.stringify(appState.config));
+  c.family = document.getElementById('cfgFamily').value;
+  c.topology = document.getElementById('cfgTopology').value;
+  c.sim_dut = document.getElementById('cfgSimDut').value;
+  const k = document.getElementById('cfgEpKind').value;
+  const pad = parseInt(document.getElementById('cfgGpibPad').value || '26', 10);
+  if (k === 'simulated') c.endpoint = { Simulated: { profile: c.family, pad } };
+  else if (k === 'visa') c.endpoint = { Visa: { resource: document.getElementById('cfgVisa').value } };
+  else if (k === 'vxi11') c.endpoint = { Vxi11Lan: { host: document.getElementById('cfgLanHost').value, interface: document.getElementById('cfgLanIntf').value || 'gpib0', pad } };
+  else if (k === 'prologix_eth') c.endpoint = { PrologixEthernet: { host: document.getElementById('cfgLanHost').value, port: parseInt(document.getElementById('cfgLanPort').value || '1234', 10), pad, sad: null } };
+  else if (k === 'prologix_usb') c.endpoint = { PrologixUsb: { port_name: document.getElementById('cfgUsbPort').value, baud_rate: 115200, pad, sad: null } };
+
+  c.allow_hv_above_100v = document.getElementById('cfgHvAck').checked;
+  c.primary.channel_id = parseInt(document.getElementById('cfgPCh').value || '1', 10);
+  c.primary.source_mode = document.getElementById('cfgPMode').value;
+  c.primary.scale = document.getElementById('cfgPScale').value;
+  c.primary.start = parseFloat(document.getElementById('cfgPStart').value || '0');
+  c.primary.stop = parseFloat(document.getElementById('cfgPStop').value || '1');
+  c.primary.points = parseInt(document.getElementById('cfgPPts').value || '51', 10);
+  c.primary.compliance_limit = parseFloat(document.getElementById('cfgPComp').value || '0.05');
+  c.primary.sense_mode = document.getElementById('cfgPSense').value;
+  c.primary.nplc = parseFloat(document.getElementById('cfgPNplc').value || '1');
+  c.primary.settling_ms = parseInt(document.getElementById('cfgPSettle').value || '5', 10);
+
+  c.secondary.enabled = document.getElementById('cfgSEn').value === 'true';
+  c.secondary.channel_id = parseInt(document.getElementById('cfgSCh').value || '2', 10);
+  c.secondary.source_mode = document.getElementById('cfgSMode').value;
+  c.secondary.start = parseFloat(document.getElementById('cfgSStart').value || '0');
+  c.secondary.step = parseFloat(document.getElementById('cfgSStep').value || '0');
+  c.secondary.count = parseInt(document.getElementById('cfgSCount').value || '1', 10);
+  c.secondary.compliance_limit = parseFloat(document.getElementById('cfgSComp').value || '5');
+
+  const optInt = id => { const v = document.getElementById(id).value.trim(); return v === '' ? null : parseInt(v, 10); };
+  c.channel_map.common_return_channel = optInt('cfgMapCommon');
+  c.channel_map.sense_monitor_channel = optInt('cfgMapSense');
+  c.channel_map.guard_channel = optInt('cfgMapGuard');
+
+  c.delta_mode.enabled = document.getElementById('cfgDeltaEn').value === 'true';
+  c.delta_mode.detector = document.getElementById('cfgDeltaDet').value;
+  c.delta_mode.detector_channel = parseInt(document.getElementById('cfgDeltaCh').value || '1', 10);
+  c.delta_mode.detector_nplc = parseFloat(document.getElementById('cfgDeltaNplc').value || '1');
+  c.delta_mode.alternating_cycles = parseInt(document.getElementById('cfgDeltaCycles').value || '3', 10);
+  c.delta_mode.source_delay_ms = parseInt(document.getElementById('cfgDeltaDelay').value || '10', 10);
+  c.delta_mode.cancel_thermal_emf = document.getElementById('cfgDeltaEmf').checked;
+  return c;
+}
+
+async function saveConfig() {
+  if (!appState) return;
+  const cfg = buildConfigFromForm();
+  await apiFetch('/api/config', {
+    method: 'POST',
+    body: JSON.stringify({ control_seq: appState.control_seq, config: cfg })
+  });
+  formSynced = false;
+  await pollState();
+}
+
+async function applyQuickPreset() {
+  if (!appState) return;
+  await apiFetch('/api/preset', {
+    method: 'POST',
+    body: JSON.stringify({
+      control_seq: appState.control_seq,
+      family: document.getElementById('quickFamily').value,
+      topology: document.getElementById('quickTopology').value
+    })
+  });
+  formSynced = false;
+  await pollState();
+}
+
+async function applyPresetFromForm() {
+  if (!appState) return;
+  await apiFetch('/api/preset', {
+    method: 'POST',
+    body: JSON.stringify({
+      control_seq: appState.control_seq,
+      family: document.getElementById('cfgFamily').value,
+      topology: document.getElementById('cfgTopology').value
+    })
+  });
+  formSynced = false;
+  await pollState();
+}
+
+async function apiRun() {
+  if (!appState) return;
+  await apiFetch('/api/run', { method: 'POST', body: JSON.stringify({ control_seq: appState.control_seq }) });
+  await pollState();
+}
+async function apiStop() {
+  if (!appState) return;
+  await apiFetch('/api/stop', { method: 'POST', body: JSON.stringify({ control_seq: appState.control_seq }) });
+  await pollState();
+}
+async function apiEmergencyOff() {
+  await fetch('/api/emergency-off', { method: 'POST', headers: apiHeaders(), body: '{}' });
+  await pollState();
+}
+async function apiIdn() {
+  if (!appState) return;
+  await apiFetch('/api/idn', { method: 'POST', body: JSON.stringify({ control_seq: appState.control_seq }) });
+  setTimeout(pollState, 250);
+}
+async function apiClearData() {
+  if (!appState) return;
+  await apiFetch('/api/clear-data', { method: 'POST', body: JSON.stringify({ control_seq: appState.control_seq }) });
+  await pollState();
+}
+async function apiBusScan() {
+  if (!appState) return;
+  await apiFetch('/api/bus-scan', {
+    method: 'POST',
+    body: JSON.stringify({
+      control_seq: appState.control_seq,
+      start_pad: parseInt(document.getElementById('scanStart').value || '1', 10),
+      end_pad: parseInt(document.getElementById('scanEnd').value || '30', 10),
+      probe_scpi_idn: document.getElementById('scanScpi').checked
+    })
+  });
+  await pollState();
+}
+async function apiBusScanCancel() {
+  if (!appState) return;
+  await apiFetch('/api/bus-scan-cancel', { method: 'POST', body: JSON.stringify({ control_seq: appState.control_seq }) });
+  await pollState();
+}
+async function apiManualIo(op) {
+  if (!appState) return;
+  await apiFetch('/api/manual-io', {
+    method: 'POST',
+    body: JSON.stringify({
+      control_seq: appState.control_seq,
+      op,
+      command: document.getElementById('manualCmd').value,
+      timeout_ms: parseInt(document.getElementById('manualTimeout').value || '3000', 10)
+    })
+  });
+  setTimeout(pollState, 250);
+}
+
+async function downloadExport(fmt) {
+  const res = await apiFetch('/api/export/' + fmt, { method: 'GET' });
+  if (!res.ok) { alert('Export failed: ' + await res.text()); return; }
+  const blob = await res.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'pandora_ppa_sweep.' + fmt;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+async function loadDocs() {
+  const fam = document.getElementById('docFamily').value || (appState ? appState.config.family : 'keithley2600_series');
+  const tab = document.getElementById('docTab').value || 'operation';
+  try {
+    const res = await apiFetch(`/api/docs?family=${encodeURIComponent(fam)}&tab=${encodeURIComponent(tab)}`);
+    if (res.ok) {
+      const data = await res.json();
+      document.getElementById('docsContent').textContent = data.markdown || '';
+    }
+  } catch (_) {}
+}
+
+function renderDataTable() {
+  if (!appState) return;
+  const traces = appState.live_traces || [];
+  const filt = document.getElementById('traceFilter');
+  const prev = filt.value;
+  let opts = '<option value="all">All Traces</option>';
+  traces.forEach(t => { opts += `<option value="${t.trace_idx}">${t.label}</option>`; });
+  if (filt.innerHTML !== opts) { filt.innerHTML = opts; filt.value = prev || 'all'; }
+
+  const rows = [];
+  for (const t of traces) {
+    if (filt.value !== 'all' && String(t.trace_idx) !== filt.value) continue;
+    for (const p of t.points) {
+      rows.push(`<tr><td>${t.label}</td><td>${p.point_idx}</td><td>${p.step_value.toExponential(3)}</td><td>${p.v_forced.toFixed(6)}</td><td>${p.v_measured.toFixed(6)}</td><td>${p.i_measured.toExponential(5)}</td><td>${p.power_w.toExponential(3)}</td><td>${p.compliance_hit ? 'COMP' : ''}</td></tr>`);
+    }
+  }
+  document.getElementById('dataBody').innerHTML = rows.length ? rows.slice(0, 1500).join('') : '<tr><td colspan="8" class="muted">No points captured yet.</td></tr>';
+}
+
+function drawPlot() {
+  const canvas = document.getElementById('ivPlot');
+  if (!canvas || !appState) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.floor(rect.width * dpr);
+  canvas.height = Math.floor(rect.height * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  const W = rect.width, H = rect.height;
+  const dark = document.documentElement.dataset.theme !== 'light';
+  ctx.fillStyle = dark ? '#0b0f14' : '#ffffff';
+  ctx.fillRect(0, 0, W, H);
+
+  const padL = 72, padR = 22, padT = 20, padB = 46;
+  const pw = W - padL - padR, ph = H - padT - padB;
+  const traces = appState.live_traces || [];
+  const logY = document.getElementById('chkLogY').checked;
+  const showComp = document.getElementById('chkComp').checked;
+
+  let xs = [], ys = [];
+  for (const t of traces) {
+    for (const p of t.points) {
+      const yv = logY ? Math.log10(Math.max(Math.abs(p.i_measured), 1e-15)) : p.i_measured;
+      xs.push(p.v_measured); ys.push(yv);
+    }
+  }
+  let xmin = xs.length ? Math.min(...xs) : 0, xmax = xs.length ? Math.max(...xs) : 10;
+  let ymin = ys.length ? Math.min(...ys) : 0, ymax = ys.length ? Math.max(...ys) : 0.01;
+  if (xmax - xmin < 1e-12) { xmin -= 1; xmax += 1; }
+  if (ymax - ymin < 1e-15) { ymin -= 1e-6; ymax += 1e-6; }
+  const xpad = (xmax - xmin) * 0.05, ypad = (ymax - ymin) * 0.08;
+  xmin -= xpad; xmax += xpad; ymin -= ypad; ymax += ypad;
+
+  const sx = x => padL + ((x - xmin) / (xmax - xmin)) * pw;
+  const sy = y => padT + ph - ((y - ymin) / (ymax - ymin)) * ph;
+
+  // Grid
+  ctx.strokeStyle = dark ? '#1f2937' : '#e5e7eb';
+  ctx.lineWidth = 1;
+  ctx.fillStyle = dark ? '#8b949e' : '#57606a';
+  ctx.font = '11px ui-monospace, monospace';
+  for (let i = 0; i <= 5; i++) {
+    const gx = padL + (pw * i) / 5;
+    const gy = padT + (ph * i) / 5;
+    ctx.beginPath(); ctx.moveTo(gx, padT); ctx.lineTo(gx, padT + ph); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke();
+    const xv = xmin + ((xmax - xmin) * i) / 5;
+    const yv = ymax - ((ymax - ymin) * i) / 5;
+    ctx.fillText(xv.toPrecision(3), gx - 16, padT + ph + 16);
+    ctx.fillText(logY ? ('1e' + yv.toFixed(1)) : fmtEng(yv, 'A'), 6, gy + 4);
+  }
+  ctx.strokeStyle = dark ? '#374151' : '#9ca3af';
+  ctx.strokeRect(padL, padT, pw, ph);
+
+  // Axis labels
+  ctx.fillStyle = dark ? '#c9d1d9' : '#1f2328';
+  ctx.font = '12px system-ui, sans-serif';
+  ctx.fillText(appState.x_axis_label || 'Voltage (V)', padL + pw / 2 - 48, H - 8);
+  ctx.save(); ctx.translate(14, padT + ph / 2 + 40); ctx.rotate(-Math.PI / 2);
+  ctx.fillText(logY ? 'log10 |I| (A)' : (appState.y_axis_label || 'Current (A)'), 0, 0);
+  ctx.restore();
+
+  plottedPoints = [];
+  const leg = [];
+  traces.forEach((t, idx) => {
+    const col = PALETTE[idx % PALETTE.length];
+    leg.push(`<span class="legend-item"><span class="swatch" style="background:${col}"></span>${t.label} (${t.points.length})</span>`);
+    if (!t.points.length) return;
+    ctx.strokeStyle = col; ctx.lineWidth = 2;
+    ctx.beginPath();
+    t.points.forEach((p, i) => {
+      const yv = logY ? Math.log10(Math.max(Math.abs(p.i_measured), 1e-15)) : p.i_measured;
+      const px = sx(p.v_measured), py = sy(yv);
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      plottedPoints.push({ px, py, p, label: t.label });
+    });
+    ctx.stroke();
+    if (showComp) {
+      ctx.fillStyle = '#f85149';
+      for (const p of t.points) {
+        if (!p.compliance_hit) continue;
+        const yv = logY ? Math.log10(Math.max(Math.abs(p.i_measured), 1e-15)) : p.i_measured;
+        ctx.beginPath(); ctx.arc(sx(p.v_measured), sy(yv), 3.5, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  });
+  document.getElementById('plotLegend').innerHTML = leg.join('') || '<span class="muted">No traces captured yet — click Run Sweep.</span>';
+}
+
+document.getElementById('ivPlot').addEventListener('mousemove', ev => {
+  const tt = document.getElementById('plotTooltip');
+  if (!plottedPoints.length) { tt.style.display = 'none'; return; }
+  const r = ev.target.getBoundingClientRect();
+  const mx = ev.clientX - r.left, my = ev.clientY - r.top;
+  let best = null, bestD = 22 * 22;
+  for (const pt of plottedPoints) {
+    const d = (pt.px - mx) ** 2 + (pt.py - my) ** 2;
+    if (d < bestD) { bestD = d; best = pt; }
+  }
+  if (!best) { tt.style.display = 'none'; return; }
+  tt.style.display = 'block';
+  tt.style.left = Math.min(mx + 12, r.width - 190) + 'px';
+  tt.style.top = Math.max(my - 55, 8) + 'px';
+  tt.textContent = `${best.label}  #${best.p.point_idx}\nV: ${fmtEng(best.p.v_measured, 'V')}\nI: ${fmtEng(best.p.i_measured, 'A')}\nP: ${fmtEng(best.p.power_w, 'W')}${best.p.compliance_hit ? '\n[COMPLIANCE]' : ''}`;
+});
+document.getElementById('ivPlot').addEventListener('mouseleave', () => {
+  document.getElementById('plotTooltip').style.display = 'none';
+});
+
+function renderState(s) {
+  appState = s;
+  document.getElementById('verBadge').textContent = s.version;
+  const runB = document.getElementById('runBadge');
+  runB.textContent = s.running ? 'SWEEPING' : 'STANDBY';
+  runB.className = 'badge ' + (s.running ? 'run' : 'ok');
+  document.getElementById('btnRun').disabled = s.running;
+  document.getElementById('btnStop').disabled = !s.running;
+
+  const hwB = document.getElementById('hwBadge');
+  hwB.textContent = 'HW: ' + s.state_certainty;
+  hwB.className = 'badge ' + (s.state_certainty === 'Verified' ? 'ok' : 'warn');
+
+  document.getElementById('statusBanner').textContent = s.last_error ? ('ERROR: ' + s.last_error) : s.status_banner;
+  document.getElementById('instSummary').textContent = `${s.instrument_summary}  |  ${s.topology_label}  |  ${s.endpoint_summary}`;
+  document.getElementById('plotTitle').textContent = `${s.instrument_summary} — ${s.topology_label}`;
+  document.getElementById('idnText').textContent = s.last_idn || '--';
+
+  if (s.last_sample) {
+    document.getElementById('kpiV').textContent = fmtEng(s.last_sample.v_measured, 'V');
+    document.getElementById('kpiI').textContent = fmtEng(s.last_sample.i_measured, 'A');
+    document.getElementById('kpiP').textContent = fmtEng(s.last_sample.power_w, 'W');
+  }
+  const totalPts = (s.live_traces || []).reduce((a, t) => a + t.points.length, 0);
+  document.getElementById('kpiPts').textContent = String(totalPts);
+
+  // Extracted params
+  const ext = s.extracted || { summary_items: [], max_power_w: 0, compliance_hits: 0, total_points: 0 };
+  const extRows = ext.summary_items.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`);
+  if (ext.total_points > 0) {
+    extRows.push(`<tr><td>Peak Power</td><td>${fmtEng(ext.max_power_w, 'W')}</td></tr>`);
+    extRows.push(`<tr><td>Compliance Hits</td><td>${ext.compliance_hits} / ${ext.total_points}</td></tr>`);
+  }
+  document.getElementById('extractedBody').innerHTML = extRows.length ? extRows.join('') : '<tr><td colspan="2" class="muted">Run a sweep to extract parameters.</td></tr>';
+
+  // Validation
+  const valBox = document.getElementById('validationBox');
+  if (!s.validation_issues || !s.validation_issues.length) {
+    valBox.innerHTML = '<span style="color:var(--ok)">Ready — no configuration errors or warnings.</span>';
+  } else {
+    valBox.innerHTML = s.validation_issues.map(i => `<div class="${i.is_error ? 'issue-err' : 'issue-warn'}">${i.is_error ? 'ERROR: ' : 'WARN: '}${i.message}</div>`).join('');
+  }
+
+  // Active channels table
+  document.getElementById('chanBody').innerHTML = (s.active_channels || []).map(ch =>
+    `<tr><td>CH${ch.channel_id}</td><td>${ch.name}</td><td>${ch.max_v} V</td><td>${fmtEng(ch.max_i, 'A')}</td><td>${ch.supports_guard ? 'Yes' : 'No'}</td></tr>`
+  ).join('');
+
+  // Bus scan & manual I/O
+  document.getElementById('scanBody').innerHTML = (s.scan_hits || []).length
+    ? s.scan_hits.map(h => `<tr><td>${h.pad}</td><td>${h.id_string || '(Listener Present)'}</td></tr>`).join('')
+    : '<tr><td colspan="2" class="muted">No scan hits yet.</td></tr>';
+  if (s.manual_last_reply) {
+    const el = document.getElementById('manualReply');
+    el.textContent = s.manual_last_reply[1];
+    el.style.color = s.manual_last_reply[0] ? 'var(--ok)' : 'var(--err)';
+  }
+  renderBusTable();
+
+  if (!formSynced) syncFormFromState(s);
+  drawPlot();
+  renderDataTable();
+}
+
+function escPpa(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function renderBusTable() {
+  if (!appState) return;
+  const all = appState.bus_events || [];
+  const total = appState.bus_events_total ?? all.length;
+  const q = (document.getElementById('busFilter')?.value || '').trim().toLowerCase();
+  const list = all.slice().reverse().filter(ev => {
+    if (!q) return true;
+    return String(ev.seq).includes(q)
+      || String(ev.direction || '').toLowerCase().includes(q)
+      || String(ev.target || '').toLowerCase().includes(q)
+      || String(ev.payload || '').toLowerCase().includes(q);
+  });
+  const badge = document.getElementById('busCountBadge');
+  if (badge) badge.textContent = q ? `${list.length} / ${total} total` : `${total} total`;
+  document.getElementById('busBody').innerHTML = list.map(ev =>
+    `<tr><td>${escPpa(ev.seq)}</td><td>${escPpa(ev.direction)}</td><td>${escPpa(ev.target)}</td><td>${escPpa(ev.payload)}</td></tr>`
+  ).join('') || '<tr><td colspan="4" class="muted">No matching bus traffic.</td></tr>';
+}
+
+async function pollState() {
+  try {
+    const res = await apiFetch('/api/state', { method: 'GET' });
+    if (res.ok) {
+      const s = await res.json();
+      const cb = document.getElementById('connBadge');
+      cb.textContent = 'LINK: Live'; cb.className = 'badge ok';
+      renderState(s);
+    }
+  } catch (e) {
+    const cb = document.getElementById('connBadge');
+    cb.textContent = e.message === 'PIN required' ? 'LOCKED' : 'LINK: Offline';
+    cb.className = 'badge warn';
+  }
+}
+
+window.addEventListener('resize', drawPlot);
+pollState();
+setInterval(pollState, 700);
+</script>
+</body>
+</html>
