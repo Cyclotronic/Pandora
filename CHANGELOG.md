@@ -4,6 +4,12 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.110] - 2026-12-24
+
+### Fixed
+- **Rust 1.101 Clippy Compliance (`pandora-instruments`, `pandora-gui`)**:
+  - Moved inline `#[cfg(test)]` modules (`reference_docs_tests` in `crates/pandora-instruments/src/lib.rs`, `tests` in `crates/pandora-instruments/src/units.rs`, `upgrade_flag_tests` in `crates/pandora-gui/src/lib.rs`, and `linearity_grid_regression_tests` in `crates/pandora-gui/src/panels/calcheck_service.rs`) to the end of their respective files so all non-test items precede test modules, resolving `clippy::items_after_test_module` under Rust 1.101.0 `-D warnings`.
+
 ## [0.6.109] - 2026-12-24
 
 ### Changed

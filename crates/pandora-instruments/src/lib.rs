@@ -190,46 +190,6 @@ pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 13] {
     ]
 }
 
-#[cfg(test)]
-mod reference_docs_tests {
-    use super::*;
-
-    #[test]
-    fn every_embedded_reference_text_is_non_empty_and_starts_with_a_title() {
-        let all = all_reference_docs();
-        assert_eq!(all.len(), 13);
-        for docs in all {
-            assert!(!docs.family.trim().is_empty());
-            for (name, text) in [
-                ("operation", docs.operation_md),
-                ("communication", docs.communication_md),
-                ("service", docs.service_md),
-            ] {
-                assert!(
-                    text.starts_with("# "),
-                    "{} {name} text must begin with a `# ` title",
-                    docs.family
-                );
-                assert!(
-                    text.lines().count() > 1,
-                    "{} {name} text is only a title",
-                    docs.family
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn family_names_are_distinct() {
-        let all = all_reference_docs();
-        for (i, a) in all.iter().enumerate() {
-            for b in &all[i + 1..] {
-                assert_ne!(a.family, b.family);
-            }
-        }
-    }
-}
-
 /// Hardware state truthfulness indicator: never show cached values when hardware state is unverified.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -430,6 +390,46 @@ impl Meter3458ALiveState {
         match (self.internal_temp_c, self.last_acal_temp_c) {
             (Some(now), Some(acal)) => (now - acal).abs() >= 1.0,
             _ => true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod reference_docs_tests {
+    use super::*;
+
+    #[test]
+    fn every_embedded_reference_text_is_non_empty_and_starts_with_a_title() {
+        let all = all_reference_docs();
+        assert_eq!(all.len(), 13);
+        for docs in all {
+            assert!(!docs.family.trim().is_empty());
+            for (name, text) in [
+                ("operation", docs.operation_md),
+                ("communication", docs.communication_md),
+                ("service", docs.service_md),
+            ] {
+                assert!(
+                    text.starts_with("# "),
+                    "{} {name} text must begin with a `# ` title",
+                    docs.family
+                );
+                assert!(
+                    text.lines().count() > 1,
+                    "{} {name} text is only a title",
+                    docs.family
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn family_names_are_distinct() {
+        let all = all_reference_docs();
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a.family, b.family);
+            }
         }
     }
 }

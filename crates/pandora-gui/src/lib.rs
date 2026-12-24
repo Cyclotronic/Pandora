@@ -837,29 +837,6 @@ pub(crate) fn handle_upgrade_records_flag(args: &[String]) -> Option<i32> {
     }
 }
 
-#[cfg(test)]
-mod upgrade_flag_tests {
-    use super::handle_upgrade_records_flag;
-
-    #[test]
-    fn upgrade_records_flag_is_recognised_and_needs_a_path() {
-        let none: Vec<String> = vec!["--sim".into()];
-        assert_eq!(handle_upgrade_records_flag(&none), None);
-        let missing: Vec<String> = vec!["--upgrade-records".into()];
-        assert_eq!(handle_upgrade_records_flag(&missing), Some(2));
-        let empty_inline: Vec<String> = vec!["--upgrade-records=".into()];
-        assert_eq!(handle_upgrade_records_flag(&empty_inline), Some(2));
-        let absent: Vec<String> = vec![
-            "--upgrade-records".into(),
-            "no-such-folder-for-this-test".into(),
-        ];
-        assert_eq!(handle_upgrade_records_flag(&absent), Some(2));
-        let absent_inline: Vec<String> =
-            vec!["--upgrade-records=no-such-folder-for-this-test".into()];
-        assert_eq!(handle_upgrade_records_flag(&absent_inline), Some(2));
-    }
-}
-
 pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
@@ -1351,5 +1328,28 @@ mod entrypoint_tests {
             content_h > 200.0 && viewport_h > 200.0,
             "Unexpected StackedMonitor ScrollArea dimensions: content_h={content_h}, viewport_h={viewport_h}"
         );
+    }
+}
+
+#[cfg(test)]
+mod upgrade_flag_tests {
+    use super::handle_upgrade_records_flag;
+
+    #[test]
+    fn upgrade_records_flag_is_recognised_and_needs_a_path() {
+        let none: Vec<String> = vec!["--sim".into()];
+        assert_eq!(handle_upgrade_records_flag(&none), None);
+        let missing: Vec<String> = vec!["--upgrade-records".into()];
+        assert_eq!(handle_upgrade_records_flag(&missing), Some(2));
+        let empty_inline: Vec<String> = vec!["--upgrade-records=".into()];
+        assert_eq!(handle_upgrade_records_flag(&empty_inline), Some(2));
+        let absent: Vec<String> = vec![
+            "--upgrade-records".into(),
+            "no-such-folder-for-this-test".into(),
+        ];
+        assert_eq!(handle_upgrade_records_flag(&absent), Some(2));
+        let absent_inline: Vec<String> =
+            vec!["--upgrade-records=no-such-folder-for-this-test".into()];
+        assert_eq!(handle_upgrade_records_flag(&absent_inline), Some(2));
     }
 }

@@ -4298,95 +4298,6 @@ pub const LINEARITY_HEADERS: [&str; 10] = [
     "Kept / Lab THP",
 ];
 
-#[cfg(test)]
-mod linearity_grid_regression_tests {
-    use super::*;
-
-    #[test]
-    fn test_linearity_cell_building_including_env() {
-        let rec = LinearityPointRecord {
-            step_index: 0,
-            function: "DCV".into(),
-            range_token: "DC11V".into(),
-            freq_hz: 0.0,
-            measured_median: 10.000012,
-            sweep_order_index: 0,
-            nominal: 10.0,
-            pct_full_scale: 100.0,
-            unit: "V".into(),
-            measured_mean: 10.000012,
-            stdev_ppm_fs: 0.12,
-            raw_error_ppm_fs: 1.2,
-            inl_residual_ppm_fs: -0.3,
-            kept_samples: 20,
-            discarded_samples: 0,
-            meter_temp_c: Some(25.3),
-            env_temp_c: Some(23.1),
-            env_rh_pct: Some(40.5),
-            env_pressure_hpa: Some(1012.8),
-            aux_readings: Vec::new(),
-            raw_readings: Vec::new(),
-            discarded_readings: Vec::new(),
-            completed_at: Utc::now(),
-            annotation: None,
-        };
-
-        // Gutter / column 0
-        let (_, c0) = LinearitySweepPanel::build_linearity_cell(&rec, 0);
-        assert_eq!(c0, "1");
-
-        // Step Ord
-        let (_, c1) = LinearitySweepPanel::build_linearity_cell(&rec, 1);
-        assert_eq!(c1, "1");
-
-        // % FS
-        let (_, c2) = LinearitySweepPanel::build_linearity_cell(&rec, 2);
-        assert_eq!(c2, "+100.0%");
-
-        // DMM temp
-        let (_, c8) = LinearitySweepPanel::build_linearity_cell(&rec, 8);
-        assert_eq!(c8, "25.30");
-
-        // Env THP compound string contains pressure, temp, RH
-        let (_, c9) = LinearitySweepPanel::build_linearity_cell(&rec, 9);
-        assert!(c9.contains("1012.8hPa"));
-        assert!(c9.contains("23.10°C"));
-        assert!(c9.contains("40.5%RH"));
-    }
-
-    #[test]
-    fn test_calcheck_history_cell_building() {
-        let row = CalCheckHistoryRow {
-            captured_at_utc: "2026-12-10T12:00:00Z".into(),
-            model: "5720A".into(),
-            serial: "1234567".into(),
-            firmware: "V1.0".into(),
-            cal_date: "2026-01-01".into(),
-            zero_date: "2026-06-01".into(),
-            cal_days: 180,
-            cal_temp_c: 22.8,
-            constant_or_range: "DC10V".into(),
-            shift_ppm_or_val: 0.85,
-            fault_count: 0,
-        };
-
-        let (_, c0) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 0);
-        assert_eq!(c0, "2026-12-10T12:00:00Z");
-
-        let (_, c1) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 1);
-        assert_eq!(c1, "DC10V");
-
-        let (_, c2) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 2);
-        assert_eq!(c2, "+0.8500 ppm");
-
-        let (_, c3) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 3);
-        assert_eq!(c3, "22.80");
-
-        let (_, c4) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 4);
-        assert_eq!(c4, "180");
-    }
-}
-
 /// Combined workspace view hosting [`ServiceFunctionsPanel`] (`57xxCal` only) and [`LinearitySweepPanel`]
 /// (`57xxCal` & `DatronCal`).
 #[derive(Debug, Clone, Default)]
@@ -4949,5 +4860,94 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod linearity_grid_regression_tests {
+    use super::*;
+
+    #[test]
+    fn test_linearity_cell_building_including_env() {
+        let rec = LinearityPointRecord {
+            step_index: 0,
+            function: "DCV".into(),
+            range_token: "DC11V".into(),
+            freq_hz: 0.0,
+            measured_median: 10.000012,
+            sweep_order_index: 0,
+            nominal: 10.0,
+            pct_full_scale: 100.0,
+            unit: "V".into(),
+            measured_mean: 10.000012,
+            stdev_ppm_fs: 0.12,
+            raw_error_ppm_fs: 1.2,
+            inl_residual_ppm_fs: -0.3,
+            kept_samples: 20,
+            discarded_samples: 0,
+            meter_temp_c: Some(25.3),
+            env_temp_c: Some(23.1),
+            env_rh_pct: Some(40.5),
+            env_pressure_hpa: Some(1012.8),
+            aux_readings: Vec::new(),
+            raw_readings: Vec::new(),
+            discarded_readings: Vec::new(),
+            completed_at: Utc::now(),
+            annotation: None,
+        };
+
+        // Gutter / column 0
+        let (_, c0) = LinearitySweepPanel::build_linearity_cell(&rec, 0);
+        assert_eq!(c0, "1");
+
+        // Step Ord
+        let (_, c1) = LinearitySweepPanel::build_linearity_cell(&rec, 1);
+        assert_eq!(c1, "1");
+
+        // % FS
+        let (_, c2) = LinearitySweepPanel::build_linearity_cell(&rec, 2);
+        assert_eq!(c2, "+100.0%");
+
+        // DMM temp
+        let (_, c8) = LinearitySweepPanel::build_linearity_cell(&rec, 8);
+        assert_eq!(c8, "25.30");
+
+        // Env THP compound string contains pressure, temp, RH
+        let (_, c9) = LinearitySweepPanel::build_linearity_cell(&rec, 9);
+        assert!(c9.contains("1012.8hPa"));
+        assert!(c9.contains("23.10°C"));
+        assert!(c9.contains("40.5%RH"));
+    }
+
+    #[test]
+    fn test_calcheck_history_cell_building() {
+        let row = CalCheckHistoryRow {
+            captured_at_utc: "2026-12-10T12:00:00Z".into(),
+            model: "5720A".into(),
+            serial: "1234567".into(),
+            firmware: "V1.0".into(),
+            cal_date: "2026-01-01".into(),
+            zero_date: "2026-06-01".into(),
+            cal_days: 180,
+            cal_temp_c: 22.8,
+            constant_or_range: "DC10V".into(),
+            shift_ppm_or_val: 0.85,
+            fault_count: 0,
+        };
+
+        let (_, c0) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 0);
+        assert_eq!(c0, "2026-12-10T12:00:00Z");
+
+        let (_, c1) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 1);
+        assert_eq!(c1, "DC10V");
+
+        let (_, c2) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 2);
+        assert_eq!(c2, "+0.8500 ppm");
+
+        let (_, c3) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 3);
+        assert_eq!(c3, "22.80");
+
+        let (_, c4) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 4);
+        assert_eq!(c4, "180");
     }
 }

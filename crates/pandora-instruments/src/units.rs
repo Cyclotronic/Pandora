@@ -224,69 +224,6 @@ pub fn format_out(value: f64, unit: &str, freq: f64) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_parse_uncert_shapes() {
-        // PPM
-        let u1 = parse_and_normalize_uncert("+4.3000E+00,PPM,365", 10.0).unwrap();
-        assert_eq!(u1.ppm, 4.3);
-        assert!((u1.abs_value - 0.000043).abs() < 1e-12);
-        assert_eq!(u1.interval_days, 365);
-
-        // PCT
-        let u2 = parse_and_normalize_uncert("+2.5900E-01,PCT,90", 1.0).unwrap();
-        assert_eq!(u2.ppm, 2590.0);
-        assert!((u2.abs_value - 0.00259).abs() < 1e-12);
-
-        // V
-        let u3 = parse_and_normalize_uncert("+6.0000E-06,V,365", 1.0).unwrap();
-        assert_eq!(u3.abs_value, 6.0e-6);
-        assert_eq!(u3.ppm, 6.0);
-    }
-
-    #[test]
-    fn test_parse_idn() {
-        assert_eq!(
-            parse_idn("FLUKE,5720A,0000100,1.4+B+*").unwrap(),
-            (
-                CalibratorModel::Fluke5720A,
-                "0000100".to_string(),
-                "1.4+B+*".to_string()
-            )
-        );
-        assert!(!fluke_idn_has_5725a("1.4+A+*"));
-        assert!(!fluke_idn_has_5725a("1.4+B+*"));
-        assert!(!fluke_idn_has_5725a("1.4+B"));
-        assert!(!fluke_idn_has_5725a("1.4"));
-        assert!(fluke_idn_has_5725a("1.4+B+-"));
-        assert!(fluke_idn_has_5725a("1.4+B+A"));
-        assert!(fluke_idn_has_5725a("2.10+B+C"));
-    }
-
-    #[test]
-    fn test_parse_opt() {
-        assert_eq!(parse_opt("\"WIDEBAND\",\"0\""), vec!["WIDEBAND"]);
-    }
-
-    #[test]
-    fn test_format_out_uses_exponent_notation_and_case_sensitive_si_base_units() {
-        assert_eq!(format_out(10.0, "V", 0.0), "OUT 1.00000000E+01 V, 0 HZ");
-        assert_eq!(format_out(0.0, "V", 0.0), "OUT 0.00000000E+00 V, 0 HZ");
-        assert_eq!(format_out(-0.0, "V", 0.0), "OUT 0.00000000E+00 V, 0 HZ");
-        assert_eq!(
-            format_out(220.0, "mV", 1000.0),
-            "OUT 2.20000000E-01 V, 1.000000E+03 HZ"
-        );
-        assert_eq!(format_out(1.0, "mA", 0.0), "OUT 1.00000000E-03 A, 0 HZ");
-        assert_eq!(format_out(10.0, "kOHM", 0.0), "OUT 1.00000000E+04 OHM");
-        // Uppercase `MV` is Megavolts (1e6 V), never millivolts.
-        assert_eq!(format_out(1.0, "MV", 0.0), "OUT 1.00000000E+06 V, 0 HZ");
-    }
-}
-
 use crate::CalFunction;
 
 pub fn display_unit_symbol(unit: &str) -> &str {
@@ -616,5 +553,68 @@ mod truncate_tests {
         assert!(parse_and_normalize_uncert("-1.0,PCT,90", 1.0).is_err());
         assert!(parse_and_normalize_uncert("NaN,PPM,90", 10.0).is_err());
         assert!(parse_and_normalize_uncert("inf,V,90", 10.0).is_err());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_uncert_shapes() {
+        // PPM
+        let u1 = parse_and_normalize_uncert("+4.3000E+00,PPM,365", 10.0).unwrap();
+        assert_eq!(u1.ppm, 4.3);
+        assert!((u1.abs_value - 0.000043).abs() < 1e-12);
+        assert_eq!(u1.interval_days, 365);
+
+        // PCT
+        let u2 = parse_and_normalize_uncert("+2.5900E-01,PCT,90", 1.0).unwrap();
+        assert_eq!(u2.ppm, 2590.0);
+        assert!((u2.abs_value - 0.00259).abs() < 1e-12);
+
+        // V
+        let u3 = parse_and_normalize_uncert("+6.0000E-06,V,365", 1.0).unwrap();
+        assert_eq!(u3.abs_value, 6.0e-6);
+        assert_eq!(u3.ppm, 6.0);
+    }
+
+    #[test]
+    fn test_parse_idn() {
+        assert_eq!(
+            parse_idn("FLUKE,5720A,0000100,1.4+B+*").unwrap(),
+            (
+                CalibratorModel::Fluke5720A,
+                "0000100".to_string(),
+                "1.4+B+*".to_string()
+            )
+        );
+        assert!(!fluke_idn_has_5725a("1.4+A+*"));
+        assert!(!fluke_idn_has_5725a("1.4+B+*"));
+        assert!(!fluke_idn_has_5725a("1.4+B"));
+        assert!(!fluke_idn_has_5725a("1.4"));
+        assert!(fluke_idn_has_5725a("1.4+B+-"));
+        assert!(fluke_idn_has_5725a("1.4+B+A"));
+        assert!(fluke_idn_has_5725a("2.10+B+C"));
+    }
+
+    #[test]
+    fn test_parse_opt() {
+        assert_eq!(parse_opt("\"WIDEBAND\",\"0\""), vec!["WIDEBAND"]);
+    }
+
+    #[test]
+    fn test_format_out_uses_exponent_notation_and_case_sensitive_si_base_units() {
+        assert_eq!(format_out(10.0, "V", 0.0), "OUT 1.00000000E+01 V, 0 HZ");
+        assert_eq!(format_out(0.0, "V", 0.0), "OUT 0.00000000E+00 V, 0 HZ");
+        assert_eq!(format_out(-0.0, "V", 0.0), "OUT 0.00000000E+00 V, 0 HZ");
+        assert_eq!(
+            format_out(220.0, "mV", 1000.0),
+            "OUT 2.20000000E-01 V, 1.000000E+03 HZ"
+        );
+        assert_eq!(format_out(1.0, "mA", 0.0), "OUT 1.00000000E-03 A, 0 HZ");
+        assert_eq!(format_out(10.0, "kOHM", 0.0), "OUT 1.00000000E+04 OHM");
+        // Uppercase `MV` is Megavolts (1e6 V), never millivolts.
+        assert_eq!(format_out(1.0, "MV", 0.0), "OUT 1.00000000E+06 V, 0 HZ");
     }
 }
