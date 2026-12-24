@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.106] - 2026-12-24
+
+### Added
+- **Datron / Wavetek Model 4950 Multifunction Transfer Standard Support (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added standalone IEEE-488.2 driver (`pandora_instruments::datron4950`) covering `DCV` (`100 mV`–`1000 V`, `±1000 V` ceiling), `ACV` (`1 mV`–`1000 V`, `10 Hz`–`1 MHz`, `1000 V rms` / `2×10^7 V·Hz`), 2W/4W `OHMS`, `TRUE_OHMS` (offset-compensated up to `10 kΩ`), `LOI_OHMS`, `HV_OHMS` (`1 Ω`–`100 MΩ`), `DCI` and `ACI` (`100 µA`–`1 A` internal, extendable to `10 A` with explicit companion **Model 4953** external 10 A current shunt gating), with `*OPT?` option decoding (Options 10/20/30/40), resolution (`RESL4`..`RESL8`), guard (`INT_GRD` / `EXT_GRD`), `SELFCORR ON/OFF`, `*TST?` self-test, and safe `1000 V` DCV parking.
+  - Added **High-Resolution ACV** support (`RESL6` 6½-digit resolution with `FAST_OFF`, selectable AC/DC coupling `ACCP`/`DCCP`, and selectable or frequency-adaptive analog bandwidth filtering `FILT100`/`FILT40`/`FILT10`/`FILT1`) and **Front / Rear Input Terminal Switching** (`INPUT FRONT`, `INPUT REAR`, `INPUT OFF` with Option 40 gating).
+  - Added printed Datron / Wavetek 4950 transfer-stability and accuracy specification tables (`24 Hours`, `30 Days` transfer stability, `90 Days`, `1 Year`) wired into the **Test Points Uncertainty Editor** and **Uncertainty Calculation PDF Report** (`ReferenceInstrumentKind::Datron4950`), plus embedded offline reference documentation (`all_reference_docs()`).
+  - Added deterministic `SimDatron4950State` simulator backend, GPIB bus scanner identification (`GpibScannedKind::Datron4950`), non-disruptive configuration probe (`InstrumentProbeKind::Datron4950`), and **Primary Reference DMM (`Datron 4950`)** + **Datron 4950 Transfer Standard Controls** in Bench Connection, Linearity, and AC Flatness panels across `Pandora-57xx` and `Pandora-Datron`.
+
 ## [0.6.105] - 2026-12-24
 
 ### Added

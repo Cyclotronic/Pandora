@@ -168,6 +168,8 @@ pub enum PrimaryReferenceDmm {
     Datron1271,
     /// Datron / Wavetek 1281 8½-Digit Standards Lab DMM.
     Datron1281,
+    /// Datron / Wavetek 4950 Multifunction Transfer Standard.
+    Datron4950,
     /// Fluke 8508A 8½-Digit Reference Multimeter.
     Fluke8508a,
     /// Keithley Model 2001 7½-Digit High Performance DMM (with B-firmware 1801 preamp support).
@@ -181,10 +183,11 @@ pub enum PrimaryReferenceDmm {
 }
 
 impl PrimaryReferenceDmm {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Hp3458A,
         Self::Datron1271,
         Self::Datron1281,
+        Self::Datron4950,
         Self::Fluke8508a,
         Self::Keithley2001,
         Self::Hp34420a,
@@ -197,6 +200,7 @@ impl PrimaryReferenceDmm {
             Self::Hp3458A => "HP 3458A",
             Self::Datron1271 => "Datron 1271",
             Self::Datron1281 => "Datron 1281",
+            Self::Datron4950 => "Datron 4950",
             Self::Fluke8508a => "Fluke 8508A",
             Self::Keithley2001 => "Keithley 2001",
             Self::Hp34420a => "HP 34420A",
@@ -210,6 +214,7 @@ impl PrimaryReferenceDmm {
             Self::Hp3458A => "3458A",
             Self::Datron1271 => "1271",
             Self::Datron1281 => "1281",
+            Self::Datron4950 => "4950",
             Self::Fluke8508a => "8508A",
             Self::Keithley2001 => "2001",
             Self::Hp34420a => "34420A",
@@ -1498,6 +1503,33 @@ pub struct RunConfiguration {
     /// Datron 1271 internal Selfcal correction (`SELFCORR ON/OFF`).
     #[serde(default = "default_true")]
     pub datron1271_selfcorr: bool,
+    /// Datron / Wavetek 4950 front / rear input terminal selection (`INPUT FRONT/REAR/OFF`).
+    #[serde(default)]
+    pub datron4950_input_terminal: pandora_instruments::Datron4950InputTerminal,
+    /// Datron 4950 High-Resolution ACV mode (`RESL6`, `FAST_OFF`).
+    #[serde(default = "default_true")]
+    pub datron4950_acv_hires: bool,
+    /// Datron 4950 AC coupling (`ACCP` vs `DCCP`).
+    #[serde(default)]
+    pub datron4950_acv_coupling: pandora_instruments::Datron4950Coupling,
+    /// Datron 4950 AC analog bandwidth filter (`Auto`, `FILT100`, `FILT40`, `FILT10`, `FILT1`).
+    #[serde(default)]
+    pub datron4950_acv_filter: pandora_instruments::Datron4950AcFilterBand,
+    /// Datron 4950 measurement resolution (`RESL4`..`RESL8`).
+    #[serde(default)]
+    pub datron4950_resolution: pandora_instruments::Datron4950Resolution,
+    /// Datron 4950 True-Ohms (thermal EMF offset-compensated resistance) on `1 Ω..10 kΩ`.
+    #[serde(default = "default_true")]
+    pub datron4950_true_ohms: bool,
+    /// Datron 4950 companion Model 4953 external 10 A current shunt enabled.
+    #[serde(default)]
+    pub datron4950_shunt_4953: bool,
+    /// Datron 4950 guard connection mode (`INT_GRD` / `EXT_GRD`).
+    #[serde(default)]
+    pub datron4950_guard_mode: pandora_instruments::Datron4950GuardMode,
+    /// Datron 4950 internal Selfcal correction (`SELFCORR ON/OFF`).
+    #[serde(default = "default_true")]
+    pub datron4950_selfcorr: bool,
     /// Fluke 8508A front / rear / ratio input terminal selection (`INPUT FRONT/REAR/RATIO/OFF`).
     #[serde(default)]
     pub fluke8508a_input_terminal: pandora_instruments::Fluke8508aInputTerminal,
@@ -1626,6 +1658,7 @@ impl RunConfiguration {
                 PrimaryReferenceDmm::Hp3458A => "Reference Meter (HP 3458A)",
                 PrimaryReferenceDmm::Datron1271 => "Reference Meter (Datron 1271)",
                 PrimaryReferenceDmm::Datron1281 => "Reference Meter (Datron 1281)",
+                PrimaryReferenceDmm::Datron4950 => "Reference Meter (Datron 4950)",
                 PrimaryReferenceDmm::Fluke8508a => "Reference Meter (Fluke 8508A)",
                 PrimaryReferenceDmm::Keithley2001 => "Reference Meter (Keithley 2001)",
                 PrimaryReferenceDmm::Hp34420a => "Reference Meter (HP 34420A)",
@@ -1738,6 +1771,15 @@ impl Default for RunConfiguration {
             datron1271_true_ohms: true,
             datron1271_guard_mode: pandora_instruments::Datron1271GuardMode::Internal,
             datron1271_selfcorr: true,
+            datron4950_input_terminal: pandora_instruments::Datron4950InputTerminal::Front,
+            datron4950_acv_hires: true,
+            datron4950_acv_coupling: pandora_instruments::Datron4950Coupling::AcCoupled,
+            datron4950_acv_filter: pandora_instruments::Datron4950AcFilterBand::Auto,
+            datron4950_resolution: pandora_instruments::Datron4950Resolution::Res8_5,
+            datron4950_true_ohms: true,
+            datron4950_shunt_4953: false,
+            datron4950_guard_mode: pandora_instruments::Datron4950GuardMode::Internal,
+            datron4950_selfcorr: true,
             fluke8508a_input_terminal: pandora_instruments::Fluke8508aInputTerminal::Front,
             fluke8508a_acv_hires: true,
             fluke8508a_acv_coupling: pandora_instruments::Fluke8508aCoupling::AcCoupled,
@@ -2144,6 +2186,12 @@ pub enum ReadbackSource {
     /// The built-in simulator standing in for the Datron 1281.
     #[serde(rename = "simulated_datron1281")]
     SimulatedDatron1281,
+    /// Datron / Wavetek 4950 Multifunction Transfer Standard on a real bus connection.
+    #[serde(rename = "datron4950")]
+    Datron4950,
+    /// The built-in simulator standing in for the Datron 4950.
+    #[serde(rename = "simulated_datron4950")]
+    SimulatedDatron4950,
     /// Fluke 8508A reference multimeter on a real bus connection.
     #[serde(rename = "fluke8508a")]
     Fluke8508a,
@@ -3076,6 +3124,7 @@ pub enum LinearityRefMeter {
     Fluke5790A,
     Datron1271,
     Datron1281,
+    Datron4950,
     Fluke8508a,
     Keithley2001,
     Hp34420a,
@@ -3084,11 +3133,12 @@ pub enum LinearityRefMeter {
 }
 
 impl LinearityRefMeter {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Hp3458A,
         Self::Fluke5790A,
         Self::Datron1271,
         Self::Datron1281,
+        Self::Datron4950,
         Self::Fluke8508a,
         Self::Keithley2001,
         Self::Hp34420a,
@@ -3102,6 +3152,7 @@ impl LinearityRefMeter {
             Self::Fluke5790A => "Fluke 5790A",
             Self::Datron1271 => "Datron 1271",
             Self::Datron1281 => "Datron 1281",
+            Self::Datron4950 => "Datron 4950",
             Self::Fluke8508a => "Fluke 8508A",
             Self::Keithley2001 => "Keithley 2001",
             Self::Hp34420a => "HP 34420A",
@@ -4345,6 +4396,7 @@ pub enum EngineEvent {
     Meter5790AState(pandora_instruments::Fluke5790ALiveState),
     Datron1271State(pandora_instruments::Datron1271LiveState),
     Datron1281State(pandora_instruments::Datron1281LiveState),
+    Datron4950State(pandora_instruments::Datron4950LiveState),
     Fluke8508aState(pandora_instruments::Fluke8508aLiveState),
     Keithley2001State(pandora_instruments::Keithley2001LiveState),
     Hp34420aState(pandora_instruments::Hp34420aLiveState),

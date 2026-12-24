@@ -17,6 +17,9 @@ use pandora_instruments::datron1281::{
     datron1281_uncertainty_for_value, Datron1281CalWindow, Datron1281Function,
 };
 use pandora_instruments::datron4708::DatronModel;
+use pandora_instruments::datron4950::{
+    datron4950_uncertainty_for_value, Datron4950CalWindow, Datron4950Function,
+};
 use pandora_instruments::fluke8508a::{
     fluke8508a_uncertainty_for_value, Fluke8508aCalWindow, Fluke8508aFunction,
 };
@@ -61,6 +64,8 @@ pub enum ReferenceInstrumentKind {
     Datron1271,
     /// Datron / Wavetek Model 1281 8.5-digit Standards Lab DMM (printed specs).
     Datron1281,
+    /// Datron / Wavetek Model 4950 Multifunction Transfer Standard (printed transfer-stability specs).
+    Datron4950,
     /// Fluke 8508A 8.5-digit Reference Multimeter (printed specs).
     Fluke8508a,
     /// HP / Agilent / Keysight 34420A 7.5-digit NanoVolt / Micro-Ohm Meter (printed specs).
@@ -74,13 +79,14 @@ pub enum ReferenceInstrumentKind {
 }
 
 impl ReferenceInstrumentKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Hp3458A,
         Self::Fluke5790A,
         Self::Keithley2001,
         Self::Keithley2002,
         Self::Datron1271,
         Self::Datron1281,
+        Self::Datron4950,
         Self::Fluke8508a,
         Self::Hp34420a,
         Self::Keithley182,
@@ -96,6 +102,7 @@ impl ReferenceInstrumentKind {
             Self::Keithley2002 => "Keithley 2002",
             Self::Datron1271 => "Datron 1271",
             Self::Datron1281 => "Datron 1281",
+            Self::Datron4950 => "Datron 4950",
             Self::Fluke8508a => "Fluke 8508A",
             Self::Hp34420a => "HP 34420A",
             Self::Keithley182 => "Keithley 182",
@@ -331,6 +338,30 @@ fn map_datron1281_window(interval: CalInterval) -> Datron1281CalWindow {
         CalInterval::Hours24 => Datron1281CalWindow::Hours24,
         CalInterval::Days90 => Datron1281CalWindow::Days90,
         CalInterval::Year1 | CalInterval::Years2 => Datron1281CalWindow::Year1,
+    }
+}
+
+fn map_datron4950_function(func: &str, true_ohms: bool) -> Option<Datron4950Function> {
+    match func.to_ascii_uppercase().as_str() {
+        "DCV" => Some(Datron4950Function::DcVolts),
+        "ACV" | "WBV" | "WB" => Some(Datron4950Function::AcVolts),
+        "DCI" => Some(Datron4950Function::DcCurrent),
+        "ACI" => Some(Datron4950Function::AcCurrent),
+        "OHM" | "OHMF" | "RES4W" => Some(if true_ohms {
+            Datron4950Function::TrueOhms
+        } else {
+            Datron4950Function::Resistance4W
+        }),
+        "OHM2W" | "RES2W" => Some(Datron4950Function::Resistance2W),
+        _ => None,
+    }
+}
+
+fn map_datron4950_window(interval: CalInterval) -> Datron4950CalWindow {
+    match interval {
+        CalInterval::Hours24 => Datron4950CalWindow::Hours24,
+        CalInterval::Days90 => Datron4950CalWindow::Days90,
+        CalInterval::Year1 | CalInterval::Years2 => Datron4950CalWindow::Year1,
     }
 }
 
@@ -608,6 +639,24 @@ pub fn evaluate_point_uncertainty(
                     pt.value,
                     freq_opt,
                     map_datron1281_window(interval),
+                    pt.dmm_range_override,
+                )
+                .and_then(|u| u.ppm_uncertainty)
+            });
+            (lbl, ppm)
+        } else if budget.reference_instrument == ReferenceInstrumentKind::Datron4950 {
+            let lbl = "Datron 4950".to_string();
+            let ppm = map_datron4950_function(&fc, cfg.datron4950_true_ohms).and_then(|dfn| {
+                let freq_opt = if matches!(fc.as_str(), "ACV" | "ACI" | "WBV" | "WB") {
+                    Some(pt.freq_hz.max(10.0))
+                } else {
+                    None
+                };
+                datron4950_uncertainty_for_value(
+                    dfn,
+                    pt.value,
+                    freq_opt,
+                    map_datron4950_window(interval),
                     pt.dmm_range_override,
                 )
                 .and_then(|u| u.ppm_uncertainty)

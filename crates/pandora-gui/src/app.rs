@@ -569,6 +569,7 @@ pub struct Cal5700App {
     pub meter_5790a_state: Option<Fluke5790ALiveState>,
     pub meter_1271_state: Option<pandora_instruments::Datron1271LiveState>,
     pub meter_1281_state: Option<pandora_instruments::Datron1281LiveState>,
+    pub meter_4950_state: Option<pandora_instruments::Datron4950LiveState>,
     pub meter_8508a_state: Option<pandora_instruments::Fluke8508aLiveState>,
     pub meter_2001_state: Option<pandora_instruments::Keithley2001LiveState>,
     pub meter_34420a_state: Option<pandora_instruments::Hp34420aLiveState>,
@@ -1202,6 +1203,7 @@ impl Cal5700App {
             meter_5790a_state: None,
             meter_1271_state: None,
             meter_1281_state: None,
+            meter_4950_state: None,
             meter_8508a_state: None,
             meter_2001_state: None,
             meter_34420a_state: None,
@@ -6439,6 +6441,9 @@ impl Cal5700App {
             EngineEvent::Datron1281State(s) => {
                 self.meter_1281_state = Some(s);
             }
+            EngineEvent::Datron4950State(s) => {
+                self.meter_4950_state = Some(s);
+            }
             EngineEvent::Fluke8508aState(s) => {
                 self.meter_8508a_state = Some(s);
             }
@@ -6462,6 +6467,7 @@ impl Cal5700App {
                 self.meter_state = None;
                 self.meter_1271_state = None;
                 self.meter_1281_state = None;
+                self.meter_4950_state = None;
                 self.meter_8508a_state = None;
                 self.meter_2001_state = None;
                 self.meter_34420a_state = None;

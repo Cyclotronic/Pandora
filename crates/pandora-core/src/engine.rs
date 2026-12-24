@@ -129,6 +129,8 @@ fn readback_source_3458a(config: &RunConfiguration) -> ReadbackSource {
         (crate::PrimaryReferenceDmm::Datron1271, false) => ReadbackSource::Datron1271,
         (crate::PrimaryReferenceDmm::Datron1281, true) => ReadbackSource::SimulatedDatron1281,
         (crate::PrimaryReferenceDmm::Datron1281, false) => ReadbackSource::Datron1281,
+        (crate::PrimaryReferenceDmm::Datron4950, true) => ReadbackSource::SimulatedDatron4950,
+        (crate::PrimaryReferenceDmm::Datron4950, false) => ReadbackSource::Datron4950,
         (crate::PrimaryReferenceDmm::Fluke8508a, true) => ReadbackSource::SimulatedFluke8508a,
         (crate::PrimaryReferenceDmm::Fluke8508a, false) => ReadbackSource::Fluke8508a,
         (crate::PrimaryReferenceDmm::Keithley2001, true) => ReadbackSource::SimulatedKeithley2001,
@@ -1571,6 +1573,66 @@ impl EngineWorker {
                             self.emit_error(
                                 &format!(
                                     "Datron 1271 connect ({})",
+                                    config.meter_endpoint.bus_summary()
+                                ),
+                                e.to_string(),
+                            );
+                        }
+                    }
+                } else if config.meter_3458a_enabled
+                    && config.primary_dmm == crate::PrimaryReferenceDmm::Datron4950
+                {
+                    let d4950_tgt = config.meter_endpoint.format_bus_target("Datron 4950", true);
+                    match self.hub.open_session_with_timeout(
+                        &d4950_tgt,
+                        config.meter_endpoint.clone(),
+                        WriteGateMode::VerificationOutput {
+                            allow_hv_above_100v: false,
+                        },
+                        tmo,
+                    ) {
+                        Ok(mut sess) => {
+                            let _ = sess.clear();
+                            let mut d4950 = pandora_instruments::Datron4950Driver::new(sess)
+                                .with_io_timeout(tmo);
+                            match d4950.sync_live_state() {
+                                Ok(_) => {
+                                    let _ =
+                                        d4950.set_input_terminal(config.datron4950_input_terminal);
+                                    let _ = d4950.set_selfcorr(config.datron4950_selfcorr);
+                                    d4950.set_shunt_4953_enabled(config.datron4950_shunt_4953);
+                                    let st = d4950.live_state().clone();
+                                    meter_desc = Some(format!(
+                                        "{} {} ({}, {})",
+                                        st.identity.manufacturer,
+                                        st.identity.model,
+                                        st.identity.firmware,
+                                        st.input_terminal.label()
+                                    ));
+                                    let _ = self.ev_tx.send(EngineEvent::Datron4950State(st));
+                                }
+                                Err(e) => {
+                                    d4950.mark_state_unknown(e.to_string());
+                                    let _ = self.ev_tx.send(EngineEvent::Datron4950State(
+                                        d4950.live_state().clone(),
+                                    ));
+                                    self.emit_error(
+                                        &format!(
+                                            "Datron 4950 identify ({})",
+                                            config.meter_endpoint.bus_summary()
+                                        ),
+                                        e.to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = self.ev_tx.send(EngineEvent::Datron4950State(
+                                pandora_instruments::Datron4950LiveState::unknown(e.to_string()),
+                            ));
+                            self.emit_error(
+                                &format!(
+                                    "Datron 4950 connect ({})",
                                     config.meter_endpoint.bus_summary()
                                 ),
                                 e.to_string(),

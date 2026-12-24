@@ -29,6 +29,7 @@ pub enum InstrumentProbeKind {
     Keithley2002,
     Datron1271,
     Datron1281,
+    Datron4950,
     Fluke8508a,
     Smu(SmuFamily),
 }
@@ -47,6 +48,7 @@ impl InstrumentProbeKind {
             Self::Keithley2002 => "Keithley Model 2002",
             Self::Datron1271 => "Datron / Wavetek 1271",
             Self::Datron1281 => "Datron / Wavetek 1281",
+            Self::Datron4950 => "Datron / Wavetek 4950",
             Self::Fluke8508a => "Fluke 8508A",
             Self::Smu(f) => f.short_label(),
         }
@@ -126,6 +128,13 @@ impl InstrumentProbeKind {
                 max_display_chars: 0,
             },
             Self::Datron1281 => InstrumentProbeCapabilities {
+                id_query: "*IDN?",
+                supports_serial: true,
+                supports_cal_date: false,
+                supports_display_text: false,
+                max_display_chars: 0,
+            },
+            Self::Datron4950 => InstrumentProbeCapabilities {
                 id_query: "*IDN?",
                 supports_serial: true,
                 supports_cal_date: false,
@@ -666,6 +675,7 @@ pub fn validate_instrument_endpoint(
         | InstrumentProbeKind::Keithley2002
         | InstrumentProbeKind::Datron1271
         | InstrumentProbeKind::Datron1281
+        | InstrumentProbeKind::Datron4950
         | InstrumentProbeKind::Fluke8508a
         | InstrumentProbeKind::Smu(_) => {
             match session.query("*IDN?", t) {

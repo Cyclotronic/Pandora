@@ -575,6 +575,14 @@ impl AcFlatnessPanel {
                         };
                         pandora_instruments::format_1281_range_label(dfn, v)
                     }
+                    (LinearityRefMeter::Datron4950, Some(v)) => {
+                        let dfn = if self.sweep.function == "ACI" {
+                            pandora_instruments::Datron4950Function::AcCurrent
+                        } else {
+                            pandora_instruments::Datron4950Function::AcVolts
+                        };
+                        pandora_instruments::format_4950_range_label(dfn, v)
+                    }
                     (LinearityRefMeter::Fluke8508a, Some(v)) => {
                         let ffn = if self.sweep.function == "ACI" {
                             pandora_instruments::Fluke8508aFunction::AcCurrent
@@ -652,6 +660,20 @@ impl AcFlatnessPanel {
                                     pandora_instruments::DATRON1281_ACI_RANGES_A
                                 } else {
                                     pandora_instruments::DATRON1281_ACV_RANGES_V
+                                };
+                                for &(rv, rlbl) in tbl {
+                                    ui.selectable_value(
+                                        &mut self.sweep.dmm_range_override,
+                                        Some(rv),
+                                        rlbl,
+                                    );
+                                }
+                            }
+                            LinearityRefMeter::Datron4950 => {
+                                let tbl = if self.sweep.function == "ACI" {
+                                    pandora_instruments::DATRON4950_ACI_RANGES_A
+                                } else {
+                                    pandora_instruments::DATRON4950_ACV_RANGES_V
                                 };
                                 for &(rv, rlbl) in tbl {
                                     ui.selectable_value(
@@ -1322,6 +1344,7 @@ impl AcFlatnessPanel {
                             .unwrap_or_else(|| "HP 3458A".to_string()),
                         LinearityRefMeter::Datron1271 => "Datron 1271".to_string(),
                         LinearityRefMeter::Datron1281 => "Datron 1281".to_string(),
+                        LinearityRefMeter::Datron4950 => "Datron 4950".to_string(),
                         LinearityRefMeter::Fluke8508a => "Fluke 8508A".to_string(),
                         LinearityRefMeter::Keithley2001 => "Keithley 2001".to_string(),
                         LinearityRefMeter::Hp34420a => "HP 34420A".to_string(),
@@ -1333,6 +1356,7 @@ impl AcFlatnessPanel {
                         LinearityRefMeter::Hp3458A
                         | LinearityRefMeter::Datron1271
                         | LinearityRefMeter::Datron1281
+                        | LinearityRefMeter::Datron4950
                         | LinearityRefMeter::Fluke8508a
                         | LinearityRefMeter::Keithley2001
                         | LinearityRefMeter::Hp34420a
