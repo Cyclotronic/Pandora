@@ -4,6 +4,21 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.120] - 2026-12-25
+
+### Fixed
+- **Flatness Gain, Number Formatting, Allan EDF, 3458A Resistance Specs & Web Polish (`pandora-core`, `pandora-instruments`, `pandora-gui`)**:
+  - **Non-Positive Flatness Gain Handling**: Added `flatness_gain_db` returning `NaN` (rendered as `—` in desktop/web/PDF tables and blank in CSV/DSV exports) instead of clamping non-positive gains to `-360 dB`.
+  - **Unit-Threshold Rounding & Negative-Zero Suppression**: Fixed `format_elapsed_engineering` and `format_count_eng` so rounded values advance to the next unit instead of printing threshold values such as `120.0 s` (now `2.00 min`) or `1000k`, and normalized `-0.0` / sub-LSB negative values across `time_axis`, `formatting`, `protocol`, `datalogger`, `units`, and Web UI `fmtSigned`.
+  - **Web AC Flatness & Wideband Precision Parity**: Updated Web UI AC Flatness and Wideband measured-value cells from `toPrecision(8)` (7 decimals) to `toFixed(8)` (8 decimals with unit) to match desktop tables.
+  - **Web Source Title & Favicon Handling**: Normalized Fluke model formatting in the Web UI and report headers so models like `Fluke5720A` render as `Fluke 5720A` instead of `Fluke Fluke5720A`, added `<link rel="icon" href="data:," />` to both Web UIs, and added public `GET /favicon.ico` (`204 No Content`) routes in both `web_server` and `ppa_web`.
+  - **Allan Deviation Shortest-Interval EDF**: Required at least three well-supported strides (`used >= 6`) before departing from White FM in `compute_stability_and_noise`, ensuring short 10-point independent series report the exact White FM shortest-interval EDF (`6.23` instead of `7.07`).
+  - **HP 3458A 10 MΩ & 100 MΩ Specification Tables**: Removed the unprinted 2-wire lead-resistance offset adder from `OHM`/`OHMF`/`RES4W` at `>= 10 MΩ` (keeping it exclusively for explicit `RES2W`/`OHM2W`), so 10 MΩ and 100 MΩ limits match the published `50 + 10 = 60 ppm` and `500 + 10 = 510 ppm` tables exactly.
+  - **Instrument Reference Documentation**: Corrected Datron 4808 DCV maximum (`1100 V`), Datron ACV per-range digit limits (`4.5d` on `1 mV`, `5.5d` on `10 mV`, `6.5d` on `100 mV..1000 V`), removed non-existent `AUX` from Fluke 5790A/B operation docs, and removed the out-of-range constant reference from HP 3458A service docs.
+- **Session-Length Independent Performance (`pandora-core`, `pandora-gui`)**:
+  - **Incremental MCP State Synchronization (`O(Δ)`)**: Added epoch/sequence cursors to `McpTrackedState` and updated `WebMcpSync::pull_into` to incrementally sync `completed_results`, `activity_log`, and `bus_events` instead of deep-cloning full session histories on every status read and `wait_until` poll tick.
+  - **Constant-Time (`O(1)`) 3458A Stability CSV Append**: Replaced two full-file `fs::read_to_string` calls in `append_sample_csv_noted` with a single leading-header snippet read (`<= 8 KiB`), keeping per-poll CSV append cost independent of session length (only reading the full file during one-time legacy header migration).
+
 ## [0.6.119] - 2026-12-25
 
 ### Fixed

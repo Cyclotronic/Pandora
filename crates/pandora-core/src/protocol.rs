@@ -2909,15 +2909,26 @@ impl RangePointResult {
         if v_ppm.abs() > 500.0 {
             let pct = v_ppm / 10_000.0;
             let dec = if pct.abs() >= 1.0 { 3 } else { 4 };
+            let pct = if pct.abs() < 0.5 * 10.0_f64.powi(-(dec as i32)) {
+                0.0
+            } else {
+                pct
+            };
             if signed {
                 format!("{pct:+.dec$} %")
             } else {
                 format!("{pm}{:.dec$} %", pct.abs())
             }
         } else if signed {
-            format!("{v_ppm:+.2} ppm")
+            let v = if v_ppm.abs() < 0.005 { 0.0 } else { v_ppm };
+            format!("{v:+.2} ppm")
         } else {
-            format!("{pm}{:.2} ppm", v_ppm.abs())
+            let v = if v_ppm.abs() < 0.005 {
+                0.0
+            } else {
+                v_ppm.abs()
+            };
+            format!("{pm}{v:.2} ppm")
         }
     }
 
@@ -2925,7 +2936,12 @@ impl RangePointResult {
     pub fn format_error_with_unit(&self, stats: &SampleBurstStats, ascii_units: bool) -> String {
         if self.is_zero_point() {
             let (scale, u_lbl, dec) = self.zero_unit_scale_and_label(stats, ascii_units);
-            let val = stats.mean / scale;
+            let raw_val = stats.mean / scale;
+            let val = if raw_val.abs() < 0.5 * 10.0_f64.powi(-(dec as i32)) {
+                0.0
+            } else {
+                raw_val
+            };
             if self.freq_hz > 0.0 {
                 format!("{val:.dec$} {u_lbl}")
             } else {
@@ -3818,6 +3834,17 @@ pub struct AcFlatnessPointRecord {
     pub annotation: Option<String>,
 }
 
+/// Converts a linear amplitude gain ratio to dB (`20 * log10(gain)`).
+/// Returns `f64::NAN` when `gain` is non-positive or non-finite so callers render a missing value
+/// instead of a synthetic floor such as `-360 dB`.
+pub fn flatness_gain_db(gain: f64) -> f64 {
+    if gain.is_finite() && gain > 0.0 {
+        20.0 * gain.log10()
+    } else {
+        f64::NAN
+    }
+}
+
 /// Recomputes `flatness_vs_ref_ppm` and `error_db` relative to the explicit measured
 /// reference point (`is_reference_point == true`), or falls back per-`amp_index` to the point
 /// closest to `ref_freq_hz` for legacy datasets without a dedicated reference record.
@@ -3838,7 +3865,7 @@ pub fn recompute_ac_flatness_relative_metrics(
                 let pt_ratio = r.measured_mean / denom;
                 let rel_gain = pt_ratio / ref_ratio;
                 r.flatness_vs_ref_ppm = Some((rel_gain - 1.0) * 1e6);
-                r.error_db = 20.0 * rel_gain.max(1e-18).log10();
+                r.error_db = flatness_gain_db(rel_gain);
             }
             return;
         }
@@ -3865,7 +3892,7 @@ pub fn recompute_ac_flatness_relative_metrics(
                     let pt_ratio = r.measured_mean / r.programmed_amplitude.abs().max(1e-12);
                     let rel_gain = pt_ratio / ref_ratio;
                     r.flatness_vs_ref_ppm = Some((rel_gain - 1.0) * 1e6);
-                    r.error_db = 20.0 * rel_gain.max(1e-18).log10();
+                    r.error_db = flatness_gain_db(rel_gain);
                 }
             }
         }
@@ -3890,9 +3917,14 @@ pub fn export_ac_flatness_records(
         "point_index{sep}amp_index{sep}freq_index{sep}completed_at_utc{sep}function{sep}range_token{sep}programmed_amplitude{sep}unit{sep}programmed_freq_hz{sep}measured_freq_hz{sep}measured_mean{sep}measured_median{sep}abs_error{sep}error_ppm{sep}error_pct{sep}error_db{sep}flatness_vs_ref_ppm{sep}stdev_ppm{sep}ref_uncert_ppm{sep}uut_spec_ppm{sep}pct_of_spec{sep}kept_samples{sep}discarded_samples{sep}meter_temp_c{sep}env_temp_c{sep}env_rh_pct{sep}env_pressure_hpa"
     )?;
     for r in records {
+        let err_db_cell = if r.error_db.is_finite() {
+            format!("{:+.6}", r.error_db)
+        } else {
+            String::new()
+        };
         writeln!(
             w,
-            "{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{:.9e}{sep}{}{sep}{:.3}{sep}{}{sep}{:.10e}{sep}{:.10e}{sep}{:+.10e}{sep}{:+.4}{sep}{:+.6}{sep}{:+.6}{sep}{}{sep}{:.4}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}",
+            "{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{:.9e}{sep}{}{sep}{:.3}{sep}{}{sep}{:.10e}{sep}{:.10e}{sep}{:+.10e}{sep}{:+.4}{sep}{:+.6}{sep}{}{sep}{}{sep}{:.4}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}{sep}{}",
             r.point_index,
             r.amp_index,
             r.freq_index,
@@ -3908,7 +3940,7 @@ pub fn export_ac_flatness_records(
             r.abs_error,
             r.error_ppm,
             r.error_pct,
-            r.error_db,
+            err_db_cell,
             r.flatness_vs_ref_ppm.map(|v| format!("{v:+.4}")).unwrap_or_default(),
             r.stdev_ppm,
             r.ref_uncert_ppm.map(|v| format!("{v:.4}")).unwrap_or_default(),
@@ -6966,5 +6998,104 @@ mod tests {
             st.trimmed_mean_ppm = st.mean_ppm;
             assert_eq!(pt.stage_verdict(&st), crate::ConformanceVerdict::Fail);
         }
+    }
+
+    #[test]
+    fn non_positive_flatness_gain_is_nan_and_exports_blank_not_minus_360_db() {
+        assert!(flatness_gain_db(0.0).is_nan());
+        assert!(flatness_gain_db(-0.5).is_nan());
+        assert!(flatness_gain_db(f64::NAN).is_nan());
+        assert!((flatness_gain_db(1.0) - 0.0).abs() < 1e-12);
+
+        let mut recs = vec![
+            AcFlatnessPointRecord {
+                point_index: 0,
+                amp_index: 0,
+                freq_index: 0,
+                completed_at: Utc::now(),
+                function: "ACV".into(),
+                range_token: "AC2.2V".into(),
+                programmed_amplitude: 1.0,
+                unit: "V".into(),
+                programmed_freq_hz: 1000.0,
+                measured_freq_hz: Some(1000.0),
+                measured_mean: 1.0,
+                measured_median: 1.0,
+                abs_error: 0.0,
+                error_ppm: 0.0,
+                error_pct: 0.0,
+                error_db: 0.0,
+                flatness_vs_ref_ppm: None,
+                stdev_ppm: 0.1,
+                ref_uncert_ppm: None,
+                uut_spec_ppm: None,
+                pct_of_spec: None,
+                kept_samples: 5,
+                discarded_samples: 0,
+                meter_temp_c: None,
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
+                is_reference_point: true,
+                raw_readings: Vec::new(),
+                discarded_readings: Vec::new(),
+                annotation: None,
+            },
+            AcFlatnessPointRecord {
+                point_index: 1,
+                amp_index: 0,
+                freq_index: 1,
+                completed_at: Utc::now(),
+                function: "ACV".into(),
+                range_token: "AC2.2V".into(),
+                programmed_amplitude: 1.0,
+                unit: "V".into(),
+                programmed_freq_hz: 10_000.0,
+                measured_freq_hz: Some(10_000.0),
+                measured_mean: 0.0,
+                measured_median: 0.0,
+                abs_error: -1.0,
+                error_ppm: -1e6,
+                error_pct: -100.0,
+                error_db: -360.0,
+                flatness_vs_ref_ppm: None,
+                stdev_ppm: 0.0,
+                ref_uncert_ppm: None,
+                uut_spec_ppm: None,
+                pct_of_spec: None,
+                kept_samples: 5,
+                discarded_samples: 0,
+                meter_temp_c: None,
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
+                is_reference_point: false,
+                raw_readings: Vec::new(),
+                discarded_readings: Vec::new(),
+                annotation: None,
+            },
+        ];
+        recompute_ac_flatness_relative_metrics(&mut recs, 1000.0);
+        assert!(recs[0].error_db.is_finite());
+        assert!(recs[1].error_db.is_nan());
+
+        let tmp = std::env::temp_dir().join("pandora_flatness_nan_export_test.csv");
+        export_ac_flatness_records(&recs, &tmp, false).unwrap();
+        let csv = std::fs::read_to_string(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert!(!csv.contains("-360"));
+        assert!(!csv.contains("NaN"));
+    }
+
+    #[test]
+    fn format_rel_ppm_or_pct_never_prints_negative_zero() {
+        assert_eq!(
+            RangePointResult::format_rel_ppm_or_pct(-0.0, true, false),
+            "+0.00 ppm"
+        );
+        assert_eq!(
+            RangePointResult::format_rel_ppm_or_pct(-0.001, true, false),
+            "+0.00 ppm"
+        );
     }
 }

@@ -90,6 +90,11 @@ pub struct McpTrackedState {
     pub cal72_active: bool,
     pub cal72_status_text: String,
     pub cal72_slots: Vec<McpCal72SlotSnapshot>,
+    /// Incremental sync cursors used by `McpStateSync::pull_into` to avoid O(N) full-history
+    /// clones of `completed_results`, `activity_log`, and `bus_events` on every poll/status read.
+    pub sync_completed_results_epoch: u64,
+    pub sync_activity_log_seq: u64,
+    pub sync_bus_events_seq: u64,
 }
 
 impl McpTrackedState {
@@ -161,6 +166,9 @@ impl McpTrackedState {
             cal72_active: false,
             cal72_status_text: "Idle".to_string(),
             cal72_slots,
+            sync_completed_results_epoch: 0,
+            sync_activity_log_seq: 0,
+            sync_bus_events_seq: 0,
         }
     }
 

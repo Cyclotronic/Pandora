@@ -4,7 +4,7 @@ Diagnostics, backups and protected writes. Everything here goes beyond normal me
 
 ## Read-only diagnostics
 
-- Service footprint: one snapshot of `ID?`, `REV?`, `OPT?`, `TEMP?`, `CALSTR?`, `CALNUM?`, `AUXERR?`, the error queue (`ERRSTR?`), and the constants `CAL? 2941`, `CAL? 2,1`, `CAL? 1,1` and `CAL? 72`.
+- Service footprint: one snapshot of `ID?`, `REV?`, `OPT?`, `TEMP?`, `CALSTR?`, `CALNUM?`, `AUXERR?`, the error queue (`ERRSTR?`), and the constants `CAL? 2,1`, `CAL? 1,1`, and `CAL? 72`.
 - `AUXERR?` is decoded into named hardware error bits.
 - Self-test: sends `TEST`, waits for the meter to report ready (about 80 s on hardware, with a 150 s ceiling), then reads `AUXERR?` and drains `ERRSTR?`. It can be cancelled while waiting.
 - `CAL? 72` and `TEMP?` are the quantities used to watch the A3 converter over time.

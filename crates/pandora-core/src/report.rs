@@ -3017,6 +3017,7 @@ pub fn write_ac_flatness_pdf_report(
             .fold(0.0_f64, f64::max);
         let max_mdb = records
             .iter()
+            .filter(|r| r.error_db.is_finite())
             .map(|r| (r.error_db * 1000.0).abs())
             .fold(0.0_f64, f64::max);
 
@@ -3600,7 +3601,11 @@ pub fn write_ac_flatness_pdf_report(
                     &format!("{:.7} {unit_symbol}", r.measured_mean),
                     &dev_s,
                     &flat_s,
-                    &format!("{:+.3}", r.error_db * 1000.),
+                    &if r.error_db.is_finite() {
+                        format!("{:+.3}", r.error_db * 1000.)
+                    } else {
+                        "—".to_string()
+                    },
                     &RangePointResult::format_rel_ppm_or_pct(r.stdev_ppm, false, false),
                     &pct_s,
                 ],

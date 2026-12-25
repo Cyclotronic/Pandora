@@ -407,6 +407,8 @@ pub fn format_trimmed_value(val: f64, max_decimals: usize) -> String {
         } else {
             trimmed.to_string()
         }
+    } else if s == "-0" {
+        "0".to_string()
     } else {
         s
     }

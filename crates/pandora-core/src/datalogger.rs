@@ -678,14 +678,20 @@ pub fn compute_datalog_tempco(samples: &[DatalogSample]) -> Option<DatalogTempco
 
 fn fmt_ppm_bracket(ppm: Option<f64>) -> String {
     match ppm {
-        Some(p) => format!("[{p:.3} ppm]"),
+        Some(p) => {
+            let v = if p.abs() < 0.0005 { 0.0 } else { p };
+            format!("[{v:.3} ppm]")
+        }
         None => "[N/A]".to_string(),
     }
 }
 
 fn fmt_signed_ppm_bracket(ppm: Option<f64>) -> String {
     match ppm {
-        Some(p) => format!("[{p:+.3} ppm]"),
+        Some(p) => {
+            let v = if p.abs() < 0.0005 { 0.0 } else { p };
+            format!("[{v:+.3} ppm]")
+        }
         None => "[N/A]".to_string(),
     }
 }
@@ -889,7 +895,8 @@ fn fmt_signed_sci(val: f64) -> String {
             "-.inf".to_string()
         };
     }
-    let raw = format!("{val:.9e}");
+    let v = if val == 0.0 { 0.0 } else { val };
+    let raw = format!("{v:.9e}");
     if let Some((mant, exp)) = raw.split_once('e') {
         if let Ok(e) = exp.parse::<i32>() {
             return format!("{mant}e{e:+03}");

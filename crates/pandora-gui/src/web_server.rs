@@ -757,9 +757,62 @@ impl pandora_core::mcp::McpStateSync for WebMcpSync {
         state.meter_5790a_state = g.meter_5790a_state.clone();
         state.phase_status = g.phase_status.clone();
         state.pending_gate = g.pending_gate.clone();
-        state.completed_results = g.completed_results.clone();
-        state.activity_log = g.activity_log.clone();
-        state.bus_events = g.bus_events.clone();
+
+        // Incremental O(delta) sync for completed_results: avoid re-cloning the entire session
+        // result history on every status read or 25 ms `wait_until` tick.
+        if state.sync_completed_results_epoch == g.completed_results_epoch
+            && state.completed_results.len() <= g.completed_results.len()
+        {
+            if state.completed_results.len() < g.completed_results.len() {
+                state
+                    .completed_results
+                    .extend_from_slice(&g.completed_results[state.completed_results.len()..]);
+            }
+        } else {
+            state.completed_results = g.completed_results.clone();
+            state.sync_completed_results_epoch = g.completed_results_epoch;
+        }
+
+        // Incremental O(delta) sync for activity_log (newest-first VecDeque).
+        if state.sync_activity_log_seq != g.activity_log_seq {
+            let delta = g
+                .activity_log_seq
+                .saturating_sub(state.sync_activity_log_seq) as usize;
+            if state.sync_activity_log_seq != 0
+                && g.activity_log_seq > state.sync_activity_log_seq
+                && delta <= g.activity_log.len()
+            {
+                for item in g.activity_log.iter().take(delta).rev() {
+                    state.activity_log.push_front(item.clone());
+                }
+                while state.activity_log.len() > MAX_RETAINED_ACTIVITY_LOG {
+                    state.activity_log.pop_back();
+                }
+            } else {
+                state.activity_log = g.activity_log.clone();
+            }
+            state.sync_activity_log_seq = g.activity_log_seq;
+        }
+
+        // Incremental O(delta) sync for bus_events (newest-first VecDeque).
+        if state.sync_bus_events_seq != g.bus_events_seq {
+            let delta = g.bus_events_seq.saturating_sub(state.sync_bus_events_seq) as usize;
+            if state.sync_bus_events_seq != 0
+                && g.bus_events_seq > state.sync_bus_events_seq
+                && delta <= g.bus_events.len()
+            {
+                for item in g.bus_events.iter().take(delta).rev() {
+                    state.bus_events.push_front(item.clone());
+                }
+                while state.bus_events.len() > MAX_RETAINED_BUS_EVENTS {
+                    state.bus_events.pop_back();
+                }
+            } else {
+                state.bus_events = g.bus_events.clone();
+            }
+            state.sync_bus_events_seq = g.bus_events_seq;
+        }
+
         state.discovered_visa = g.discovered_visa.clone();
         state.gpib_scan_hits = g.gpib_scan_hits.clone();
         state.precheck_summary = g.precheck_summary.clone();
@@ -1532,6 +1585,7 @@ fn handle_http_connection(
         (method, path),
         ("GET", "/")
             | ("GET", "/index.html")
+            | ("GET", "/favicon.ico")
             | ("GET", "/help")
             | ("GET", "/help.html")
             | ("GET", "/api/version")
@@ -1582,6 +1636,7 @@ fn handle_http_connection(
             "text/html; charset=utf-8",
             WEB_UI_HTML.as_bytes(),
         ),
+        ("GET", "/favicon.ico") => write_response(&mut stream, 204, "image/x-icon", &[]),
         ("GET", "/help") | ("GET", "/help.html") => write_response(
             &mut stream,
             200,
@@ -4464,7 +4519,22 @@ fn format_web_meter_id(g: &SharedWebSnapshot, prefer_5790a: bool) -> String {
         let base = g
             .meter_5790a_state
             .as_ref()
-            .map(|m| format!("Fluke {} SN {}", m.model, m.serial))
+            .map(|m| {
+                let model = m.model.trim();
+                if model
+                    .get(..5)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("fluke"))
+                {
+                    let rest = model[5..].trim_start_matches([' ', '-', '_']);
+                    if rest.is_empty() {
+                        format!("Fluke SN {}", m.serial)
+                    } else {
+                        format!("Fluke {rest} SN {}", m.serial)
+                    }
+                } else {
+                    format!("Fluke {model} SN {}", m.serial)
+                }
+            })
             .unwrap_or_else(|| "Fluke 5790A AC Measurement Standard".to_string());
         let tag = g.run_config.user_tags.meter_5790a.trim();
         if tag.is_empty() {
@@ -7124,6 +7194,39 @@ mod tests {
         // 4. Web UI HTML uses `sampleCal72` (reading `cal72`) and renders pending gate card in 3458A views (2.2, 2.10)
         assert!(WEB_UI_HTML.contains("function sampleCal72(p)"));
         assert!(WEB_UI_HTML.contains("id=\"drift-gate-host\""));
+
+        // 5. Favicon returns 204 (not refused/404), AC flatness/wideband use 8 decimals, Fluke model not duplicated (3.3, 3.4)
+        let (c_fav, _) = raw_http_call(&addr, "GET", "/favicon.ico", None, "");
+        assert_eq!(c_fav, 204);
+        assert!(WEB_UI_HTML.contains("link rel=\"icon\" href=\"data:,\""));
+        assert!(WEB_UI_HTML.contains("function formatFlukeModel(raw)"));
+        assert!(WEB_UI_HTML.contains("Number(r.measured_mean||0).toFixed(8)"));
+
+        // 6. Incremental WebMcpSync::pull_into tracks appends and epoch resets without full re-cloning (4.1)
+        use pandora_core::mcp::McpStateSync;
+        let sync = WebMcpSync(shared.clone());
+        let mut mcp_state = pandora_core::mcp::McpTrackedState::new(
+            pandora_core::CalibratorFamily::Datron4808,
+            true,
+        );
+        sync.pull_into(&mut mcp_state);
+        assert_eq!(mcp_state.completed_results.len(), 0);
+        {
+            let mut g = shared.write().unwrap();
+            g.apply_engine_event(&EngineEvent::Log {
+                timestamp: chrono::Utc::now(),
+                level: pandora_core::LogLevel::Info,
+                message: "delta-1".into(),
+            });
+            g.apply_engine_event(&EngineEvent::Log {
+                timestamp: chrono::Utc::now(),
+                level: pandora_core::LogLevel::Info,
+                message: "delta-2".into(),
+            });
+        }
+        sync.pull_into(&mut mcp_state);
+        assert_eq!(mcp_state.activity_log.front().unwrap().2, "delta-2");
+        assert_eq!(mcp_state.activity_log[1].2, "delta-1");
 
         srv.stop();
     }

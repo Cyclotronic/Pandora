@@ -37,7 +37,7 @@ R2D2 IEEE-488 command reference for Datron / Wavetek 4708 and 4808 Autocal Multi
 | | `R7` | `100 V` / `1 MΩ` |
 | | `R8` | `1000 V` / `10 MΩ` |
 | | `R9` | `100 MΩ` (`F4` Resistance) |
-| **Main Value** | `M±<val>` | Output amplitude (decimal, scientific `1.62E-3`, or engineering). Enforce **BCD digit limits per range** to avoid `Error 5` / `STB 0x80`: `F0` DCV allows `4.5d` on `100 µV` (`R1`), `5.5d` on `1 mV` (`R2`), `6.5d` on `10 mV` (`R3`), and `7.5d` on `100 mV..1000 V` (`R4..R8`, capped at `1020 V` on 4808 / `1100 V` on 4708); `F1` ACV, `F2` DCI, and `F3` ACI allow `6.5d`; `F4` Resistance uses cardinal `A0`/`A1` only. |
+| **Main Value** | `M±<val>` | Output amplitude (decimal, scientific `1.62E-3`, or engineering). Enforce **BCD digit limits per range** to avoid `Error 5` / `STB 0x80`: `F0` DCV allows `4.5d` on `100 µV` (`R1`), `5.5d` on `1 mV` (`R2`), `6.5d` on `10 mV` (`R3`), and `7.5d` on `100 mV..1000 V` (`R4..R8`, capped at `1100 V` on both 4708 and 4808); `F1` ACV allows `4.5d` on `1 mV` (`R2`), `5.5d` on `10 mV` (`R3`), and `6.5d` on `100 mV..1000 V` (`R4..R8`); `F2` DCI allows `4.5d` on `100 µA` (`R2`), `5.5d` on `1 mA` (`R3`), `6.5d` on `10 mA` (`R4`), and `7.5d` on `100 mA..1 A` (`R5..R6`); `F3` ACI allows `6.5d`; `F4` Resistance uses cardinal `A0`/`A1` only. |
 | **Cardinal** | `A0` / `A1` / `A2` | `0` (Zero), `+Full Range`, `-Full Range` (fixed range `R1..R9` only) |
 | **Frequency** | `H<val>` | Frequency in Hz (3 significant digits, `10 Hz`–`1 MHz`) |
 | **Spot Freq** | `T0`..`T5` | `T0` cancels the spot selection. `T1..T5` select stored frequencies. The 4800-series handbook marks this function for the 4808 within that series. |

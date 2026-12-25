@@ -282,7 +282,13 @@ pub fn flatness_mark_y(r: &AcFlatnessPointRecord, mode: usize, use_pct: bool) ->
             }
         }
         2 => r.flatness_vs_ref_ppm.unwrap_or(0.0),
-        _ => r.error_db * 1_000.0,
+        _ => {
+            if r.error_db.is_finite() {
+                r.error_db * 1_000.0
+            } else {
+                f64::NAN
+            }
+        }
     }
 }
 
@@ -1749,8 +1755,13 @@ impl AcFlatnessPanel {
                             .flatness_vs_ref_ppm
                             .map(|fl| RangePointResult::format_rel_ppm_or_pct(fl, true, false))
                             .unwrap_or_else(|| "—".to_string());
+                        let db_str = if r.error_db.is_finite() {
+                            format!("{:+.3} mdB", r.error_db * 1_000.0)
+                        } else {
+                            "—".to_string()
+                        };
                         format!(
-                            "{}{:.6} {} @ {} (cursor: {})\nMeas: {:.8} {}\nDev: {} ({:+.3} mdB)\nΔFlatness vs Ref: {}",
+                            "{}{:.6} {} @ {} (cursor: {})\nMeas: {:.8} {}\nDev: {} ({db_str})\nΔFlatness vs Ref: {}",
                             if name.is_empty() {
                                 String::new()
                             } else {
@@ -1763,7 +1774,6 @@ impl AcFlatnessPanel {
                             r.measured_mean,
                             r.unit,
                             dev_str,
-                            r.error_db * 1_000.0,
                             flat_str
                         )
                     } else {
@@ -2045,16 +2055,22 @@ impl AcFlatnessPanel {
                                     r.unit,
                                     crate::formatting::format_frequency(r.programmed_freq_hz)
                                 ),
-                                details: format!(
-                                    "Meas: {:.7} {}\nErr: {:+.3} ppm ({:+.4} dB)\nFlat vs Ref: {flat_s} | 1σ: {:.3} ppm\nSamples: {} kept / {} disc",
-                                    r.measured_mean,
-                                    r.unit,
-                                    r.error_ppm,
-                                    r.error_db,
-                                    r.stdev_ppm,
-                                    r.kept_samples,
-                                    r.discarded_samples
-                                ),
+                                details: {
+                                    let db_part = if r.error_db.is_finite() {
+                                        format!("{:+.4} dB", r.error_db)
+                                    } else {
+                                        "—".to_string()
+                                    };
+                                    format!(
+                                        "Meas: {:.8} {}\nErr: {:+.3} ppm ({db_part})\nFlat vs Ref: {flat_s} | 1σ: {:.3} ppm\nSamples: {} kept / {} disc",
+                                        r.measured_mean,
+                                        r.unit,
+                                        r.error_ppm,
+                                        r.stdev_ppm,
+                                        r.kept_samples,
+                                        r.discarded_samples
+                                    )
+                                },
                                 raw_value: format!("{:.12e}", r.measured_mean),
                                 record_idx: Some(rec_idx),
                             })
@@ -2354,9 +2370,13 @@ impl AcFlatnessPanel {
                 (cell, flat_str)
             }
             7 => {
-                let mdb_val = r.error_db * 1_000.0;
-                let mdb_str = format!("{:+.3} mdB", mdb_val);
-                (Cell::number(&mdb_str, mdb_val, "mdB"), mdb_str)
+                if r.error_db.is_finite() {
+                    let mdb_val = r.error_db * 1_000.0;
+                    let mdb_str = format!("{:+.3} mdB", mdb_val);
+                    (Cell::number(&mdb_str, mdb_val, "mdB"), mdb_str)
+                } else {
+                    (Cell::empty("—"), "—".to_string())
+                }
             }
             8 => {
                 let sig_str = RangePointResult::format_rel_ppm_or_pct(r.stdev_ppm, false, false);

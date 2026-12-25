@@ -11268,7 +11268,7 @@ impl EngineWorker {
                         let abs_err = st.mean - amp_abs;
                         let error_ppm = (abs_err / amp_abs) * 1e6;
                         let error_pct = error_ppm / 10_000.0;
-                        let error_db = 20.0 * (st.mean.abs().max(1e-18) / amp_abs).log10();
+                        let error_db = crate::protocol::flatness_gain_db(st.mean / amp_abs);
                         let pct_of_spec =
                             uut_spec_ppm.map(|sp| (error_ppm / sp.abs().max(1e-9)) * 100.0);
                         let (env_t, env_h, env_p) = match self.latest_env {
@@ -11870,7 +11870,7 @@ impl EngineWorker {
                         let abs_err = st.mean - amp_abs;
                         let error_ppm = (abs_err / amp_abs) * 1e6;
                         let error_pct = error_ppm / 10_000.0;
-                        let error_db = 20.0 * (st.mean.abs().max(1e-18) / amp_abs).log10();
+                        let error_db = crate::protocol::flatness_gain_db(st.mean / amp_abs);
                         let pct_of_spec =
                             uut_spec_ppm.map(|sp| (error_ppm / sp.abs().max(1e-9)) * 100.0);
                         let mut rec = AcFlatnessPointRecord {

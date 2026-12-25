@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," />
 <title>Pandora - Electrical Metrology &amp; 3458A Stability Console</title>
 <style>
   :root[data-theme="dark"] {
@@ -2598,10 +2599,10 @@ function renderAcFlatnessTabHtml(st, isWbv) {
     <td>${r.is_reference_point ? '<span class="chip chip-pass">REF</span>' : (idx + 1)}</td>
     <td class="mono">${Number(r.programmed_amplitude||0).toPrecision(5)} ${esc(r.unit||'V')}</td>
     <td class="mono">${Number(r.programmed_freq_hz||0).toFixed(1)} Hz</td>
-    <td class="mono">${Number(r.measured_mean||0).toPrecision(8)}</td>
+    <td class="mono">${Number(r.measured_mean||0).toFixed(8)} ${esc(r.unit||'')}</td>
     <td class="mono">${fmtSigned(r.error_ppm||0, 2)} ppm</td>
     <td class="mono">${r.flatness_vs_ref_ppm != null ? fmtSigned(r.flatness_vs_ref_ppm, 2)+' ppm' : '—'}</td>
-    <td class="mono">${fmtSigned((r.error_db||0)*1000, 2)} mdB</td>
+    <td class="mono">${r.error_db != null && Number.isFinite(Number(r.error_db)) ? fmtSigned(Number(r.error_db)*1000, 2)+' mdB' : '—'}</td>
     <td class="mono">${Number(r.stdev_ppm||0).toFixed(2)} ppm</td>
   </tr>`).join('');
   return `
@@ -3272,10 +3273,10 @@ function renderCalArea(main, st) {
       <td>${r.is_reference_point ? '<span class="chip chip-pass">REF</span>' : (idx + 1)}</td>
       <td class="mono">${Number(r.programmed_amplitude||0).toPrecision(5)} ${esc(r.unit||'V')}</td>
       <td class="mono">${Number(r.programmed_freq_hz||0).toFixed(1)} Hz</td>
-      <td class="mono">${Number(r.measured_mean||0).toPrecision(8)}</td>
+      <td class="mono">${Number(r.measured_mean||0).toFixed(8)} ${esc(r.unit||'')}</td>
       <td class="mono">${fmtSigned(r.error_ppm||0, 2)} ppm</td>
       <td class="mono">${r.flatness_vs_ref_ppm != null ? fmtSigned(r.flatness_vs_ref_ppm, 2)+' ppm' : '—'}</td>
-      <td class="mono">${fmtSigned((r.error_db||0)*1000, 2)} mdB</td>
+      <td class="mono">${r.error_db != null && Number.isFinite(Number(r.error_db)) ? fmtSigned(Number(r.error_db)*1000, 2)+' mdB' : '—'}</td>
       <td class="mono">${Number(r.stdev_ppm||0).toFixed(2)} ppm</td>
     </tr>`).join('');
   } else if (S.calSub === 'linearity') {
@@ -3372,7 +3373,7 @@ function renderCalArea(main, st) {
   const srcOnlineTitle = cs
     ? ((String(cs.model || '').startsWith('Datron') || isDatronApp)
         ? `${esc(String(cs.model || 'Datron'))} • FW ${esc(cs.firmware || '')}`
-        : `Fluke ${esc(cs.model)} • SN ${esc(cs.serial)} (FW ${esc(cs.firmware || '')})`)
+        : `${esc(formatFlukeModel(cs.model))} • SN ${esc(cs.serial)} (FW ${esc(cs.firmware || '')})`)
     : srcOfflineTitle;
   const calStateChip = !cs
     ? `<span class="chip chip-muted">OFFLINE</span>`
@@ -3455,7 +3456,7 @@ function renderCalArea(main, st) {
         </div>
         ${show5790Bezel ? `<div class="bezel">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
-            <strong>${f5790 ? `Fluke ${esc(f5790.model || '5790A')} • SN ${esc(f5790.serial || '')}` : 'Fluke 5790A / 5790B AC Standard'} ${tagsTop.meter_5790a ? `<span class="chip chip-pass">${esc(tagsTop.meter_5790a)}</span>` : ''}</strong>
+            <strong>${f5790 ? `${esc(formatFlukeModel(f5790.model || '5790A'))} • SN ${esc(f5790.serial || '')}` : 'Fluke 5790A / 5790B AC Standard'} ${tagsTop.meter_5790a ? `<span class="chip chip-pass">${esc(tagsTop.meter_5790a)}</span>` : ''}</strong>
             <span class="chip ${f5790 ? 'chip-good' : 'chip-muted'}">${f5790 ? 'ONLINE' : 'STANDBY'}</span>
           </div>
           <div class="bezel-glass">
@@ -4174,7 +4175,18 @@ async function exportConfigBundle() {
   a.click();
 }
 
-function fmtSigned(v, d) { return (v >= 0 ? '+' : '') + v.toFixed(d); }
+function formatFlukeModel(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 'Fluke';
+  const stripped = s.replace(/^fluke[\s_-]*/i, '');
+  return stripped ? `Fluke ${stripped}` : 'Fluke';
+}
+function fmtSigned(v, d) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  const clean = Math.abs(n) < 0.5 * Math.pow(10, -d) ? 0 : n;
+  return (clean >= 0 ? '+' : '') + clean.toFixed(d);
+}
 function fmtDur(s) {
   const h = Math.floor(s/3600), m = Math.floor((s%3600)/60), sec = s%60;
   return `${String(h).padStart(2,'0')}h ${String(m).padStart(2,'0')}m ${String(sec).padStart(2,'0')}s`;

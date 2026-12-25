@@ -995,6 +995,9 @@ fn handle_http_connection(
                 None,
             );
         }
+        ("GET", "/favicon.ico") => {
+            return write_response(&mut stream, 204, "image/x-icon", &[], None);
+        }
         ("POST", "/api/auth") => {
             #[derive(Deserialize)]
             struct AuthReq {
