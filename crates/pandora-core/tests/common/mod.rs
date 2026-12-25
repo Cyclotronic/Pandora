@@ -83,6 +83,7 @@ pub fn sample_result() -> RangePointResult {
         env_pressure_samples_hpa: vec![1013.1, 1013.2, 1013.3],
         measured_freq_hz: None,
         annotation: Some("operator note".to_string()),
+        dmm_range_label: None,
         run_id: None,
         attempt: None,
         capture_stage: None,

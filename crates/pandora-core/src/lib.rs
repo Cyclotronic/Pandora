@@ -256,6 +256,82 @@ impl WiringGroup {
             }
         }
     }
+
+    /// Standard wiring diagram presets selectable on a `GATE` row in `Test Points Editor`.
+    pub const EDITOR_PRESETS: &'static [WiringGroup] = &[
+        WiringGroup::DmmVoltageLeads,
+        WiringGroup::DmmHighVoltage2WireLeads,
+        WiringGroup::DmmResistance4WLeads,
+        WiringGroup::DmmHighResistance2WGuarded,
+        WiringGroup::DmmCurrentLeads {
+            external_shunt_ohms: None,
+        },
+        WiringGroup::DmmCurrentLeads {
+            external_shunt_ohms: Some(1.0),
+        },
+        WiringGroup::DmmPentahose5Wire,
+        WiringGroup::DmmHexahose6Wire,
+        WiringGroup::Extended5790AAcv {
+            high_voltage_input: false,
+        },
+        WiringGroup::Extended5790AAcv {
+            high_voltage_input: true,
+        },
+        WiringGroup::Extended752ADivider {
+            ratio_100_to_1: false,
+        },
+        WiringGroup::Extended752ADivider {
+            ratio_100_to_1: true,
+        },
+        WiringGroup::OpenTerminals,
+    ];
+
+    /// Short human-readable label for dropdown selectors in `Test Points Editor`.
+    pub fn editor_label(self) -> &'static str {
+        match self {
+            Self::OpenTerminals => "Open Terminals (Disconnected)",
+            Self::Artifact10V {
+                reversed_polarity: false,
+            } => "10 V Artifact (Normal)",
+            Self::Artifact10V {
+                reversed_polarity: true,
+            } => "10 V Artifact (Reversed)",
+            Self::ArtifactResistance4W { .. } => "4W Resistance Artifact",
+            Self::DmmVoltageLeads => "2W Voltage Leads (<=200 V)",
+            Self::DmmHighVoltage2WireLeads => "2W High Voltage (>200 V)",
+            Self::DmmResistance4WLeads => "4W Kelvin Resistance",
+            Self::DmmHighResistance2WGuarded => "2W High Resistance (Guarded)",
+            Self::DmmCurrentLeads {
+                external_shunt_ohms: None,
+            } => "Direct Current (<=1.05 A)",
+            Self::DmmCurrentLeads {
+                external_shunt_ohms: Some(_),
+            } => "Current + External Shunt",
+            Self::DmmPentahose5Wire => "5-Wire Combined Harness",
+            Self::DmmHexahose6Wire => "6-Wire Guarded Harness",
+            Self::Extended752ADivider {
+                ratio_100_to_1: false,
+            } => "752A Divider (10:1)",
+            Self::Extended752ADivider {
+                ratio_100_to_1: true,
+            } => "752A Divider (100:1)",
+            Self::Extended5790AAcv {
+                high_voltage_input: false,
+            } => "5790A ACV (Input 1)",
+            Self::Extended5790AAcv {
+                high_voltage_input: true,
+            } => "5790A ACV (Input 2 HV)",
+            Self::Meter3458AZeroShort {
+                rear_terminals: false,
+            } => "3458A Front Zero Short",
+            Self::Meter3458AZeroShort {
+                rear_terminals: true,
+            } => "3458A Rear Zero Short",
+            Self::Meter3458AArtifact10V => "3458A 10 V Artifact",
+            Self::Meter3458AArtifact10k => "3458A 10 kOhm Artifact",
+            Self::Meter3458AAcScal => "3458A AC Service Cal",
+        }
+    }
 }
 
 /// Quality grade relative to the active specification limit.

@@ -14,7 +14,7 @@ use crate::app::{Cal5700App, WorkspaceTab};
 use crate::theme::{card_frame, draw_pill, Palette};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
-use egui_plot::{HLine, Legend, Line, LineStyle, Plot, Points};
+use egui_plot::{HLine, Line, LineStyle, Plot, Points};
 use pandora_core::{
     default_editable_points_for_profile, export_pps_spell,
     manual_specs::{CalInterval, Meter3458ARefTier, VerificationPointProfile},
@@ -1153,7 +1153,6 @@ impl SequencerPanel {
                 let tick_unit = z_unit.clone();
                 Plot::new("seq_inline_live_plot")
                     .height(seq_plot_h)
-                    .legend(Legend::default())
                     .auto_bounds([false, false])
                     .allow_scroll(false)
                     .allow_zoom(false)
@@ -1307,6 +1306,26 @@ impl SequencerPanel {
                         }
                     });
             });
+            {
+                use crate::theme::LegendGlyph;
+                let mut entries: Vec<(LegendGlyph, &str)> = Vec::new();
+                if spec_y > 0.0 {
+                    entries.push((LegendGlyph::DashedLine(pal.bad), "±UUT Spec"));
+                }
+                entries.push((LegendGlyph::FilledCircle(pal.pass), "As-Found"));
+                if !app.live_post_samples.is_empty() {
+                    entries.push((LegendGlyph::FilledCircle(pal.good), "As-Returned"));
+                }
+                if app
+                    .live_pre_samples
+                    .iter()
+                    .any(|s| s.stage == SampleStage::Settling)
+                {
+                    entries.push((LegendGlyph::DashedLine(pal.text_muted), "Rejected Settling"));
+                }
+                ui.add_space(2.0);
+                crate::theme::draw_external_legend(ui, pal, &entries);
+            }
             crate::theme::resizable_chart_handle(
                 ui,
                 "seq_inline_live_plot_h",
@@ -2687,6 +2706,7 @@ impl SequencerPanel {
                                     detector_override: PointDetectorChoice::Auto,
                                     max_retries: pandora_core::protocol::default_point_retries(),
                                     gate_before: None,
+                                    wiring_group: None,
                                     parallel_triggers: Vec::new(),
                                     sense_mode: pandora_core::SenseModeChoice::Auto,
                                 };
@@ -3116,6 +3136,9 @@ impl SequencerPanel {
                             80.0,
                             Some(table_h),
                             |ui, tbl_h| {
+                                // Keep column dividers resizable on hover/drag while hiding idle vertical lines.
+                                ui.visuals_mut().widgets.noninteractive.bg_stroke =
+                                    egui::Stroke::NONE;
                                 let table_viewport_clip = ui.clip_rect();
                                 let mut builder = TableBuilder::new(ui)
                                     .id_salt("proto_custom_tbl")
@@ -3273,11 +3296,32 @@ impl SequencerPanel {
                                                     )),
                                             );
                                             child.set_clip_rect(span_clip);
+                                            let wire_lbl = pt
+                                                .wiring_group
+                                                .map(|g| g.editor_label())
+                                                .unwrap_or("No Diagram (Message Only)");
+                                            egui::ComboBox::from_id_salt(("cust_gate_wire", i))
+                                                .selected_text(wire_lbl)
+                                                .width(185.0)
+                                                .show_ui(&mut child, |ui| {
+                                                    ui.selectable_value(
+                                                        &mut pt.wiring_group,
+                                                        None,
+                                                        "No Diagram (Message Only)",
+                                                    );
+                                                    for &preset in pandora_core::WiringGroup::EDITOR_PRESETS {
+                                                        ui.selectable_value(
+                                                            &mut pt.wiring_group,
+                                                            Some(preset),
+                                                            preset.editor_label(),
+                                                        );
+                                                    }
+                                                });
                                             let edit_resp = child.add(
                                                 egui::TextEdit::multiline(gate_text)
                                                     .id_salt(("cust_gate_prompt", i))
                                                     .desired_rows(2)
-                                                    .desired_width((span_rect.width() - 4.0).max(120.0))
+                                                    .desired_width((span_rect.width() - 205.0).max(120.0))
                                                     .hint_text(
                                                         "Operator Gate Prompt (calibrator pauses in STBY and displays this message)...",
                                                     ),
@@ -3926,6 +3970,9 @@ impl SequencerPanel {
                             80.0,
                             Some(table_h),
                             |ui, tbl_h| {
+                                // Keep column dividers resizable on hover/drag while hiding idle vertical lines.
+                                ui.visuals_mut().widgets.noninteractive.bg_stroke =
+                                    egui::Stroke::NONE;
                                 let mut builder = TableBuilder::new(ui)
                                     .id_salt((
                                         "proto_preview_tbl",
@@ -5241,13 +5288,18 @@ impl SequencerPanel {
                 }
                 ui.separator();
                 ui.label("Reference:");
-                for rk in ReferenceInstrumentKind::ALL {
-                    ui.selectable_value(
-                        &mut app.config.uncertainty_budget.reference_instrument,
-                        rk,
-                        rk.label(),
-                    );
-                }
+                egui::ComboBox::from_id_salt("unc_editor_ref_inst")
+                    .selected_text(app.config.uncertainty_budget.reference_instrument.label())
+                    .width(210.0)
+                    .show_ui(ui, |ui| {
+                        for rk in ReferenceInstrumentKind::ALL {
+                            ui.selectable_value(
+                                &mut app.config.uncertainty_budget.reference_instrument,
+                                rk,
+                                rk.label(),
+                            );
+                        }
+                    });
             });
 
             if is_datron {
@@ -5606,6 +5658,7 @@ mod test_point_context_menu_tests {
                 dmm_range_override: None,
                 range_lock_from: None,
                 gate_before: None,
+                wiring_group: None,
                 parallel_triggers: Vec::new(),
                 max_retries: pandora_core::protocol::default_point_retries(),
             })

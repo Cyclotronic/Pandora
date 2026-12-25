@@ -604,6 +604,9 @@ pub struct EditableTestPoint {
     /// Optional explicit operator confirmation gate message shown in STBY before this test point executes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_before: Option<String>,
+    /// Optional wiring diagram to display inside the unified operator gate modal for this `GATE` row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wiring_group: Option<WiringGroup>,
     /// Optional list of device identifiers to trigger in parallel during this step (e.g. `["3458A", "5790A"]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parallel_triggers: Vec<String>,
@@ -629,6 +632,14 @@ impl EditableTestPoint {
 
     /// Creates a standalone explicit operator `GATE` row for `Test Points Editor`.
     pub fn new_gate(prompt: impl Into<String>) -> Self {
+        Self::new_gate_with_wiring(prompt, None)
+    }
+
+    /// Creates a standalone explicit operator `GATE` row with an optional wiring diagram.
+    pub fn new_gate_with_wiring(
+        prompt: impl Into<String>,
+        wiring_group: Option<WiringGroup>,
+    ) -> Self {
         Self {
             enabled: true,
             function: "GATE".to_string(),
@@ -647,6 +658,7 @@ impl EditableTestPoint {
             detector_override: PointDetectorChoice::Auto,
             max_retries: 0,
             gate_before: Some(prompt.into()),
+            wiring_group,
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
         }
@@ -819,6 +831,30 @@ impl ProtocolWiringStage {
             }
         }
     }
+
+    fn wiring_group(self) -> WiringGroup {
+        match self {
+            Self::Voltage2WLow => WiringGroup::DmmVoltageLeads,
+            Self::Voltage2WHv => WiringGroup::DmmHighVoltage2WireLeads,
+            Self::Acv5790Low => WiringGroup::Extended5790AAcv {
+                high_voltage_input: false,
+            },
+            Self::Acv5790Hv => WiringGroup::Extended5790AAcv {
+                high_voltage_input: true,
+            },
+            Self::Ohm4W => WiringGroup::DmmResistance4WLeads,
+            Self::Ohm2W => WiringGroup::DmmHighResistance2WGuarded,
+            Self::CurrentDirect => WiringGroup::DmmCurrentLeads {
+                external_shunt_ohms: None,
+            },
+            Self::CurrentShunt3458 => WiringGroup::DmmCurrentLeads {
+                external_shunt_ohms: Some(1.0),
+            },
+            Self::CurrentShunt5790 => WiringGroup::DmmCurrentLeads {
+                external_shunt_ohms: Some(0.1),
+            },
+        }
+    }
 }
 
 /// Inserts explicit, editable operator `GATE` rows before each required wiring or HV/high-current
@@ -830,7 +866,10 @@ pub fn insert_required_protocol_gates(points: Vec<EditableTestPoint>) -> Vec<Edi
         if let Some(stage) = ProtocolWiringStage::for_point(&pt) {
             if active_stage != Some(stage) {
                 if !out.last().is_some_and(EditableTestPoint::is_gate_row) {
-                    out.push(EditableTestPoint::new_gate(stage.gate_prompt()));
+                    out.push(EditableTestPoint::new_gate_with_wiring(
+                        stage.gate_prompt(),
+                        Some(stage.wiring_group()),
+                    ));
                 }
                 active_stage = Some(stage);
             }
@@ -906,6 +945,7 @@ pub fn default_editable_points_for_profile(
         detector_override: PointDetectorChoice::Auto,
         max_retries: default_point_retries(),
         gate_before: None,
+        wiring_group: None,
         parallel_triggers: Vec::new(),
         sense_mode: SenseModeChoice::Auto,
     };
@@ -956,6 +996,7 @@ pub fn default_editable_points_for_profile(
                     detector_override: PointDetectorChoice::Auto,
                     max_retries: default_point_retries(),
                     gate_before: None,
+                    wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
                 });
@@ -984,6 +1025,7 @@ pub fn default_editable_points_for_profile(
                     detector_override: PointDetectorChoice::Auto,
                     max_retries: default_point_retries(),
                     gate_before: None,
+                    wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
                 });
@@ -1012,6 +1054,7 @@ pub fn default_editable_points_for_profile(
                     detector_override: PointDetectorChoice::Auto,
                     max_retries: default_point_retries(),
                     gate_before: None,
+                    wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
                 });
@@ -1035,6 +1078,7 @@ pub fn default_editable_points_for_profile(
                     detector_override: PointDetectorChoice::Auto,
                     max_retries: default_point_retries(),
                     gate_before: None,
+                    wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
                 });
@@ -1066,6 +1110,7 @@ pub fn default_editable_points_for_profile(
                     detector_override: PointDetectorChoice::Auto,
                     max_retries: default_point_retries(),
                     gate_before: None,
+                    wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
                 });
@@ -1089,6 +1134,7 @@ pub fn default_editable_points_for_profile(
                     detector_override: PointDetectorChoice::Auto,
                     max_retries: default_point_retries(),
                     gate_before: None,
+                    wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
                 });
@@ -2090,6 +2136,7 @@ pub fn import_editable_points_csv(path: &Path) -> Result<Vec<EditableTestPoint>,
             detector_override,
             max_retries: default_point_retries(),
             gate_before: None,
+            wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
         });
@@ -2132,6 +2179,8 @@ pub enum OperatorGate {
     ProtocolStepGate {
         point_label: String,
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wiring_group: Option<WiringGroup>,
     },
 }
 
@@ -2365,6 +2414,9 @@ pub struct RangePointResult {
     /// Optional operator point/row annotation.
     #[serde(default)]
     pub annotation: Option<String>,
+    /// Actual DMM / transfer-standard measurement range used for this point (e.g. `"10 V"`, `"10 kΩ"`, `"22 V (5790A)"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dmm_range_label: Option<String>,
     /// Identifier of the campaign run that produced this record; the same on every point of one
     /// run. `None` means the record was written by an earlier release or not made by a run.
     #[serde(default)]
@@ -2873,6 +2925,123 @@ impl RangePointResult {
         } else {
             raw
         }
+    }
+
+    /// Human-readable actual DMM / transfer-standard range used for this measurement point
+    /// (e.g. `10 V`, `100 mV`, `10 kΩ`, `22 V (5790A)`). Uses the recorded `dmm_range_label`
+    /// when present and falls back to the standard decade range for the function & magnitude.
+    pub fn human_dmm_range(&self, ascii_units: bool) -> String {
+        let raw = if let Some(ref lbl) = self.dmm_range_label {
+            if !lbl.trim().is_empty() {
+                lbl.clone()
+            } else {
+                self.infer_dmm_range_label()
+            }
+        } else {
+            self.infer_dmm_range_label()
+        };
+        if ascii_units {
+            raw.replace('Ω', "Ohm").replace('µ', "u")
+        } else {
+            raw
+        }
+    }
+
+    fn infer_dmm_range_label(&self) -> String {
+        if self.is_skipped() {
+            return "—".to_string();
+        }
+        let mag = self.nominal_setpoint.unwrap_or(self.nominal).abs();
+        let fc = self.function.trim().to_ascii_uppercase();
+        let fmt_decade = |val: f64, ranges: &[(f64, &str)]| -> String {
+            for &(limit, lbl) in ranges {
+                if val <= limit * 1.2 + 1e-15 {
+                    return lbl.to_string();
+                }
+            }
+            ranges
+                .last()
+                .map(|(_, l)| (*l).to_string())
+                .unwrap_or_else(|| "Auto".to_string())
+        };
+        let base = match fc.as_str() {
+            "DCV" => fmt_decade(
+                mag,
+                &[
+                    (0.1, "100 mV"),
+                    (1.0, "1 V"),
+                    (10.0, "10 V"),
+                    (100.0, "100 V"),
+                    (1000.0, "1000 V"),
+                ],
+            ),
+            "ACV" | "WB" | "WBV" => fmt_decade(
+                mag,
+                &[
+                    (0.01, "10 mV"),
+                    (0.1, "100 mV"),
+                    (1.0, "1 V"),
+                    (10.0, "10 V"),
+                    (100.0, "100 V"),
+                    (1000.0, "1000 V"),
+                ],
+            ),
+            "OHM" | "OHMF" | "OHM2W" | "RES2W" | "RES4W" => fmt_decade(
+                mag,
+                &[
+                    (10.0, "10 Ω"),
+                    (100.0, "100 Ω"),
+                    (1e3, "1 kΩ"),
+                    (10e3, "10 kΩ"),
+                    (100e3, "100 kΩ"),
+                    (1e6, "1 MΩ"),
+                    (10e6, "10 MΩ"),
+                    (100e6, "100 MΩ"),
+                    (1e9, "1 GΩ"),
+                ],
+            ),
+            "DCI" | "ACI" => fmt_decade(
+                mag,
+                &[
+                    (100e-6, "100 µA"),
+                    (1e-3, "1 mA"),
+                    (10e-3, "10 mA"),
+                    (100e-3, "100 mA"),
+                    (1.0, "1 A"),
+                    (10.0, "Shunt"),
+                ],
+            ),
+            _ => "Auto".to_string(),
+        };
+        if let Some(ref roles) = self.instrument_roles {
+            if let Some(ref m) = roles.reference_meter {
+                let short = if m.contains("3458") {
+                    "3458A"
+                } else if m.contains("5790") {
+                    "5790A"
+                } else if m.contains("8508") {
+                    "8508A"
+                } else if m.contains("1281") {
+                    "1281"
+                } else if m.contains("1271") {
+                    "1271"
+                } else if m.contains("4950") {
+                    "4950"
+                } else if m.contains("2002") {
+                    "2002"
+                } else if m.contains("2001") {
+                    "2001"
+                } else if m.contains("34420") {
+                    "34420A"
+                } else {
+                    ""
+                };
+                if !short.is_empty() {
+                    return format!("{short} {base}");
+                }
+            }
+        }
+        base
     }
 
     /// Non-truncated two-line label `(nominal_or_freq, "(cal_range)")` for chart X-axis ticks.
@@ -4689,6 +4858,7 @@ pub fn default_editable_points_for_datron_profile(
                 detector_override: PointDetectorChoice::Auto,
                 max_retries: default_point_retries(),
                 gate_before: None,
+                wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
             })
@@ -4818,6 +4988,7 @@ pub fn datron_5790a_acv_points() -> Vec<EditableTestPoint> {
                 detector_override: PointDetectorChoice::Fluke5790A,
                 max_retries: default_point_retries(),
                 gate_before: None,
+                wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
             });
@@ -4932,6 +5103,7 @@ pub fn fluke_5790a_alternate_acv_points(
                 detector_override: PointDetectorChoice::Fluke5790A,
                 max_retries: default_point_retries(),
                 gate_before: None,
+                wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
             });
@@ -5162,6 +5334,7 @@ pub fn fluke_5790a_granular_acv_points(
                 detector_override: PointDetectorChoice::Fluke5790A,
                 max_retries: default_point_retries(),
                 gate_before: None,
+                wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
             });
@@ -5232,6 +5405,7 @@ pub fn fluke_5790a_granular_aci_points(is_datron: bool) -> Vec<EditableTestPoint
                 detector_override: PointDetectorChoice::Fluke5790A,
                 max_retries: default_point_retries(),
                 gate_before: None,
+                wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
             });
@@ -6204,6 +6378,7 @@ mod tests {
             detector_override: PointDetectorChoice::Fluke5790A,
             max_retries: default_point_retries(),
             gate_before: None,
+            wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
         }];
@@ -6294,6 +6469,7 @@ mod tests {
             env_pressure_samples_hpa: vec![1012.0, 1012.05, 1011.95, 1012.0],
             measured_freq_hz: None,
             annotation: None,
+            dmm_range_label: None,
             run_id: None,
             attempt: None,
             capture_stage: None,
@@ -6404,6 +6580,7 @@ mod tests {
             detector_override: PointDetectorChoice::Auto,
             max_retries: default_point_retries(),
             gate_before: None,
+            wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
         }];
@@ -6780,6 +6957,7 @@ mod tests {
             env_pressure_samples_hpa: Vec::new(),
             measured_freq_hz: None,
             annotation: None,
+            dmm_range_label: None,
             run_id: None,
             attempt: None,
             capture_stage: None,

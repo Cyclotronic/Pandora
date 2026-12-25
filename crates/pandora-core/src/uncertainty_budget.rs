@@ -1197,6 +1197,7 @@ mod tests {
             detector_override: PointDetectorChoice::Auto,
             max_retries: 2,
             gate_before: None,
+            wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
         }

@@ -828,6 +828,7 @@ mod tests {
             env_rh_samples_pct: vec![45.0],
             env_pressure_samples_hpa: vec![1013.2],
             annotation: None,
+            dmm_range_label: None,
             run_id: None,
             attempt: None,
             capture_stage: None,

@@ -1376,6 +1376,7 @@ mod tests {
                     detector_override: PointDetectorChoice::Hp3458ADcv,
                     max_retries: 99, // clamps to MAX_POINT_RETRIES
                     gate_before: None,
+                    wiring_group: None,
                     parallel_triggers: vec!["3458A".to_string()],
                     sense_mode: crate::protocol::SenseModeChoice::Auto,
                 },
@@ -1398,6 +1399,7 @@ mod tests {
                     detector_override: PointDetectorChoice::Auto,
                     max_retries: 2,
                     gate_before: None,
+                    wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: crate::protocol::SenseModeChoice::Auto,
                 },

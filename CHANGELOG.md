@@ -4,6 +4,26 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.2] - 2026-12-25
+
+### Fixed
+- **Unified Test Point Protocol Gates & Wiring Diagrams (`pandora-core`, `pandora-gui`)**:
+  - Unified explicit `Test Points Editor` `GATE` rows (`OperatorGate::ProtocolStepGate`) with interactive bench wiring diagrams and a per-gate wiring diagram selector dropdown (`EditableTestPoint::wiring_group`), pre-populated automatically on default protocols.
+  - Removed duplicate automatic `WiringChange` popups during `CustomTable` Test Points Editor runs so protocol `GATE` rows are the single source of truth for cable/wiring confirmation (while preserving hardware safety interlocks and terminal checks).
+  - Fixed a wiring-state comparison mismatch in `require_wiring_with_func_hint` that caused ACV runs with combined cable harnesses to pause and prompt for wiring confirmation after every point.
+- **Deep Cal Analyzer Multi-Page PDF Export & Open Modal (`pandora-core`, `pandora-gui`)**:
+  - Fixed `write_deep_cal_pdf_report` so **all** calibration constants and **all** A/B comparison rows are exported across paginated A4 landscape pages instead of truncating after the first 28/32 rows (which previously exported only alphabetical `ACI` entries).
+  - Added vector trend / shift overview charts and A/B delta bar charts directly into the exported Deep Cal Analyzer PDF report.
+  - Added a clickable **Open PDF** / **Open File** button both in a confirmation modal popup and on the inline export status banner.
+- **Calibration Results PDF Export (`pandora-core`)**:
+  - Added the missing **DMM Range** column (`RangePointResult::dmm_range_label` / `human_dmm_range`) displaying the actual reference meter / transfer standard range used for each measurement point.
+  - Increased inter-column gutter margins in the calibration results table for cleaner visual separation.
+- **Results & Plots, Chart Legends, Instrument Dropdowns, and Test Points Editor (`pandora-gui`)**:
+  - Fixed the relative-scale GUM / Monte Carlo X-axis title from `"Deviation from Nominal (ppm)"` to `"Deviation from Standard (ppm)"`.
+  - Moved chart legends beneath the plot area using the compact external legend strip and removed redundant separate `"<series> pts"` / `"Pts"` point-marker legend entries.
+  - Converted remaining button-bar instrument selectors (`Reference:` in the Uncertainty Editor, `ACTIVE CALIBRATOR` and Datron `Hardware Model:` in Bench Connection) to consistent dropdown combo boxes.
+  - Hid idle vertical column divider lines in the `Test Points Editor` tables while keeping all columns smoothly resizable on hover/drag.
+
 ## [0.7.1] - 2026-12-25
 
 ### Changed

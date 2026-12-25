@@ -476,6 +476,7 @@ mod tests {
             env_pressure_samples_hpa: Vec::new(),
             measured_freq_hz: None,
             annotation: None,
+            dmm_range_label: None,
             run_id: Some("run-fault-test".to_string()),
             attempt: Some(1),
             capture_stage: Some(CaptureStageMode::AsFound),

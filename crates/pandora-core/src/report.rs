@@ -506,7 +506,7 @@ fn table_line_aligned(
     assert_eq!(weights.len(), cells.len());
     let face = mono_face();
     let scale = width / f32::from(weights.iter().sum::<u16>());
-    let gutter_mm = 1.55_f32;
+    let gutter_mm = 2.2_f32;
     let mut x = 11.5;
     for (col, (&weight, cell)) in weights.iter().zip(cells).enumerate() {
         let span = f32::from(weight) * scale;
@@ -1488,16 +1488,16 @@ fn generate_stage_pdf_report_inner(
         // Table Header Bar
         draw_filled_rect(&l, 10.0, 162.0, 277.0, 6.2, rgb(0.16, 0.21, 0.28));
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        let columns = [4, 11, 14, 10, 16, 16, 12, 12, 12, 12, 8, 7];
+        let columns = [4, 10, 13, 10, 13, 15, 15, 11, 11, 11, 11, 8, 7];
         const STAGE_LEFT: &[bool] = &[
-            true, true, true, true, false, false, false, false, false, false, false, false,
+            true, true, true, true, true, false, false, false, false, false, false, false, false,
         ];
         table_line_aligned(
             &l,
             &font_mono,
             164.,
-            5.65,
-            162.,
+            5.45,
+            172.,
             &columns,
             STAGE_LEFT,
             &[
@@ -1505,6 +1505,7 @@ fn generate_stage_pdf_report_inner(
                 "Function",
                 "Test Point",
                 "Cal Range",
+                "DMM Range",
                 "UUT Output",
                 "Std Reading",
                 "Rel.Dev",
@@ -1515,9 +1516,9 @@ fn generate_stage_pdf_report_inner(
                 "TUR",
             ],
         );
-        l.use_text("Tolerance", 6.6, Mm(179.0), Mm(164.0), &font_bold);
-        l.use_text("Status", 6.6, Mm(207.2), Mm(164.0), &font_bold);
-        l.use_text("Flags / Notes", 6.6, Mm(223.0), Mm(164.0), &font_bold);
+        l.use_text("Tolerance", 6.5, Mm(187.5), Mm(164.0), &font_bold);
+        l.use_text("Status", 6.5, Mm(215.2), Mm(164.0), &font_bold);
+        l.use_text("Flags / Notes", 6.5, Mm(230.5), Mm(164.0), &font_bold);
 
         if stage_rows.is_empty() {
             l.set_fill_color(rgb(0.35, 0.38, 0.42));
@@ -1553,6 +1554,7 @@ fn generate_stage_pdf_report_inner(
                 };
                 let (pt_nom_line, _) = r.chart_tick_two_lines(false);
                 let cal_rng = r.human_cal_range(false);
+                let dmm_rng = r.human_dmm_range(false);
                 let is_skipped_row = r.is_skipped() || v == crate::ConformanceVerdict::NotTested;
                 let (uut_raw, std_raw) = if is_skipped_row {
                     ("—".to_string(), "—".to_string())
@@ -1602,8 +1604,8 @@ fn generate_stage_pdf_report_inner(
                     &l,
                     &font_mono,
                     row_y + 0.4,
-                    5.65,
-                    162.,
+                    5.45,
+                    172.,
                     &columns,
                     STAGE_LEFT,
                     &[
@@ -1611,6 +1613,7 @@ fn generate_stage_pdf_report_inner(
                         fn_short,
                         &pt_nom_line,
                         &cal_rng,
+                        &dmm_rng,
                         &uut_raw,
                         &std_raw,
                         &rel_dev,
@@ -1625,9 +1628,9 @@ fn generate_stage_pdf_report_inner(
                 // Per-row Tolerance Gauge (-Spec .. 0 .. +Spec + DMM Unc whisker)
                 draw_row_tolerance_gauge(
                     &l,
-                    174.0,
+                    184.5,
                     row_y - 0.6,
-                    30.0,
+                    28.0,
                     4.4,
                     stats.mean_ppm,
                     r.measurement_uncert_ppm(stats),
@@ -1638,13 +1641,13 @@ fn generate_stage_pdf_report_inner(
 
                 // Colored Grade Pill
                 if v == crate::ConformanceVerdict::NotTested {
-                    draw_filled_rect(&l, 206.5, row_y - 0.8, 14.0, 4.8, rgb(0.6, 0.6, 0.6));
+                    draw_filled_rect(&l, 214.5, row_y - 0.8, 14.0, 4.8, rgb(0.6, 0.6, 0.6));
                     l.set_fill_color(rgb(1.0, 1.0, 1.0));
-                    l.use_text("SKIP", 6.5, Mm(209.4), Mm(row_y + 0.5), &font_bold);
+                    l.use_text("SKIP", 6.5, Mm(217.4), Mm(row_y + 0.5), &font_bold);
                 } else if v == crate::ConformanceVerdict::Pass
                     || v == crate::ConformanceVerdict::ConditionalPass
                 {
-                    draw_filled_rect(&l, 206.5, row_y - 0.8, 14.0, 4.8, rgb(0.13, 0.72, 0.36));
+                    draw_filled_rect(&l, 214.5, row_y - 0.8, 14.0, 4.8, rgb(0.13, 0.72, 0.36));
                     l.set_fill_color(rgb(1.0, 1.0, 1.0));
                     l.use_text(
                         if v == crate::ConformanceVerdict::ConditionalPass {
@@ -1653,16 +1656,16 @@ fn generate_stage_pdf_report_inner(
                             "PASS"
                         },
                         6.5,
-                        Mm(209.2),
+                        Mm(217.2),
                         Mm(row_y + 0.5),
                         &font_bold,
                     );
                 } else if v == crate::ConformanceVerdict::IndeterminateLowTur {
-                    draw_filled_rect(&l, 206.5, row_y - 0.8, 14.0, 4.8, rgb(0.92, 0.62, 0.05));
+                    draw_filled_rect(&l, 214.5, row_y - 0.8, 14.0, 4.8, rgb(0.92, 0.62, 0.05));
                     l.set_fill_color(rgb(1.0, 1.0, 1.0));
-                    l.use_text("INDET", 6.5, Mm(207.5), Mm(row_y + 0.5), &font_bold);
+                    l.use_text("INDET", 6.5, Mm(215.5), Mm(row_y + 0.5), &font_bold);
                 } else {
-                    draw_filled_rect(&l, 206.5, row_y - 0.8, 14.0, 4.8, rgb(0.86, 0.18, 0.18));
+                    draw_filled_rect(&l, 214.5, row_y - 0.8, 14.0, 4.8, rgb(0.86, 0.18, 0.18));
                     l.set_fill_color(rgb(1.0, 1.0, 1.0));
                     l.use_text(
                         if v == crate::ConformanceVerdict::ConditionalFail {
@@ -1671,7 +1674,7 @@ fn generate_stage_pdf_report_inner(
                             "FAIL"
                         },
                         6.5,
-                        Mm(209.2),
+                        Mm(217.2),
                         Mm(row_y + 0.5),
                         &font_bold,
                     );
@@ -1695,7 +1698,7 @@ fn generate_stage_pdf_report_inner(
                     } else {
                         rgb(0.15, 0.22, 0.32)
                     });
-                    draw_pdf_text(&l, &pdf_note, 6.3, 223.0, row_y + 0.5, &font_bold);
+                    draw_pdf_text(&l, &pdf_note, 6.3, 230.5, row_y + 0.5, &font_bold);
                 }
             }
         }
@@ -4334,6 +4337,7 @@ mod tests {
             env_rh_samples_pct: Vec::new(),
             env_pressure_samples_hpa: Vec::new(),
             annotation: None,
+            dmm_range_label: None,
             run_id: None,
             attempt: None,
             capture_stage: None,

@@ -1093,6 +1093,7 @@ fn operator_gate_log_label(gate: &OperatorGate) -> String {
         OperatorGate::ProtocolStepGate {
             point_label,
             message,
+            ..
         } => format!("Protocol step ({point_label}): {message}"),
     }
 }
@@ -5708,6 +5709,7 @@ impl EngineWorker {
                 env_pressure_samples_hpa: env_f.env_pressure_samples_hpa,
                 measured_freq_hz: (pt.freq_hz > 0.0).then_some(pt.freq_hz),
                 annotation: None,
+                dmm_range_label: None,
                 run_id: None,
                 attempt: Some(1),
                 capture_stage: None,
@@ -5758,6 +5760,7 @@ impl EngineWorker {
             sense_mode: crate::protocol::SenseModeChoice,
             max_retries: usize,
             gate_before: Option<String>,
+            gate_wiring: Option<WiringGroup>,
             parallel_triggers: Vec<String>,
             settle_secs: Option<f64>,
             note: Option<String>,
@@ -5829,6 +5832,7 @@ impl EngineWorker {
                             sense_mode: crate::protocol::SenseModeChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
                             gate_before: None,
+                            gate_wiring: None,
                             parallel_triggers: Vec::new(),
                             settle_secs: Some(zp.settle_secs),
                             note: (!zp.note.is_empty()).then(|| zp.note.to_string()),
@@ -5889,6 +5893,7 @@ impl EngineWorker {
                             sense_mode: crate::protocol::SenseModeChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
                             gate_before: None,
+                            gate_wiring: None,
                             parallel_triggers: Vec::new(),
                             settle_secs: None,
                             note: r.manual_note.map(str::to_string),
@@ -5926,6 +5931,7 @@ impl EngineWorker {
                             sense_mode: crate::protocol::SenseModeChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
                             gate_before: None,
+                            gate_wiring: None,
                             parallel_triggers: Vec::new(),
                             settle_secs: Some(ap.settle_secs),
                             note: (!ap.note.is_empty()).then(|| ap.note.to_string()),
@@ -5982,6 +5988,7 @@ impl EngineWorker {
                             sense_mode: crate::protocol::SenseModeChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
                             gate_before: None,
+                            gate_wiring: None,
                             parallel_triggers: Vec::new(),
                             settle_secs: None,
                             note: Some("Fluke 5790A ACV matrix point".to_string()),
@@ -6018,6 +6025,7 @@ impl EngineWorker {
                             sense_mode: crate::protocol::SenseModeChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
                             gate_before: None,
+                            gate_wiring: None,
                             parallel_triggers: Vec::new(),
                             settle_secs: None,
                             note: Some("Fluke 5790A + A40B ACI point".to_string()),
@@ -6077,6 +6085,7 @@ impl EngineWorker {
                         sense_mode: cp.sense_mode,
                         max_retries: cp.max_retries,
                         gate_before: cp.gate_before.clone(),
+                        gate_wiring: cp.wiring_group,
                         parallel_triggers: cp.parallel_triggers.clone(),
                         settle_secs: None,
                         note: None,
@@ -6160,6 +6169,7 @@ impl EngineWorker {
                         sense_mode: cp.sense_mode,
                         max_retries: cp.max_retries,
                         gate_before: cp.gate_before.clone(),
+                        gate_wiring: cp.wiring_group,
                         parallel_triggers: cp.parallel_triggers.clone(),
                         settle_secs: None,
                         note: Some("Alternate Fluke 5790A ACV point".to_string()),
@@ -6196,6 +6206,7 @@ impl EngineWorker {
                         sense_mode: cp.sense_mode,
                         max_retries: cp.max_retries,
                         gate_before: cp.gate_before.clone(),
+                        gate_wiring: cp.wiring_group,
                         parallel_triggers: cp.parallel_triggers.clone(),
                         settle_secs: None,
                         note: Some("Alternate Fluke 5790A ACI point".to_string()),
@@ -6327,6 +6338,7 @@ impl EngineWorker {
                             env_pressure_samples_hpa: Vec::new(),
                             measured_freq_hz: None,
                             annotation: None,
+                            dmm_range_label: None,
                             run_id: None,
                             attempt: None,
                             capture_stage: None,
@@ -6397,6 +6409,7 @@ impl EngineWorker {
                             OperatorGate::ProtocolStepGate {
                                 point_label: point_label.clone(),
                                 message: gate_msg.clone(),
+                                wiring_group: row.gate_wiring,
                             },
                             auto_gate,
                             self.gate_context(GateCalibrator::Fluke57xx, stby_ok),
@@ -6414,9 +6427,27 @@ impl EngineWorker {
                                 );
                                 continue;
                             }
-                            GateDecision::Proceed
-                            | GateDecision::ProceedWithHarness(_)
-                            | GateDecision::RunAcalThenProceed => {}
+                            GateDecision::ProceedWithHarness(chosen_mode) => {
+                                self.active_campaign_harness = chosen_mode;
+                                self.last_config.cable_harness = chosen_mode;
+                                if let Some(wg) = row.gate_wiring {
+                                    self.active_wiring = Some(wg.for_harness_mode(chosen_mode));
+                                    self.hv_continuity_verified_for_wiring = false;
+                                    self.shunt_continuity_verified_for_wiring = false;
+                                }
+                            }
+                            GateDecision::Proceed | GateDecision::RunAcalThenProceed => {
+                                if let Some(wg) = row.gate_wiring {
+                                    let eff = if wg.is_selectable_dmm_harness_group() {
+                                        wg.for_harness_mode(self.active_campaign_harness)
+                                    } else {
+                                        wg
+                                    };
+                                    self.active_wiring = Some(eff);
+                                    self.hv_continuity_verified_for_wiring = false;
+                                    self.shunt_continuity_verified_for_wiring = false;
+                                }
+                            }
                         }
                     }
                 }
@@ -6557,6 +6588,7 @@ impl EngineWorker {
                             env_pressure_samples_hpa: Vec::new(),
                             measured_freq_hz: None,
                             annotation: None,
+                            dmm_range_label: None,
                             run_id: None,
                             attempt: None,
                             capture_stage: None,
@@ -6607,14 +6639,20 @@ impl EngineWorker {
                                 == crate::protocol::Meter5790AInputChoice::Input2,
                         }
                     };
-                    if self.require_wiring_with_func_hint(
-                        fluke,
-                        None,
-                        req_group,
-                        Some(func_code),
-                        is_both_sim,
-                        auto_gate,
-                    )? == GateDecision::SkipStep
+                    // When running from Test Points Editor (CustomTable), explicit GATE rows are
+                    // the single source of truth for wiring confirmation prompts; skip extra
+                    // automatic WiringChange modals while preserving standby & hardware checks.
+                    let custom_protocol_mode =
+                        config.point_profile == VerificationPointProfile::CustomTable;
+                    if !custom_protocol_mode
+                        && self.require_wiring_with_func_hint(
+                            fluke,
+                            None,
+                            req_group,
+                            Some(func_code),
+                            is_both_sim,
+                            auto_gate,
+                        )? == GateDecision::SkipStep
                     {
                         emit_skipped(
                             self,
@@ -7118,6 +7156,13 @@ impl EngineWorker {
                         env_pressure_samples_hpa: env_f.env_pressure_samples_hpa,
                         measured_freq_hz: latest_5790_freq_hz,
                         annotation: None,
+                        dmm_range_label: Some(match row.dmm_range_override {
+                            Some(rng) => format!(
+                                "5790A {} {unit_str}",
+                                pandora_instruments::units::format_trimmed_value(rng, 4)
+                            ),
+                            None => "5790A Auto".to_string(),
+                        }),
                         run_id: None,
                         attempt: Some(final_attempt),
                         capture_stage: None,
@@ -7197,8 +7242,41 @@ impl EngineWorker {
                         active_shunt_ohms,
                     )
                 };
-                if self.require_wiring(fluke, meter.as_mut(), req_group, is_both_sim, auto_gate)?
-                    == GateDecision::SkipStep
+                let custom_protocol_mode =
+                    config.point_profile == VerificationPointProfile::CustomTable;
+                if custom_protocol_mode {
+                    // Test Points Editor GATE rows own operator wiring prompts; still verify
+                    // 3458A Front/Rear terminal switch when wiring group changes.
+                    let eff_req = if req_group.is_selectable_dmm_harness_group() {
+                        req_group.for_harness_mode(self.active_campaign_harness)
+                    } else {
+                        req_group
+                    };
+                    if self.active_wiring != Some(req_group) && self.active_wiring != Some(eff_req)
+                    {
+                        if let Some(m) = meter.as_mut() {
+                            let is_front = m.query_terminals_front().map_err(|e| {
+                                CampaignAbort::Error(format!("HP 3458A TERM? check failed: {e}"))
+                            })?;
+                            if !is_front {
+                                let _ = fluke.standby();
+                                return Err(CampaignAbort::Error(
+                                    "HP 3458A Front/Rear switch is set to REAR (TERM? = 2); switch to FRONT before proceeding"
+                                        .to_string(),
+                                ));
+                            }
+                        }
+                        self.hv_continuity_verified_for_wiring = false;
+                        self.shunt_continuity_verified_for_wiring = false;
+                        self.active_wiring = Some(eff_req);
+                    }
+                } else if self.require_wiring(
+                    fluke,
+                    meter.as_mut(),
+                    req_group,
+                    is_both_sim,
+                    auto_gate,
+                )? == GateDecision::SkipStep
                 {
                     emit_skipped(
                         self,
@@ -7726,6 +7804,13 @@ impl EngineWorker {
                     env_pressure_samples_hpa: env_f.env_pressure_samples_hpa,
                     measured_freq_hz: row_freq,
                     annotation: None,
+                    dmm_range_label: fixed_meter_range.map(|rng| {
+                        format!(
+                            "{} {} {unit_str}",
+                            config.primary_dmm.short_label(),
+                            pandora_instruments::units::format_trimmed_value(rng, 4)
+                        )
+                    }),
                     run_id: None,
                     attempt: Some(1),
                     capture_stage: None,
@@ -8843,7 +8928,12 @@ impl EngineWorker {
         if self.skipped_wiring_group.is_some_and(|g| g != group) {
             self.skipped_wiring_group = None;
         }
-        if self.active_wiring != Some(group) {
+        let eff_req = if group.is_selectable_dmm_harness_group() {
+            group.for_harness_mode(self.active_campaign_harness)
+        } else {
+            group
+        };
+        if self.active_wiring != Some(group) && self.active_wiring != Some(eff_req) {
             let (title, instructions) = describe_wiring_group_for_function(group, func_hint);
             let res = self.await_operator_gate(
                 fluke,
@@ -12482,6 +12572,8 @@ impl EngineWorker {
             aper_override: Option<f64>,
             soak_delay_secs: Option<f64>,
             detector_override: PointDetectorChoice,
+            gate_before: Option<String>,
+            gate_wiring: Option<WiringGroup>,
         }
 
         let build_datron_point_from_editable = |cp: &crate::protocol::EditableTestPoint| -> Option<(
@@ -12737,6 +12829,8 @@ impl EngineWorker {
                     aper_override: cp.aper_override,
                     soak_delay_secs: cp.soak_delay_secs,
                     detector_override: cp.detector_override,
+                    gate_before: cp.gate_before.clone(),
+                    gate_wiring: cp.wiring_group,
                 },
             ))
         };
@@ -12752,9 +12846,25 @@ impl EngineWorker {
                 DatronRowOverrides,
             )> = Vec::new();
             if config.point_profile == VerificationPointProfile::CustomTable {
+                let mut pending_gate: Option<(String, Option<WiringGroup>)> = None;
                 for cp in &config.custom_points {
-                    if let Some(pair) = build_datron_point_from_editable(cp) {
-                        filtered.push(pair);
+                    if !cp.enabled {
+                        continue;
+                    }
+                    if cp.is_gate_row() {
+                        let msg = cp
+                            .gate_before
+                            .clone()
+                            .unwrap_or_else(|| "Verify wiring before continuing".to_string());
+                        pending_gate = Some((msg, cp.wiring_group));
+                        continue;
+                    }
+                    if let Some((pt, mut ov)) = build_datron_point_from_editable(cp) {
+                        if let Some((g_msg, g_wire)) = pending_gate.take() {
+                            ov.gate_before = Some(g_msg);
+                            ov.gate_wiring = g_wire;
+                        }
+                        filtered.push((pt, ov));
                     }
                 }
             } else if config.point_profile == VerificationPointProfile::Fluke5790AAcv {
@@ -13021,6 +13131,7 @@ impl EngineWorker {
                         env_pressure_samples_hpa: Vec::new(),
                         measured_freq_hz: None,
                         annotation: None,
+                        dmm_range_label: None,
                         run_id: None,
                         attempt: None,
                         capture_stage: None,
@@ -13068,7 +13179,47 @@ impl EngineWorker {
                         external_shunt_ohms: None,
                     },
                 };
-                if active_lead != Some((pt.lead_setup, grp)) {
+                if let Some(ref gate_msg) = row_ovr.gate_before {
+                    if !gate_msg.trim().is_empty() {
+                        let standby_confirmed = datron.standby().is_ok();
+                        if standby_confirmed {
+                            let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                                datron_standby_state(target_model, &id.firmware_v3),
+                            ));
+                        }
+                        match self.await_meter_only_gate(
+                            OperatorGate::ProtocolStepGate {
+                                point_label: point_label.clone(),
+                                message: gate_msg.clone(),
+                                wiring_group: row_ovr.gate_wiring,
+                            },
+                            auto_gate,
+                            self.gate_context(GateCalibrator::Datron, standby_confirmed),
+                        )? {
+                            GateDecision::AbortToStandby => {
+                                let _ = datron.standby();
+                                release_datron_3458(&mut meter);
+                                if meter_5790a.is_some() || config.meter_5790a_endpoint.is_some() {
+                                    self.emergency_reset_and_park_5790a(
+                                        config,
+                                        meter_5790a.as_mut(),
+                                    );
+                                }
+                                return Err(CampaignAbort::GateAborted);
+                            }
+                            GateDecision::SkipStep => {
+                                skipped_pts += 1;
+                                continue;
+                            }
+                            _ => {
+                                active_lead = Some((pt.lead_setup, grp));
+                            }
+                        }
+                    }
+                }
+                let custom_protocol_mode =
+                    config.point_profile == VerificationPointProfile::CustomTable;
+                if !custom_protocol_mode && active_lead != Some((pt.lead_setup, grp)) {
                     let standby_confirmed = datron.standby().is_ok();
                     if standby_confirmed {
                         let _ =
@@ -13203,6 +13354,7 @@ impl EngineWorker {
                             env_pressure_samples_hpa: Vec::new(),
                             measured_freq_hz: None,
                             annotation: None,
+                            dmm_range_label: None,
                             run_id: None,
                             attempt: None,
                             capture_stage: None,
@@ -13771,6 +13923,18 @@ impl EngineWorker {
                     env_pressure_samples_hpa: Vec::new(),
                     measured_freq_hz: meas_freq,
                     annotation: None,
+                    dmm_range_label: custom_dmm_range.map(|rng| {
+                        let meter_lbl = if use_live_5790a {
+                            "5790A"
+                        } else {
+                            config.primary_dmm.short_label()
+                        };
+                        format!(
+                            "{meter_lbl} {} {}",
+                            pandora_instruments::units::format_trimmed_value(rng, 4),
+                            pt.unit
+                        )
+                    }),
                     run_id: None,
                     attempt: Some(1),
                     capture_stage: None,
@@ -18576,6 +18740,7 @@ mod tests {
             detector_override: PointDetectorChoice::Auto,
             max_retries: crate::protocol::default_point_retries(),
             gate_before: None,
+            wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
         }]
@@ -19501,6 +19666,7 @@ mod tests {
             env_pressure_samples_hpa: Vec::new(),
             measured_freq_hz: None,
             annotation: None,
+            dmm_range_label: None,
             run_id: None,
             attempt: None,
             capture_stage: None,
@@ -19758,6 +19924,7 @@ mod tests {
                 detector_override: PointDetectorChoice::Auto,
                 max_retries: crate::protocol::default_point_retries(),
                 gate_before: None,
+                wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
             },
@@ -19779,6 +19946,7 @@ mod tests {
                 detector_override: PointDetectorChoice::Auto,
                 max_retries: crate::protocol::default_point_retries(),
                 gate_before: None,
+                wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
             },
@@ -19800,6 +19968,7 @@ mod tests {
                 detector_override: PointDetectorChoice::Auto,
                 max_retries: crate::protocol::default_point_retries(),
                 gate_before: None,
+                wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
             },
@@ -19893,6 +20062,7 @@ mod tests {
             detector_override: PointDetectorChoice::Auto,
             max_retries: crate::protocol::default_point_retries(),
             gate_before: None,
+            wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
         }];
@@ -20221,6 +20391,7 @@ mod tests {
             detector_override: PointDetectorChoice::Fluke5790A,
             max_retries: crate::protocol::default_point_retries(),
             gate_before: None,
+            wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
         }];
@@ -20597,6 +20768,7 @@ mod tests {
             detector_override: PointDetectorChoice::Auto,
             max_retries: crate::protocol::default_point_retries(),
             gate_before: gate_before.map(str::to_string),
+            wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
         }

@@ -9,10 +9,10 @@
 //! - Same-Instrument Time A/B and Cross-Instrument S/N A/B Comparison Studio
 //! - Isolated per-S/N CSV and PDF report exports
 
-use crate::theme::{card_frame, draw_pill, Palette};
+use crate::theme::{card_frame, draw_external_legend, draw_pill, LegendGlyph, Palette};
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
-use egui_plot::{Bar, BarChart, HLine, Legend, Line, LineStyle, MarkerShape, Points};
+use egui_plot::{Bar, BarChart, HLine, Line, LineStyle, MarkerShape, Points};
 use pandora_core::{
     analyze_calcheck_history, compute_ab_comparison, export_ab_comparison_csv,
     export_deep_analysis_csv, list_isolated_calibrator_stores,
@@ -43,6 +43,7 @@ pub struct CalDeepAnalyzerPanel {
     pub ab_store_idx_b: usize,
     pub cached_ab: Option<AbComparisonReport>,
     pub status_banner: Option<(bool, String, Option<PathBuf>)>,
+    pub export_modal: Option<(String, PathBuf)>,
     pub initial_scan_done: bool,
 }
 
@@ -65,6 +66,7 @@ impl Default for CalDeepAnalyzerPanel {
             ab_store_idx_b: 0,
             cached_ab: None,
             status_banner: None,
+            export_modal: None,
             initial_scan_done: false,
         }
     }
@@ -447,8 +449,10 @@ impl CalDeepAnalyzerPanel {
                                         self.status_banner = Some((
                                             true,
                                             format!("Exported Deep Cal PDF -> {}", out.display()),
-                                            Some(out),
+                                            Some(out.clone()),
                                         ));
+                                        self.export_modal =
+                                            Some(("Deep Cal Analyzer PDF Exported".to_string(), out));
                                     }
                                     Err(e) => self.status_banner = Some((false, e, None)),
                                 }
@@ -456,15 +460,71 @@ impl CalDeepAnalyzerPanel {
                         }
                     });
 
-                    if let Some((ok, ref msg, _)) = self.status_banner {
+                    if let Some((ok, ref msg, ref opt_path)) = self.status_banner {
                         ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(msg)
-                                .size(12.2)
-                                .color(if ok { pal.good } else { pal.bad }),
-                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(msg)
+                                    .size(12.2)
+                                    .color(if ok { pal.good } else { pal.bad }),
+                            );
+                            if let Some(p) = opt_path {
+                                if ui
+                                    .button(
+                                        RichText::new("Open File")
+                                            .size(12.0)
+                                            .strong()
+                                            .color(pal.accent_fg()),
+                                    )
+                                    .clicked()
+                                {
+                                    crate::app::Cal5700App::open_file_with_os_default(p);
+                                }
+                            }
+                        });
                     }
                 });
+
+                if let Some((title, path)) = self.export_modal.clone() {
+                    let mut close_modal = false;
+                    egui::Window::new(title)
+                        .collapsible(false)
+                        .resizable(false)
+                        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                        .show(ui.ctx(), |ui| {
+                            ui.label("Report saved to:");
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(path.display().to_string())
+                                    .monospace()
+                                    .size(12.0)
+                                    .color(pal.accent_fg()),
+                            );
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Open PDF")
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(pal.good),
+                                    )
+                                    .clicked()
+                                {
+                                    crate::app::Cal5700App::open_file_with_os_default(&path);
+                                    close_modal = true;
+                                }
+                                if ui.button("Close").clicked() {
+                                    close_modal = true;
+                                }
+                            });
+                        });
+                    if close_modal {
+                        self.export_modal = None;
+                    }
+                }
 
                 ui.add_space(8.0);
 
@@ -519,9 +579,25 @@ impl CalDeepAnalyzerPanel {
                 .collect();
 
             ui.add_space(6.0);
+            let trace_palette = [
+                Color32::from_rgb(31, 119, 180),
+                Color32::from_rgb(255, 127, 14),
+                Color32::from_rgb(44, 160, 44),
+                Color32::from_rgb(214, 39, 40),
+                Color32::from_rgb(148, 103, 189),
+                Color32::from_rgb(140, 86, 75),
+                Color32::from_rgb(227, 119, 194),
+                Color32::from_rgb(127, 127, 127),
+                Color32::from_rgb(188, 189, 34),
+                Color32::from_rgb(23, 190, 207),
+                Color32::from_rgb(57, 106, 177),
+                Color32::from_rgb(218, 124, 48),
+            ];
+            let mut trend_legend: Vec<(LegendGlyph, String)> =
+                vec![(LegendGlyph::DashedLine(pal.text_muted), "0 ppm".to_string())];
+            let mut has_step_jumps = false;
             egui_plot::Plot::new("deep_cal_historical_trends_plot")
                 .height(280.0)
-                .legend(Legend::default())
                 .x_axis_label("Elapsed Time (days)")
                 .y_axis_label("Shift (ppm)")
                 .show(ui, |plot_ui| {
@@ -531,20 +607,27 @@ impl CalDeepAnalyzerPanel {
                             .style(LineStyle::Dashed { length: 6.0 })
                             .color(pal.text_muted),
                     );
-                    for s in filtered.iter().take(12) {
+                    for (idx, s) in filtered.iter().take(12).enumerate() {
+                        let col = trace_palette[idx % trace_palette.len()];
+                        trend_legend.push((LegendGlyph::SolidLine(col), s.constant_name.clone()));
                         let pts: Vec<[f64; 2]> = s
                             .points
                             .iter()
                             .map(|p| [p.elapsed_days, p.shift_ppm])
                             .collect();
-                        plot_ui.line(Line::new(pts.clone()).name(s.constant_name.clone()));
+                        plot_ui.line(
+                            Line::new(pts.clone())
+                                .name(s.constant_name.clone())
+                                .color(col),
+                        );
                         plot_ui.points(
                             Points::new(pts)
-                                .name(format!("{} pts", s.constant_name))
+                                .color(col)
                                 .radius(3.5_f32)
                                 .shape(MarkerShape::Circle),
                         );
                         if !s.step_jumps.is_empty() {
+                            has_step_jumps = true;
                             let jpts: Vec<[f64; 2]> = s
                                 .step_jumps
                                 .iter()
@@ -564,6 +647,15 @@ impl CalDeepAnalyzerPanel {
                         }
                     }
                 });
+            if has_step_jumps {
+                trend_legend.push((LegendGlyph::FilledDiamond(pal.bad), "Step-Jump".to_string()));
+            }
+            {
+                let entries: Vec<(LegendGlyph, &str)> =
+                    trend_legend.iter().map(|(g, s)| (*g, s.as_str())).collect();
+                ui.add_space(3.0);
+                draw_external_legend(ui, pal, &entries);
+            }
 
             ui.add_space(8.0);
             TableBuilder::new(ui)

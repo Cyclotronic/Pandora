@@ -811,20 +811,20 @@ impl ConnectionPanel {
                         ui.horizontal_wrapped(|ui| {
                             draw_pill(ui, "ACTIVE CALIBRATOR", Color32::WHITE, pal.accent);
                             let mut selected_fam = app.config.calibrator_family;
-                            for fam in [
-                                CalibratorFamily::Fluke5700A,
-                                CalibratorFamily::Fluke5720A,
-                                CalibratorFamily::Fluke5730A,
-                                CalibratorFamily::Datron4708,
-                                CalibratorFamily::Datron4808,
-                            ] {
-                                if ui
-                                    .selectable_label(selected_fam == fam, fam.label())
-                                    .clicked()
-                                {
-                                    selected_fam = fam;
-                                }
-                            }
+                            egui::ComboBox::from_id_salt("conn_active_calibrator_sel")
+                                .selected_text(selected_fam.label())
+                                .width(230.0)
+                                .show_ui(ui, |ui| {
+                                    for fam in [
+                                        CalibratorFamily::Fluke5700A,
+                                        CalibratorFamily::Fluke5720A,
+                                        CalibratorFamily::Fluke5730A,
+                                        CalibratorFamily::Datron4708,
+                                        CalibratorFamily::Datron4808,
+                                    ] {
+                                        ui.selectable_value(&mut selected_fam, fam, fam.label());
+                                    }
+                                });
                             if selected_fam != app.config.calibrator_family {
                                 app.switch_calibrator_family(selected_fam);
                             }
@@ -2587,16 +2587,24 @@ impl ConnectionPanel {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label("Hardware Model:");
                                     let mut picked = app.config.calibrator_family;
-                                    ui.selectable_value(
-                                        &mut picked,
-                                        CalibratorFamily::Datron4808,
-                                        "Datron / Wavetek 4808",
-                                    );
-                                    ui.selectable_value(
-                                        &mut picked,
-                                        CalibratorFamily::Datron4708,
-                                        "Datron 4708",
-                                    );
+                                    egui::ComboBox::from_id_salt("conn_datron_hw_model_sel")
+                                        .selected_text(match picked {
+                                            CalibratorFamily::Datron4708 => "Datron 4708",
+                                            _ => "Datron / Wavetek 4808",
+                                        })
+                                        .width(210.0)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut picked,
+                                                CalibratorFamily::Datron4808,
+                                                "Datron / Wavetek 4808",
+                                            );
+                                            ui.selectable_value(
+                                                &mut picked,
+                                                CalibratorFamily::Datron4708,
+                                                "Datron 4708",
+                                            );
+                                        });
                                     if picked != app.config.calibrator_family {
                                         app.switch_calibrator_family(picked);
                                         meta_changed = true;

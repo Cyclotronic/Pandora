@@ -6,7 +6,7 @@ use crate::theme::{card_frame, draw_pill, Palette};
 use chrono::Utc;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
-use egui_plot::{Bar, BarChart, HLine, Legend, Line, LineStyle, MarkerShape, Points};
+use egui_plot::{Bar, BarChart, HLine, Line, LineStyle, MarkerShape, Points};
 use pandora_core::{
     append_cal_shifts_csv, append_calcheck_csv, build_calcheck_execution_from_text,
     compute_best_fit_inl_ppm_fs, export_linearity_records, load_calcheck_csv, model_display_str,
@@ -1654,7 +1654,6 @@ impl ServiceFunctionsPanel {
                     crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
                         let resp = crate::theme::interactive_plot(plot_id, group_nonce)
                             .height(chart_h)
-                            .legend(Legend::default())
                             .auto_bounds([false, false])
                             .y_grid_spacer(crate::theme::bounded_dynamic_y_grid_spacer(
                                 chart_h, spec_ref,
@@ -1706,7 +1705,7 @@ impl ServiceFunctionsPanel {
                                             .style(LineStyle::Dashed { length: 6.0 }),
                                     );
                                 }
-                                plot_ui.bar_chart(BarChart::new(single_bars).name(series_name));
+                                plot_ui.bar_chart(BarChart::new(single_bars).name(series_name.clone()));
                                 for (idx_s, (lo_pt, hi_pt)) in
                                     span_segments.into_iter().enumerate()
                                 {
@@ -1744,6 +1743,15 @@ impl ServiceFunctionsPanel {
                             plot_id,
                             group_nonce,
                         );
+                        {
+                            use crate::theme::LegendGlyph;
+                            let entries = [
+                                (LegendGlyph::ShadedBand(pal.accent), series_name.as_str()),
+                                (LegendGlyph::SolidLine(pal.text_primary), "Min/Max History Span"),
+                            ];
+                            ui.add_space(2.0);
+                            crate::theme::draw_external_legend(ui, pal, &entries);
+                        }
                     });
                     crate::theme::resizable_chart_handle(ui, plot_id, 185.0, 110.0, 800.0, pal);
                 }
@@ -3636,7 +3644,7 @@ impl LinearitySweepPanel {
                 ^ ((self.plot_raw_error_instead_of_inl as u64) << 18)
                 ^ ((self.sweep.smoothing_window as u64) << 20);
 
-            let plot_h = (ui.available_height() - 4.0).max(165.0);
+            let plot_h = (ui.available_height() - 36.0).max(130.0);
             let x_lbl = if self.plot_x_pct_fs {
                 "Nominal Setpoint (% Full Scale)".to_string()
             } else {
@@ -3664,11 +3672,6 @@ impl LinearitySweepPanel {
             crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
             let plot_resp = crate::theme::interactive_plot("linearity_inl_sweep_plot", lin_plot_nonce)
                 .height(plot_h)
-                .legend(
-                    Legend::default()
-                        .position(egui_plot::Corner::LeftTop)
-                        .background_alpha(0.72),
-                )
                 .y_grid_spacer(crate::theme::bounded_dynamic_y_grid_spacer(plot_h, None))
                 .y_axis_formatter(crate::theme::bounded_dynamic_y_axis_formatter(None))
                 .y_axis_min_width(52.0)
@@ -3919,6 +3922,15 @@ impl LinearitySweepPanel {
                     "linearity_inl_sweep_plot",
                     lin_plot_nonce,
                 );
+                {
+                    use crate::theme::LegendGlyph;
+                    let entries = [
+                        (LegendGlyph::SolidLine(pal.accent), "Primary Meter"),
+                        (LegendGlyph::DashedLine(pal.text_muted), "0 ppm FS"),
+                    ];
+                    ui.add_space(2.0);
+                    crate::theme::draw_external_legend(ui, pal, &entries);
+                }
                 if let Some(crate::theme::GenericPlotContextAction::ShowInTable(rec_idx)) =
                     crate::theme::handle_generic_plot_hover_and_context_menu(
                         &plot_resp.response,

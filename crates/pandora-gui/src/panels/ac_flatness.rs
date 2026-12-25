@@ -9,7 +9,7 @@ use chrono::Utc;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{
-    GridInput, GridMark, HLine, Legend, Line, LineStyle, MarkerShape, PlotPoints, Points, Polygon,
+    GridInput, GridMark, HLine, Line, LineStyle, MarkerShape, PlotPoints, Points, Polygon,
 };
 use pandora_core::{
     export_ac_flatness_records, flatness_diverging_rgb_u8, flatness_ppm_to_ramp_u,
@@ -1641,7 +1641,8 @@ impl AcFlatnessPanel {
                 ^ ((self.show_error_bars as u64) << 21)
                 ^ ((is_log_x as u64) << 22);
 
-            let plot_h = (ui.available_height() - 4.0).max(145.0);
+            let legend_reserve = if self.plot_mode != 0 { 36.0 } else { 4.0 };
+            let plot_h = (ui.available_height() - legend_reserve).max(115.0);
             let pinned = self.link.selected();
             let marks = flatness_marks(&self.records, self.plot_mode, use_pct, is_log_x);
             let mut clicked: Option<usize> = None;
@@ -1784,14 +1785,7 @@ impl AcFlatnessPanel {
                         )
                     }
                 });
-                if self.plot_mode != 0 {
-                    plot = plot.legend(
-                        Legend::default()
-                            .position(egui_plot::Corner::LeftTop)
-                            .background_alpha(0.72),
-                    );
-                }
-
+                let mut flat_legend: Vec<(crate::theme::LegendGlyph, String)> = Vec::new();
                 let plot_resp = plot.show(ui, |plot_ui| {
                     crate::theme::apply_plot_zoom_and_preset_bounds(
                         plot_ui,
@@ -1992,6 +1986,10 @@ impl AcFlatnessPanel {
                                 }
                             }
 
+                            flat_legend.push((
+                                crate::theme::LegendGlyph::SolidLine(col),
+                                amp_lbl.clone(),
+                            ));
                             plot_ui.line(
                                 Line::new(series.clone())
                                     .name(&amp_lbl)
@@ -2000,7 +1998,6 @@ impl AcFlatnessPanel {
                             );
                             plot_ui.points(
                                 Points::new(series)
-                                    .name(format!("{amp_lbl} Pts"))
                                     .color(col)
                                     .radius(4.8_f32)
                                     .shape(MarkerShape::Diamond),
@@ -2103,6 +2100,14 @@ impl AcFlatnessPanel {
                     plot_id,
                     nonce,
                 );
+                if self.plot_mode != 0 && !flat_legend.is_empty() {
+                    let entries: Vec<(crate::theme::LegendGlyph, &str)> = flat_legend
+                        .iter()
+                        .map(|(g, s)| (*g, s.as_str()))
+                        .collect();
+                    ui.add_space(3.0);
+                    crate::theme::draw_external_legend(ui, pal, &entries);
+                }
                 if let Some(crate::theme::GenericPlotContextAction::ShowInTable(rec_idx)) =
                     crate::theme::handle_generic_plot_hover_and_context_menu(
                         &plot_resp.response,

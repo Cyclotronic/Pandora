@@ -3108,6 +3108,7 @@ fn handle_http_connection(
                             detector_override: Default::default(),
                             max_retries: pandora_core::protocol::default_point_retries(),
                             gate_before: None,
+                            wiring_group: None,
                             parallel_triggers: Vec::new(),
                             sense_mode: pandora_core::SenseModeChoice::Auto,
                         });
@@ -6213,6 +6214,7 @@ mod tests {
                 env_rh_samples_pct: Vec::new(),
                 env_pressure_samples_hpa: Vec::new(),
                 annotation: None,
+                dmm_range_label: None,
                 run_id: None,
                 attempt: None,
                 capture_stage: None,
@@ -6782,6 +6784,7 @@ mod tests {
                 OperatorGate::ProtocolStepGate {
                     point_label: "DCV 10 V".into(),
                     message: "Verify thermal soak before proceeding.".into(),
+                    wiring_group: None,
                 },
             ));
         }
@@ -7121,6 +7124,7 @@ mod tests {
                 env_rh_samples_pct: Vec::new(),
                 env_pressure_samples_hpa: Vec::new(),
                 annotation: None,
+                dmm_range_label: None,
                 run_id: None,
                 attempt: None,
                 capture_stage: None,

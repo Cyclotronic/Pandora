@@ -339,6 +339,7 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
             detector_override,
             max_retries: crate::protocol::default_point_retries(),
             gate_before: None,
+            wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
         });
@@ -491,6 +492,7 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
         detector_override,
         max_retries,
         gate_before,
+        wiring_group: None,
         parallel_triggers,
         sense_mode,
     })
@@ -1076,6 +1078,7 @@ mod tests {
                 detector_override: PointDetectorChoice::Hp3458ADcv,
                 max_retries: crate::protocol::default_point_retries(),
                 gate_before: Some("Verify 4-wire leads before zero".to_string()),
+                wiring_group: None,
                 parallel_triggers: vec!["3458A".to_string(), "5790A".to_string()],
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
             },
@@ -1097,6 +1100,7 @@ mod tests {
                 detector_override: PointDetectorChoice::Fluke5790A,
                 max_retries: crate::protocol::default_point_retries(),
                 gate_before: None,
+                wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
             },

@@ -18,7 +18,7 @@ use crate::theme::{
 };
 use eframe::egui::{self, Color32, RichText};
 use egui_plot::{
-    Bar, BarChart, HLine, Legend, Line, LineStyle, MarkerShape, PlotPoints, Points, Polygon, VLine,
+    Bar, BarChart, HLine, Line, LineStyle, MarkerShape, PlotPoints, Points, Polygon, VLine,
 };
 
 /// Infers the full-scale physical SI range denominator for a zero-amplitude test point
@@ -704,18 +704,29 @@ impl PlotsPanel {
             let hover_unit = unit_lbl.clone();
 
             with_subtle_plot_grid(ui, pal, |ui| {
-                let plot_h = ui.available_height().max(120.0);
-                // The legend is drawn only when the plot is tall enough to keep readings clear.
-                let room_for_legend = plot_h >= 230.0;
-                let mut plot = interactive_plot("point_samples_detail", detail_nonce);
-                if room_for_legend {
-                    plot = plot.legend(
-                        Legend::default()
-                            .position(egui_plot::Corner::LeftTop)
-                            .background_alpha(0.72),
-                    );
-                }
-                let y_title = if is_zero {
+                let plot_h = (ui.available_height() - 38.0).max(60.0);
+                let plot = interactive_plot("point_samples_detail", detail_nonce);
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    {
+                        use crate::theme::LegendGlyph;
+                        let mut entries: Vec<(LegendGlyph, &str)> = Vec::new();
+                        if app.show_spec_lines && spec_plot > 0.0 {
+                            entries.push((LegendGlyph::DashedLine(pal.bad), "±UUT Spec"));
+                        }
+                        entries.push((LegendGlyph::FilledCircle(pal.pass), "As-Found"));
+                        if after.is_some() {
+                            entries.push((LegendGlyph::FilledCircle(pal.good), "As-Returned"));
+                        }
+                        if !before.discarded_readings.is_empty() {
+                            entries.push((
+                                LegendGlyph::OpenCircle(pal.text_muted),
+                                "Rejected Settling",
+                            ));
+                        }
+                        crate::theme::draw_external_legend(ui, pal, &entries);
+                    }
+                    ui.add_space(2.0);
+                    let y_title = if is_zero {
                     format!("Measured Zero ({unit_lbl})")
                 } else {
                     "Error (ppm)".to_string()
@@ -941,6 +952,7 @@ impl PlotsPanel {
                     "point_samples_detail",
                     detail_nonce,
                 );
+                });
             });
         } else if app.gum_view_mode == 1 {
             Self::show_gum_mc_plot(app, &r, as_returned, ui, pal);
@@ -1382,237 +1394,72 @@ impl PlotsPanel {
         let hover_x_time = use_time_x;
 
         with_subtle_plot_grid(ui, pal, |ui| {
-            let strip_h = ui.available_height().max(120.0);
-            let mut plot = interactive_plot("cal5700_strip_chart", strip_nonce)
-                .legend(Legend::default())
-                .y_grid_spacer(bounded_dynamic_y_grid_spacer(strip_h, strip_spec_tick))
-                .y_axis_formatter(bounded_dynamic_y_axis_formatter(strip_spec_tick))
-                .y_axis_min_width(52.0)
-                .y_axis_label(y_lbl)
-                .label_formatter(move |name, val| {
-                    let x_txt = if hover_x_time {
-                        let (ts_u, el_s) = pandora_core::plot_x_to_timestamp_and_elapsed(
-                            time_mode,
-                            val.x,
-                            burst_origin_unix,
-                        );
-                        format!(
-                            "{} (Elapsed {})",
-                            pandora_core::format_utc_timestamp_full(ts_u),
-                            pandora_core::format_elapsed_engineering(el_s)
-                        )
-                    } else {
-                        format!("Sample #{:.0}", val.x)
-                    };
-                    if name.is_empty() {
-                        format!("{x_txt}\n{:+.hover_dec$} {hover_u}", val.y)
-                    } else {
-                        format!("{name}\n{x_txt}: {:+.hover_dec$} {hover_u}", val.y)
+            let strip_h = (ui.available_height() - 38.0).max(60.0);
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                {
+                    use crate::theme::LegendGlyph;
+                    let mut entries: Vec<(LegendGlyph, &str)> = vec![
+                        (LegendGlyph::SolidLine(pal.pass), "As-Found"),
+                        (LegendGlyph::SolidLine(pal.good), "As-Returned"),
+                    ];
+                    if app.show_spec_lines {
+                        entries.push((LegendGlyph::DashedLine(pal.bad), "±UUT Spec"));
                     }
-                });
-            if use_time_x {
-                plot = crate::theme::configure_time_axis_plot(plot, time_mode, live_x_span, None);
-            } else {
-                plot = plot.x_axis_label(x_lbl);
-            }
-
-            let strip_resp = plot.show(ui, |plot_ui| {
-                let mut x_max = 10.0_f64;
-                let mut y_min = -1.0_f64;
-                let mut y_max = 1.0_f64;
-                if let Some(sel_idx) = app.selected_result_idx {
-                    if let Some(r) = app.completed_results.get(sel_idx) {
-                        let shown = stage_stats(r, as_returned).unwrap_or(&r.pre_stats);
-                        let vals: Vec<f64> = if is_strip_zero {
-                            shown.readings.iter().map(|&v| v / z_scale).collect()
-                        } else if use_ppm {
-                            shown.errors_ppm.clone()
-                        } else {
-                            shown.readings.clone()
-                        };
-                        x_max = (vals.len().max(2) as f64) + 1.0;
-                        let tot_bar = if show_uncert_bars {
-                            let u_ppm = r.total_uncertainty_ppm(shown).abs();
-                            if is_strip_zero {
-                                let u_si = (u_ppm * 1e-6) * r.zero_scale(shown).max(zero_fs_si);
-                                (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
-                            } else if use_ppm {
-                                u_ppm
-                            } else {
-                                (u_ppm * 1e-6) * r.nominal.abs().max(1e-12)
-                            }
-                        } else {
-                            0.0
-                        };
-                        if let Some(&v0) = vals.first() {
-                            y_min = v0 - tot_bar;
-                            y_max = v0 + tot_bar;
-                            for &v in &vals {
-                                y_min = y_min.min(v - tot_bar);
-                                y_max = y_max.max(v + tot_bar);
-                            }
-                        }
-                        if is_strip_zero && app.show_spec_lines {
-                            let sp_z = (spec_abs_si / z_scale).max(1e-9);
-                            y_min = y_min.min(-sp_z * 1.15);
-                            y_max = y_max.max(sp_z * 1.15);
-                        } else if use_ppm && r.spec_ppm > 0.0 && app.show_spec_lines {
-                            y_min = y_min.min(-r.spec_ppm * 1.1);
-                            y_max = y_max.max(r.spec_ppm * 1.1);
-                        }
-                    }
-                } else if !app.live_pre_samples.is_empty() {
-                    if let Some(last) = app.live_pre_samples.last() {
-                        let expected_n = last
-                            .target_samples
-                            .max(last.sample_index + 1)
-                            .max(
-                                app.config
-                                    .readings_per_point
-                                    .saturating_add(app.config.discard_first_readings),
-                            )
-                            .max(4);
-                        x_max = if app.plot_x_elapsed {
-                            crate::panels::sequencer::SequencerPanel::quantize_live_y_half_span(
-                                last.elapsed_secs.max(5.0) * 1.15,
-                            )
-                        } else {
-                            (expected_n + 1) as f64
-                        };
-                    }
-                    let mut first = true;
-                    let mut max_spec_ppm = 0.0_f64;
-                    for s in app
-                        .live_pre_samples
-                        .iter()
-                        .chain(app.live_post_samples.iter())
-                    {
-                        if s.spec_ppm.is_finite() && s.spec_ppm > 0.0 {
-                            max_spec_ppm = max_spec_ppm.max(s.spec_ppm);
-                        }
-                        let v = if is_strip_zero {
-                            s.raw_reading / z_scale
-                        } else if use_ppm {
-                            s.error_ppm
-                        } else {
-                            s.raw_reading
-                        };
-                        let live_tot_bar = if show_uncert_bars {
-                            let ref_u = s
-                                .tur
-                                .filter(|&t| t > 0.0)
-                                .map(|t| s.spec_ppm.abs() / t)
-                                .unwrap_or(0.0);
-                            let u_ppm = s.spec_ppm.abs().hypot(ref_u);
-                            if is_strip_zero {
-                                let u_si = (u_ppm * 1e-6) * zero_fs_si;
-                                (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
-                            } else if use_ppm {
-                                u_ppm
-                            } else {
-                                (u_ppm * 1e-6) * s.nominal.abs().max(1e-12)
-                            }
-                        } else {
-                            0.0
-                        };
-                        if first {
-                            y_min = v - live_tot_bar;
-                            y_max = v + live_tot_bar;
-                            first = false;
-                        } else {
-                            y_min = y_min.min(v - live_tot_bar);
-                            y_max = y_max.max(v + live_tot_bar);
-                        }
-                    }
-                    if is_strip_zero {
-                        let sp_z = (spec_abs_si / z_scale).max(1e-9);
-                        let req_half = y_min
-                            .abs()
-                            .max(y_max.abs())
-                            .max(if app.show_spec_lines {
-                                sp_z * 1.25
-                            } else {
-                                sp_z * 0.5
-                            })
-                            .max(1e-6);
-                        let q_half =
-                            crate::panels::sequencer::SequencerPanel::quantize_live_y_half_span(
-                                req_half,
-                            );
-                        y_min = -q_half;
-                        y_max = q_half;
-                    } else if use_ppm {
-                        let req_half = y_min
-                            .abs()
-                            .max(y_max.abs())
-                            .max(if app.show_spec_lines && max_spec_ppm > 0.0 {
-                                max_spec_ppm * 1.25
-                            } else {
-                                0.5
-                            })
-                            .max(0.5);
-                        let q_half =
-                            crate::panels::sequencer::SequencerPanel::quantize_live_y_half_span(
-                                req_half,
-                            );
-                        y_min = -q_half;
-                        y_max = q_half;
-                    }
+                    crate::theme::draw_external_legend(ui, pal, &entries);
                 }
-                let pad_y = if app.selected_result_idx.is_none() && (use_ppm || is_strip_zero) {
-                    0.0
+                ui.add_space(2.0);
+                let mut plot = interactive_plot("cal5700_strip_chart", strip_nonce)
+                    .y_grid_spacer(bounded_dynamic_y_grid_spacer(strip_h, strip_spec_tick))
+                    .y_axis_formatter(bounded_dynamic_y_axis_formatter(strip_spec_tick))
+                    .y_axis_min_width(52.0)
+                    .y_axis_label(y_lbl)
+                    .label_formatter(move |name, val| {
+                        let x_txt = if hover_x_time {
+                            let (ts_u, el_s) = pandora_core::plot_x_to_timestamp_and_elapsed(
+                                time_mode,
+                                val.x,
+                                burst_origin_unix,
+                            );
+                            format!(
+                                "{} (Elapsed {})",
+                                pandora_core::format_utc_timestamp_full(ts_u),
+                                pandora_core::format_elapsed_engineering(el_s)
+                            )
+                        } else {
+                            format!("Sample #{:.0}", val.x)
+                        };
+                        if name.is_empty() {
+                            format!("{x_txt}\n{:+.hover_dec$} {hover_u}", val.y)
+                        } else {
+                            format!("{name}\n{x_txt}: {:+.hover_dec$} {hover_u}", val.y)
+                        }
+                    });
+                if use_time_x {
+                    plot =
+                        crate::theme::configure_time_axis_plot(plot, time_mode, live_x_span, None);
                 } else {
-                    ((y_max - y_min).abs() * 0.15).max(1e-6)
-                };
-                let strip_x_bounds = if use_time_x && time_mode.is_timestamp() {
-                    (burst_origin_unix, burst_origin_unix + x_max)
-                } else {
-                    (0.0, x_max)
-                };
-                crate::theme::apply_time_axis_plot_zoom_and_bounds(
-                    plot_ui,
-                    "cal5700_strip_chart",
-                    strip_nonce,
-                    if use_time_x {
-                        time_mode
-                    } else {
-                        pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch
-                    },
-                    strip_x_bounds,
-                    (y_min - pad_y, y_max + pad_y),
-                    None,
-                    None,
-                );
-                if let Some(sel_idx) = app.selected_result_idx {
-                    if let Some(r) = app.completed_results.get(sel_idx) {
-                        if !as_returned || overlay {
-                            let pre_series: Vec<[f64; 2]> = if is_strip_zero {
-                                r.pre_stats
-                                    .readings
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, &y)| [i as f64 + 1.0, y / z_scale])
-                                    .collect()
+                    plot = plot.x_axis_label(x_lbl);
+                }
+
+                let strip_resp = plot.show(ui, |plot_ui| {
+                    let mut x_max = 10.0_f64;
+                    let mut y_min = -1.0_f64;
+                    let mut y_max = 1.0_f64;
+                    if let Some(sel_idx) = app.selected_result_idx {
+                        if let Some(r) = app.completed_results.get(sel_idx) {
+                            let shown = stage_stats(r, as_returned).unwrap_or(&r.pre_stats);
+                            let vals: Vec<f64> = if is_strip_zero {
+                                shown.readings.iter().map(|&v| v / z_scale).collect()
                             } else if use_ppm {
-                                r.pre_stats
-                                    .errors_ppm
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, &y)| [i as f64 + 1.0, y])
-                                    .collect()
+                                shown.errors_ppm.clone()
                             } else {
-                                r.pre_stats
-                                    .readings
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, &y)| [i as f64 + 1.0, y])
-                                    .collect()
+                                shown.readings.clone()
                             };
-                            let pre_bar = if show_uncert_bars {
-                                let u_ppm = r.total_uncertainty_ppm(&r.pre_stats).abs();
+                            x_max = (vals.len().max(2) as f64) + 1.0;
+                            let tot_bar = if show_uncert_bars {
+                                let u_ppm = r.total_uncertainty_ppm(shown).abs();
                                 if is_strip_zero {
-                                    let u_si =
-                                        (u_ppm * 1e-6) * r.zero_scale(&r.pre_stats).max(zero_fs_si);
+                                    let u_si = (u_ppm * 1e-6) * r.zero_scale(shown).max(zero_fs_si);
                                     (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
                                 } else if use_ppm {
                                     u_ppm
@@ -1622,338 +1469,525 @@ impl PlotsPanel {
                             } else {
                                 0.0
                             };
-                            if pre_bar > 0.0 {
-                                Self::draw_vertical_error_bars(
-                                    plot_ui,
-                                    &pre_series,
-                                    pre_bar,
-                                    0.14,
-                                    pal.pass.gamma_multiply(0.55),
-                                    Some(&format!("±Total Uncert ({y_unit_lbl})")),
-                                );
-                            }
-                            plot_ui.line(
-                                Line::new(pre_series.clone())
-                                    .name(format!("{} As-Found", r.point_label))
-                                    .width(2.0_f32)
-                                    .color(pal.pass),
-                            );
-                            plot_ui.points(
-                                Points::new(pre_series.clone())
-                                    .name("As-Found Samples")
-                                    .radius(4.4_f32)
-                                    .shape(MarkerShape::Diamond)
-                                    .color(pal.pass),
-                            );
-                            cursor_readout = update_and_draw_ab_delta_cursors(
-                                plot_ui,
-                                pal,
-                                "cal5700_strip_chart",
-                                &y_unit_lbl,
-                                "rdg",
-                                &pre_series,
-                            );
-
-                            if !r.pre_stats.outlier_indices.is_empty() {
-                                let out_pts: Vec<[f64; 2]> = r
-                                    .pre_stats
-                                    .outlier_indices
-                                    .iter()
-                                    .filter_map(|&oi| {
-                                        let y = if is_strip_zero {
-                                            (*r.pre_stats.readings.get(oi)?) / z_scale
-                                        } else if use_ppm {
-                                            *r.pre_stats.errors_ppm.get(oi)?
-                                        } else {
-                                            *r.pre_stats.readings.get(oi)?
-                                        };
-                                        Some([oi as f64 + 1.0, y])
-                                    })
-                                    .collect();
-                                plot_ui.points(
-                                    Points::new(out_pts)
-                                        .name("Hampel/MAD Outlier")
-                                        .radius(7.0_f32)
-                                        .color(pal.bad),
-                                );
-                            }
-                        }
-
-                        if let Some(ps) = r.post_stats.as_ref().filter(|_| as_returned || overlay) {
-                            let post_series: Vec<[f64; 2]> = if is_strip_zero {
-                                ps.readings
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, &y)| [i as f64 + 1.0, y / z_scale])
-                                    .collect()
-                            } else if use_ppm {
-                                ps.errors_ppm
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, &y)| [i as f64 + 1.0, y])
-                                    .collect()
-                            } else {
-                                ps.readings
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, &y)| [i as f64 + 1.0, y])
-                                    .collect()
-                            };
-                            let post_bar = if show_uncert_bars {
-                                let u_ppm = r.total_uncertainty_ppm(ps).abs();
-                                if is_strip_zero {
-                                    let u_si = (u_ppm * 1e-6) * r.zero_scale(ps).max(zero_fs_si);
-                                    (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
-                                } else if use_ppm {
-                                    u_ppm
-                                } else {
-                                    (u_ppm * 1e-6) * r.nominal.abs().max(1e-12)
+                            if let Some(&v0) = vals.first() {
+                                y_min = v0 - tot_bar;
+                                y_max = v0 + tot_bar;
+                                for &v in &vals {
+                                    y_min = y_min.min(v - tot_bar);
+                                    y_max = y_max.max(v + tot_bar);
                                 }
-                            } else {
-                                0.0
-                            };
-                            if post_bar > 0.0 {
-                                Self::draw_vertical_error_bars(
-                                    plot_ui,
-                                    &post_series,
-                                    post_bar,
-                                    0.14,
-                                    pal.good.gamma_multiply(0.55),
-                                    None,
-                                );
                             }
-                            plot_ui.line(
-                                Line::new(post_series.clone())
-                                    .name(format!("{} As-Returned", r.point_label))
-                                    .width(2.2_f32)
-                                    .color(pal.good),
-                            );
-                            plot_ui.points(
-                                Points::new(post_series)
-                                    .name("As-Returned Samples")
-                                    .radius(4.4_f32)
-                                    .shape(MarkerShape::Circle)
-                                    .color(pal.good),
-                            );
-                        }
-
-                        let active = stage_stats(r, as_returned).unwrap_or(&r.pre_stats);
-                        if is_strip_zero {
-                            let mean_z = active.mean / z_scale;
-                            let sigma_z = active.stdev_si() / z_scale;
-                            let spec_z = (spec_abs_si / z_scale).max(1e-9);
-                            plot_ui.hline(
-                                HLine::new(mean_z)
-                                    .name(format!("Mean ({z_unit})"))
-                                    .color(pal.good),
-                            );
-                            if app.show_sigma_band && sigma_z > 0.0 && active.readings.len() >= 2 {
-                                let n = active.readings.len() as f64;
-                                let poly = vec![
-                                    [1.0, mean_z - sigma_z],
-                                    [n, mean_z - sigma_z],
-                                    [n, mean_z + sigma_z],
-                                    [1.0, mean_z + sigma_z],
-                                ];
-                                plot_ui.polygon(
-                                    Polygon::new(PlotPoints::from(poly))
-                                        .name(format!("±1σ Band ({z_unit})"))
-                                        .fill_color(pal.weak.gamma_multiply(0.14))
-                                        .stroke(egui::Stroke::new(
-                                            0.9_f32,
-                                            pal.weak.gamma_multiply(0.55),
-                                        )),
-                                );
-                            }
-                            if app.show_spec_lines && spec_z > 0.0 {
-                                plot_ui.hline(
-                                    HLine::new(spec_z)
-                                        .style(LineStyle::Dashed { length: 8.0 })
-                                        .color(pal.bad)
-                                        .name(format!("+Spec (+{spec_z:.z_dec$} {z_unit})")),
-                                );
-                                plot_ui.hline(
-                                    HLine::new(-spec_z)
-                                        .style(LineStyle::Dashed { length: 8.0 })
-                                        .color(pal.bad)
-                                        .name(format!("-Spec (-{spec_z:.z_dec$} {z_unit})")),
-                                );
-                            }
-                        } else if use_ppm {
-                            plot_ui.hline(
-                                HLine::new(active.mean_ppm)
-                                    .name("Mean (ppm)")
-                                    .color(pal.good),
-                            );
-                            if app.show_sigma_band
-                                && active.stdev_ppm > 0.0
-                                && active.errors_ppm.len() >= 2
-                            {
-                                let n = active.errors_ppm.len() as f64;
-                                let poly = vec![
-                                    [1.0, active.mean_ppm - active.stdev_ppm],
-                                    [n, active.mean_ppm - active.stdev_ppm],
-                                    [n, active.mean_ppm + active.stdev_ppm],
-                                    [1.0, active.mean_ppm + active.stdev_ppm],
-                                ];
-                                plot_ui.polygon(
-                                    Polygon::new(PlotPoints::from(poly))
-                                        .name("±1σ Band")
-                                        .fill_color(pal.weak.gamma_multiply(0.14))
-                                        .stroke(egui::Stroke::new(
-                                            0.9_f32,
-                                            pal.weak.gamma_multiply(0.55),
-                                        )),
-                                );
-                            }
-                            if app.show_spec_lines && r.spec_ppm > 0.0 {
-                                plot_ui.hline(
-                                    HLine::new(r.spec_ppm)
-                                        .style(LineStyle::Dashed { length: 8.0 })
-                                        .color(pal.bad)
-                                        .name("+Spec Limit"),
-                                );
-                                plot_ui.hline(
-                                    HLine::new(-r.spec_ppm)
-                                        .style(LineStyle::Dashed { length: 8.0 })
-                                        .color(pal.bad)
-                                        .name("-Spec Limit"),
-                                );
-                            }
-                            if app.show_drift_line
-                                && active.is_trending
-                                && active.errors_ppm.len() >= 2
-                            {
-                                let n = active.errors_ppm.len();
-                                let xm = (n - 1) as f64 * 0.5;
-                                let y0 = active.mean_ppm + active.slope_ppm_per_read * (0.0 - xm);
-                                let y1 = active.mean_ppm
-                                    + active.slope_ppm_per_read * ((n - 1) as f64 - xm);
-                                plot_ui.line(
-                                    Line::new(vec![[1.0, y0], [n as f64, y1]])
-                                        .name("Student-t Settling Trend")
-                                        .color(pal.weak),
-                                );
+                            if is_strip_zero && app.show_spec_lines {
+                                let sp_z = (spec_abs_si / z_scale).max(1e-9);
+                                y_min = y_min.min(-sp_z * 1.15);
+                                y_max = y_max.max(sp_z * 1.15);
+                            } else if use_ppm && r.spec_ppm > 0.0 && app.show_spec_lines {
+                                y_min = y_min.min(-r.spec_ppm * 1.1);
+                                y_max = y_max.max(r.spec_ppm * 1.1);
                             }
                         }
-                        return;
-                    }
-                }
-
-                // Live streaming burst
-                if !app.live_pre_samples.is_empty() {
-                    let pre_pts: Vec<[f64; 2]> = app
-                        .live_pre_samples
-                        .iter()
-                        .map(|s| {
-                            let x = if app.plot_x_elapsed {
-                                match time_mode {
-                                    pandora_core::GraphTimeAxisMode::Timestamp => {
-                                        burst_origin_unix + s.elapsed_secs
-                                    }
-                                    pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => {
-                                        s.elapsed_secs
-                                    }
-                                }
+                    } else if !app.live_pre_samples.is_empty() {
+                        if let Some(last) = app.live_pre_samples.last() {
+                            let expected_n = last
+                                .target_samples
+                                .max(last.sample_index + 1)
+                                .max(
+                                    app.config
+                                        .readings_per_point
+                                        .saturating_add(app.config.discard_first_readings),
+                                )
+                                .max(4);
+                            x_max = if app.plot_x_elapsed {
+                                crate::panels::sequencer::SequencerPanel::quantize_live_y_half_span(
+                                    last.elapsed_secs.max(5.0) * 1.15,
+                                )
                             } else {
-                                (s.sample_index + 1) as f64
+                                (expected_n + 1) as f64
                             };
-                            let y = if is_strip_zero {
+                        }
+                        let mut first = true;
+                        let mut max_spec_ppm = 0.0_f64;
+                        for s in app
+                            .live_pre_samples
+                            .iter()
+                            .chain(app.live_post_samples.iter())
+                        {
+                            if s.spec_ppm.is_finite() && s.spec_ppm > 0.0 {
+                                max_spec_ppm = max_spec_ppm.max(s.spec_ppm);
+                            }
+                            let v = if is_strip_zero {
                                 s.raw_reading / z_scale
                             } else if use_ppm {
                                 s.error_ppm
                             } else {
                                 s.raw_reading
                             };
-                            [x, y]
-                        })
-                        .collect();
-                    if show_uncert_bars {
-                        if let Some(s0) = app.live_pre_samples.first() {
-                            let ref_u = s0
-                                .tur
-                                .filter(|&t| t > 0.0)
-                                .map(|t| s0.spec_ppm.abs() / t)
-                                .unwrap_or(0.0);
-                            let u_ppm = s0.spec_ppm.abs().hypot(ref_u);
-                            let live_bar = if is_strip_zero {
-                                let u_si = (u_ppm * 1e-6) * zero_fs_si;
-                                (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
-                            } else if use_ppm {
-                                u_ppm
+                            let live_tot_bar = if show_uncert_bars {
+                                let ref_u = s
+                                    .tur
+                                    .filter(|&t| t > 0.0)
+                                    .map(|t| s.spec_ppm.abs() / t)
+                                    .unwrap_or(0.0);
+                                let u_ppm = s.spec_ppm.abs().hypot(ref_u);
+                                if is_strip_zero {
+                                    let u_si = (u_ppm * 1e-6) * zero_fs_si;
+                                    (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
+                                } else if use_ppm {
+                                    u_ppm
+                                } else {
+                                    (u_ppm * 1e-6) * s.nominal.abs().max(1e-12)
+                                }
                             } else {
-                                (u_ppm * 1e-6) * s0.nominal.abs().max(1e-12)
+                                0.0
                             };
-                            let cap_w = (x_max * 0.012).max(0.08);
-                            if live_bar > 0.0 {
-                                Self::draw_vertical_error_bars(
+                            if first {
+                                y_min = v - live_tot_bar;
+                                y_max = v + live_tot_bar;
+                                first = false;
+                            } else {
+                                y_min = y_min.min(v - live_tot_bar);
+                                y_max = y_max.max(v + live_tot_bar);
+                            }
+                        }
+                        if is_strip_zero {
+                            let sp_z = (spec_abs_si / z_scale).max(1e-9);
+                            let req_half = y_min
+                                .abs()
+                                .max(y_max.abs())
+                                .max(if app.show_spec_lines {
+                                    sp_z * 1.25
+                                } else {
+                                    sp_z * 0.5
+                                })
+                                .max(1e-6);
+                            let q_half =
+                                crate::panels::sequencer::SequencerPanel::quantize_live_y_half_span(
+                                    req_half,
+                                );
+                            y_min = -q_half;
+                            y_max = q_half;
+                        } else if use_ppm {
+                            let req_half = y_min
+                                .abs()
+                                .max(y_max.abs())
+                                .max(if app.show_spec_lines && max_spec_ppm > 0.0 {
+                                    max_spec_ppm * 1.25
+                                } else {
+                                    0.5
+                                })
+                                .max(0.5);
+                            let q_half =
+                                crate::panels::sequencer::SequencerPanel::quantize_live_y_half_span(
+                                    req_half,
+                                );
+                            y_min = -q_half;
+                            y_max = q_half;
+                        }
+                    }
+                    let pad_y = if app.selected_result_idx.is_none() && (use_ppm || is_strip_zero) {
+                        0.0
+                    } else {
+                        ((y_max - y_min).abs() * 0.15).max(1e-6)
+                    };
+                    let strip_x_bounds = if use_time_x && time_mode.is_timestamp() {
+                        (burst_origin_unix, burst_origin_unix + x_max)
+                    } else {
+                        (0.0, x_max)
+                    };
+                    crate::theme::apply_time_axis_plot_zoom_and_bounds(
+                        plot_ui,
+                        "cal5700_strip_chart",
+                        strip_nonce,
+                        if use_time_x {
+                            time_mode
+                        } else {
+                            pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch
+                        },
+                        strip_x_bounds,
+                        (y_min - pad_y, y_max + pad_y),
+                        None,
+                        None,
+                    );
+                    if let Some(sel_idx) = app.selected_result_idx {
+                        if let Some(r) = app.completed_results.get(sel_idx) {
+                            if !as_returned || overlay {
+                                let pre_series: Vec<[f64; 2]> = if is_strip_zero {
+                                    r.pre_stats
+                                        .readings
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, &y)| [i as f64 + 1.0, y / z_scale])
+                                        .collect()
+                                } else if use_ppm {
+                                    r.pre_stats
+                                        .errors_ppm
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, &y)| [i as f64 + 1.0, y])
+                                        .collect()
+                                } else {
+                                    r.pre_stats
+                                        .readings
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, &y)| [i as f64 + 1.0, y])
+                                        .collect()
+                                };
+                                let pre_bar = if show_uncert_bars {
+                                    let u_ppm = r.total_uncertainty_ppm(&r.pre_stats).abs();
+                                    if is_strip_zero {
+                                        let u_si = (u_ppm * 1e-6)
+                                            * r.zero_scale(&r.pre_stats).max(zero_fs_si);
+                                        (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
+                                    } else if use_ppm {
+                                        u_ppm
+                                    } else {
+                                        (u_ppm * 1e-6) * r.nominal.abs().max(1e-12)
+                                    }
+                                } else {
+                                    0.0
+                                };
+                                if pre_bar > 0.0 {
+                                    Self::draw_vertical_error_bars(
+                                        plot_ui,
+                                        &pre_series,
+                                        pre_bar,
+                                        0.14,
+                                        pal.pass.gamma_multiply(0.55),
+                                        Some(&format!("±Total Uncert ({y_unit_lbl})")),
+                                    );
+                                }
+                                plot_ui.line(
+                                    Line::new(pre_series.clone())
+                                        .name(format!("{} As-Found", r.point_label))
+                                        .width(2.0_f32)
+                                        .color(pal.pass),
+                                );
+                                plot_ui.points(
+                                    Points::new(pre_series.clone())
+                                        .name("As-Found Samples")
+                                        .radius(4.4_f32)
+                                        .shape(MarkerShape::Diamond)
+                                        .color(pal.pass),
+                                );
+                                cursor_readout = update_and_draw_ab_delta_cursors(
                                     plot_ui,
-                                    &pre_pts,
-                                    live_bar,
-                                    cap_w,
-                                    pal.pass.gamma_multiply(0.55),
-                                    Some(&format!("±Total Uncert ({y_unit_lbl})")),
+                                    pal,
+                                    "cal5700_strip_chart",
+                                    &y_unit_lbl,
+                                    "rdg",
+                                    &pre_series,
+                                );
+
+                                if !r.pre_stats.outlier_indices.is_empty() {
+                                    let out_pts: Vec<[f64; 2]> = r
+                                        .pre_stats
+                                        .outlier_indices
+                                        .iter()
+                                        .filter_map(|&oi| {
+                                            let y = if is_strip_zero {
+                                                (*r.pre_stats.readings.get(oi)?) / z_scale
+                                            } else if use_ppm {
+                                                *r.pre_stats.errors_ppm.get(oi)?
+                                            } else {
+                                                *r.pre_stats.readings.get(oi)?
+                                            };
+                                            Some([oi as f64 + 1.0, y])
+                                        })
+                                        .collect();
+                                    plot_ui.points(
+                                        Points::new(out_pts)
+                                            .name("Hampel/MAD Outlier")
+                                            .radius(7.0_f32)
+                                            .color(pal.bad),
+                                    );
+                                }
+                            }
+
+                            if let Some(ps) =
+                                r.post_stats.as_ref().filter(|_| as_returned || overlay)
+                            {
+                                let post_series: Vec<[f64; 2]> = if is_strip_zero {
+                                    ps.readings
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, &y)| [i as f64 + 1.0, y / z_scale])
+                                        .collect()
+                                } else if use_ppm {
+                                    ps.errors_ppm
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, &y)| [i as f64 + 1.0, y])
+                                        .collect()
+                                } else {
+                                    ps.readings
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, &y)| [i as f64 + 1.0, y])
+                                        .collect()
+                                };
+                                let post_bar = if show_uncert_bars {
+                                    let u_ppm = r.total_uncertainty_ppm(ps).abs();
+                                    if is_strip_zero {
+                                        let u_si =
+                                            (u_ppm * 1e-6) * r.zero_scale(ps).max(zero_fs_si);
+                                        (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
+                                    } else if use_ppm {
+                                        u_ppm
+                                    } else {
+                                        (u_ppm * 1e-6) * r.nominal.abs().max(1e-12)
+                                    }
+                                } else {
+                                    0.0
+                                };
+                                if post_bar > 0.0 {
+                                    Self::draw_vertical_error_bars(
+                                        plot_ui,
+                                        &post_series,
+                                        post_bar,
+                                        0.14,
+                                        pal.good.gamma_multiply(0.55),
+                                        None,
+                                    );
+                                }
+                                plot_ui.line(
+                                    Line::new(post_series.clone())
+                                        .name(format!("{} As-Returned", r.point_label))
+                                        .width(2.2_f32)
+                                        .color(pal.good),
+                                );
+                                plot_ui.points(
+                                    Points::new(post_series)
+                                        .name("As-Returned Samples")
+                                        .radius(4.4_f32)
+                                        .shape(MarkerShape::Circle)
+                                        .color(pal.good),
+                                );
+                            }
+
+                            let active = stage_stats(r, as_returned).unwrap_or(&r.pre_stats);
+                            if is_strip_zero {
+                                let mean_z = active.mean / z_scale;
+                                let sigma_z = active.stdev_si() / z_scale;
+                                let spec_z = (spec_abs_si / z_scale).max(1e-9);
+                                plot_ui.hline(
+                                    HLine::new(mean_z)
+                                        .name(format!("Mean ({z_unit})"))
+                                        .color(pal.good),
+                                );
+                                if app.show_sigma_band
+                                    && sigma_z > 0.0
+                                    && active.readings.len() >= 2
+                                {
+                                    let n = active.readings.len() as f64;
+                                    let poly = vec![
+                                        [1.0, mean_z - sigma_z],
+                                        [n, mean_z - sigma_z],
+                                        [n, mean_z + sigma_z],
+                                        [1.0, mean_z + sigma_z],
+                                    ];
+                                    plot_ui.polygon(
+                                        Polygon::new(PlotPoints::from(poly))
+                                            .name(format!("±1σ Band ({z_unit})"))
+                                            .fill_color(pal.weak.gamma_multiply(0.14))
+                                            .stroke(egui::Stroke::new(
+                                                0.9_f32,
+                                                pal.weak.gamma_multiply(0.55),
+                                            )),
+                                    );
+                                }
+                                if app.show_spec_lines && spec_z > 0.0 {
+                                    plot_ui.hline(
+                                        HLine::new(spec_z)
+                                            .style(LineStyle::Dashed { length: 8.0 })
+                                            .color(pal.bad)
+                                            .name(format!("+Spec (+{spec_z:.z_dec$} {z_unit})")),
+                                    );
+                                    plot_ui.hline(
+                                        HLine::new(-spec_z)
+                                            .style(LineStyle::Dashed { length: 8.0 })
+                                            .color(pal.bad)
+                                            .name(format!("-Spec (-{spec_z:.z_dec$} {z_unit})")),
+                                    );
+                                }
+                            } else if use_ppm {
+                                plot_ui.hline(
+                                    HLine::new(active.mean_ppm)
+                                        .name("Mean (ppm)")
+                                        .color(pal.good),
+                                );
+                                if app.show_sigma_band
+                                    && active.stdev_ppm > 0.0
+                                    && active.errors_ppm.len() >= 2
+                                {
+                                    let n = active.errors_ppm.len() as f64;
+                                    let poly = vec![
+                                        [1.0, active.mean_ppm - active.stdev_ppm],
+                                        [n, active.mean_ppm - active.stdev_ppm],
+                                        [n, active.mean_ppm + active.stdev_ppm],
+                                        [1.0, active.mean_ppm + active.stdev_ppm],
+                                    ];
+                                    plot_ui.polygon(
+                                        Polygon::new(PlotPoints::from(poly))
+                                            .name("±1σ Band")
+                                            .fill_color(pal.weak.gamma_multiply(0.14))
+                                            .stroke(egui::Stroke::new(
+                                                0.9_f32,
+                                                pal.weak.gamma_multiply(0.55),
+                                            )),
+                                    );
+                                }
+                                if app.show_spec_lines && r.spec_ppm > 0.0 {
+                                    plot_ui.hline(
+                                        HLine::new(r.spec_ppm)
+                                            .style(LineStyle::Dashed { length: 8.0 })
+                                            .color(pal.bad)
+                                            .name("+Spec Limit"),
+                                    );
+                                    plot_ui.hline(
+                                        HLine::new(-r.spec_ppm)
+                                            .style(LineStyle::Dashed { length: 8.0 })
+                                            .color(pal.bad)
+                                            .name("-Spec Limit"),
+                                    );
+                                }
+                                if app.show_drift_line
+                                    && active.is_trending
+                                    && active.errors_ppm.len() >= 2
+                                {
+                                    let n = active.errors_ppm.len();
+                                    let xm = (n - 1) as f64 * 0.5;
+                                    let y0 =
+                                        active.mean_ppm + active.slope_ppm_per_read * (0.0 - xm);
+                                    let y1 = active.mean_ppm
+                                        + active.slope_ppm_per_read * ((n - 1) as f64 - xm);
+                                    plot_ui.line(
+                                        Line::new(vec![[1.0, y0], [n as f64, y1]])
+                                            .name("Student-t Settling Trend")
+                                            .color(pal.weak),
+                                    );
+                                }
+                            }
+                            return;
+                        }
+                    }
+
+                    // Live streaming burst
+                    if !app.live_pre_samples.is_empty() {
+                        let pre_pts: Vec<[f64; 2]> = app
+                            .live_pre_samples
+                            .iter()
+                            .map(|s| {
+                                let x = if app.plot_x_elapsed {
+                                    match time_mode {
+                                        pandora_core::GraphTimeAxisMode::Timestamp => {
+                                            burst_origin_unix + s.elapsed_secs
+                                        }
+                                        pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => {
+                                            s.elapsed_secs
+                                        }
+                                    }
+                                } else {
+                                    (s.sample_index + 1) as f64
+                                };
+                                let y = if is_strip_zero {
+                                    s.raw_reading / z_scale
+                                } else if use_ppm {
+                                    s.error_ppm
+                                } else {
+                                    s.raw_reading
+                                };
+                                [x, y]
+                            })
+                            .collect();
+                        if show_uncert_bars {
+                            if let Some(s0) = app.live_pre_samples.first() {
+                                let ref_u = s0
+                                    .tur
+                                    .filter(|&t| t > 0.0)
+                                    .map(|t| s0.spec_ppm.abs() / t)
+                                    .unwrap_or(0.0);
+                                let u_ppm = s0.spec_ppm.abs().hypot(ref_u);
+                                let live_bar = if is_strip_zero {
+                                    let u_si = (u_ppm * 1e-6) * zero_fs_si;
+                                    (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
+                                } else if use_ppm {
+                                    u_ppm
+                                } else {
+                                    (u_ppm * 1e-6) * s0.nominal.abs().max(1e-12)
+                                };
+                                let cap_w = (x_max * 0.012).max(0.08);
+                                if live_bar > 0.0 {
+                                    Self::draw_vertical_error_bars(
+                                        plot_ui,
+                                        &pre_pts,
+                                        live_bar,
+                                        cap_w,
+                                        pal.pass.gamma_multiply(0.55),
+                                        Some(&format!("±Total Uncert ({y_unit_lbl})")),
+                                    );
+                                }
+                            }
+                        }
+                        plot_ui.line(
+                            Line::new(pre_pts.clone())
+                                .name(format!("Live Pre ({})", app.active_point_label))
+                                .width(2.0_f32)
+                                .color(pal.pass),
+                        );
+                        plot_ui
+                            .points(Points::new(pre_pts.clone()).radius(4.4_f32).color(pal.pass));
+                        cursor_readout = update_and_draw_ab_delta_cursors(
+                            plot_ui,
+                            pal,
+                            "cal5700_strip_chart",
+                            &y_unit_lbl,
+                            if app.plot_x_elapsed { "s" } else { "rdg" },
+                            &pre_pts,
+                        );
+
+                        if app.show_spec_lines && is_strip_zero {
+                            let sp_z = (spec_abs_si / z_scale).max(1e-9);
+                            plot_ui.hline(
+                                HLine::new(sp_z)
+                                    .style(LineStyle::Dashed { length: 8.0 })
+                                    .color(pal.bad)
+                                    .name(format!("+Spec (+{sp_z:.z_dec$} {z_unit})")),
+                            );
+                            plot_ui.hline(
+                                HLine::new(-sp_z)
+                                    .style(LineStyle::Dashed { length: 8.0 })
+                                    .color(pal.bad)
+                                    .name(format!("-Spec (-{sp_z:.z_dec$} {z_unit})")),
+                            );
+                        } else if app.show_spec_lines && use_ppm {
+                            let sp = app.live_pre_samples[0].spec_ppm;
+                            if sp > 0.0 {
+                                plot_ui.hline(
+                                    HLine::new(sp)
+                                        .style(LineStyle::Dashed { length: 8.0 })
+                                        .color(pal.bad)
+                                        .name("+Spec Limit"),
+                                );
+                                plot_ui.hline(
+                                    HLine::new(-sp)
+                                        .style(LineStyle::Dashed { length: 8.0 })
+                                        .color(pal.bad)
+                                        .name("-Spec Limit"),
                                 );
                             }
                         }
-                    }
-                    plot_ui.line(
-                        Line::new(pre_pts.clone())
-                            .name(format!("Live Pre ({})", app.active_point_label))
-                            .width(2.0_f32)
-                            .color(pal.pass),
-                    );
-                    plot_ui.points(Points::new(pre_pts.clone()).radius(4.4_f32).color(pal.pass));
-                    cursor_readout = update_and_draw_ab_delta_cursors(
-                        plot_ui,
-                        pal,
-                        "cal5700_strip_chart",
-                        &y_unit_lbl,
-                        if app.plot_x_elapsed { "s" } else { "rdg" },
-                        &pre_pts,
-                    );
 
-                    if app.show_spec_lines && is_strip_zero {
-                        let sp_z = (spec_abs_si / z_scale).max(1e-9);
-                        plot_ui.hline(
-                            HLine::new(sp_z)
-                                .style(LineStyle::Dashed { length: 8.0 })
-                                .color(pal.bad)
-                                .name(format!("+Spec (+{sp_z:.z_dec$} {z_unit})")),
-                        );
-                        plot_ui.hline(
-                            HLine::new(-sp_z)
-                                .style(LineStyle::Dashed { length: 8.0 })
-                                .color(pal.bad)
-                                .name(format!("-Spec (-{sp_z:.z_dec$} {z_unit})")),
-                        );
-                    } else if app.show_spec_lines && use_ppm {
-                        let sp = app.live_pre_samples[0].spec_ppm;
-                        if sp > 0.0 {
-                            plot_ui.hline(
-                                HLine::new(sp)
-                                    .style(LineStyle::Dashed { length: 8.0 })
-                                    .color(pal.bad)
-                                    .name("+Spec Limit"),
-                            );
-                            plot_ui.hline(
-                                HLine::new(-sp)
-                                    .style(LineStyle::Dashed { length: 8.0 })
-                                    .color(pal.bad)
-                                    .name("-Spec Limit"),
-                            );
-                        }
-                    }
-
-                    if app.show_temp_overlay {
-                        if let Some(t0) = app.live_pre_samples.first().and_then(|s| s.meter_temp_c)
-                        {
-                            let t_pts: Vec<[f64; 2]> = app
-                                .live_pre_samples
-                                .iter()
-                                .filter_map(|s| {
-                                    let x = if app.plot_x_elapsed {
-                                        match time_mode {
+                        if app.show_temp_overlay {
+                            if let Some(t0) =
+                                app.live_pre_samples.first().and_then(|s| s.meter_temp_c)
+                            {
+                                let t_pts: Vec<[f64; 2]> = app
+                                    .live_pre_samples
+                                    .iter()
+                                    .filter_map(|s| {
+                                        let x = if app.plot_x_elapsed {
+                                            match time_mode {
                                             pandora_core::GraphTimeAxisMode::Timestamp => {
                                                 burst_origin_unix + s.elapsed_secs
                                             }
@@ -1961,93 +1995,94 @@ impl PlotsPanel {
                                                 s.elapsed_secs
                                             }
                                         }
-                                    } else {
-                                        (s.sample_index + 1) as f64
-                                    };
-                                    Some([x, (s.meter_temp_c? - t0) * 10.0])
-                                })
-                                .collect();
-                            plot_ui.line(
-                                Line::new(t_pts)
-                                    .name("3458A ΔT (0.1°C × 10)")
-                                    .color(pal.weak),
-                            );
-                        }
-                    }
-                }
-
-                if !app.live_post_samples.is_empty() {
-                    let post_pts: Vec<[f64; 2]> = app
-                        .live_post_samples
-                        .iter()
-                        .map(|s| {
-                            let x = if app.plot_x_elapsed {
-                                match time_mode {
-                                    pandora_core::GraphTimeAxisMode::Timestamp => {
-                                        burst_origin_unix + s.elapsed_secs
-                                    }
-                                    pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => {
-                                        s.elapsed_secs
-                                    }
-                                }
-                            } else {
-                                (s.sample_index + 1) as f64
-                            };
-                            let y = if is_strip_zero {
-                                s.raw_reading / z_scale
-                            } else if use_ppm {
-                                s.error_ppm
-                            } else {
-                                s.raw_reading
-                            };
-                            [x, y]
-                        })
-                        .collect();
-                    if show_uncert_bars {
-                        if let Some(s0) = app.live_post_samples.first() {
-                            let ref_u = s0
-                                .tur
-                                .filter(|&t| t > 0.0)
-                                .map(|t| s0.spec_ppm.abs() / t)
-                                .unwrap_or(0.0);
-                            let u_ppm = s0.spec_ppm.abs().hypot(ref_u);
-                            let live_bar = if is_strip_zero {
-                                let u_si = (u_ppm * 1e-6) * zero_fs_si;
-                                (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
-                            } else if use_ppm {
-                                u_ppm
-                            } else {
-                                (u_ppm * 1e-6) * s0.nominal.abs().max(1e-12)
-                            };
-                            let cap_w = (x_max * 0.012).max(0.08);
-                            if live_bar > 0.0 {
-                                Self::draw_vertical_error_bars(
-                                    plot_ui,
-                                    &post_pts,
-                                    live_bar,
-                                    cap_w,
-                                    pal.good.gamma_multiply(0.55),
-                                    None,
+                                        } else {
+                                            (s.sample_index + 1) as f64
+                                        };
+                                        Some([x, (s.meter_temp_c? - t0) * 10.0])
+                                    })
+                                    .collect();
+                                plot_ui.line(
+                                    Line::new(t_pts)
+                                        .name("3458A ΔT (0.1°C × 10)")
+                                        .color(pal.weak),
                                 );
                             }
                         }
                     }
-                    plot_ui.line(
-                        Line::new(post_pts.clone())
-                            .name(format!("Live Post ({})", app.active_point_label))
-                            .width(2.2_f32)
-                            .color(pal.good),
-                    );
-                    plot_ui.points(Points::new(post_pts).radius(4.4_f32).color(pal.good));
-                }
+
+                    if !app.live_post_samples.is_empty() {
+                        let post_pts: Vec<[f64; 2]> = app
+                            .live_post_samples
+                            .iter()
+                            .map(|s| {
+                                let x = if app.plot_x_elapsed {
+                                    match time_mode {
+                                        pandora_core::GraphTimeAxisMode::Timestamp => {
+                                            burst_origin_unix + s.elapsed_secs
+                                        }
+                                        pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => {
+                                            s.elapsed_secs
+                                        }
+                                    }
+                                } else {
+                                    (s.sample_index + 1) as f64
+                                };
+                                let y = if is_strip_zero {
+                                    s.raw_reading / z_scale
+                                } else if use_ppm {
+                                    s.error_ppm
+                                } else {
+                                    s.raw_reading
+                                };
+                                [x, y]
+                            })
+                            .collect();
+                        if show_uncert_bars {
+                            if let Some(s0) = app.live_post_samples.first() {
+                                let ref_u = s0
+                                    .tur
+                                    .filter(|&t| t > 0.0)
+                                    .map(|t| s0.spec_ppm.abs() / t)
+                                    .unwrap_or(0.0);
+                                let u_ppm = s0.spec_ppm.abs().hypot(ref_u);
+                                let live_bar = if is_strip_zero {
+                                    let u_si = (u_ppm * 1e-6) * zero_fs_si;
+                                    (if u_si > 0.0 { u_si } else { spec_abs_si }) / z_scale
+                                } else if use_ppm {
+                                    u_ppm
+                                } else {
+                                    (u_ppm * 1e-6) * s0.nominal.abs().max(1e-12)
+                                };
+                                let cap_w = (x_max * 0.012).max(0.08);
+                                if live_bar > 0.0 {
+                                    Self::draw_vertical_error_bars(
+                                        plot_ui,
+                                        &post_pts,
+                                        live_bar,
+                                        cap_w,
+                                        pal.good.gamma_multiply(0.55),
+                                        None,
+                                    );
+                                }
+                            }
+                        }
+                        plot_ui.line(
+                            Line::new(post_pts.clone())
+                                .name(format!("Live Post ({})", app.active_point_label))
+                                .width(2.2_f32)
+                                .color(pal.good),
+                        );
+                        plot_ui.points(Points::new(post_pts).radius(4.4_f32).color(pal.good));
+                    }
+                });
+                draw_plot_reset_zoom_button(
+                    ui,
+                    pal,
+                    &strip_resp.response,
+                    "cal5700_strip_chart",
+                    strip_nonce,
+                );
             });
-            draw_plot_reset_zoom_button(
-                ui,
-                pal,
-                &strip_resp.response,
-                "cal5700_strip_chart",
-                strip_nonce,
-            );
         });
         if let Some(delta_txt) = cursor_readout {
             ui.label(
@@ -2128,77 +2163,95 @@ impl PlotsPanel {
             })
             .collect();
         with_subtle_plot_grid(ui, pal, |ui| {
-            let pct_h = ui.available_height().max(120.0);
-            let plot_resp = interactive_plot("cal5700_pct_spec_bars", app.cal72_plot_bounds_nonce)
-                .legend(Legend::default())
-                .y_grid_spacer(bounded_dynamic_y_grid_spacer(pct_h, Some(100.0)))
-                .y_axis_formatter(bounded_dynamic_y_axis_formatter(Some(100.0)))
-                .x_axis_label("Test Point #")
-                .y_axis_label("% Total Uncert")
-                .show(ui, |plot_ui| {
-                    apply_time_plot_zoom_and_bounds(
-                        plot_ui,
-                        "cal5700_pct_spec_bars",
-                        app.cal72_plot_bounds_nonce,
-                        (0.0, bar_max_x),
-                        (-125.0, 125.0),
-                        None,
-                        None,
-                    );
-                    plot_ui.hline(HLine::new(100.0).color(pal.bad).name("+100% Spec Limit"));
-                    plot_ui.hline(HLine::new(-100.0).color(pal.bad).name("-100% Spec Limit"));
-                    plot_ui.hline(
-                        HLine::new(60.0)
-                            .style(LineStyle::Dotted { spacing: 5.0 })
-                            .color(pal.pass)
-                            .name("±60% Pass Band"),
-                    );
-                    plot_ui.hline(
-                        HLine::new(-60.0)
-                            .style(LineStyle::Dotted { spacing: 5.0 })
-                            .color(pal.pass),
-                    );
-                    plot_ui.hline(
-                        HLine::new(30.0)
-                            .style(LineStyle::Dashed { length: 5.0 })
-                            .color(pal.good)
-                            .name("±30% Good Band"),
-                    );
-                    plot_ui.hline(
-                        HLine::new(-30.0)
-                            .style(LineStyle::Dashed { length: 5.0 })
-                            .color(pal.good),
-                    );
-                    if !pre_bars.is_empty() {
-                        plot_ui.bar_chart(BarChart::new(pre_bars).name("As-Found (% Spec)"));
-                    }
-                    if !post_bars.is_empty() {
-                        plot_ui.bar_chart(BarChart::new(post_bars).name("As-Left (% Spec)"));
-                    }
-                    if crate::linked_plot::is_selecting_click(plot_ui.response()) {
-                        clicked_record = plot_ui
-                            .pointer_coordinate()
-                            .and_then(|p| crate::linked_plot::bar_record_at(p.x, record_count));
-                    }
-                    crate::theme::snap_generic_plot_point(plot_ui, pal, &overview_hover_pts)
-                });
-            draw_plot_reset_zoom_button(
-                ui,
-                pal,
-                &plot_resp.response,
-                "cal5700_pct_spec_bars",
-                app.cal72_plot_bounds_nonce,
-            );
-            if let Some(crate::theme::GenericPlotContextAction::ShowInTable(idx)) =
-                crate::theme::handle_generic_plot_hover_and_context_menu(
-                    &plot_resp.response,
+            let pct_h = (ui.available_height() - 38.0).max(60.0);
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                {
+                    use crate::theme::LegendGlyph;
+                    let entries = [
+                        (LegendGlyph::ShadedBand(pal.pass), "As-Found (% Spec)"),
+                        (LegendGlyph::ShadedBand(pal.good), "As-Left (% Spec)"),
+                        (LegendGlyph::DashedLine(pal.good), "±30% Good"),
+                        (LegendGlyph::DottedLine(pal.pass), "±60% Pass"),
+                        (LegendGlyph::SolidLine(pal.bad), "±100% Spec Limit"),
+                    ];
+                    crate::theme::draw_external_legend(ui, pal, &entries);
+                }
+                ui.add_space(2.0);
+                let plot_resp =
+                    interactive_plot("cal5700_pct_spec_bars", app.cal72_plot_bounds_nonce)
+                        .y_grid_spacer(bounded_dynamic_y_grid_spacer(pct_h, Some(100.0)))
+                        .y_axis_formatter(bounded_dynamic_y_axis_formatter(Some(100.0)))
+                        .x_axis_label("Test Point #")
+                        .y_axis_label("% Total Uncert")
+                        .show(ui, |plot_ui| {
+                            apply_time_plot_zoom_and_bounds(
+                                plot_ui,
+                                "cal5700_pct_spec_bars",
+                                app.cal72_plot_bounds_nonce,
+                                (0.0, bar_max_x),
+                                (-125.0, 125.0),
+                                None,
+                                None,
+                            );
+                            plot_ui
+                                .hline(HLine::new(100.0).color(pal.bad).name("+100% Spec Limit"));
+                            plot_ui
+                                .hline(HLine::new(-100.0).color(pal.bad).name("-100% Spec Limit"));
+                            plot_ui.hline(
+                                HLine::new(60.0)
+                                    .style(LineStyle::Dotted { spacing: 5.0 })
+                                    .color(pal.pass)
+                                    .name("±60% Pass Band"),
+                            );
+                            plot_ui.hline(
+                                HLine::new(-60.0)
+                                    .style(LineStyle::Dotted { spacing: 5.0 })
+                                    .color(pal.pass),
+                            );
+                            plot_ui.hline(
+                                HLine::new(30.0)
+                                    .style(LineStyle::Dashed { length: 5.0 })
+                                    .color(pal.good)
+                                    .name("±30% Good Band"),
+                            );
+                            plot_ui.hline(
+                                HLine::new(-30.0)
+                                    .style(LineStyle::Dashed { length: 5.0 })
+                                    .color(pal.good),
+                            );
+                            if !pre_bars.is_empty() {
+                                plot_ui
+                                    .bar_chart(BarChart::new(pre_bars).name("As-Found (% Spec)"));
+                            }
+                            if !post_bars.is_empty() {
+                                plot_ui
+                                    .bar_chart(BarChart::new(post_bars).name("As-Left (% Spec)"));
+                            }
+                            if crate::linked_plot::is_selecting_click(plot_ui.response()) {
+                                clicked_record = plot_ui.pointer_coordinate().and_then(|p| {
+                                    crate::linked_plot::bar_record_at(p.x, record_count)
+                                });
+                            }
+                            crate::theme::snap_generic_plot_point(plot_ui, pal, &overview_hover_pts)
+                        });
+                draw_plot_reset_zoom_button(
+                    ui,
                     pal,
-                    plot_resp.inner.as_ref(),
+                    &plot_resp.response,
                     "cal5700_pct_spec_bars",
-                )
-            {
-                clicked_record = Some(idx);
-            }
+                    app.cal72_plot_bounds_nonce,
+                );
+                if let Some(crate::theme::GenericPlotContextAction::ShowInTable(idx)) =
+                    crate::theme::handle_generic_plot_hover_and_context_menu(
+                        &plot_resp.response,
+                        pal,
+                        plot_resp.inner.as_ref(),
+                        "cal5700_pct_spec_bars",
+                    )
+                {
+                    clicked_record = Some(idx);
+                }
+            });
         });
         if let Some(i) = clicked_record {
             app.select_result_from_plot(i);
@@ -2227,36 +2280,47 @@ impl PlotsPanel {
 
             let n_bars = (bars.len().max(4) as f64) + 1.0;
             with_subtle_plot_grid(ui, pal, |ui| {
-                let vault_h = ui.available_height().max(120.0);
-                let vault_resp =
-                    interactive_plot("cal5700_vault_shift_plot", app.cal72_plot_bounds_nonce)
-                        .legend(Legend::default())
-                        .y_grid_spacer(bounded_dynamic_y_grid_spacer(vault_h, None))
-                        .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
-                        .x_axis_label("Changed Calibration Constant #")
-                        .y_axis_label("Shift (ppm Δ)")
-                        .show(ui, |plot_ui| {
-                            apply_time_plot_zoom_and_bounds(
-                                plot_ui,
-                                "cal5700_vault_shift_plot",
-                                app.cal72_plot_bounds_nonce,
-                                (0.0, n_bars),
-                                (-20.0, 20.0),
-                                None,
-                                None,
-                            );
-                            plot_ui.bar_chart(BarChart::new(bars).name(format!(
-                                "{} vs {} (ppm Δ)",
-                                diff.left_label, diff.right_label
-                            )));
-                        });
-                draw_plot_reset_zoom_button(
-                    ui,
-                    pal,
-                    &vault_resp.response,
-                    "cal5700_vault_shift_plot",
-                    app.cal72_plot_bounds_nonce,
-                );
+                let vault_h = (ui.available_height() - 38.0).max(60.0);
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    {
+                        use crate::theme::LegendGlyph;
+                        let lbl = format!("{} vs {} (ppm Δ)", diff.left_label, diff.right_label);
+                        crate::theme::draw_external_legend(
+                            ui,
+                            pal,
+                            &[(LegendGlyph::ShadedBand(pal.accent), lbl.as_str())],
+                        );
+                    }
+                    ui.add_space(2.0);
+                    let vault_resp =
+                        interactive_plot("cal5700_vault_shift_plot", app.cal72_plot_bounds_nonce)
+                            .y_grid_spacer(bounded_dynamic_y_grid_spacer(vault_h, None))
+                            .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
+                            .x_axis_label("Changed Calibration Constant #")
+                            .y_axis_label("Shift (ppm Δ)")
+                            .show(ui, |plot_ui| {
+                                apply_time_plot_zoom_and_bounds(
+                                    plot_ui,
+                                    "cal5700_vault_shift_plot",
+                                    app.cal72_plot_bounds_nonce,
+                                    (0.0, n_bars),
+                                    (-20.0, 20.0),
+                                    None,
+                                    None,
+                                );
+                                plot_ui.bar_chart(BarChart::new(bars).name(format!(
+                                    "{} vs {} (ppm Δ)",
+                                    diff.left_label, diff.right_label
+                                )));
+                            });
+                    draw_plot_reset_zoom_button(
+                        ui,
+                        pal,
+                        &vault_resp.response,
+                        "cal5700_vault_shift_plot",
+                        app.cal72_plot_bounds_nonce,
+                    );
+                });
             });
         } else {
             ui.add_space(24.0);
@@ -2665,7 +2729,7 @@ impl PlotsPanel {
         let x_lbl = if is_zero {
             format!("Measured Zero Offset ({})", dist.unit_label)
         } else if in_ppm {
-            "Deviation from Nominal (ppm)".to_string()
+            "Deviation from Standard (ppm)".to_string()
         } else {
             format!("Measured Value ({})", dist.unit_label)
         };
@@ -2722,176 +2786,190 @@ impl PlotsPanel {
         };
 
         with_subtle_plot_grid(ui, pal, |ui| {
-            let gum_h = ui.available_height().max(120.0);
-            let mut plot = interactive_plot("cal5700_gum_mc_plot", gum_nonce);
-            if gum_h >= 230.0 {
-                plot = plot.legend(
-                    Legend::default()
-                        .position(egui_plot::Corner::LeftTop)
-                        .background_alpha(0.72),
-                );
-            }
-            let unit_for_ticks = dist.unit_label.clone();
-            let plot_resp = plot
-                .y_grid_spacer(bounded_dynamic_y_grid_spacer(gum_h, None))
-                .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
-                .y_axis_min_width(48.0)
-                .x_axis_label(x_lbl)
-                .y_axis_label("Sample Count (per bin)")
-                .x_axis_formatter(move |mark, _range| {
-                    let v = mark.value + x_origin;
-                    if is_zero_fmt {
-                        let d = if mark.step_size.abs() < 1e-3 {
-                            4
-                        } else if mark.step_size.abs() < 0.1 {
-                            3
-                        } else {
-                            2
-                        };
-                        if v.abs() < mark.step_size.abs() * 1e-6 {
-                            format!("0 {unit_for_ticks}")
-                        } else {
-                            format!("{v:+.d$} {unit_for_ticks}")
-                        }
-                    } else if in_ppm_fmt {
-                        format!("{v:+.2}")
-                    } else if mark.step_size.abs() < 1e-4 {
-                        format!("{v:+.6}")
-                    } else if mark.step_size.abs() < 1e-2 {
-                        format!("{v:+.4}")
-                    } else {
-                        format!("{v:+.3}")
-                    }
-                })
-                .label_formatter(move |name, val| {
-                    let v = val.x + x_origin;
-                    if name.is_empty() {
-                        format!(
-                            "{v:+.hover_prec$} {unit_for_fmt}\nSamples / bin: {:.2}",
-                            val.y
-                        )
-                    } else {
-                        format!(
-                            "{name}\n{v:+.hover_prec$} {unit_for_fmt}\nSamples / bin: {:.2}",
-                            val.y
-                        )
-                    }
-                })
-                .show(ui, |plot_ui| {
-                    apply_plot_zoom_and_preset_bounds(
-                        plot_ui,
-                        "cal5700_gum_mc_plot",
-                        gum_nonce,
-                        (x_lo_rel - 0.14 * x_span, x_hi_rel + 0.14 * x_span),
-                        (0.0, y_peak * 1.18),
-                        None,
-                        None,
-                    );
-                    if !bars.is_empty() {
-                        plot_ui.bar_chart(
-                            BarChart::new(bars)
-                                .name(format!("Sample Count (n={})", dist.sample_count))
-                                .color(bar_fill),
-                        );
-                    }
-                    if !shifted_curve.is_empty() {
-                        plot_ui.line(
-                            Line::new(shifted_curve)
-                                .name(format!(
-                                    "GUM Expected Count (ν_eff={:.0})",
-                                    dist.effective_dof.min(999.0)
-                                ))
-                                .width(2.2_f32)
-                                .color(pal.cyan),
-                        );
-                    }
-                    plot_ui.vline(
-                        VLine::new(dist.interval_68.0 - x_origin)
-                            .name("68% Coverage")
-                            .style(LineStyle::Dashed { length: 4.0 })
-                            .width(1.3_f32)
-                            .color(pal.pass),
-                    );
-                    plot_ui.vline(
-                        VLine::new(dist.interval_68.1 - x_origin)
-                            .style(LineStyle::Dashed { length: 4.0 })
-                            .width(1.3_f32)
-                            .color(pal.pass),
-                    );
-                    plot_ui.vline(
-                        VLine::new(dist.interval_95.0 - x_origin)
-                            .name("95% Coverage")
-                            .style(LineStyle::Dashed { length: 6.0 })
-                            .width(1.5_f32)
-                            .color(pal.good),
-                    );
-                    plot_ui.vline(
-                        VLine::new(dist.interval_95.1 - x_origin)
-                            .style(LineStyle::Dashed { length: 6.0 })
-                            .width(1.5_f32)
-                            .color(pal.good),
-                    );
-                    plot_ui.vline(
-                        VLine::new(dist.interval_99.0 - x_origin)
-                            .name("99% Coverage")
-                            .style(LineStyle::Dotted { spacing: 4.0 })
-                            .width(1.3_f32)
-                            .color(pal.weak),
-                    );
-                    plot_ui.vline(
-                        VLine::new(dist.interval_99.1 - x_origin)
-                            .style(LineStyle::Dotted { spacing: 4.0 })
-                            .width(1.3_f32)
-                            .color(pal.weak),
-                    );
+            let gum_h = (ui.available_height() - 38.0).max(60.0);
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                {
+                    use crate::theme::LegendGlyph;
+                    let mut entries: Vec<(LegendGlyph, &str)> = vec![
+                        (LegendGlyph::ShadedBand(bar_fill), "Sample Distribution"),
+                        (LegendGlyph::SolidLine(pal.accent), "GUM Normal PDF"),
+                        (LegendGlyph::DashedLine(pal.good), "95% Coverage"),
+                    ];
                     if app.show_spec_lines && has_valid_spec {
-                        plot_ui.vline(
-                            VLine::new(spec_lo_raw - x_origin)
-                                .name(spec_legend_lbl)
-                                .style(LineStyle::Dashed { length: 8.0 })
-                                .width(1.5_f32)
-                                .color(pal.bad),
-                        );
-                        plot_ui.vline(
-                            VLine::new(spec_hi_raw - x_origin)
-                                .style(LineStyle::Dashed { length: 8.0 })
-                                .width(1.5_f32)
-                                .color(pal.bad),
-                        );
+                        entries.push((LegendGlyph::DashedLine(pal.bad), spec_legend_lbl.as_str()));
                     }
-                });
+                    crate::theme::draw_external_legend(ui, pal, &entries);
+                }
+                ui.add_space(2.0);
+                let plot = interactive_plot("cal5700_gum_mc_plot", gum_nonce);
+                let unit_for_ticks = dist.unit_label.clone();
+                let plot_resp = plot
+                    .y_grid_spacer(bounded_dynamic_y_grid_spacer(gum_h, None))
+                    .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
+                    .y_axis_min_width(48.0)
+                    .x_axis_label(x_lbl)
+                    .y_axis_label("Sample Count (per bin)")
+                    .x_axis_formatter(move |mark, _range| {
+                        let v = mark.value + x_origin;
+                        if is_zero_fmt {
+                            let d = if mark.step_size.abs() < 1e-3 {
+                                4
+                            } else if mark.step_size.abs() < 0.1 {
+                                3
+                            } else {
+                                2
+                            };
+                            if v.abs() < mark.step_size.abs() * 1e-6 {
+                                format!("0 {unit_for_ticks}")
+                            } else {
+                                format!("{v:+.d$} {unit_for_ticks}")
+                            }
+                        } else if in_ppm_fmt {
+                            format!("{v:+.2}")
+                        } else if mark.step_size.abs() < 1e-4 {
+                            format!("{v:+.6}")
+                        } else if mark.step_size.abs() < 1e-2 {
+                            format!("{v:+.4}")
+                        } else {
+                            format!("{v:+.3}")
+                        }
+                    })
+                    .label_formatter(move |name, val| {
+                        let v = val.x + x_origin;
+                        if name.is_empty() {
+                            format!(
+                                "{v:+.hover_prec$} {unit_for_fmt}\nSamples / bin: {:.2}",
+                                val.y
+                            )
+                        } else {
+                            format!(
+                                "{name}\n{v:+.hover_prec$} {unit_for_fmt}\nSamples / bin: {:.2}",
+                                val.y
+                            )
+                        }
+                    })
+                    .show(ui, |plot_ui| {
+                        apply_plot_zoom_and_preset_bounds(
+                            plot_ui,
+                            "cal5700_gum_mc_plot",
+                            gum_nonce,
+                            (x_lo_rel - 0.14 * x_span, x_hi_rel + 0.14 * x_span),
+                            (0.0, y_peak * 1.18),
+                            None,
+                            None,
+                        );
+                        if !bars.is_empty() {
+                            plot_ui.bar_chart(
+                                BarChart::new(bars)
+                                    .name(format!("Sample Count (n={})", dist.sample_count))
+                                    .color(bar_fill),
+                            );
+                        }
+                        if !shifted_curve.is_empty() {
+                            plot_ui.line(
+                                Line::new(shifted_curve)
+                                    .name(format!(
+                                        "GUM Expected Count (ν_eff={:.0})",
+                                        dist.effective_dof.min(999.0)
+                                    ))
+                                    .width(2.2_f32)
+                                    .color(pal.cyan),
+                            );
+                        }
+                        plot_ui.vline(
+                            VLine::new(dist.interval_68.0 - x_origin)
+                                .name("68% Coverage")
+                                .style(LineStyle::Dashed { length: 4.0 })
+                                .width(1.3_f32)
+                                .color(pal.pass),
+                        );
+                        plot_ui.vline(
+                            VLine::new(dist.interval_68.1 - x_origin)
+                                .style(LineStyle::Dashed { length: 4.0 })
+                                .width(1.3_f32)
+                                .color(pal.pass),
+                        );
+                        plot_ui.vline(
+                            VLine::new(dist.interval_95.0 - x_origin)
+                                .name("95% Coverage")
+                                .style(LineStyle::Dashed { length: 6.0 })
+                                .width(1.5_f32)
+                                .color(pal.good),
+                        );
+                        plot_ui.vline(
+                            VLine::new(dist.interval_95.1 - x_origin)
+                                .style(LineStyle::Dashed { length: 6.0 })
+                                .width(1.5_f32)
+                                .color(pal.good),
+                        );
+                        plot_ui.vline(
+                            VLine::new(dist.interval_99.0 - x_origin)
+                                .name("99% Coverage")
+                                .style(LineStyle::Dotted { spacing: 4.0 })
+                                .width(1.3_f32)
+                                .color(pal.weak),
+                        );
+                        plot_ui.vline(
+                            VLine::new(dist.interval_99.1 - x_origin)
+                                .style(LineStyle::Dotted { spacing: 4.0 })
+                                .width(1.3_f32)
+                                .color(pal.weak),
+                        );
+                        if app.show_spec_lines && has_valid_spec {
+                            plot_ui.vline(
+                                VLine::new(spec_lo_raw - x_origin)
+                                    .name(spec_legend_lbl.clone())
+                                    .style(LineStyle::Dashed { length: 8.0 })
+                                    .width(1.5_f32)
+                                    .color(pal.bad),
+                            );
+                            plot_ui.vline(
+                                VLine::new(spec_hi_raw - x_origin)
+                                    .style(LineStyle::Dashed { length: 8.0 })
+                                    .width(1.5_f32)
+                                    .color(pal.bad),
+                            );
+                        }
+                    });
 
-            // Overlay horizontal-gradient diagonal red hatched out-of-tolerance zones outside ±UUT Spec
-            if app.show_spec_lines && has_valid_spec && spec_lo_raw < spec_hi_raw {
-                let tf = &plot_resp.transform;
-                let frame_rect = *tf.frame();
-                let lo_px = tf
-                    .position_from_point(&egui_plot::PlotPoint::new(spec_lo_raw - x_origin, 0.0))
-                    .x
-                    .clamp(frame_rect.left(), frame_rect.right());
-                let hi_px = tf
-                    .position_from_point(&egui_plot::PlotPoint::new(spec_hi_raw - x_origin, 0.0))
-                    .x
-                    .clamp(frame_rect.left(), frame_rect.right());
+                // Overlay horizontal-gradient diagonal red hatched out-of-tolerance zones outside ±UUT Spec
+                if app.show_spec_lines && has_valid_spec && spec_lo_raw < spec_hi_raw {
+                    let tf = &plot_resp.transform;
+                    let frame_rect = *tf.frame();
+                    let lo_px = tf
+                        .position_from_point(&egui_plot::PlotPoint::new(
+                            spec_lo_raw - x_origin,
+                            0.0,
+                        ))
+                        .x
+                        .clamp(frame_rect.left(), frame_rect.right());
+                    let hi_px = tf
+                        .position_from_point(&egui_plot::PlotPoint::new(
+                            spec_hi_raw - x_origin,
+                            0.0,
+                        ))
+                        .x
+                        .clamp(frame_rect.left(), frame_rect.right());
 
-                let left_zone = egui::Rect::from_min_max(
-                    egui::pos2(frame_rect.left(), frame_rect.top()),
-                    egui::pos2(lo_px, frame_rect.bottom()),
+                    let left_zone = egui::Rect::from_min_max(
+                        egui::pos2(frame_rect.left(), frame_rect.top()),
+                        egui::pos2(lo_px, frame_rect.bottom()),
+                    );
+                    let right_zone = egui::Rect::from_min_max(
+                        egui::pos2(hi_px, frame_rect.top()),
+                        egui::pos2(frame_rect.right(), frame_rect.bottom()),
+                    );
+                    Self::draw_gradient_hatched_danger_zone(ui, left_zone, true);
+                    Self::draw_gradient_hatched_danger_zone(ui, right_zone, false);
+                }
+                draw_plot_reset_zoom_button(
+                    ui,
+                    pal,
+                    &plot_resp.response,
+                    "cal5700_gum_mc_plot",
+                    gum_nonce,
                 );
-                let right_zone = egui::Rect::from_min_max(
-                    egui::pos2(hi_px, frame_rect.top()),
-                    egui::pos2(frame_rect.right(), frame_rect.bottom()),
-                );
-                Self::draw_gradient_hatched_danger_zone(ui, left_zone, true);
-                Self::draw_gradient_hatched_danger_zone(ui, right_zone, false);
-            }
-            draw_plot_reset_zoom_button(
-                ui,
-                pal,
-                &plot_resp.response,
-                "cal5700_gum_mc_plot",
-                gum_nonce,
-            );
+            });
         });
     }
 

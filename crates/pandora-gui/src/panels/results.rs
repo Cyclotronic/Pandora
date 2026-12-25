@@ -1434,6 +1434,7 @@ mod tests {
             env_pressure_samples_hpa: Vec::new(),
             measured_freq_hz: None,
             annotation: None,
+            dmm_range_label: None,
             run_id: None,
             attempt: None,
             capture_stage: None,

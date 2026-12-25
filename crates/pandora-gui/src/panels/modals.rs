@@ -3004,9 +3004,21 @@ impl Modals {
                 OperatorGate::ProtocolStepGate {
                     point_label,
                     message,
+                    wiring_group,
                 } => {
                     let gate_ctx = app.pending_gate_context;
+                    let is_datron = gate_ctx.calibrator == GateCalibrator::Datron;
+                    let eff_group_opt = wiring_group.map(|grp| {
+                        if !is_datron && grp.is_selectable_dmm_harness_group() {
+                            grp.for_harness_mode(app.config.cable_harness)
+                        } else {
+                            grp
+                        }
+                    });
                     ui.horizontal(|ui| {
+                        if gate_ctx.simulated {
+                            draw_pill(ui, "SIMULATION", Color32::WHITE, pal.hv_danger);
+                        }
                         draw_pill(
                             ui,
                             "PROTOCOL OPERATOR GATE",
@@ -3023,6 +3035,28 @@ impl Modals {
                                 pal.hv_danger
                             },
                         );
+                        if let Some(eff_grp) = eff_group_opt {
+                            let help_anchor = help_anchor_for_wiring_group(eff_grp);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .button(
+                                            RichText::new("Wiring & Procedure Help ↗")
+                                                .size(12.5)
+                                                .strong()
+                                                .color(pal.accent_fg()),
+                                        )
+                                        .on_hover_text(
+                                            "Open the illustrated HTML Bench Wiring & Calibration Procedure Help at this exact step",
+                                        )
+                                        .clicked()
+                                    {
+                                        app.open_wiring_help_guide(ctx, help_anchor);
+                                    }
+                                },
+                            );
+                        }
                     });
                     ui.add_space(6.0);
                     ui.label(
@@ -3031,33 +3065,64 @@ impl Modals {
                             .size(18.0),
                     );
                     ui.add_space(6.0);
-                    Frame::NONE
-                        .fill(pal.card_alt_bg)
-                        .stroke(Stroke::new(1.2_f32, pal.accent))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(14, 10))
+                    let body_h = (screen_rect.height() - 220.0).max(100.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("gate_protocol_step_body")
+                        .max_height(body_h)
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(
-                                RichText::new(message)
-                                    .size(14.0)
-                                    .color(pal.text_primary),
-                            );
+                            if let Some(eff_grp) = eff_group_opt {
+                                if is_datron {
+                                    let d_setup = infer_datron_diagram_setup(
+                                        eff_grp,
+                                        &point_label,
+                                        &message,
+                                    );
+                                    draw_datron_wiring_diagram(ui, d_setup);
+                                } else if !(gate_ctx.calibrator == GateCalibrator::NotUsed
+                                    && matches!(eff_grp, WiringGroup::OpenTerminals))
+                                {
+                                    draw_wiring_diagram(ui, eff_grp);
+                                }
+                                ui.add_space(10.0);
+                            }
+                            Frame::NONE
+                                .fill(pal.card_alt_bg)
+                                .stroke(Stroke::new(1.2_f32, pal.accent))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::symmetric(14, 10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    for line in message.lines() {
+                                        ui.label(
+                                            RichText::new(line)
+                                                .size(14.0)
+                                                .color(pal.text_primary),
+                                        );
+                                    }
+                                });
                         });
                     ui.add_space(14.0);
                     ui.horizontal_wrapped(|ui| {
                         let proceed_btn = egui::Button::new(
-                            RichText::new("PROCEED")
+                            RichText::new("Confirmed — PROCEED")
                                 .size(14.5)
                                 .strong()
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.good)
-                        .min_size(egui::vec2(160.0, 40.0));
+                        .min_size(egui::vec2(210.0, 40.0));
                         if ui.add(proceed_btn).clicked() {
+                            let decision = if eff_group_opt
+                                .is_some_and(|g| !is_datron && g.is_selectable_dmm_harness_group())
+                            {
+                                GateDecision::ProceedWithHarness(app.config.cable_harness)
+                            } else {
+                                GateDecision::Proceed
+                            };
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,
-                                decision: GateDecision::Proceed,
+                                decision,
                             });
                             app.pending_gate = None;
                         }
