@@ -9,7 +9,7 @@
 //! - Live Combined Summary Time-Series Chart (ppm or absolute), Per-Channel Detail Chart,
 //!   GUM Type A Distribution Histogram, live KPI statistics, and CSV export.
 
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, RichText};
 use egui_plot::{Bar, BarChart, HLine, Legend, Line, LineStyle, Plot, PlotPoints};
 use pandora_core::datalogger::{compute_datalog_stats, DatalogFunction, DatalogSample};
@@ -57,7 +57,7 @@ impl PpaDataloggerUiState {
             plot_ppm_mode: true,
             selected_slot_idx: 0,
             status:
-                "IDLE — Select detector channels (DMMs and/or SMUs) and click START Datalogger."
+                "IDLE — Activate Datalogger, select detector channels, then click main header Run."
                     .to_string(),
             last_error: None,
             last_export_msg: None,
@@ -66,6 +66,36 @@ impl PpaDataloggerUiState {
             thermal_sync,
             channels,
         }
+    }
+
+    pub fn start_logging(&mut self, cfg: &ViTracerConfig) {
+        if self.running {
+            return;
+        }
+        self.last_error = None;
+        self.last_export_msg = None;
+        self.channel_labels.clear();
+        let specs: Vec<PpaDatalogChannelSpec> = cfg
+            .instruments
+            .iter()
+            .map(|inst| {
+                let sp = PpaDatalogChannelSpec::from_instance(inst);
+                self.channel_labels
+                    .insert(sp.slot_id.clone(), sp.label.clone());
+                sp
+            })
+            .collect();
+        let dcfg = PpaDatalogConfig {
+            channels: specs,
+            sample_interval_secs: self.sample_interval_secs,
+            max_samples: None,
+            session_note: "PPA Datalogger".to_string(),
+        };
+        self.running = true;
+        let _ = self
+            .channels
+            .cmd_tx
+            .send(PpaDatalogCommand::Start(Box::new(dcfg)));
     }
 
     pub fn stop(&mut self) {
@@ -108,15 +138,9 @@ impl PpaDataloggerUiState {
         }
     }
 
-    pub fn draw(
-        &mut self,
-        ui: &mut egui::Ui,
-        cfg: &mut ViTracerConfig,
-        pal: &Palette,
-        start_thermal_callback: &mut bool,
-    ) {
+    pub fn draw(&mut self, ui: &mut egui::Ui, cfg: &mut ViTracerConfig, pal: &Palette) {
         egui::ScrollArea::vertical().show(ui, |ui| {
-            // Header + Action Bar
+            // Header + Master Active Toggle + Action Bar (Start/Stop unified in main app header)
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new("PPA Multi-Detector Datalogger & Statistical Analysis")
@@ -126,54 +150,39 @@ impl PpaDataloggerUiState {
                 );
                 ui.separator();
 
-                let start_btn = egui::Button::new(
-                    RichText::new(if self.running {
-                        "⏳ Logging..."
-                    } else {
-                        "▶ START Datalogger"
-                    })
-                    .strong()
-                    .color(Color32::WHITE),
-                )
-                .fill(if self.running {
-                    pal.border
+                let is_active = cfg.datalogger_active;
+                let active_color = if is_active {
+                    pal.pass
                 } else {
-                    Color32::from_rgb(16, 128, 96)
-                });
-                if ui.add_enabled(!self.running, start_btn).clicked() {
-                    self.last_error = None;
-                    self.last_export_msg = None;
-                    self.channel_labels.clear();
-                    let specs: Vec<PpaDatalogChannelSpec> = cfg
-                        .instruments
-                        .iter()
-                        .map(|inst| {
-                            let sp = PpaDatalogChannelSpec::from_instance(inst);
-                            self.channel_labels
-                                .insert(sp.slot_id.clone(), sp.label.clone());
-                            sp
-                        })
-                        .collect();
-                    let dcfg = PpaDatalogConfig {
-                        channels: specs,
-                        sample_interval_secs: self.sample_interval_secs,
-                        max_samples: None,
-                        session_note: "PPA Datalogger".to_string(),
-                    };
-                    self.running = true;
-                    *start_thermal_callback = true;
-                    let _ = self
-                        .channels
-                        .cmd_tx
-                        .send(PpaDatalogCommand::Start(Box::new(dcfg)));
-                }
-
+                    pal.text_muted
+                };
                 if ui
-                    .add_enabled(self.running, egui::Button::new("⏹ STOP"))
-                    .clicked()
+                    .checkbox(
+                        &mut cfg.datalogger_active,
+                        RichText::new(if is_active {
+                            "● ACTIVE (Datalogger ON)"
+                        } else {
+                            "○ Inactive (Standby)"
+                        })
+                        .strong()
+                        .color(active_color),
+                    )
+                    .on_hover_text(
+                        "When activated, Datalogger starts/stops with the main header Run / Stop button (works standalone in 0-SMU mode or alongside SMU sweeps & Thermal Control A/B).",
+                    )
+                    .changed()
+                    && !cfg.datalogger_active
+                    && self.running
                 {
                     self.stop();
                 }
+
+                ui.label(
+                    RichText::new("(Start / Stop via main header Run / Stop)")
+                        .size(11.0)
+                        .color(pal.text_muted),
+                );
+                ui.separator();
 
                 if ui
                     .add_enabled(!self.running, egui::Button::new("🗑 Clear Data"))
@@ -344,8 +353,10 @@ impl PpaDataloggerUiState {
                     .size(13.0)
                     .color(pal.table_chart_title),
                 );
+                let summary_h =
+                    theme::resizable_chart_height(ui, "ppa_dl_summary_h", 260.0, 140.0, 800.0);
                 Plot::new("ppa_datalog_summary_plot")
-                    .height(260.0)
+                    .height(summary_h)
                     .legend(Legend::default())
                     .x_axis_label("Elapsed Time (s)")
                     .y_axis_label(if self.plot_ppm_mode {
@@ -384,6 +395,7 @@ impl PpaDataloggerUiState {
                             );
                         }
                     });
+                theme::resizable_chart_handle(ui, "ppa_dl_summary_h", 260.0, 140.0, 800.0, pal);
             });
 
             ui.add_space(6.0);
@@ -474,8 +486,15 @@ impl PpaDataloggerUiState {
                                     .iter()
                                     .map(|s| [s.elapsed_secs, s.value])
                                     .collect();
+                                let detail_h = theme::resizable_chart_height(
+                                    ui,
+                                    "ppa_dl_detail_h",
+                                    240.0,
+                                    140.0,
+                                    750.0,
+                                );
                                 Plot::new("ppa_datalog_detail_plot")
-                                    .height(240.0)
+                                    .height(detail_h)
                                     .legend(Legend::default())
                                     .x_axis_label("Elapsed Time (s)")
                                     .y_axis_label(
@@ -494,6 +513,14 @@ impl PpaDataloggerUiState {
                                                 .color(Color32::from_rgb(74, 222, 128)),
                                         );
                                     });
+                                theme::resizable_chart_handle(
+                                    ui,
+                                    "ppa_dl_detail_h",
+                                    240.0,
+                                    140.0,
+                                    750.0,
+                                    pal,
+                                );
                             });
 
                             cols[1].group(|ui| {
@@ -521,8 +548,15 @@ impl PpaDataloggerUiState {
                                         Bar::new(x, c as f64).width(bw * 0.85)
                                     })
                                     .collect();
+                                let hist_h = theme::resizable_chart_height(
+                                    ui,
+                                    "ppa_dl_hist_h",
+                                    240.0,
+                                    140.0,
+                                    750.0,
+                                );
                                 Plot::new("ppa_datalog_hist_plot")
-                                    .height(240.0)
+                                    .height(hist_h)
                                     .x_axis_label(
                                         raw_samples.first().map(|s| s.unit.as_str()).unwrap_or("V"),
                                     )
@@ -534,6 +568,14 @@ impl PpaDataloggerUiState {
                                                 .color(Color32::from_rgb(56, 189, 248)),
                                         );
                                     });
+                                theme::resizable_chart_handle(
+                                    ui,
+                                    "ppa_dl_hist_h",
+                                    240.0,
+                                    140.0,
+                                    750.0,
+                                    pal,
+                                );
                             });
                         });
                     }

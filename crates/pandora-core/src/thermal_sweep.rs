@@ -13,8 +13,8 @@ use chrono::{DateTime, Utc};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use pandora_instruments::thermal::{
     Arroyo5300Config, Arroyo5300Driver, Arroyo5300SensorType, Fluke1529Driver, Fluke1529Reading,
-    Keithley2510Config, Keithley2510Driver, Keithley2510Transducer, SimThermalChamber,
-    TecControllerKind, TecPidParams, TecSafetyLimits, ThermalReferenceSensor,
+    Fluke1529SamplingConfig, Keithley2510Config, Keithley2510Driver, Keithley2510Transducer,
+    SimThermalChamber, TecControllerKind, TecPidParams, TecSafetyLimits, ThermalReferenceSensor,
     ThermometerChannelConfig,
 };
 use pandora_transport::{EndpointConfig, TransportHub, WriteGateMode};
@@ -63,6 +63,21 @@ impl ThermalDurationUnit {
             Self::Minutes => "min",
             Self::Hours => "h",
             Self::Samples => "pts",
+        }
+    }
+
+    /// Returns `true` when durations are specified in wall-clock time units (`Seconds`, `Minutes`, `Hours`).
+    pub const fn is_time_unit(self) -> bool {
+        matches!(self, Self::Seconds | Self::Minutes | Self::Hours)
+    }
+
+    /// Seconds per 1.0 unit for wall-clock time units (`None` for `Samples`).
+    pub const fn seconds_per_unit(self) -> Option<f64> {
+        match self {
+            Self::Seconds => Some(1.0),
+            Self::Minutes => Some(60.0),
+            Self::Hours => Some(3600.0),
+            Self::Samples => None,
         }
     }
 
@@ -543,6 +558,267 @@ impl ThermalSweepProfile {
             })
             .collect()
     }
+
+    /// Converts all segment duration values (`A..I`, etc.) when switching between time units
+    /// (`Seconds`, `Minutes`, `Hours`). For example, `1.0 h` -> `60.0 min` -> `3600.0 s`.
+    pub fn convert_duration_unit(&mut self, new_unit: ThermalDurationUnit) {
+        if self.duration_unit == new_unit {
+            return;
+        }
+        if let (Some(old_s), Some(new_s)) = (
+            self.duration_unit.seconds_per_unit(),
+            new_unit.seconds_per_unit(),
+        ) {
+            let factor = old_s / new_s;
+            self.time_start_h *= factor;
+            self.slope_pos_h *= factor;
+            self.slope_neg_h *= factor;
+            self.time_dwell_h *= factor;
+            self.time_hold_h *= factor;
+            self.time_end_h *= factor;
+            self.dt_hold_base2_e *= factor;
+            self.dt_ramp_up2_f *= factor;
+            self.dt_hold_peak2_g *= factor;
+            self.dt_ramp_down2_h *= factor;
+        }
+        self.duration_unit = new_unit;
+    }
+
+    /// Loads the operator-specified default parameters for the **Double Trapezoid** algorithm:
+    /// `T1 = T3 = T5 = +23.0 °C`, `T2 = +28.0 °C`, `T4 = +18.0 °C`,
+    /// `A = I = 4 h`, `B = D = F = H = 8 h`, `C = E = G = 2 h`, scaled to the active time unit.
+    pub fn load_double_trapezoid_default(&mut self) {
+        self.shape = ThermalSlopeShape::DoubleTrapezoid;
+        self.sv_start_c = 23.0;
+        self.peak_temp_c = 28.0;
+        self.t3_base2_c = 23.0;
+        self.t4_peak2_c = 18.0;
+        self.t5_base3_c = 23.0;
+        self.sv_end_c = 23.0;
+        let scale_from_hours = match self.duration_unit {
+            ThermalDurationUnit::Hours => 1.0,
+            ThermalDurationUnit::Minutes => 60.0,
+            ThermalDurationUnit::Seconds => 3600.0,
+            ThermalDurationUnit::Samples => 3600.0 / self.sample_period_s.max(0.5),
+        };
+        self.time_start_h = 4.0 * scale_from_hours; // A
+        self.slope_pos_h = 8.0 * scale_from_hours; // B
+        self.time_hold_h = 2.0 * scale_from_hours; // C
+        self.slope_neg_h = 8.0 * scale_from_hours; // D
+        self.dt_hold_base2_e = 2.0 * scale_from_hours; // E
+        self.dt_ramp_up2_f = 8.0 * scale_from_hours; // F
+        self.dt_hold_peak2_g = 2.0 * scale_from_hours; // G
+        self.dt_ramp_down2_h = 8.0 * scale_from_hours; // H
+        self.time_end_h = 4.0 * scale_from_hours; // I
+    }
+
+    /// Returns exact segment boundary coordinates and labels for annotating the Planned SV chart.
+    pub fn annotated_segments(&self) -> Vec<ThermalSegmentAnnotation> {
+        let mut out = Vec::new();
+        let u = self.duration_unit.suffix();
+        let mut push_seg = |t0_s: f64,
+                            dt_s: f64,
+                            v0: f64,
+                            v1: f64,
+                            seg_name: &str,
+                            raw_val: f64,
+                            vertex_lbl: &str| {
+            let t1_s = t0_s + dt_s;
+            out.push(ThermalSegmentAnnotation {
+                t_start_h: t0_s / 3600.0,
+                t_end_h: t1_s / 3600.0,
+                temp_start_c: v0,
+                temp_end_c: v1,
+                seg_label: format!("{seg_name} ({raw_val:.2}{u})"),
+                vertex_label: vertex_lbl.to_string(),
+            });
+            t1_s
+        };
+
+        let t_start = self.seg_s(self.time_start_h, 0.0);
+        let t_pos = self.seg_s(self.slope_pos_h, 0.5);
+        let t_neg = self.seg_s(self.slope_neg_h, 0.5);
+        let t_hold = self.seg_s(self.time_hold_h, 0.0);
+        let t_end = self.seg_s(self.time_end_h, 0.0);
+
+        match self.shape {
+            ThermalSlopeShape::DoubleTrapezoid => {
+                let mut t = 0.0;
+                t = push_seg(
+                    t,
+                    t_start,
+                    self.sv_start_c,
+                    self.sv_start_c,
+                    "A",
+                    self.time_start_h,
+                    &format!("T1={:.1}°C", self.sv_start_c),
+                );
+                t = push_seg(
+                    t,
+                    t_pos,
+                    self.sv_start_c,
+                    self.peak_temp_c,
+                    "B",
+                    self.slope_pos_h,
+                    "",
+                );
+                t = push_seg(
+                    t,
+                    t_hold,
+                    self.peak_temp_c,
+                    self.peak_temp_c,
+                    "C",
+                    self.time_hold_h,
+                    &format!("T2={:.1}°C", self.peak_temp_c),
+                );
+                t = push_seg(
+                    t,
+                    t_neg,
+                    self.peak_temp_c,
+                    self.t3_base2_c,
+                    "D",
+                    self.slope_neg_h,
+                    "",
+                );
+                t = push_seg(
+                    t,
+                    self.seg_s(self.dt_hold_base2_e, 0.0),
+                    self.t3_base2_c,
+                    self.t3_base2_c,
+                    "E",
+                    self.dt_hold_base2_e,
+                    &format!("T3={:.1}°C", self.t3_base2_c),
+                );
+                t = push_seg(
+                    t,
+                    self.seg_s(self.dt_ramp_up2_f, 0.5),
+                    self.t3_base2_c,
+                    self.t4_peak2_c,
+                    "F",
+                    self.dt_ramp_up2_f,
+                    "",
+                );
+                t = push_seg(
+                    t,
+                    self.seg_s(self.dt_hold_peak2_g, 0.0),
+                    self.t4_peak2_c,
+                    self.t4_peak2_c,
+                    "G",
+                    self.dt_hold_peak2_g,
+                    &format!("T4={:.1}°C", self.t4_peak2_c),
+                );
+                t = push_seg(
+                    t,
+                    self.seg_s(self.dt_ramp_down2_h, 0.5),
+                    self.t4_peak2_c,
+                    self.t5_base3_c,
+                    "H",
+                    self.dt_ramp_down2_h,
+                    "",
+                );
+                let _ = push_seg(
+                    t,
+                    t_end,
+                    self.t5_base3_c,
+                    self.t5_base3_c,
+                    "I",
+                    self.time_end_h,
+                    &format!("T5={:.1}°C", self.t5_base3_c),
+                );
+            }
+            ThermalSlopeShape::StepPoint => {
+                let t = push_seg(
+                    0.0,
+                    t_start,
+                    self.sv_start_c,
+                    self.sv_start_c,
+                    "X",
+                    self.time_start_h,
+                    &format!("T1={:.1}°C", self.sv_start_c),
+                );
+                let _ = push_seg(
+                    t,
+                    t_hold,
+                    self.peak_temp_c,
+                    self.peak_temp_c,
+                    "Y",
+                    self.time_hold_h,
+                    &format!("T2={:.1}°C", self.peak_temp_c),
+                );
+            }
+            ThermalSlopeShape::StaticPoint => {
+                let _ = push_seg(
+                    0.0,
+                    self.total_duration_s(),
+                    self.sv_start_c,
+                    self.sv_start_c,
+                    "Hold",
+                    self.time_start_h,
+                    &format!("T1={:.1}°C", self.sv_start_c),
+                );
+            }
+            _ => {
+                let mut t = 0.0;
+                t = push_seg(
+                    t,
+                    t_start,
+                    self.sv_start_c,
+                    self.sv_start_c,
+                    "Start",
+                    self.time_start_h,
+                    &format!("T1={:.1}°C", self.sv_start_c),
+                );
+                t = push_seg(
+                    t,
+                    t_pos,
+                    self.sv_start_c,
+                    self.peak_temp_c,
+                    "Ramp+",
+                    self.slope_pos_h,
+                    "",
+                );
+                t = push_seg(
+                    t,
+                    t_hold,
+                    self.peak_temp_c,
+                    self.peak_temp_c,
+                    "Peak",
+                    self.time_hold_h,
+                    &format!("T_pk={:.1}°C", self.peak_temp_c),
+                );
+                t = push_seg(
+                    t,
+                    t_neg,
+                    self.peak_temp_c,
+                    self.sv_end_c,
+                    "Ramp-",
+                    self.slope_neg_h,
+                    "",
+                );
+                let _ = push_seg(
+                    t,
+                    t_end,
+                    self.sv_end_c,
+                    self.sv_end_c,
+                    "End",
+                    self.time_end_h,
+                    &format!("T_end={:.1}°C", self.sv_end_c),
+                );
+            }
+        }
+        out
+    }
+}
+
+/// Segment boundary and annotation metadata for rendering the Planned SV profile chart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThermalSegmentAnnotation {
+    pub t_start_h: f64,
+    pub t_end_h: f64,
+    pub temp_start_c: f64,
+    pub temp_end_c: f64,
+    pub seg_label: String,
+    pub vertex_label: String,
 }
 
 /// Live snapshot of an activated Thermal Control instance (A or B) for coherent parallel
@@ -592,6 +868,8 @@ pub struct ThermalSweepConfig {
     pub fluke1529_channels: [bool; 4],
     #[serde(default = "default_f1529_channel_configs")]
     pub fluke1529_channel_configs: [ThermometerChannelConfig; 4],
+    #[serde(default)]
+    pub fluke1529_sampling: Fluke1529SamplingConfig,
     pub ambient_thp_enabled: bool,
     pub reference_sensor: ThermalReferenceSensor,
     pub profile: ThermalSweepProfile,
@@ -633,6 +911,7 @@ impl Default for ThermalSweepConfig {
             },
             fluke1529_channels: [true, true, false, false],
             fluke1529_channel_configs: ThermometerChannelConfig::default_four_channels(),
+            fluke1529_sampling: Fluke1529SamplingConfig::default(),
             ambient_thp_enabled: true,
             reference_sensor: ThermalReferenceSensor::Fluke1529Ch1,
             profile: ThermalSweepProfile::default(),
@@ -1424,6 +1703,7 @@ pub fn write_thermal_tc_pdf_report(
 #[derive(Debug, Clone)]
 pub enum ThermalSweepCommand {
     StartSweep(Box<ThermalSweepConfig>),
+    ReadInstrumentConfig(Box<ThermalSweepConfig>),
     EmergencyOff,
 }
 
@@ -1432,7 +1712,22 @@ pub enum ThermalSweepCommand {
 pub enum ThermalSweepEvent {
     Status(String),
     Sample(ThermalSweepSample),
-    Finished { total_samples: usize, aborted: bool },
+    /// Emitted after sample #2 -> #3 capture period is measured in real time (time-unit modes).
+    MeasuredDt {
+        dt_s: f64,
+        total_samples: usize,
+    },
+    /// Live configuration read back from connected TEC controller and/or Fluke 1529.
+    InstrumentConfigRead {
+        k2510: Option<Keithley2510Config>,
+        arroyo: Option<Arroyo5300Config>,
+        fluke1529: Option<Fluke1529SamplingConfig>,
+        summary: String,
+    },
+    Finished {
+        total_samples: usize,
+        aborted: bool,
+    },
     Error(String),
 }
 
@@ -1464,6 +1759,9 @@ pub fn spawn_thermal_sweep_worker() -> ThermalSweepChannels {
                     ThermalSweepCommand::StartSweep(cfg) => {
                         worker_stop.store(false, Ordering::SeqCst);
                         run_thermal_sweep(&cfg, &worker_stop, &evt_tx);
+                    }
+                    ThermalSweepCommand::ReadInstrumentConfig(cfg) => {
+                        read_thermal_instrument_config(&cfg, &evt_tx);
                     }
                 }
             }
@@ -1647,10 +1945,16 @@ fn run_thermal_sweep(
     }
 
     let started = Instant::now();
+    let auto_dt_mode = cfg.profile.duration_unit.is_time_unit();
+    let total_dur_s = cfg.profile.total_duration_s();
+    let mut active_dt_s = dt_s;
+    let mut active_total_pts = total_pts;
+    let mut t_sample2: Option<Instant> = None;
     let mut emitted = 0usize;
     let mut aborted = false;
 
-    for idx in 0..total_pts {
+    let mut idx = 0usize;
+    while idx < active_total_pts {
         if stop.load(Ordering::SeqCst) {
             aborted = true;
             break;
@@ -1696,6 +2000,33 @@ fn run_thermal_sweep(
             Fluke1529Reading::default()
         };
 
+        let now_after_capture = Instant::now();
+        // Per Items 5-6: measure real hardware capture period between sample #2 (idx=1)
+        // and sample #3 (idx=2) — skipping sample #1 -> #2 startup overhead — then compute
+        // exact dynamic sample count = ceil(total_duration_s / measured_dt).
+        if auto_dt_mode {
+            if idx == 1 {
+                t_sample2 = Some(now_after_capture);
+            } else if idx == 2 {
+                if let Some(t2) = t_sample2 {
+                    let measured_dt =
+                        (now_after_capture.duration_since(t2).as_secs_f64()).max(0.05);
+                    active_dt_s = measured_dt;
+                    active_total_pts = ((total_dur_s / measured_dt).ceil() as usize).max(3);
+                    let _ = evt_tx.send(ThermalSweepEvent::MeasuredDt {
+                        dt_s: active_dt_s,
+                        total_samples: active_total_pts,
+                    });
+                    let _ = evt_tx.send(ThermalSweepEvent::Status(format!(
+                        "Auto dt measured (sample #2→#3): {:.3} s → {} total samples for {:.2} h profile.",
+                        active_dt_s,
+                        active_total_pts,
+                        total_dur_s / 3600.0
+                    )));
+                }
+            }
+        }
+
         let sample = ThermalSweepSample {
             index: idx,
             timestamp: Utc::now(),
@@ -1714,16 +2045,21 @@ fn run_thermal_sweep(
         };
         let _ = evt_tx.send(ThermalSweepEvent::Sample(sample));
         emitted += 1;
+        idx += 1;
 
-        let target_next = ((idx + 1) as f64) * dt_s;
-        while started.elapsed().as_secs_f64() < target_next {
-            if stop.load(Ordering::SeqCst) {
-                aborted = true;
-                break;
+        // In Samples mode, pace by explicit sample_period_s; in time-unit Auto dt mode,
+        // run at the natural hardware capture rate (measured between sample #2 and #3).
+        if !auto_dt_mode {
+            let target_next = (idx as f64) * active_dt_s;
+            while started.elapsed().as_secs_f64() < target_next {
+                if stop.load(Ordering::SeqCst) {
+                    aborted = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
             }
-            thread::sleep(Duration::from_millis(100));
         }
-        if aborted {
+        if aborted || (auto_dt_mode && elapsed_s >= total_dur_s && idx >= 3) {
             break;
         }
     }
@@ -1742,6 +2078,105 @@ fn run_thermal_sweep(
     let _ = evt_tx.send(ThermalSweepEvent::Finished {
         total_samples: emitted,
         aborted,
+    });
+}
+
+/// Queries live configuration from connected TEC controller (Keithley 2510 / Arroyo 5300)
+/// and/or Fluke 1529 Chub-E4 in `ReadOnly` mode without altering instrument state.
+fn read_thermal_instrument_config(cfg: &ThermalSweepConfig, evt_tx: &Sender<ThermalSweepEvent>) {
+    if matches!(cfg.tec_endpoint, EndpointConfig::Simulated { .. }) {
+        let _ = evt_tx.send(ThermalSweepEvent::InstrumentConfigRead {
+            k2510: (cfg.controller == TecControllerKind::Keithley2510)
+                .then(|| cfg.keithley2510_config.clone()),
+            arroyo: (cfg.controller == TecControllerKind::Arroyo5300)
+                .then(|| cfg.arroyo_config.clone()),
+            fluke1529: cfg
+                .fluke1529_enabled
+                .then(|| cfg.fluke1529_sampling.clone()),
+            summary: format!(
+                "Simulated {} + Fluke 1529 configuration verified (no live bus endpoint selected).",
+                cfg.controller.short_label()
+            ),
+        });
+        return;
+    }
+
+    let hub = TransportHub::new();
+    let mut k2510_out = None;
+    let mut arroyo_out = None;
+    let mut f1529_out = None;
+    let mut parts = Vec::new();
+
+    match hub.open_session(
+        cfg.controller.short_label(),
+        cfg.tec_endpoint.clone(),
+        WriteGateMode::ReadOnly,
+    ) {
+        Ok(mut sess) => match cfg.controller {
+            TecControllerKind::Keithley2510 => {
+                let mut drv =
+                    Keithley2510Driver::new(sess.as_mut(), cfg.keithley2510_config.clone());
+                match drv.read_config_from_instrument() {
+                    Ok(c) => {
+                        parts.push("Keithley 2510 config read OK".to_string());
+                        k2510_out = Some(c);
+                    }
+                    Err(e) => {
+                        let _ = evt_tx.send(ThermalSweepEvent::Error(format!(
+                            "Keithley 2510 read config failed: {e}"
+                        )));
+                        return;
+                    }
+                }
+            }
+            TecControllerKind::Arroyo5300 => {
+                let mut drv = Arroyo5300Driver::new(sess.as_mut(), cfg.arroyo_config.clone());
+                match drv.read_config_from_instrument() {
+                    Ok(c) => {
+                        parts.push("Arroyo 5300 config read OK".to_string());
+                        arroyo_out = Some(c);
+                    }
+                    Err(e) => {
+                        let _ = evt_tx.send(ThermalSweepEvent::Error(format!(
+                            "Arroyo 5300 read config failed: {e}"
+                        )));
+                        return;
+                    }
+                }
+            }
+        },
+        Err(e) => {
+            let _ = evt_tx.send(ThermalSweepEvent::Error(format!(
+                "Failed to open {} in ReadOnly mode: {e}",
+                cfg.controller.short_label()
+            )));
+            return;
+        }
+    }
+
+    if cfg.fluke1529_enabled && !matches!(cfg.fluke1529_endpoint, EndpointConfig::Simulated { .. })
+    {
+        if let Ok(mut fsess) = hub.open_session(
+            "Fluke 1529",
+            cfg.fluke1529_endpoint.clone(),
+            WriteGateMode::ReadOnly,
+        ) {
+            let mut fdrv = Fluke1529Driver::new(fsess.as_mut());
+            if let Ok(fc) = fdrv.read_sampling_config_from_instrument() {
+                parts.push(format!(
+                    "Fluke 1529 read OK (unit={}, filter={})",
+                    fc.unit, fc.filter_enabled
+                ));
+                f1529_out = Some(fc);
+            }
+        }
+    }
+
+    let _ = evt_tx.send(ThermalSweepEvent::InstrumentConfigRead {
+        k2510: k2510_out,
+        arroyo: arroyo_out,
+        fluke1529: f1529_out,
+        summary: parts.join(" | "),
     });
 }
 
@@ -1936,5 +2371,38 @@ mod tests {
         assert_eq!(step.evaluate_at(30.0), (35.0, ThermalPhase::Step2Hold));
         assert_eq!(step.evaluate_at(74.0), (35.0, ThermalPhase::Step2Hold));
         assert_eq!(step.evaluate_at(76.0), (35.0, ThermalPhase::Complete));
+    }
+
+    #[test]
+    fn double_trapezoid_default_and_duration_unit_conversion() {
+        let mut p = ThermalSweepProfile {
+            duration_unit: ThermalDurationUnit::Hours,
+            ..Default::default()
+        };
+        p.load_double_trapezoid_default();
+        assert_eq!(p.shape, ThermalSlopeShape::DoubleTrapezoid);
+        assert!((p.sv_start_c - 23.0).abs() < 1e-9);
+        assert!((p.peak_temp_c - 28.0).abs() < 1e-9);
+        assert!((p.t3_base2_c - 23.0).abs() < 1e-9);
+        assert!((p.t4_peak2_c - 18.0).abs() < 1e-9);
+        assert!((p.t5_base3_c - 23.0).abs() < 1e-9);
+        assert!((p.time_start_h - 4.0).abs() < 1e-9);
+        assert!((p.slope_pos_h - 8.0).abs() < 1e-9);
+        assert!((p.time_hold_h - 2.0).abs() < 1e-9);
+        assert!((p.time_end_h - 4.0).abs() < 1e-9);
+        // Total = 4 + 8 + 2 + 8 + 2 + 8 + 2 + 8 + 4 = 46 hours
+        assert!((p.total_duration_s() - 46.0 * 3600.0).abs() < 1e-6);
+        assert_eq!(p.annotated_segments().len(), 9);
+
+        // Convert Hours -> Minutes -> Seconds
+        p.convert_duration_unit(ThermalDurationUnit::Minutes);
+        assert!((p.time_start_h - 240.0).abs() < 1e-9);
+        assert!((p.slope_pos_h - 480.0).abs() < 1e-9);
+        assert!((p.time_hold_h - 120.0).abs() < 1e-9);
+        assert!((p.total_duration_s() - 46.0 * 3600.0).abs() < 1e-6);
+
+        p.convert_duration_unit(ThermalDurationUnit::Seconds);
+        assert!((p.time_start_h - 14400.0).abs() < 1e-6);
+        assert!((p.total_duration_s() - 46.0 * 3600.0).abs() < 1e-6);
     }
 }

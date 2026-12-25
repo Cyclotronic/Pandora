@@ -1362,6 +1362,10 @@ fn is_smu_emergency_off(uc: &str) -> bool {
             | "SMUB.SOURCE.OUTPUT = 0"
             | "SMUA.SOURCE.OUTPUT=0"
             | "SMUB.SOURCE.OUTPUT=0"
+            | "SMU.SOURCE.OUTPUT = SMU.OFF"
+            | "SMU.SOURCE.OUTPUT=SMU.OFF"
+            | "SMU.SOURCE.OUTPUT = 0"
+            | "SMU.SOURCE.OUTPUT=0"
             | "SMUA.ABORT()"
             | "SMUB.ABORT()"
             | "N0X"
@@ -1428,7 +1432,13 @@ fn smu_commands_high_voltage(uc: &str, tokens: &[&str], raw_tokens: &[&str]) -> 
         }
     }
     // Keithley 26xx TSP Lua `smua.source.levelv = 150` / `smua.source.rangev = 200` / `smua.source.limitv = 150`
-    if uc.contains(".SOURCE.LEVELV") || uc.contains(".SOURCE.RANGEV") {
+    // and Keithley 2450/2460/2470 TSP Lua `smu.source.level = 150` / `smu.source.range = 200` / `smu.source.vlimit.level = 150`
+    if uc.contains(".SOURCE.LEVELV")
+        || uc.contains(".SOURCE.RANGEV")
+        || uc.starts_with("SMU.SOURCE.LEVEL")
+        || uc.starts_with("SMU.SOURCE.RANGE")
+        || uc.starts_with("SMU.SOURCE.VLIMIT")
+    {
         if let Some((_, rhs)) = uc.split_once('=') {
             if let Ok(v) = rhs.trim().parse::<f64>() {
                 if v.is_finite() && v.abs() > 100.0 {
@@ -3161,6 +3171,8 @@ mod tests {
         assert!(check_gate(":SOUR:VOLT:LEV 150.0", smu_lv).is_err());
         assert!(check_gate("DV 1,0,180.0,0.01", smu_lv).is_err());
         assert!(check_gate("smua.source.levelv = 190.0", smu_lv).is_err());
+        assert!(check_gate("smu.source.level = 150.0", smu_lv).is_err());
+        assert!(check_gate("smu.source.range = 200.0", smu_lv).is_err());
         assert!(check_gate("V1X", smu_lv).is_err());
         assert!(check_gate("B250.0,0,0X", smu_lv).is_err());
         assert!(check_gate("Q1,0,500,10,0,0X", smu_lv).is_err());
@@ -3168,6 +3180,8 @@ mod tests {
         assert!(check_gate(":SOUR:VOLT:LEV 150.0", smu_hv).is_ok());
         assert!(check_gate("DV 1,0,180.0,0.01", smu_hv).is_ok());
         assert!(check_gate("smua.source.levelv = 190.0", smu_hv).is_ok());
+        assert!(check_gate("smu.source.level = 150.0", smu_hv).is_ok());
+        assert!(check_gate("smu.source.output = smu.OFF", WriteGateMode::ReadOnly).is_ok());
         assert!(check_gate("V1X", smu_hv).is_ok());
         assert!(check_gate("B1100.0,0,0X", smu_hv).is_ok());
         assert!(check_gate("Q1,0,500,10,0,0X", smu_hv).is_ok());

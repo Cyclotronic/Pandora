@@ -28,16 +28,17 @@ use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
 use pandora_core::vi_export::{export_family_pdf, export_family_xlsx};
 use pandora_core::vi_tracer::{
     export_family_csv, extract_vi_parameters, spawn_vi_tracer_worker, ManualBusOpKind,
-    PpaFaultEntry, PpaInstrumentRole, PpaServiceProcedure, PpaServiceResult, SweepScale,
-    ViCurveFamily, ViCurveTrace, ViSamplePoint, ViTestTopology, ViTracerChannels, ViTracerCommand,
-    ViTracerConfig, ViTracerEvent, MAX_PPA_INSTRUMENTS,
+    PpaFaultEntry, PpaHardwareParamConfig, PpaInstrumentRole, PpaServiceProcedure,
+    PpaServiceResult, SweepScale, ViCurveFamily, ViCurveTrace, ViSamplePoint, ViTestTopology,
+    ViTracerChannels, ViTracerCommand, ViTracerConfig, ViTracerEvent, MAX_PPA_INSTRUMENTS,
 };
 use pandora_instruments::scanner::GpibScanHit;
 use pandora_instruments::smu::sim_dut::{evaluate_sim_dut, SimDutProfile};
 use pandora_instruments::smu::{
     DeltaDetectorKind, Hp4142ModuleKind, Keithley2400Model, Keithley2400UnitConfig,
-    Keithley2600Model, Keithley2600NodeConfig, Keithley6430Option, KeithleyElectrometerModel,
-    SmuFamily, SmuInterlockState, SmuSenseMode, SmuSourceMode,
+    Keithley2450CommandSet, Keithley2450FilterType, Keithley2450Model, Keithley2450OffMode,
+    Keithley2450Terminals, Keithley2600Model, Keithley2600NodeConfig, Keithley6430Option,
+    KeithleyElectrometerModel, SmuFamily, SmuInterlockState, SmuSenseMode, SmuSourceMode,
 };
 use pandora_instruments::HardwareStateCertainty;
 use pandora_transport::{
@@ -876,41 +877,64 @@ impl CharacterizationApp {
                     ui.separator();
 
                     let issues = self.config.validate();
-                    let has_errors = issues.iter().any(|i| i.is_error);
+                    let smu_will_run = self.config.smu_sweep_active && self.config.has_any_smu();
+                    let has_errors = smu_will_run && issues.iter().any(|i| i.is_error);
+                    let any_running = self.running
+                        || self.datalogger_ui.running
+                        || self.thermal_control_a.running
+                        || self.thermal_control_b.running;
+                    let any_active = smu_will_run
+                        || self.config.datalogger_active
+                        || self.thermal_control_a.config.active
+                        || self.thermal_control_b.config.active;
 
                     let run_btn = egui::Button::new(
-                        RichText::new(if self.running {
-                            "⏳ Sweeping..."
+                        RichText::new(if any_running {
+                            "⏳ Running..."
                         } else {
-                            "▶ Run Sweep"
+                            "▶ Run"
                         })
                         .strong()
                         .color(Color32::WHITE),
                     )
-                    .fill(if self.running || has_errors {
+                    .fill(if any_running || has_errors || !any_active {
                         pal.border
                     } else {
                         Color32::from_rgb(16, 128, 96)
                     });
                     if ui
-                        .add_enabled(!self.running && !has_errors, run_btn)
+                        .add_enabled(!any_running && !has_errors && any_active, run_btn)
+                        .on_hover_text(
+                            "Unified Run: starts all activated subsystems (VI-Tracer SMU Sweep, Datalogger, Thermal Control A/B) together.",
+                        )
                         .clicked()
                     {
                         self.save_local_config();
                         self.thermal_control_a.start_if_active_and_idle();
                         self.thermal_control_b.start_if_active_and_idle();
-                        let _ = self
-                            .channels
-                            .cmd_tx
-                            .send(ViTracerCommand::RunSweep(Box::new(self.config.clone())));
+                        if self.config.datalogger_active {
+                            self.datalogger_ui.start_logging(&self.config);
+                        }
+                        if smu_will_run {
+                            let _ = self
+                                .channels
+                                .cmd_tx
+                                .send(ViTracerCommand::RunSweep(Box::new(self.config.clone())));
+                        }
                     }
 
                     if ui
-                        .add_enabled(self.running, egui::Button::new("⏹ Stop"))
+                        .add_enabled(any_running, egui::Button::new("⏹ Stop"))
+                        .on_hover_text(
+                            "Unified Stop: cleanly stops VI-Tracer, Datalogger, and Thermal Control A/B.",
+                        )
                         .clicked()
                     {
                         self.channels.emergency_stop.store(true, Ordering::SeqCst);
                         let _ = self.channels.cmd_tx.send(ViTracerCommand::StopSweep);
+                        self.datalogger_ui.stop();
+                        self.thermal_control_a.emergency_off();
+                        self.thermal_control_b.emergency_off();
                     }
 
                     let emg_btn = egui::Button::new(
@@ -1277,10 +1301,20 @@ impl CharacterizationApp {
                     ui.add_space(6.0);
                     for ws in CharWorkspace::ALL {
                         let selected = self.workspace == ws;
-                        if ui
-                            .selectable_label(selected, RichText::new(ws.label()).size(13.5))
-                            .clicked()
-                        {
+                        let is_ws_active = match ws {
+                            CharWorkspace::ViTracer => {
+                                self.config.smu_sweep_active && self.config.has_any_smu()
+                            }
+                            CharWorkspace::Datalogger => self.config.datalogger_active,
+                            CharWorkspace::ThermalControlA => self.thermal_control_a.config.active,
+                            CharWorkspace::ThermalControlB => self.thermal_control_b.config.active,
+                            _ => false,
+                        };
+                        let mut lbl = RichText::new(ws.label()).size(13.5);
+                        if is_ws_active {
+                            lbl = lbl.color(pal.pass).strong();
+                        }
+                        if ui.selectable_label(selected, lbl).clicked() {
                             self.workspace = ws;
                         }
                     }
@@ -1317,20 +1351,20 @@ impl CharacterizationApp {
                 CharWorkspace::HardwareSetup => self.draw_instrument_workspace(ui, &pal),
                 CharWorkspace::ViTracer => self.draw_vi_tracer_workspace(ui, ctx, &pal),
                 CharWorkspace::Datalogger => {
-                    let mut start_thermal = false;
-                    self.datalogger_ui
-                        .draw(ui, &mut self.config, &pal, &mut start_thermal);
-                    if start_thermal {
-                        self.thermal_control_a.start_if_active_and_idle();
-                        self.thermal_control_b.start_if_active_and_idle();
-                    }
+                    self.datalogger_ui.draw(ui, &mut self.config, &pal);
                 }
                 CharWorkspace::ThermalControlA => self.thermal_control_a.draw(ui, &pal),
                 CharWorkspace::ThermalControlB => self.thermal_control_b.draw(ui, &pal),
                 CharWorkspace::ChannelMapping => self.draw_channel_mapping_workspace(ui, &pal),
                 CharWorkspace::WiringConnections => {
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        wiring_diagram::draw_wiring_workspace(ui, &self.config, &pal);
+                        wiring_diagram::draw_wiring_workspace(
+                            ui,
+                            &self.config,
+                            &self.thermal_control_a.config,
+                            &self.thermal_control_b.config,
+                            &pal,
+                        );
                     });
                 }
                 CharWorkspace::DataTable => self.draw_data_table_workspace(ui, &pal),
@@ -1512,11 +1546,31 @@ impl CharacterizationApp {
             ui.add_space(6.0);
         }
 
-        // Compact sweep & step configuration bar
+        // Compact sweep & step configuration bar + Master SMU Sweep Active toggle
         egui::CollapsingHeader::new(RichText::new("Sweep & Compliance Setup").strong())
             .default_open(true)
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
+                    let smu_act = self.config.smu_sweep_active;
+                    if ui
+                        .checkbox(
+                            &mut self.config.smu_sweep_active,
+                            RichText::new(if smu_act {
+                                "● SMU Sweep ACTIVE"
+                            } else {
+                                "○ SMU Sweep Inactive"
+                            })
+                            .strong()
+                            .color(if smu_act { pal.pass } else { pal.text_muted }),
+                        )
+                        .on_hover_text(
+                            "Enable or deactivate SMU parametric sweeps independently of Datalogger and Thermal Control A/B.",
+                        )
+                        .changed()
+                    {
+                        self.save_local_config();
+                    }
+                    ui.separator();
                     ui.label("Topology:");
                     egui::ComboBox::from_id_salt("vi_topo_combo")
                         .selected_text(self.config.topology.label())
@@ -2149,6 +2203,409 @@ impl CharacterizationApp {
                             });
                     });
                 });
+
+            // Native Keithley 2450 / 2460 / 2470 Touch SourceMeter Series (SCPI & TSP/Lua)
+            if self.config.family == SmuFamily::Keithley2450Series {
+                ui.add_space(10.0);
+                egui::Frame::group(ui.style())
+                    .fill(pal.card_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.cyan))
+                    .corner_radius(CornerRadius::same(6))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(
+                                "Keithley 2450 / 2460 / 2470 Touch SourceMeter — Native SCPI & TSP (Lua) Configuration",
+                            )
+                            .strong()
+                            .color(pal.cyan),
+                        );
+                        let mut changed = false;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Model:");
+                            egui::ComboBox::from_id_salt("k2450_model_sel")
+                                .selected_text(self.config.k2450_config.model.label())
+                                .show_ui(ui, |ui| {
+                                    for m in Keithley2450Model::ALL {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.config.k2450_config.model,
+                                                m,
+                                                m.label(),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            ui.label("Command Set:");
+                            egui::ComboBox::from_id_salt("k2450_cmd_set_sel")
+                                .selected_text(self.config.k2450_config.command_set.label())
+                                .show_ui(ui, |ui| {
+                                    for cs in Keithley2450CommandSet::ALL {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.config.k2450_config.command_set,
+                                                cs,
+                                                cs.label(),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            ui.label("Terminals:");
+                            egui::ComboBox::from_id_salt("k2450_term_sel")
+                                .selected_text(self.config.k2450_config.terminals.label())
+                                .show_ui(ui, |ui| {
+                                    for t in Keithley2450Terminals::ALL {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.config.k2450_config.terminals,
+                                                t,
+                                                t.label(),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            ui.label("Output Off-Mode:");
+                            egui::ComboBox::from_id_salt("k2450_offmode_sel")
+                                .selected_text(self.config.k2450_config.off_mode.label())
+                                .show_ui(ui, |ui| {
+                                    for om in Keithley2450OffMode::ALL {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.config.k2450_config.off_mode,
+                                                om,
+                                                om.label(),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            let v_ranges = self.config.k2450_config.model.voltage_ranges();
+                            let i_ranges = self.config.k2450_config.model.current_ranges();
+                            ui.label("Fixed Source Range (V):");
+                            let src_lbl = self
+                                .config
+                                .k2450_config
+                                .source_range
+                                .map(|r| format!("{r} V"))
+                                .unwrap_or_else(|| "Auto".into());
+                            egui::ComboBox::from_id_salt("k2450_src_rng_sel")
+                                .selected_text(src_lbl)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.config.k2450_config.source_range,
+                                            None,
+                                            "Auto",
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                    for &r in v_ranges {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.config.k2450_config.source_range,
+                                                Some(r),
+                                                format!("{r} V"),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            ui.label("Fixed Measure Range (A):");
+                            let meas_lbl = self
+                                .config
+                                .k2450_config
+                                .measure_range
+                                .map(|r| format!("{r:.1e} A"))
+                                .unwrap_or_else(|| "Auto".into());
+                            egui::ComboBox::from_id_salt("k2450_meas_rng_sel")
+                                .selected_text(meas_lbl)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.config.k2450_config.measure_range,
+                                            None,
+                                            "Auto",
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                    for &r in i_ranges {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.config.k2450_config.measure_range,
+                                                Some(r),
+                                                format!("{r:.1e} A"),
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            if ui
+                                .checkbox(
+                                    &mut self.config.k2450_config.source_readback,
+                                    "Source Readback",
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            if ui
+                                .checkbox(&mut self.config.k2450_config.auto_zero, "Auto-Zero")
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            if ui
+                                .checkbox(
+                                    &mut self.config.k2450_config.filter_enabled,
+                                    "Avg Filter",
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            if self.config.k2450_config.filter_enabled {
+                                egui::ComboBox::from_id_salt("k2450_flt_type")
+                                    .selected_text(self.config.k2450_config.filter_type.label())
+                                    .show_ui(ui, |ui| {
+                                        for ft in Keithley2450FilterType::ALL {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.config.k2450_config.filter_type,
+                                                    ft,
+                                                    ft.label(),
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                        }
+                                    });
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(
+                                            &mut self.config.k2450_config.filter_count,
+                                        )
+                                        .range(1..=100),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+                        if changed {
+                            self.config.sync_primary_to_selected();
+                            self.multi_vi.sync_with_instrument(&self.config);
+                            self.save_local_config();
+                        }
+                    });
+            }
+
+            // Explicit Manual-Verified Instrument Parameters Panel (Item 17 — No Auto-Defaults)
+            if let Some(inst) = self
+                .config
+                .instruments
+                .get_mut(self.config.selected_instrument_idx)
+            {
+                ui.add_space(8.0);
+                egui::Frame::group(ui.style())
+                    .fill(pal.card_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.border_strong))
+                    .corner_radius(CornerRadius::same(6))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Manual-Verified Hardware Parameters — {} (Explicitly Programmed on Init)",
+                                inst.alias
+                            ))
+                            .strong()
+                            .color(pal.table_chart_title),
+                        );
+                        let mut hw_changed = false;
+                        ui.horizontal_wrapped(|ui| {
+                            if !inst.family.is_smu() {
+                                ui.label("Function:");
+                                egui::ComboBox::from_id_salt(format!("hw_fn_{}", inst.id))
+                                    .selected_text(inst.datalog_function.label())
+                                    .show_ui(ui, |ui| {
+                                        for &f in pandora_core::datalogger::DatalogFunction::ALL {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut inst.datalog_function,
+                                                    f,
+                                                    f.label(),
+                                                )
+                                                .changed()
+                                            {
+                                                hw_changed = true;
+                                            }
+                                        }
+                                    });
+                                let v_rngs =
+                                    PpaHardwareParamConfig::dmm_voltage_ranges(inst.detector_kind);
+                                let rng_lbl = inst
+                                    .hw_params
+                                    .fixed_measure_range
+                                    .map(|r| format!("{r}"))
+                                    .unwrap_or_else(|| "Auto".into());
+                                ui.label("Fixed Range:");
+                                egui::ComboBox::from_id_salt(format!("hw_mrng_{}", inst.id))
+                                    .selected_text(rng_lbl)
+                                    .show_ui(ui, |ui| {
+                                        if ui
+                                            .selectable_value(
+                                                &mut inst.hw_params.fixed_measure_range,
+                                                None,
+                                                "Auto",
+                                            )
+                                            .changed()
+                                        {
+                                            inst.datalog_range = None;
+                                            hw_changed = true;
+                                        }
+                                        for &r in v_rngs {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut inst.hw_params.fixed_measure_range,
+                                                    Some(r),
+                                                    format!("{r}"),
+                                                )
+                                                .changed()
+                                            {
+                                                inst.datalog_range = Some(r);
+                                                hw_changed = true;
+                                            }
+                                        }
+                                    });
+                                let nplcs =
+                                    PpaHardwareParamConfig::dmm_nplc_steps(inst.detector_kind);
+                                ui.label("NPLC:");
+                                egui::ComboBox::from_id_salt(format!("hw_nplc_{}", inst.id))
+                                    .selected_text(format!("{}", inst.hw_params.nplc))
+                                    .show_ui(ui, |ui| {
+                                        for &n in nplcs {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut inst.hw_params.nplc,
+                                                    n,
+                                                    format!("{n} NPLC"),
+                                                )
+                                                .changed()
+                                            {
+                                                inst.datalog_nplc = n;
+                                                hw_changed = true;
+                                            }
+                                        }
+                                    });
+                            } else {
+                                let nplcs = PpaHardwareParamConfig::smu_nplc_steps(inst.family);
+                                ui.label("NPLC:");
+                                egui::ComboBox::from_id_salt(format!("hw_smu_nplc_{}", inst.id))
+                                    .selected_text(format!("{}", inst.hw_params.nplc))
+                                    .show_ui(ui, |ui| {
+                                        for &n in nplcs {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut inst.hw_params.nplc,
+                                                    n,
+                                                    format!("{n} NPLC"),
+                                                )
+                                                .changed()
+                                            {
+                                                hw_changed = true;
+                                            }
+                                        }
+                                    });
+                            }
+                            if ui
+                                .checkbox(&mut inst.hw_params.auto_zero, "Auto-Zero")
+                                .changed()
+                            {
+                                hw_changed = true;
+                            }
+                            if ui
+                                .checkbox(&mut inst.hw_params.offset_comp, "Offset Comp (Ω)")
+                                .changed()
+                            {
+                                hw_changed = true;
+                            }
+                            if ui
+                                .checkbox(
+                                    &mut inst.hw_params.high_input_impedance,
+                                    "Hi-Z Input (>10 GΩ)",
+                                )
+                                .changed()
+                            {
+                                hw_changed = true;
+                            }
+                            if ui
+                                .checkbox(&mut inst.hw_params.rear_terminals, "Rear Terminals")
+                                .changed()
+                            {
+                                hw_changed = true;
+                            }
+                            if ui
+                                .checkbox(&mut inst.hw_params.four_wire_sense, "4W Kelvin Sense")
+                                .changed()
+                            {
+                                hw_changed = true;
+                            }
+                            if ui
+                                .checkbox(&mut inst.hw_params.guard_enabled, "Guard")
+                                .changed()
+                            {
+                                hw_changed = true;
+                            }
+                            if ui
+                                .checkbox(&mut inst.hw_params.filter_enabled, "Digital Filter")
+                                .changed()
+                            {
+                                hw_changed = true;
+                            }
+                            if inst.hw_params.filter_enabled {
+                                ui.label("N:");
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut inst.hw_params.filter_count)
+                                            .range(1..=100),
+                                    )
+                                    .changed()
+                                {
+                                    hw_changed = true;
+                                }
+                            }
+                        });
+                        if hw_changed {
+                            self.config.primary.nplc = inst.hw_params.nplc;
+                            self.config.primary.guard_enabled = inst.hw_params.guard_enabled;
+                            self.config.primary.sense_mode = if inst.hw_params.four_wire_sense {
+                                SmuSenseMode::FourWireKelvin
+                            } else {
+                                SmuSenseMode::TwoWire
+                            };
+                        }
+                    });
+            }
 
             // Keithley 2400 Series multi-model & multi-instrument stack configurator
             if self.config.family == SmuFamily::Keithley2400 {

@@ -727,6 +727,9 @@ pub fn parse_smu_family(raw: &str) -> Result<SmuFamily, String> {
     match k.as_str() {
         "hp4142" | "hp4142b" | "4142" | "4142b" | "agilent4142b" => Ok(SmuFamily::Hp4142B),
         "k2400" | "2400" | "keithley2400" | "keithley2400series" => Ok(SmuFamily::Keithley2400),
+        "k2450" | "2450" | "2460" | "2470" | "keithley2450" | "keithley2450series" => {
+            Ok(SmuFamily::Keithley2450Series)
+        }
         "k2600" | "2600" | "2602" | "2635" | "keithley2600" | "keithley2600series" => {
             Ok(SmuFamily::Keithley2600Series)
         }

@@ -4,6 +4,34 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.117] - 2026-12-24
+
+### Added
+- **Native Keithley 2450 / 2460 / 2470 Touch SourceMeter Series Driver (`pandora-transport`, `pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added dedicated `SmuFamily::Keithley2450Series` and `pandora_instruments::smu::keithley2450` supporting both **Native 2450 SCPI** and **Native 2450 TSP (Lua)** command sets via a per-instrument selector (`Keithley2450CommandSet`).
+  - Added exact per-model discrete voltage/current ranges, Front/Rear terminal routing, Output Off-Mode (`Normal`, `High-Z`, `Zero`, `Guard`), Source Readback, Auto-Zero, Repeat/Moving digital averaging filter, >100 V high-voltage interlock enforcement in both SCPI and TSP modes, and unconditional `ReadOnly` emergency output-OFF (`:OUTP OFF` / `smu.source.output = smu.OFF`).
+- **Manual-Verified Discrete Hardware Parameters & Read-from-Instrument for Thermal Controllers (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Replaced free-form continuous inputs on Keithley 2510 / 2510-AT (`Keithley2510ResistanceRange`, `Keithley2510Excitation`) and Arroyo 5300 (`10 µA` / `100 µA` discrete thermistor excitation) with manual-verified discrete selectors.
+  - Added Fluke 1529 Chub-E4 sampling/filtering settings (`UNIT:TEMP`, `SENS:AVER:STAT`, `SENS:AVER:COUN`) and an explicit opt-in guard (`allow_write_probe_table`, disabled by default) to protect lab-calibrated probe tables in non-volatile memory.
+  - Added non-blocking **Read from Instrument** (`ReadOnly`) configuration query support for Keithley 2510, Arroyo 5300, and Fluke 1529.
+  - Added an explicit **Manual-Verified Hardware Parameters** panel (`PpaHardwareParamConfig`) in `Hardware Setup` exposing discrete fixed ranges, manual-valid NPLC steps, Auto-Zero, Offset Compensation, Hi-Z Input Impedance, Front/Rear terminals, 4W Kelvin sense, Driven Guard, and Digital Filter for every configured SMU and DMM detector.
+- **Automatic Realtime `dt(s)` & Dynamic Sample-Count Calculation (`pandora-core`, `pandora-gui`)**:
+  - In time-unit duration modes (`Seconds`, `Minutes`, `Hours`), manual `dt(s)` editing is replaced with automatic runtime measurement of the real hardware capture period between sample 2 and sample 3 (skipping sample 1-to-2 startup overhead), dynamically dividing preprogrammed segment durations by the measured `dt(s)` to determine exact sample counts.
+- **Annotated Planned SV Chart, Double Trapezoid Default Preset & Automatic Duration Unit Conversion (`pandora-core`, `pandora-gui`)**:
+  - Added exact segment boundary markers, duration annotations (`A..I`, `X..Y`), and vertex temperature callouts (`T1..T5`) on the *Time Series — Planned SV* chart.
+  - Added **Load Default (Double Trapezoid)** preset (`T1 = T3 = T5 = +23.0 °C`, `T2 = +28.0 °C`, `T4 = +18.0 °C`, `A = I = 4 h`, `B = D = F = H = 8 h`, `C = E = G = 2 h`, auto-scaled to active duration unit).
+  - Switching `Duration Units` between `Seconds`, `Minutes`, and `Hours` now automatically converts all configured segment durations (`A..I`, etc.).
+
+### Changed
+- **Unified Top-Header Run / Stop & Independent Subsystem Active Controls (`pandora-gui`)**:
+  - Removed standalone Start/Stop buttons from `Thermal Control A`, `Thermal Control B`, and `Datalogger`, unifying start/stop under the single top-header **Run / Stop** controls (while preserving emergency `TEC Output OFF` and `Reset All (Esc)` safety controls).
+  - Added independent **Active** toggles for `VI-Tracer (SMU Sweep)`, `Datalogger`, `Thermal Control A`, and `Thermal Control B`, highlighting active workspace labels in green in the left navigation pane.
+- **Streamlined Horizontal Parameter Layout & User-Resizable Charts Everywhere (`pandora-gui`)**:
+  - Reflowed `Thermal Control A/B` parameter cards into a streamlined horizontal layout across the available screen width.
+  - Wired draggable vertical resize handles (with double-click reset) to all remaining fixed-height charts across `Pandora-PPA` (Thermal Time Series, TC Curve, Datalogger Summary/Detail/Histogram, Wiring Diagram), `Pandora-Gateway`, and `Sequencer`.
+- **Dynamic Multi-Instrument & Thermal Wiring Diagram (`pandora-gui`)**:
+  - Updated `Wiring & Connections` to render the full active hardware rack (including multi-instrument SMU + DMM setups, 0-SMU detector-only setups, and active `Thermal Control A/B` TECs + `Fluke 1529` probes).
+
 ## [0.6.116] - 2026-12-24
 
 ### Added

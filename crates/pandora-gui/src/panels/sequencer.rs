@@ -1141,11 +1141,18 @@ impl SequencerPanel {
             let hover_spec = spec_y;
             let hover_dec = if is_zero { z_dec } else { 2 };
 
+            let seq_plot_h = crate::theme::resizable_chart_height(
+                ui,
+                "seq_inline_live_plot_h",
+                145.0,
+                100.0,
+                480.0,
+            );
             crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
                 let base_fmt = crate::theme::bounded_dynamic_y_axis_formatter(spec_tick);
                 let tick_unit = z_unit.clone();
                 Plot::new("seq_inline_live_plot")
-                    .height(145.0)
+                    .height(seq_plot_h)
                     .legend(Legend::default())
                     .auto_bounds([false, false])
                     .allow_scroll(false)
@@ -1156,7 +1163,9 @@ impl SequencerPanel {
                     .y_axis_min_width(if is_zero { 66.0 } else { 48.0 })
                     .x_axis_label("Sample #")
                     .y_axis_label(y_axis_unit)
-                    .y_grid_spacer(crate::theme::bounded_dynamic_y_grid_spacer(145.0, spec_tick))
+                    .y_grid_spacer(crate::theme::bounded_dynamic_y_grid_spacer(
+                        seq_plot_h, spec_tick,
+                    ))
                     .y_axis_formatter(move |mark, range| {
                         let s = base_fmt(mark, range);
                         if is_zero {
@@ -1298,6 +1307,14 @@ impl SequencerPanel {
                         }
                     });
             });
+            crate::theme::resizable_chart_handle(
+                ui,
+                "seq_inline_live_plot_h",
+                145.0,
+                100.0,
+                480.0,
+                pal,
+            );
         });
     }
 

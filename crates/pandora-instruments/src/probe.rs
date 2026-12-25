@@ -148,13 +148,15 @@ impl InstrumentProbeKind {
                 supports_display_text: false,
                 max_display_chars: 0,
             },
-            Self::Smu(SmuFamily::Keithley2400) => InstrumentProbeCapabilities {
-                id_query: "*IDN?",
-                supports_serial: true,
-                supports_cal_date: true,
-                supports_display_text: true,
-                max_display_chars: 20,
-            },
+            Self::Smu(SmuFamily::Keithley2400) | Self::Smu(SmuFamily::Keithley2450Series) => {
+                InstrumentProbeCapabilities {
+                    id_query: "*IDN?",
+                    supports_serial: true,
+                    supports_cal_date: true,
+                    supports_display_text: true,
+                    max_display_chars: 20,
+                }
+            }
             Self::Smu(SmuFamily::Keithley6430 | SmuFamily::KeithleyElectrometer) => {
                 InstrumentProbeCapabilities {
                     id_query: "*IDN?",

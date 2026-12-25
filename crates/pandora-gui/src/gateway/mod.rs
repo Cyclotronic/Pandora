@@ -1152,8 +1152,10 @@ impl GatewayWorkbenchApp {
                 .filter(|s| s.gap_before)
                 .filter_map(|s| s.temperature_c.map(|t| [s.elapsed_s, t]))
                 .collect();
+            let gw_h =
+                crate::theme::resizable_chart_height(ui, "gateway_health_h", 170.0, 110.0, 600.0);
             Plot::new("gateway_health_plot")
-                .height(170.0)
+                .height(gw_h)
                 .x_axis_label("Elapsed (s)")
                 .y_axis_label("Temp (C)")
                 .show(ui, |plot_ui| {
@@ -1167,6 +1169,19 @@ impl GatewayWorkbenchApp {
                         );
                     }
                 });
+            let gw_pal = crate::theme::Palette::for_mode(if ui.visuals().dark_mode {
+                crate::theme::ThemeMode::Dark
+            } else {
+                crate::theme::ThemeMode::Light
+            });
+            crate::theme::resizable_chart_handle(
+                ui,
+                "gateway_health_h",
+                170.0,
+                110.0,
+                600.0,
+                &gw_pal,
+            );
         }
 
         ui.separator();

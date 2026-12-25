@@ -215,6 +215,107 @@ pub struct TecLiveReading {
     pub output_enabled: bool,
 }
 
+/// Manual-verified discrete resistance ranges for Keithley 2510 / 2510-AT RTD & Thermistor inputs.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Keithley2510ResistanceRange {
+    Ohm100,
+    Ohm1k,
+    Ohm10k,
+    Ohm100k,
+    Ohm1M,
+}
+
+impl Keithley2510ResistanceRange {
+    pub const RTD_RANGES: [Self; 3] = [Self::Ohm100, Self::Ohm1k, Self::Ohm10k];
+    pub const THERM_RANGES: [Self; 5] = [
+        Self::Ohm100,
+        Self::Ohm1k,
+        Self::Ohm10k,
+        Self::Ohm100k,
+        Self::Ohm1M,
+    ];
+
+    pub const fn ohms(self) -> f64 {
+        match self {
+            Self::Ohm100 => 100.0,
+            Self::Ohm1k => 1_000.0,
+            Self::Ohm10k => 10_000.0,
+            Self::Ohm100k => 100_000.0,
+            Self::Ohm1M => 1_000_000.0,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ohm100 => "100 Ω",
+            Self::Ohm1k => "1 kΩ",
+            Self::Ohm10k => "10 kΩ",
+            Self::Ohm100k => "100 kΩ",
+            Self::Ohm1M => "1 MΩ",
+        }
+    }
+
+    pub fn nearest(ohms: f64) -> Self {
+        if ohms <= 300.0 {
+            Self::Ohm100
+        } else if ohms <= 3_000.0 {
+            Self::Ohm1k
+        } else if ohms <= 30_000.0 {
+            Self::Ohm10k
+        } else if ohms <= 300_000.0 {
+            Self::Ohm100k
+        } else {
+            Self::Ohm1M
+        }
+    }
+}
+
+/// Manual-verified discrete sensor excitation currents for Keithley 2510 / 2510-AT (`:SENS:TEMP:CURR`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Keithley2510Excitation {
+    Ua10,
+    Ua100,
+    Ua833,
+    Ma1,
+}
+
+impl Keithley2510Excitation {
+    pub const RTD_CURRENTS: [Self; 2] = [Self::Ua100, Self::Ua833];
+    pub const THERM_CURRENTS: [Self; 3] = [Self::Ua10, Self::Ua100, Self::Ma1];
+
+    pub const fn amps(self) -> f64 {
+        match self {
+            Self::Ua10 => 1.0e-5,
+            Self::Ua100 => 1.0e-4,
+            Self::Ua833 => 8.333e-4,
+            Self::Ma1 => 1.0e-3,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ua10 => "10 µA",
+            Self::Ua100 => "100 µA",
+            Self::Ua833 => "833.3 µA (RTD Std)",
+            Self::Ma1 => "1 mA",
+        }
+    }
+
+    pub fn nearest(amps: f64) -> Self {
+        if amps <= 3e-5 {
+            Self::Ua10
+        } else if amps <= 3e-4 {
+            Self::Ua100
+        } else if amps <= 9.2e-4 {
+            Self::Ua833
+        } else {
+            Self::Ma1
+        }
+    }
+}
+
 /// Transducer configuration for Keithley 2510 / 2510-AT.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -487,6 +588,141 @@ impl<'a> Keithley2510Driver<'a> {
             output_enabled: true,
         })
     }
+
+    /// Reads the live transducer, PID, and protection-limit configuration back from a connected
+    /// Keithley 2510 / 2510-AT without modifying any instrument state.
+    pub fn read_config_from_instrument(
+        &mut self,
+    ) -> Result<Keithley2510Config, ThermalDriverError> {
+        let mut out = self.config.clone();
+        let tran = self
+            .session
+            .query(":SENS:TEMP:TRAN?", self.timeout)?
+            .trim()
+            .to_ascii_uppercase();
+        let curr_a = self
+            .session
+            .query(":SENS:TEMP:CURR?", self.timeout)
+            .ok()
+            .and_then(|s| parse_scpi_float("K2510 CURR", &s).ok())
+            .map(|a| Keithley2510Excitation::nearest(a).amps())
+            .unwrap_or(8.333e-4);
+        let rsen = self
+            .session
+            .query(":SYST:RSEN?", self.timeout)
+            .map(|s| {
+                let t = s.trim().to_ascii_uppercase();
+                t == "1" || t == "ON"
+            })
+            .unwrap_or(true);
+
+        if tran.starts_with("THER") {
+            let range_ohms = self
+                .session
+                .query(":SENS:TEMP:THER:RANG?", self.timeout)
+                .ok()
+                .and_then(|s| parse_scpi_float("K2510 THER RANG", &s).ok())
+                .map(|r| Keithley2510ResistanceRange::nearest(r).ohms())
+                .unwrap_or(10_000.0);
+            let a = self
+                .session
+                .query(":SENS:TEMP:THER:A?", self.timeout)
+                .ok()
+                .and_then(|s| parse_scpi_float("K2510 THER A", &s).ok())
+                .unwrap_or(1.032e-3);
+            let b = self
+                .session
+                .query(":SENS:TEMP:THER:B?", self.timeout)
+                .ok()
+                .and_then(|s| parse_scpi_float("K2510 THER B", &s).ok())
+                .unwrap_or(2.387e-4);
+            let c = self
+                .session
+                .query(":SENS:TEMP:THER:C?", self.timeout)
+                .ok()
+                .and_then(|s| parse_scpi_float("K2510 THER C", &s).ok())
+                .unwrap_or(1.580e-7);
+            out.transducer = Keithley2510Transducer::Thermistor {
+                range_ohms,
+                current_a: curr_a,
+                steinhart_a: a,
+                steinhart_b: b,
+                steinhart_c: c,
+                four_wire: rsen,
+            };
+        } else {
+            let range_ohms = self
+                .session
+                .query(":SENS:TEMP:RTD:RANG?", self.timeout)
+                .ok()
+                .and_then(|s| parse_scpi_float("K2510 RTD RANG", &s).ok())
+                .map(|r| Keithley2510ResistanceRange::nearest(r).ohms())
+                .unwrap_or(1000.0);
+            let alpha = self
+                .session
+                .query(":SENS:TEMP:RTD:ALPH?", self.timeout)
+                .ok()
+                .and_then(|s| parse_scpi_float("K2510 RTD ALPH", &s).ok())
+                .unwrap_or(0.00385);
+            let beta = self
+                .session
+                .query(":SENS:TEMP:RTD:BETA?", self.timeout)
+                .ok()
+                .and_then(|s| parse_scpi_float("K2510 RTD BETA", &s).ok())
+                .unwrap_or(0.10863);
+            let delta = self
+                .session
+                .query(":SENS:TEMP:RTD:DELT?", self.timeout)
+                .ok()
+                .and_then(|s| parse_scpi_float("K2510 RTD DELT", &s).ok())
+                .unwrap_or(1.49999);
+            out.transducer = Keithley2510Transducer::Rtd {
+                range_ohms,
+                current_a: curr_a,
+                alpha,
+                beta,
+                delta,
+                four_wire: rsen,
+            };
+        }
+
+        if let Ok(s) = self.session.query(":SOUR:TEMP:LCON:GAIN?", self.timeout) {
+            if let Ok(v) = parse_scpi_float("K2510 KP", &s) {
+                out.pid.kp = v;
+            }
+        }
+        if let Ok(s) = self.session.query(":SOUR:TEMP:LCON:INT?", self.timeout) {
+            if let Ok(v) = parse_scpi_float("K2510 KI", &s) {
+                out.pid.ki = v;
+            }
+        }
+        if let Ok(s) = self.session.query(":SOUR:TEMP:LCON:DER?", self.timeout) {
+            if let Ok(v) = parse_scpi_float("K2510 KD", &s) {
+                out.pid.kd = v;
+            }
+        }
+        if let Ok(s) = self.session.query(":SOUR:VOLT:PROT?", self.timeout) {
+            if let Ok(v) = parse_scpi_float("K2510 VPROT", &s) {
+                out.limits.volt_limit_v = v;
+            }
+        }
+        if let Ok(s) = self.session.query(":SENS:CURR:PROT?", self.timeout) {
+            if let Ok(v) = parse_scpi_float("K2510 IPROT", &s) {
+                out.limits.curr_limit_a = v;
+            }
+        }
+        if let Ok(s) = self.session.query(":SOUR:TEMP:PROT:LOW?", self.timeout) {
+            if let Ok(v) = parse_scpi_float("K2510 TLO", &s) {
+                out.limits.temp_low_c = v;
+            }
+        }
+        if let Ok(s) = self.session.query(":SOUR:TEMP:PROT:HIGH?", self.timeout) {
+            if let Ok(v) = parse_scpi_float("K2510 THI", &s) {
+                out.limits.temp_high_c = v;
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// Sensor type selector for the Arroyo 5300 Series TECSource (`TEC:SENSOR <1..4>`).
@@ -620,6 +856,16 @@ impl<'a> Arroyo5300Driver<'a> {
             &format!("TEC:SENSOR {}", self.config.sensor.scpi_code()),
             self.timeout,
         )?;
+        // Per Arroyo 5300 manual, thermistor excitation current is discrete: 10 uA or 100 uA.
+        if self.config.sensor == Arroyo5300SensorType::Thermistor {
+            let discrete_ua = if self.config.sensor_current_ua <= 50.0 {
+                10
+            } else {
+                100
+            };
+            self.session
+                .write(&format!("TEC:SENSOR:CURR {discrete_ua}"), self.timeout)?;
+        }
         if self.config.cal_a.is_finite()
             && self.config.cal_b.is_finite()
             && self.config.cal_c.is_finite()
@@ -635,6 +881,67 @@ impl<'a> Arroyo5300Driver<'a> {
         self.apply_pid(self.config.pid)?;
         self.apply_limits(self.config.limits)?;
         Ok(())
+    }
+
+    /// Reads the live sensor type, Steinhart-Hart constants, PID gains, and safety limits back
+    /// from a connected Arroyo 5300 Series controller without modifying instrument state.
+    pub fn read_config_from_instrument(&mut self) -> Result<Arroyo5300Config, ThermalDriverError> {
+        let mut out = self.config.clone();
+        if let Ok(s) = self.session.query("TEC:SENSOR?", self.timeout) {
+            if let Ok(code) = parse_scpi_float("Arroyo SENSOR", &s) {
+                out.sensor = match code.round() as u8 {
+                    2 => Arroyo5300SensorType::Lm335,
+                    3 => Arroyo5300SensorType::Ad590,
+                    4 => Arroyo5300SensorType::Rtd,
+                    _ => Arroyo5300SensorType::Thermistor,
+                };
+            }
+        }
+        if let Ok(s) = self.session.query("TEC:CONST?", self.timeout) {
+            let parts: Vec<f64> = s
+                .split(',')
+                .filter_map(|p| p.trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+                .collect();
+            if parts.len() >= 3 {
+                out.cal_a = parts[0];
+                out.cal_b = parts[1];
+                out.cal_c = parts[2];
+            }
+        }
+        if let Ok(s) = self.session.query("TEC:PID?", self.timeout) {
+            let parts: Vec<f64> = s
+                .split(',')
+                .filter_map(|p| p.trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+                .collect();
+            if parts.len() >= 3 {
+                out.pid.kp = parts[0];
+                out.pid.ki = parts[1];
+                out.pid.kd = parts[2];
+            }
+        }
+        if let Ok(s) = self.session.query("TEC:LIM:THI?", self.timeout) {
+            if let Ok(v) = parse_scpi_float("Arroyo THI", &s) {
+                out.limits.temp_high_c = v;
+            }
+        }
+        if let Ok(s) = self.session.query("TEC:LIM:TLO?", self.timeout) {
+            if let Ok(v) = parse_scpi_float("Arroyo TLO", &s) {
+                out.limits.temp_low_c = v;
+            }
+        }
+        if let Ok(s) = self.session.query("TEC:LIM:ITE?", self.timeout) {
+            if let Ok(v) = parse_scpi_float("Arroyo ITE", &s) {
+                out.limits.curr_limit_a = v;
+            }
+        }
+        if let Ok(s) = self.session.query("TEC:LIM:V?", self.timeout) {
+            if let Ok(v) = parse_scpi_float("Arroyo V", &s) {
+                out.limits.volt_limit_v = v;
+            }
+        }
+        Ok(out)
     }
 
     pub fn apply_pid(&mut self, pid: TecPidParams) -> Result<(), ThermalDriverError> {
@@ -858,6 +1165,32 @@ impl Fluke1529Reading {
     }
 }
 
+/// Manual-verified sampling & filtering parameters for the Fluke / Hart 1529 Chub-E4.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Fluke1529SamplingConfig {
+    /// Temperature readout unit (`C`, `F`, or `K`; default `C`).
+    pub unit: char,
+    /// Enable digital moving-average filter (`SENS:AVER:STAT ON|OFF`).
+    pub filter_enabled: bool,
+    /// Filter averaging window count (`1..=100`).
+    pub filter_count: u8,
+    /// Explicit opt-in guard: must be `true` before PPA writes probe calibration coefficients
+    /// to Fluke 1529 non-volatile probe tables (defaults to `false` to protect lab calibrations).
+    #[serde(default)]
+    pub allow_write_probe_table: bool,
+}
+
+impl Default for Fluke1529SamplingConfig {
+    fn default() -> Self {
+        Self {
+            unit: 'C',
+            filter_enabled: false,
+            filter_count: 10,
+            allow_write_probe_table: false,
+        }
+    }
+}
+
 /// Typed SCPI driver for the **Fluke / Hart Scientific 1529 Chub-E4 Standards Thermometer**.
 pub struct Fluke1529Driver<'a> {
     session: &'a mut dyn GpibSession,
@@ -878,6 +1211,54 @@ impl<'a> Fluke1529Driver<'a> {
             .query("*IDN?", self.timeout)?
             .trim()
             .to_string())
+    }
+
+    /// Programs temperature unit and sampling/filtering settings on the Fluke 1529.
+    pub fn apply_sampling_config(
+        &mut self,
+        cfg: &Fluke1529SamplingConfig,
+    ) -> Result<(), ThermalDriverError> {
+        let unit = match cfg.unit.to_ascii_uppercase() {
+            'F' => 'F',
+            'K' => 'K',
+            _ => 'C',
+        };
+        self.session
+            .write(&format!("UNIT:TEMP {unit}"), self.timeout)?;
+        let count = cfg.filter_count.clamp(1, 100);
+        self.session
+            .write(&format!("SENS:AVER:COUN {count}"), self.timeout)?;
+        self.session.write(
+            if cfg.filter_enabled {
+                "SENS:AVER:STAT ON"
+            } else {
+                "SENS:AVER:STAT OFF"
+            },
+            self.timeout,
+        )?;
+        Ok(())
+    }
+
+    /// Reads sampling/filtering configuration and active channel probe metadata from the Fluke 1529.
+    pub fn read_sampling_config_from_instrument(
+        &mut self,
+    ) -> Result<Fluke1529SamplingConfig, ThermalDriverError> {
+        let mut out = Fluke1529SamplingConfig::default();
+        if let Ok(u) = self.session.query("UNIT:TEMP?", self.timeout) {
+            if let Some(ch) = u.trim().chars().next() {
+                out.unit = ch.to_ascii_uppercase();
+            }
+        }
+        if let Ok(s) = self.session.query("SENS:AVER:STAT?", self.timeout) {
+            let t = s.trim().to_ascii_uppercase();
+            out.filter_enabled = t == "1" || t == "ON";
+        }
+        if let Ok(s) = self.session.query("SENS:AVER:COUN?", self.timeout) {
+            if let Ok(v) = parse_scpi_float("Fluke 1529 AVER COUN", &s) {
+                out.filter_count = (v.round() as i64).clamp(1, 100) as u8;
+            }
+        }
+        Ok(out)
     }
 
     /// Reads a single channel `1..=4` via `READ? <ch>` (in °C).

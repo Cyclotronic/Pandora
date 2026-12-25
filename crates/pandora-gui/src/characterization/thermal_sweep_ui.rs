@@ -5,9 +5,9 @@
 //! sensor (including Ambient THP), real-time `tckit`-style TC & hysteresis plotting,
 //! `teckit`-compatible `.dsv` export, and vector PDF report generation.
 
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, RichText};
-use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, Points};
+use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoint, PlotPoints, Points, Text};
 use pandora_core::thermal_sweep::{
     analyze_thermal_sweep, export_thermal_dsv, spawn_thermal_sweep_worker,
     write_thermal_tc_pdf_report, ThermalDurationUnit, ThermalLiveSyncSnapshot, ThermalSlopeShape,
@@ -15,8 +15,9 @@ use pandora_core::thermal_sweep::{
     ThermalSweepSample, ThermalTcAnalysis,
 };
 use pandora_instruments::thermal::{
-    Arroyo5300SensorType, Keithley2510Transducer, TecControllerKind, ThermalReferenceSensor,
-    ThermometerCalModel, ThermometerSensorType,
+    Arroyo5300SensorType, Keithley2510Excitation, Keithley2510ResistanceRange,
+    Keithley2510Transducer, TecControllerKind, ThermalReferenceSensor, ThermometerCalModel,
+    ThermometerSensorType,
 };
 use pandora_transport::{resolve_app_path, EndpointConfig, LxiTerminator};
 use std::sync::atomic::Ordering;
@@ -60,6 +61,10 @@ pub struct ThermalSweepUiState {
     pub status: String,
     pub last_error: Option<String>,
     pub last_export_msg: Option<String>,
+    /// Live hardware-measured capture period `dt(s)` between sample #2 and #3 in time-unit modes.
+    pub measured_dt_s: Option<f64>,
+    /// Dynamically computed total sample count from `total_duration_s / measured_dt_s`.
+    pub dynamic_total_samples: Option<usize>,
     selected_f1529_ch_cfg: usize,
     tec_ep_mode: ThermalEndpointMode,
     tec_host: String,
@@ -93,10 +98,12 @@ impl ThermalSweepUiState {
             analysis: None,
             running: false,
             status: format!(
-                "{title} STANDBY — Activate for parallel co-execution or click Start Thermal Sweep."
+                "{title} STANDBY — Activate checkbox, then use main header Run / Stop."
             ),
             last_error: None,
             last_export_msg: None,
+            measured_dt_s: None,
+            dynamic_total_samples: None,
             selected_f1529_ch_cfg: 0,
             tec_ep_mode: ThermalEndpointMode::Simulated,
             tec_host: "192.0.2.25".to_string(),
@@ -141,6 +148,8 @@ impl ThermalSweepUiState {
         self.analysis = None;
         self.last_error = None;
         self.last_export_msg = None;
+        self.measured_dt_s = None;
+        self.dynamic_total_samples = None;
         self.running = true;
         let _ = self
             .channels
@@ -165,6 +174,21 @@ impl ThermalSweepUiState {
         self.running = false;
     }
 
+    pub fn read_from_instrument(&mut self) {
+        self.sync_endpoints_into_config();
+        self.last_error = None;
+        self.status = format!(
+            "Reading live configuration from {}...",
+            self.config.controller.short_label()
+        );
+        let _ = self
+            .channels
+            .cmd_tx
+            .send(ThermalSweepCommand::ReadInstrumentConfig(Box::new(
+                self.config.clone(),
+            )));
+    }
+
     pub fn poll_events(&mut self, ctx: &egui::Context) {
         let mut updated = false;
         while let Ok(evt) = self.channels.evt_rx.try_recv() {
@@ -175,6 +199,36 @@ impl ThermalSweepUiState {
                 ThermalSweepEvent::Sample(s) => {
                     self.samples.push(s);
                     updated = true;
+                }
+                ThermalSweepEvent::MeasuredDt {
+                    dt_s,
+                    total_samples,
+                } => {
+                    self.measured_dt_s = Some(dt_s);
+                    self.dynamic_total_samples = Some(total_samples);
+                }
+                ThermalSweepEvent::InstrumentConfigRead {
+                    k2510,
+                    arroyo,
+                    fluke1529,
+                    summary,
+                } => {
+                    if let Some(kc) = k2510 {
+                        self.config.keithley2510_transducer = kc.transducer;
+                        self.config.pid = kc.pid;
+                        self.config.limits = kc.limits;
+                        self.config.keithley2510_config = kc;
+                    }
+                    if let Some(ac) = arroyo {
+                        self.config.arroyo_sensor = ac.sensor;
+                        self.config.pid = ac.pid;
+                        self.config.limits = ac.limits;
+                        self.config.arroyo_config = ac;
+                    }
+                    if let Some(fc) = fluke1529 {
+                        self.config.fluke1529_sampling = fc;
+                    }
+                    self.status = summary;
                 }
                 ThermalSweepEvent::Finished {
                     total_samples,
@@ -302,30 +356,17 @@ impl ThermalSweepUiState {
 
                 ui.separator();
 
-                let start_btn = egui::Button::new(
-                    RichText::new(if self.running {
-                        "⏳ Sweeping..."
-                    } else {
-                        "▶ Start Thermal Control"
-                    })
-                    .strong()
-                    .color(Color32::WHITE),
-                )
-                .fill(if self.running {
-                    pal.border
-                } else {
-                    Color32::from_rgb(16, 128, 96)
-                });
-                if ui.add_enabled(!self.running, start_btn).clicked() {
-                    self.config.active = true;
-                    self.start_sweep();
-                }
-
                 if ui
-                    .add_enabled(self.running, egui::Button::new("⏹ Stop"))
+                    .add_enabled(
+                        !self.running,
+                        egui::Button::new("Read from Instrument"),
+                    )
+                    .on_hover_text(
+                        "Query live transducer, PID, safety limits, and Fluke 1529 settings from connected hardware (ReadOnly).",
+                    )
                     .clicked()
                 {
-                    self.emergency_off();
+                    self.read_from_instrument();
                 }
 
                 let off_btn = egui::Button::new(
@@ -337,6 +378,12 @@ impl ThermalSweepUiState {
                 if ui.add(off_btn).clicked() {
                     self.emergency_off();
                 }
+
+                ui.label(
+                    RichText::new("(Start / Stop via main header Run / Stop)")
+                        .size(11.0)
+                        .color(pal.text_muted),
+                );
 
                 ui.separator();
 
@@ -398,8 +445,8 @@ impl ThermalSweepUiState {
             }
             ui.add_space(6.0);
 
-            // Configuration Cards (3 columns)
-            ui.columns(3, |cols| {
+            // Streamlined Horizontal Configuration Cards: Row 1 (2 wide columns: TEC + Thermometers)
+            ui.columns(2, |cols| {
                 // Column 1: TEC Controller & Hardware Safety Limits
                 cols[0].group(|ui| {
                     ui.label(
@@ -555,26 +602,47 @@ impl ThermalSweepUiState {
                                         delta,
                                         four_wire,
                                     } => {
-                                        ui.horizontal(|ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            let mut sel_rng =
+                                                Keithley2510ResistanceRange::nearest(*range_ohms);
                                             ui.label("Range:");
-                                            ui.add(
-                                                egui::DragValue::new(range_ohms)
-                                                    .range(10.0..=100_000.0)
-                                                    .suffix(" Ω"),
-                                            );
-                                            let mut curr_ma = *current_a * 1e3;
+                                            egui::ComboBox::from_id_salt(format!(
+                                                "{}_k2510_rtd_rng",
+                                                self.id_salt
+                                            ))
+                                            .selected_text(sel_rng.label())
+                                            .show_ui(ui, |ui| {
+                                                for r in Keithley2510ResistanceRange::RTD_RANGES {
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut sel_rng,
+                                                            r,
+                                                            r.label(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        *range_ohms = r.ohms();
+                                                    }
+                                                }
+                                            });
+                                            let mut sel_i =
+                                                Keithley2510Excitation::nearest(*current_a);
                                             ui.label("I_sens:");
-                                            if ui
-                                                .add(
-                                                    egui::DragValue::new(&mut curr_ma)
-                                                        .range(0.001..=10.0)
-                                                        .speed(0.01)
-                                                        .suffix(" mA"),
-                                                )
-                                                .changed()
-                                            {
-                                                *current_a = curr_ma * 1e-3;
-                                            }
+                                            egui::ComboBox::from_id_salt(format!(
+                                                "{}_k2510_rtd_curr",
+                                                self.id_salt
+                                            ))
+                                            .selected_text(sel_i.label())
+                                            .show_ui(ui, |ui| {
+                                                for c in Keithley2510Excitation::RTD_CURRENTS {
+                                                    if ui
+                                                        .selectable_value(&mut sel_i, c, c.label())
+                                                        .changed()
+                                                    {
+                                                        *current_a = c.amps();
+                                                    }
+                                                }
+                                            });
                                         });
                                         ui.horizontal(|ui| {
                                             ui.label("α:");
@@ -606,26 +674,47 @@ impl ThermalSweepUiState {
                                         steinhart_c,
                                         four_wire,
                                     } => {
-                                        ui.horizontal(|ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            let mut sel_rng =
+                                                Keithley2510ResistanceRange::nearest(*range_ohms);
                                             ui.label("Range:");
-                                            ui.add(
-                                                egui::DragValue::new(range_ohms)
-                                                    .range(100.0..=1_000_000.0)
-                                                    .suffix(" Ω"),
-                                            );
-                                            let mut curr_ua = *current_a * 1e6;
+                                            egui::ComboBox::from_id_salt(format!(
+                                                "{}_k2510_th_rng",
+                                                self.id_salt
+                                            ))
+                                            .selected_text(sel_rng.label())
+                                            .show_ui(ui, |ui| {
+                                                for r in Keithley2510ResistanceRange::THERM_RANGES {
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut sel_rng,
+                                                            r,
+                                                            r.label(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        *range_ohms = r.ohms();
+                                                    }
+                                                }
+                                            });
+                                            let mut sel_i =
+                                                Keithley2510Excitation::nearest(*current_a);
                                             ui.label("I_sens:");
-                                            if ui
-                                                .add(
-                                                    egui::DragValue::new(&mut curr_ua)
-                                                        .range(1.0..=1000.0)
-                                                        .speed(1.0)
-                                                        .suffix(" µA"),
-                                                )
-                                                .changed()
-                                            {
-                                                *current_a = curr_ua * 1e-6;
-                                            }
+                                            egui::ComboBox::from_id_salt(format!(
+                                                "{}_k2510_th_curr",
+                                                self.id_salt
+                                            ))
+                                            .selected_text(sel_i.label())
+                                            .show_ui(ui, |ui| {
+                                                for c in Keithley2510Excitation::THERM_CURRENTS {
+                                                    if ui
+                                                        .selectable_value(&mut sel_i, c, c.label())
+                                                        .changed()
+                                                    {
+                                                        *current_a = c.amps();
+                                                    }
+                                                }
+                                            });
                                         });
                                         ui.horizontal(|ui| {
                                             ui.label("A:");
@@ -709,15 +798,16 @@ impl ThermalSweepUiState {
                                         }
                                     }
                                 });
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label("I_sens:");
-                                    ui.add(
-                                        egui::DragValue::new(
-                                            &mut self.config.arroyo_config.sensor_current_ua,
-                                        )
-                                        .range(1.0..=1000.0)
-                                        .suffix(" µA"),
-                                    );
+                                    let is_10ua =
+                                        self.config.arroyo_config.sensor_current_ua <= 50.0;
+                                    if ui.selectable_label(is_10ua, "10 µA").clicked() {
+                                        self.config.arroyo_config.sensor_current_ua = 10.0;
+                                    }
+                                    if ui.selectable_label(!is_10ua, "100 µA").clicked() {
+                                        self.config.arroyo_config.sensor_current_ua = 100.0;
+                                    }
                                     ui.label("Offset:");
                                     ui.add(
                                         egui::DragValue::new(
@@ -809,6 +899,43 @@ impl ThermalSweepUiState {
                                     ui.selectable_value(&mut self.f1529_ep_mode, m, m.label());
                                 }
                             });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Unit:");
+                            for u in ['C', 'F', 'K'] {
+                                ui.selectable_value(
+                                    &mut self.config.fluke1529_sampling.unit,
+                                    u,
+                                    format!("°{u}"),
+                                );
+                            }
+                            ui.checkbox(
+                                &mut self.config.fluke1529_sampling.filter_enabled,
+                                "Avg Filter",
+                            );
+                            if self.config.fluke1529_sampling.filter_enabled {
+                                ui.label("N:");
+                                ui.add(
+                                    egui::DragValue::new(
+                                        &mut self.config.fluke1529_sampling.filter_count,
+                                    )
+                                    .range(1..=100),
+                                );
+                            }
+                        });
+                        let allow_write_1529 = self.config.fluke1529_sampling.allow_write_probe_table;
+                        ui.checkbox(
+                            &mut self.config.fluke1529_sampling.allow_write_probe_table,
+                            RichText::new("Allow Writing Probe Table to 1529 NVM (Opt-In)")
+                                .size(11.0)
+                                .color(if allow_write_1529 {
+                                    pal.source_digits
+                                } else {
+                                    pal.text_muted
+                                }),
+                        )
+                        .on_hover_text(
+                            "Disabled by default to protect lab-calibrated probe tables stored in Fluke 1529 non-volatile memory.",
+                        );
                         egui::CollapsingHeader::new(
                             RichText::new("Per-Channel Sensor & Cal Settings (CH1..CH4)")
                                 .strong()
@@ -967,14 +1094,19 @@ impl ThermalSweepUiState {
                         ui.text_edit_singleline(&mut self.config.dut_name);
                     });
                 });
+            });
 
-                // Column 3: Software-Slope Profile (6 algorithms + Time/Samples duration unit)
-                cols[2].group(|ui| {
+            ui.add_space(6.0);
+
+            // Row 2: Full-width horizontal Software-Slope Profile Card (Item 13)
+            ui.group(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new("3. Software-Slope Profile (Host Setpoints)")
                             .strong()
                             .color(pal.cyan),
                     );
+                    ui.separator();
                     egui::ComboBox::from_id_salt(format!("{}_slope_shape", self.id_salt))
                         .selected_text(self.config.profile.shape.label())
                         .show_ui(ui, |ui| {
@@ -982,20 +1114,29 @@ impl ThermalSweepUiState {
                                 ui.selectable_value(&mut self.config.profile.shape, sh, sh.label());
                             }
                         });
-                    ui.horizontal(|ui| {
-                        ui.label("Duration Units:");
-                        egui::ComboBox::from_id_salt(format!("{}_dur_unit", self.id_salt))
-                            .selected_text(self.config.profile.duration_unit.label())
-                            .show_ui(ui, |ui| {
-                                for u in ThermalDurationUnit::ALL {
-                                    ui.selectable_value(
-                                        &mut self.config.profile.duration_unit,
-                                        u,
-                                        u.label(),
-                                    );
-                                }
-                            });
-                    });
+                    ui.label("Duration Units:");
+                    let mut chosen_unit = self.config.profile.duration_unit;
+                    egui::ComboBox::from_id_salt(format!("{}_dur_unit", self.id_salt))
+                        .selected_text(chosen_unit.label())
+                        .show_ui(ui, |ui| {
+                            for u in ThermalDurationUnit::ALL {
+                                ui.selectable_value(&mut chosen_unit, u, u.label());
+                            }
+                        });
+                    if chosen_unit != self.config.profile.duration_unit {
+                        self.config.profile.convert_duration_unit(chosen_unit);
+                    }
+                    if self.config.profile.shape == ThermalSlopeShape::DoubleTrapezoid
+                        && ui
+                            .button("Load Default (Double Trapezoid)")
+                            .on_hover_text(
+                                "T1=T3=T5=+23°C, T2=+28°C, T4=+18°C, A=I=4h, B=D=F=H=8h, C=E=G=2h",
+                            )
+                            .clicked()
+                    {
+                        self.config.profile.load_double_trapezoid_default();
+                    }
+                });
                     let unit_sfx = self.config.profile.duration_unit.suffix();
                     let dur_max = match self.config.profile.duration_unit {
                         ThermalDurationUnit::Hours => 168.0,
@@ -1227,28 +1368,42 @@ impl ThermalSweepUiState {
                             });
                         }
                     }
-                    ui.horizontal(|ui| {
-                        ui.label("Sample dt(s):");
-                        ui.add(
-                            egui::DragValue::new(&mut self.config.profile.sample_period_s)
-                                .range(0.5..=600.0)
-                                .speed(0.5),
+                    ui.horizontal_wrapped(|ui| {
+                        if self.config.profile.duration_unit.is_time_unit() {
+                            let dt_lbl = match (self.measured_dt_s, self.dynamic_total_samples) {
+                                (Some(dt), Some(pts)) => format!(
+                                    "Sample dt(s): Auto = {dt:.3} s (measured #2→#3, {pts} dynamic samples)"
+                                ),
+                                _ => "Sample dt(s): Auto (measured between sample #2 & #3 at runtime)"
+                                    .to_string(),
+                            };
+                            ui.label(RichText::new(dt_lbl).monospace().size(11.5).color(pal.cyan));
+                        } else {
+                            ui.label("Sample dt(s):");
+                            ui.add(
+                                egui::DragValue::new(&mut self.config.profile.sample_period_s)
+                                    .range(0.5..=600.0)
+                                    .speed(0.5),
+                            );
+                        }
+                        ui.separator();
+                        let rate_h = self.config.profile.nominal_ramp_rate_c_per_hour();
+                        let pts_shown = self
+                            .dynamic_total_samples
+                            .unwrap_or_else(|| self.config.profile.total_points());
+                        ui.label(
+                            RichText::new(format!(
+                                "Total: {:.2} h ({} pts)  |  Ramp: {:.3} °C/h ({:.4} °C/min)",
+                                self.config.profile.total_duration_s() / 3600.0,
+                                pts_shown,
+                                rate_h,
+                                rate_h / 60.0
+                            ))
+                            .monospace()
+                            .size(11.0)
+                            .color(pal.text_muted),
                         );
                     });
-                    let rate_h = self.config.profile.nominal_ramp_rate_c_per_hour();
-                    ui.label(
-                        RichText::new(format!(
-                            "Total: {:.2} h ({} pts)  |  Ramp: {:.3} °C/h ({:.4} °C/min)",
-                            self.config.profile.total_duration_s() / 3600.0,
-                            self.config.profile.total_points(),
-                            rate_h,
-                            rate_h / 60.0
-                        ))
-                        .monospace()
-                        .size(11.0)
-                        .color(pal.text_muted),
-                    );
-                });
             });
 
             ui.add_space(6.0);
@@ -1303,20 +1458,24 @@ impl ThermalSweepUiState {
                 ui.add_space(4.0);
             }
 
-            // Dual Real-Time Plots: Time Series (left) + tckit TC & Hysteresis Curve (right)
-            let plot_h = 340.0_f32;
+            // Dual Real-Time Plots (User-Resizable): Time Series (left) + tckit TC & Hysteresis Curve (right)
+            let ts_id = format!("{}_time_series_h", self.id_salt);
+            let tc_id = format!("{}_tc_curve_h", self.id_salt);
+            let ts_h = theme::resizable_chart_height(ui, &ts_id, 340.0, 180.0, 900.0);
+            let tc_h = theme::resizable_chart_height(ui, &tc_id, 340.0, 180.0, 900.0);
             ui.columns(2, |cols| {
-                // Plot 1: Time Series
+                // Plot 1: Time Series with Planned SV segment & vertex annotations
                 cols[0].group(|ui| {
                     ui.label(
-                        RichText::new("Time Series — Planned SV, Measured Temperatures & DUT ppm")
+                        RichText::new("Time Series — Planned SV (Annotated), Measured Temperatures & DUT ppm")
                             .strong()
                             .size(12.5)
                             .color(pal.table_chart_title),
                     );
                     let preview = self.config.profile.preview_trajectory(120);
+                    let annots = self.config.profile.annotated_segments();
                     Plot::new(format!("{}_time_series_plot", self.id_salt))
-                        .height(plot_h)
+                        .height(ts_h)
                         .legend(Legend::default())
                         .x_axis_label("Elapsed Time (hours)")
                         .y_axis_label("Temperature (°C) / DUT Deviation (ppm)")
@@ -1329,6 +1488,38 @@ impl ThermalSweepUiState {
                                 .style(LineStyle::dashed_dense())
                                 .color(Color32::from_rgb(120, 175, 255)),
                             );
+                            // Outline exact segment vertices and annotate durations (A..I / X..Y) + temperatures (T1..T5)
+                            let mut vertex_pts: Vec<[f64; 2]> = Vec::new();
+                            for seg in &annots {
+                                vertex_pts.push([seg.t_start_h, seg.temp_start_c]);
+                                vertex_pts.push([seg.t_end_h, seg.temp_end_c]);
+                                let mid_x = 0.5 * (seg.t_start_h + seg.t_end_h);
+                                let mid_y = 0.5 * (seg.temp_start_c + seg.temp_end_c);
+                                plot_ui.text(
+                                    Text::new(
+                                        PlotPoint::new(mid_x, mid_y + 0.45),
+                                        RichText::new(&seg.seg_label).size(10.0),
+                                    )
+                                    .color(Color32::from_rgb(170, 210, 255)),
+                                );
+                                if !seg.vertex_label.is_empty() {
+                                    plot_ui.text(
+                                        Text::new(
+                                            PlotPoint::new(mid_x, seg.temp_start_c - 0.55),
+                                            RichText::new(&seg.vertex_label).strong().size(10.5),
+                                        )
+                                        .color(Color32::from_rgb(255, 220, 120)),
+                                    );
+                                }
+                            }
+                            if !vertex_pts.is_empty() {
+                                plot_ui.points(
+                                    Points::new(PlotPoints::from(vertex_pts))
+                                        .name("SV Vertices")
+                                        .radius(3.8_f32)
+                                        .color(Color32::from_rgb(255, 215, 90)),
+                                );
+                            }
                             if !self.samples.is_empty() {
                                 let pv_pts: Vec<[f64; 2]> = self
                                     .samples
@@ -1370,6 +1561,7 @@ impl ThermalSweepUiState {
                                 );
                             }
                         });
+                    theme::resizable_chart_handle(ui, &ts_id, 340.0, 180.0, 900.0, pal);
                 });
 
                 // Plot 2: tckit-style TC Curve (DUT ppm vs Reference Temp + Quadratic Fit + Box)
@@ -1381,7 +1573,7 @@ impl ThermalSweepUiState {
                             .color(pal.table_chart_title),
                     );
                     Plot::new(format!("{}_tc_curve_plot", self.id_salt))
-                        .height(plot_h)
+                        .height(tc_h)
                         .legend(Legend::default())
                         .x_axis_label(format!(
                             "Reference Temperature — {} (°C)",
@@ -1466,6 +1658,7 @@ impl ThermalSweepUiState {
                                 );
                             }
                         });
+                    theme::resizable_chart_handle(ui, &tc_id, 340.0, 180.0, 900.0, pal);
                 });
             });
         });

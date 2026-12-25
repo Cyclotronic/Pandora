@@ -10,9 +10,9 @@ use pandora_instruments::smu::sim_dut::{
 };
 use pandora_instruments::smu::{
     compute_delta_voltage, DeltaDetectorKind, Hp4142SlotConfig, Keithley2400SeriesConfig,
-    Keithley2600SeriesConfig, Keithley6430Option, KeithleyElectrometerModel, SmuChannelSetup,
-    SmuChannelSpec, SmuFamily, SmuInterlockState, SmuOutputGuard, SmuPointReading, SmuProtocol,
-    SmuSenseMode, SmuSourceMode,
+    Keithley2450Config, Keithley2600SeriesConfig, Keithley6430Option, KeithleyElectrometerModel,
+    SmuChannelSetup, SmuChannelSpec, SmuFamily, SmuInterlockState, SmuOutputGuard, SmuPointReading,
+    SmuProtocol, SmuSenseMode, SmuSourceMode,
 };
 use pandora_instruments::HardwareStateCertainty;
 use pandora_transport::{BusDirection, BusEvent, EndpointConfig, TransportHub, WriteGateMode};
@@ -292,6 +292,125 @@ impl PpaOperatingMode {
     }
 }
 
+/// Explicit per-instrument manual-verified hardware parameters configured in `Hardware Setup`
+/// so no measurement or source parameter is left to instrument auto-defaults.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PpaHardwareParamConfig {
+    /// Fixed source range (Volts or Amps depending on source mode). `None` = explicit Auto-Range.
+    #[serde(default)]
+    pub fixed_source_range: Option<f64>,
+    /// Fixed measurement range (Volts, Amps, or Ohms depending on function). `None` = explicit Auto-Range.
+    #[serde(default)]
+    pub fixed_measure_range: Option<f64>,
+    /// Integration time in Number of Power Line Cycles (NPLC) — chosen from manual-valid discrete steps.
+    #[serde(default = "default_datalog_nplc")]
+    pub nplc: f64,
+    /// Auto-Zero state (`ON` / `OFF`).
+    #[serde(default = "default_true")]
+    pub auto_zero: bool,
+    /// Offset-Compensated Ohms (`ON` / `OFF`) for 4W resistance DMMs (3458A, 8508A, 2001/2002, DMM6500, 34420A).
+    #[serde(default)]
+    pub offset_comp: bool,
+    /// High-impedance input (>10 GOhm vs 10 MOhm) on DCV ranges where supported.
+    #[serde(default = "default_true")]
+    pub high_input_impedance: bool,
+    /// Front (`false`) vs Rear (`true`) terminals.
+    #[serde(default)]
+    pub rear_terminals: bool,
+    /// 4-Wire Kelvin remote sense (`true`) vs 2-Wire local sense (`false`).
+    #[serde(default = "default_true")]
+    pub four_wire_sense: bool,
+    /// Driven Guard / Triax shield enable.
+    #[serde(default)]
+    pub guard_enabled: bool,
+    /// Digital averaging filter enable.
+    #[serde(default)]
+    pub filter_enabled: bool,
+    /// Digital averaging filter count (`1..=100`).
+    #[serde(default = "default_filter_count")]
+    pub filter_count: u8,
+}
+
+fn default_filter_count() -> u8 {
+    10
+}
+
+impl Default for PpaHardwareParamConfig {
+    fn default() -> Self {
+        Self {
+            fixed_source_range: Some(10.0),
+            fixed_measure_range: Some(10.0),
+            nplc: 1.0,
+            auto_zero: true,
+            offset_comp: false,
+            high_input_impedance: true,
+            rear_terminals: false,
+            four_wire_sense: true,
+            guard_enabled: false,
+            filter_enabled: false,
+            filter_count: 10,
+        }
+    }
+}
+
+impl PpaHardwareParamConfig {
+    /// Manual-verified discrete DC voltage ranges for a given DMM detector.
+    pub const fn dmm_voltage_ranges(det: DeltaDetectorKind) -> &'static [f64] {
+        match det {
+            DeltaDetectorKind::Keithley2182A => &[0.01, 0.1, 1.0, 10.0, 100.0],
+            DeltaDetectorKind::Hp3458A => &[0.1, 1.0, 10.0, 100.0, 1000.0],
+            DeltaDetectorKind::Fluke8508A => &[0.2, 2.0, 20.0, 200.0, 1000.0],
+            DeltaDetectorKind::Datron1281 | DeltaDetectorKind::Datron1271 => {
+                &[0.1, 1.0, 10.0, 100.0, 1000.0]
+            }
+            DeltaDetectorKind::Datron4950 => &[0.1, 1.0, 10.0, 100.0, 1000.0],
+            DeltaDetectorKind::Keithley2001Or2002 => &[0.2, 2.0, 20.0, 200.0, 1000.0],
+            DeltaDetectorKind::KeithleyDmm6500 => &[0.1, 1.0, 10.0, 100.0, 1000.0],
+            DeltaDetectorKind::Keithley182 => &[0.003, 0.03, 0.3, 3.0, 30.0],
+            DeltaDetectorKind::Hp34420A => &[0.001, 0.01, 0.1, 1.0, 10.0, 100.0],
+            DeltaDetectorKind::Fluke5790A => &[
+                0.0022, 0.007, 0.022, 0.07, 0.22, 0.7, 2.2, 7.0, 22.0, 70.0, 220.0, 700.0, 1000.0,
+            ],
+            DeltaDetectorKind::GenericScpiVoltmeter => &[0.1, 1.0, 10.0, 100.0, 1000.0],
+        }
+    }
+
+    /// Manual-verified discrete NPLC steps for a given DMM detector.
+    pub const fn dmm_nplc_steps(det: DeltaDetectorKind) -> &'static [f64] {
+        match det {
+            DeltaDetectorKind::Keithley2182A => &[0.01, 0.1, 1.0, 5.0, 10.0, 50.0],
+            DeltaDetectorKind::Hp3458A => &[0.001, 0.01, 0.1, 1.0, 10.0, 50.0, 100.0],
+            DeltaDetectorKind::Fluke8508A => &[0.5, 1.0, 4.0, 16.0, 64.0],
+            DeltaDetectorKind::Datron1281
+            | DeltaDetectorKind::Datron1271
+            | DeltaDetectorKind::Datron4950 => &[0.1, 1.0, 10.0, 100.0],
+            DeltaDetectorKind::Keithley2001Or2002 => &[0.01, 0.1, 1.0, 10.0, 50.0],
+            DeltaDetectorKind::KeithleyDmm6500 => &[0.0005, 0.01, 0.1, 1.0, 5.0, 10.0, 15.0],
+            DeltaDetectorKind::Keithley182 => &[0.1, 1.0, 10.0],
+            DeltaDetectorKind::Hp34420A => &[0.02, 0.2, 1.0, 10.0, 20.0, 100.0],
+            DeltaDetectorKind::Fluke5790A => &[1.0, 10.0],
+            DeltaDetectorKind::GenericScpiVoltmeter => &[0.01, 0.1, 1.0, 10.0],
+        }
+    }
+
+    /// Manual-verified discrete NPLC steps for a given SMU family.
+    pub const fn smu_nplc_steps(family: SmuFamily) -> &'static [f64] {
+        match family {
+            SmuFamily::Keithley2400 | SmuFamily::Keithley2450Series | SmuFamily::Keithley6430 => {
+                &[0.01, 0.1, 1.0, 5.0, 10.0]
+            }
+            SmuFamily::Keithley2600Series => &[0.001, 0.01, 0.1, 1.0, 5.0, 10.0, 25.0],
+            SmuFamily::Hp4142B => &[0.01, 0.1, 1.0, 4.0, 16.0],
+            SmuFamily::KeithleyElectrometer => &[0.01, 0.1, 1.0, 5.0, 10.0],
+            SmuFamily::Keithley236 | SmuFamily::Keithley237 | SmuFamily::Keithley238 => {
+                &[0.01, 0.1, 1.0]
+            }
+            SmuFamily::KeysightU2722A => &[0.1, 1.0, 10.0, 50.0, 100.0],
+            SmuFamily::ExternalDmm => &[0.01, 0.1, 1.0, 10.0, 100.0],
+        }
+    }
+}
+
 /// Independent instrument instance managed by the PPA multi-instrument engine (up to 32 instances).
 /// Instances may share the same instrument model on different interface buses or use completely
 /// different SMU / electrometer / precision DMM detector drivers altogether.
@@ -309,6 +428,8 @@ pub struct PpaInstrumentInstance {
     pub hp4142_slots: Hp4142SlotConfig,
     #[serde(default)]
     pub k2400_series: Keithley2400SeriesConfig,
+    #[serde(default)]
+    pub k2450_config: Keithley2450Config,
     #[serde(default)]
     pub k2600_series: Keithley2600SeriesConfig,
     #[serde(default)]
@@ -330,6 +451,9 @@ pub struct PpaInstrumentInstance {
     /// Include this instrument (SMU or DMM) as a detector channel in PPA Datalogger mode.
     #[serde(default = "default_true")]
     pub datalog_enabled: bool,
+    /// Explicit manual-verified hardware parameters (fixed ranges, NPLC, AZERO, OCOMP, Hi-Z, filter, terminals).
+    #[serde(default)]
+    pub hw_params: PpaHardwareParamConfig,
     #[serde(default)]
     pub interlock_state: SmuInterlockState,
     #[serde(default)]
@@ -369,6 +493,7 @@ impl PpaInstrumentInstance {
             endpoint,
             hp4142_slots: Hp4142SlotConfig::default_rack(),
             k2400_series: Keithley2400SeriesConfig::default(),
+            k2450_config: Keithley2450Config::default(),
             k2600_series: Keithley2600SeriesConfig::default(),
             electrometer_model: KeithleyElectrometerModel::default(),
             k6430_option: Keithley6430Option::default(),
@@ -377,6 +502,7 @@ impl PpaInstrumentInstance {
             datalog_nplc: 1.0,
             datalog_range: None,
             datalog_enabled: true,
+            hw_params: PpaHardwareParamConfig::default(),
             interlock_state: SmuInterlockState::ClosedReady,
             last_idn: None,
         }
@@ -398,6 +524,11 @@ impl PpaInstrumentInstance {
                     format!("Keithley {first}")
                 }
             }
+            SmuFamily::Keithley2450Series => format!(
+                "Keithley {} ({})",
+                self.k2450_config.model.short_code(),
+                self.k2450_config.command_set.label()
+            ),
             SmuFamily::Keithley2600Series => {
                 let first = self
                     .k2600_series
@@ -551,6 +682,8 @@ pub struct ViTracerConfig {
     #[serde(default)]
     pub k2400_series: Keithley2400SeriesConfig,
     #[serde(default)]
+    pub k2450_config: Keithley2450Config,
+    #[serde(default)]
     pub k2600_series: Keithley2600SeriesConfig,
     #[serde(default)]
     pub electrometer_model: KeithleyElectrometerModel,
@@ -594,6 +727,12 @@ pub struct ViTracerConfig {
     /// Active DMM model when `family == SmuFamily::ExternalDmm`.
     #[serde(default)]
     pub detector_kind: DeltaDetectorKind,
+    /// Explicit master activation toggle for SMU / VI-Tracer sweep engine (green sidebar highlight when active).
+    #[serde(default = "default_true")]
+    pub smu_sweep_active: bool,
+    /// Explicit master activation toggle for PPA Datalogger engine (green sidebar highlight when active).
+    #[serde(default)]
+    pub datalogger_active: bool,
 }
 
 /// Default TCP port for the `Pandora-PPA` embedded HTTP/JSON Web UI.
@@ -637,6 +776,11 @@ impl ViTracerConfig {
                     format!("Keithley {first}")
                 }
             }
+            SmuFamily::Keithley2450Series => format!(
+                "Keithley {} ({})",
+                self.k2450_config.model.short_code(),
+                self.k2450_config.command_set.label()
+            ),
             SmuFamily::Keithley2600Series => {
                 let first = self
                     .k2600_series
@@ -670,6 +814,7 @@ impl ViTracerConfig {
         match self.family {
             SmuFamily::Hp4142B => self.hp4142_slots.active_channels(),
             SmuFamily::Keithley2400 => self.k2400_series.active_channels(),
+            SmuFamily::Keithley2450Series => self.k2450_config.active_channels(),
             SmuFamily::Keithley2600Series => self.k2600_series.active_channels(),
             SmuFamily::Keithley6430 => vec![self.k6430_option.channel_spec()],
             SmuFamily::KeithleyElectrometer => vec![self.electrometer_model.channel_spec()],
@@ -681,12 +826,14 @@ impl ViTracerConfig {
     pub fn preset_for(family: SmuFamily, topology: ViTestTopology) -> Self {
         let hp4142_slots = Hp4142SlotConfig::default_rack();
         let k2400_series = Keithley2400SeriesConfig::default();
+        let k2450_config = Keithley2450Config::default();
         let k2600_series = Keithley2600SeriesConfig::default();
         let electrometer_model = KeithleyElectrometerModel::default();
         let k6430_option = Keithley6430Option::default();
         let channels = match family {
             SmuFamily::Hp4142B => hp4142_slots.active_channels(),
             SmuFamily::Keithley2400 => k2400_series.active_channels(),
+            SmuFamily::Keithley2450Series => k2450_config.active_channels(),
             SmuFamily::Keithley2600Series => k2600_series.active_channels(),
             SmuFamily::Keithley6430 => vec![k6430_option.channel_spec()],
             SmuFamily::KeithleyElectrometer => vec![electrometer_model.channel_spec()],
@@ -828,6 +975,7 @@ impl ViTracerConfig {
         );
         first_inst.hp4142_slots = hp4142_slots.clone();
         first_inst.k2400_series = k2400_series.clone();
+        first_inst.k2450_config = k2450_config.clone();
         first_inst.k2600_series = k2600_series.clone();
         first_inst.electrometer_model = electrometer_model;
         first_inst.k6430_option = k6430_option;
@@ -838,6 +986,7 @@ impl ViTracerConfig {
             endpoint: default_ep,
             hp4142_slots,
             k2400_series,
+            k2450_config,
             k2600_series,
             electrometer_model,
             k6430_option,
@@ -880,6 +1029,8 @@ impl ViTracerConfig {
                 PpaOperatingMode::Datalogger
             },
             detector_kind: DeltaDetectorKind::default(),
+            smu_sweep_active: family.is_smu(),
+            datalogger_active: !family.is_smu(),
         }
     }
 
@@ -924,6 +1075,7 @@ impl ViTracerConfig {
             );
             inst.hp4142_slots = self.hp4142_slots.clone();
             inst.k2400_series = self.k2400_series.clone();
+            inst.k2450_config = self.k2450_config.clone();
             inst.k2600_series = self.k2600_series.clone();
             inst.electrometer_model = self.electrometer_model;
             inst.k6430_option = self.k6430_option;
@@ -1000,6 +1152,7 @@ impl ViTracerConfig {
             self.endpoint = inst.endpoint;
             self.hp4142_slots = inst.hp4142_slots;
             self.k2400_series = inst.k2400_series;
+            self.k2450_config = inst.k2450_config;
             self.k2600_series = inst.k2600_series;
             self.electrometer_model = inst.electrometer_model;
             self.k6430_option = inst.k6430_option;
@@ -1017,6 +1170,7 @@ impl ViTracerConfig {
             inst.endpoint = self.endpoint.clone();
             inst.hp4142_slots = self.hp4142_slots.clone();
             inst.k2400_series = self.k2400_series.clone();
+            inst.k2450_config = self.k2450_config.clone();
             inst.k2600_series = self.k2600_series.clone();
             inst.electrometer_model = self.electrometer_model;
             inst.k6430_option = self.k6430_option;
@@ -2482,7 +2636,12 @@ fn execute_sweep(
                     pulse_width_ms: cfg.primary.pulse_width_ms,
                 };
                 if p_idx == 0 {
-                    for c in SmuProtocol::configure_channel_commands(cfg.family, &ch_setup) {
+                    let init_cmds = if cfg.family == SmuFamily::Keithley2450Series {
+                        cfg.k2450_config.configure_channel_commands(&ch_setup)
+                    } else {
+                        SmuProtocol::configure_channel_commands(cfg.family, &ch_setup)
+                    };
+                    for c in init_cmds {
                         emit_bus(
                             ev_tx,
                             bus_seq,
@@ -2499,7 +2658,11 @@ fn execute_sweep(
                             }
                         }
                     }
-                    let on_cmd = SmuProtocol::output_on_command(cfg.family, cfg.primary.channel_id);
+                    let on_cmd = if cfg.family == SmuFamily::Keithley2450Series {
+                        cfg.k2450_config.output_on_command()
+                    } else {
+                        SmuProtocol::output_on_command(cfg.family, cfg.primary.channel_id)
+                    };
                     emit_bus(
                         ev_tx,
                         bus_seq,
@@ -2516,7 +2679,11 @@ fn execute_sweep(
                         }
                     }
                 } else {
-                    let level_cmd = SmuProtocol::set_source_level_command(cfg.family, &ch_setup);
+                    let level_cmd = if cfg.family == SmuFamily::Keithley2450Series {
+                        cfg.k2450_config.set_source_level_command(&ch_setup)
+                    } else {
+                        SmuProtocol::set_source_level_command(cfg.family, &ch_setup)
+                    };
                     emit_bus(
                         ev_tx,
                         bus_seq,
@@ -2694,7 +2861,11 @@ fn execute_sweep(
                     }
                     r
                 } else {
-                    let query = SmuProtocol::measure_iv_query(cfg.family, cfg.primary.channel_id);
+                    let query = if cfg.family == SmuFamily::Keithley2450Series {
+                        cfg.k2450_config.measure_iv_query()
+                    } else {
+                        SmuProtocol::measure_iv_query(cfg.family, cfg.primary.channel_id)
+                    };
                     let reply = match guard
                         .as_deref_mut()
                         .unwrap()
@@ -2713,6 +2884,24 @@ fn execute_sweep(
                         SmuFamily::Keithley2400 | SmuFamily::Keithley6430 => {
                             SmuProtocol::parse_keithley2400_read(&reply)
                         }
+                        SmuFamily::Keithley2450Series => Keithley2450Config::parse_iv_reply(
+                            &reply,
+                            cfg.primary.source_mode,
+                        )
+                        .map(|(v, i)| {
+                            (
+                                v,
+                                i,
+                                match cfg.primary.source_mode {
+                                    SmuSourceMode::Voltage => {
+                                        i.abs() >= cfg.primary.compliance_limit.abs() * 0.995
+                                    }
+                                    SmuSourceMode::Current => {
+                                        v.abs() >= cfg.primary.compliance_limit.abs() * 0.995
+                                    }
+                                },
+                            )
+                        }),
                         SmuFamily::Keithley2600Series => SmuProtocol::parse_keithley26xx_iv(&reply)
                             .map(|(v, i)| {
                                 (v, i, i.abs() >= cfg.primary.compliance_limit.abs() * 0.995)

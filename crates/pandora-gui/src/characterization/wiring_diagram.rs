@@ -2,35 +2,68 @@
 //! (`VI-Tracer`), tailored to the active SMU family, plug-in module, sense mode (2W / 4W Kelvin),
 //! driven guard / triax shield, and 2-terminal or 3-terminal DUT topology.
 
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Vec2};
+use pandora_core::thermal_sweep::ThermalSweepConfig;
 use pandora_core::vi_tracer::{ViTestTopology, ViTracerConfig};
 use pandora_instruments::smu::{SmuFamily, SmuSenseMode};
 
-/// Draws an interactive, topology-specific instrument-to-DUT wiring diagram and safety checklist.
-pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Palette) {
-    ui.horizontal(|ui| {
+/// Draws an interactive, dynamic hardware-rack-to-DUT wiring diagram and safety checklist
+/// reflecting every selected & active SMU, DMM detector, and Thermal Control A/B + Fluke 1529.
+pub fn draw_wiring_workspace(
+    ui: &mut egui::Ui,
+    cfg: &ViTracerConfig,
+    thermal_a: &ThermalSweepConfig,
+    thermal_b: &ThermalSweepConfig,
+    pal: &Palette,
+) {
+    let active_rack = cfg.active_instruments();
+    let has_smu = cfg.has_any_smu();
+    let active_dmms: Vec<_> = active_rack
+        .iter()
+        .filter(|(_, inst)| !inst.family.is_smu())
+        .collect();
+    let thermal_active_count = usize::from(thermal_a.active) + usize::from(thermal_b.active);
+
+    ui.horizontal_wrapped(|ui| {
         ui.heading(
-            egui::RichText::new("Test-Specific Connection & Wiring Diagram")
+            egui::RichText::new("Dynamic Hardware Connection & Wiring Diagram")
                 .color(pal.table_chart_title),
         );
         ui.add_space(12.0);
-        ui.label(
-            egui::RichText::new(format!(
-                "{}  •  {}  •  {}",
-                cfg.family.display_name(),
+        let summary_badge = if has_smu {
+            format!(
+                "{}  •  {} active instrument(s)  •  {}  •  {}",
+                cfg.active_instrument_summary(),
+                active_rack.len(),
                 cfg.topology.label(),
                 cfg.primary.sense_mode.label()
-            ))
-            .color(pal.cyan)
-            .strong(),
-        );
+            )
+        } else {
+            format!(
+                "0-SMU Detector-Only Rack ({} DMM(s))  •  Manual / External Source",
+                active_dmms.len()
+            )
+        };
+        ui.label(egui::RichText::new(summary_badge).color(pal.cyan).strong());
+        if thermal_active_count > 0 {
+            ui.label(
+                egui::RichText::new(format!(
+                    "• {thermal_active_count} Active Thermal Chamber(s)"
+                ))
+                .color(pal.pass)
+                .strong(),
+            );
+        }
     });
     ui.add_space(6.0);
 
-    // Canvas for the schematic
+    // Resizable canvas for the schematic
     let avail_w = ui.available_width().max(640.0);
-    let canvas_h = 340.0;
+    let default_h =
+        360.0 + (active_dmms.len() as f32 * 26.0) + (thermal_active_count as f32 * 44.0);
+    let canvas_h =
+        theme::resizable_chart_height(ui, "ppa_wiring_canvas_h", default_h, 240.0, 960.0);
     let (rect, _resp) = ui.allocate_exact_size(Vec2::new(avail_w, canvas_h), egui::Sense::hover());
     let painter = ui.painter_at(rect);
 
@@ -195,7 +228,8 @@ pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Pale
     if cfg.primary.guard_enabled {
         let g_label = if matches!(
             cfg.family,
-            SmuFamily::Keithley2600Series
+            SmuFamily::Keithley2450Series
+                | SmuFamily::Keithley2600Series
                 | SmuFamily::Keithley6430
                 | SmuFamily::KeithleyElectrometer
                 | SmuFamily::Keithley236
@@ -268,7 +302,99 @@ pub fn draw_wiring_workspace(ui: &mut egui::Ui, cfg: &ViTracerConfig, pal: &Pale
         );
     }
 
-    ui.add_space(10.0);
+    // 6. Additional Active External DMM Detectors in Rack
+    let col_dmm = Color32::from_rgb(74, 222, 128);
+    for &(_, dmm) in &active_dmms {
+        if y + 28.0 > inst_rect.bottom() - 8.0 {
+            break;
+        }
+        y += 28.0;
+        draw_wire(
+            &painter,
+            inst_rect.right(),
+            dut_rect.left(),
+            y,
+            &format!("{} ({})", dmm.alias, dmm.detector_kind.short_label()),
+            &format!("{} Input (HI/LO)", dmm.datalog_function.short_label()),
+            col_dmm,
+            2.0,
+            pal,
+        );
+    }
+
+    // 7. Active Thermal Control A / B TECs & Fluke 1529 Reference Probes
+    let col_thermal = Color32::from_rgb(251, 146, 60);
+    for th in [thermal_a, thermal_b] {
+        if !th.active || y + 28.0 > inst_rect.bottom() - 8.0 {
+            continue;
+        }
+        y += 28.0;
+        let f1529_chs: Vec<String> = th
+            .fluke1529_channels
+            .iter()
+            .enumerate()
+            .filter(|&(_, &en)| en)
+            .map(|(i, _)| format!("CH{}", i + 1))
+            .collect();
+        let f1529_note = if th.fluke1529_enabled && !f1529_chs.is_empty() {
+            format!(" + F1529({})", f1529_chs.join(","))
+        } else {
+            String::new()
+        };
+        draw_wire(
+            &painter,
+            inst_rect.right(),
+            dut_rect.left(),
+            y,
+            &format!("{}: {}", th.channel_name, th.controller.short_label()),
+            &format!("Chamber TEC Drive{f1529_note}"),
+            col_thermal,
+            2.0,
+            pal,
+        );
+    }
+
+    theme::resizable_chart_handle(ui, "ppa_wiring_canvas_h", default_h, 240.0, 960.0, pal);
+
+    ui.add_space(6.0);
+
+    // Active Hardware Rack Summary Strip
+    egui::Frame::group(ui.style())
+        .fill(pal.card_bg)
+        .stroke(Stroke::new(1.0_f32, pal.border))
+        .corner_radius(CornerRadius::same(6))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new("Active Hardware Rack & Thermal Instrumentation")
+                    .strong()
+                    .color(pal.cyan),
+            );
+            for (_, inst) in &active_rack {
+                ui.label(format!(
+                    "• [{}] {} — {} ({})",
+                    inst.role.short_badge(),
+                    inst.alias,
+                    inst.display_summary(),
+                    inst.endpoint.bus_summary()
+                ));
+            }
+            for th in [thermal_a, thermal_b] {
+                if th.active {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "• [THERMAL ACTIVE] {} — {} ({}) | Ref: {}",
+                            th.channel_name,
+                            th.controller.short_label(),
+                            th.tec_endpoint.bus_summary(),
+                            th.reference_sensor.label()
+                        ))
+                        .color(pal.pass),
+                    );
+                }
+            }
+        });
+
+    ui.add_space(8.0);
 
     // Pre-run safety & compliance checklist card
     egui::Frame::group(ui.style())
@@ -381,6 +507,11 @@ fn channel_terminal_prefix(cfg: &ViTracerConfig, ch: u8) -> String {
     }
     match cfg.family {
         SmuFamily::Keithley2400 => format!("Unit {ch} (2400-Ser)"),
+        SmuFamily::Keithley2450Series => format!(
+            "{} ({})",
+            cfg.k2450_config.model.short_code(),
+            cfg.k2450_config.terminals.label()
+        ),
         SmuFamily::Hp4142B => format!("SLOT {ch}"),
         SmuFamily::Keithley2600Series => cfg.k2600_series.tsp_channel_expr(ch).to_ascii_uppercase(),
         SmuFamily::Keithley6430 => "6430 (Triax)".to_string(),
