@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.1] - 2026-12-25
+
+### Changed
+- **CI & Release Build Speed Optimization (`.github/workflows/ci.yml`, `.github/workflows/publish-release.yml`, `Cargo.toml`)**:
+  - Added per-target/per-runner `Swatinem/rust-cache@v2` (with `cache-on-failure: true`) to both CI and Release workflows so compiled crates.io dependencies are reused across runs without affecting Linux `cargo-zigbuild` glibc 2.28 checks, Windows static CRT checks, or Docker LTS container smoke tests.
+  - Added cross-platform pip wheel caching (`actions/cache@v4` with `PIP_CACHE_DIR`) ahead of `suncal` installation in both workflows.
+  - Removed the redundant cold `cargo build --release` step from `ci.yml` while preserving all formatting, Clippy (`-D warnings`), workspace test (with real `suncalf` CLI), and headless `--smoke` checks, since `publish-release.yml` builds and verifies all release binaries.
+  - Enabled parallel LLVM codegen in `[profile.release]` by removing `codegen-units = 1` (keeping `opt-level = 3`, `lto = "thin"`, and `strip = "symbols"`).
+
 ## [0.7.0] - 2026-12-25
 
 ### Added
