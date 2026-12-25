@@ -7,9 +7,13 @@ use serde::{Deserialize, Serialize};
 /// Calibration specification interval used for UUT grading and HP 3458A reference uncertainty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CalInterval {
+    #[serde(alias = "hours24", alias = "hours_24", alias = "24h")]
     Hours24,
+    #[serde(alias = "days90", alias = "days_90", alias = "90d")]
     Days90,
+    #[serde(alias = "year1", alias = "year_1", alias = "1y")]
     Year1,
+    #[serde(alias = "years2", alias = "years_2", alias = "2y")]
     Years2,
 }
 

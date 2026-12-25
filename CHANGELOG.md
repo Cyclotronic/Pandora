@@ -4,6 +4,25 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.119] - 2026-12-25
+
+### Fixed
+- **Web Console Settings, Numeric Validation, 3458A Stability UI & Session Reset (`pandora-core`, `pandora-gui`)**:
+  - **Specification Interval Deserialization**: Added lowercase/snake_case serde aliases on `CalInterval` (`hours24`, `days90`, `year1`, `years2`) and aligned the Web UI `Spec Interval` selector options so `POST /api/config/update` saves settings cleanly across Fluke 57xx and Datron apps.
+  - **HP 3458A Stability Sample Log & Epoch Origin**: Fixed Web UI sample field lookup to read `cal72` (via `sampleCal72`) so the `CAL? 72` column displays numeric readings and right-click **Set as Epoch / Origin** and **Reset Epoch / Origin to Start** operate reliably.
+  - **Strict Server-Side Numeric Bounds**: Replaced silent clamping and unvalidated acceptance across `POST /api/config/update`, `POST /api/ac-flatness/config`, `POST /api/ac-flatness/start`, `POST /api/linearity/config`, `POST /api/linearity/start`, and `POST /api/test-points` with strict HTTP `400` rejection matching desktop control limits (including 3458A `APER` `5e-7..=1.0 s`, `NPLC` `0.001..=1000.0`, soak delays, sample/reject counts, amplitude/frequency ranges, and settling thresholds), and added matching HTML `min`/`max` bounds.
+  - **Datron Fresh Session Reset**: Extended `POST /api/session/reset` to clear `completed_results`, AC flatness, wideband, and linearity records for both `Pandora-57xx` and `Pandora-Datron` (with flavor-matched archive filenames).
+  - **HP 3458A Web Wiring-Change Prompt Card**: Rendered the interactive operator gate card (`renderPendingGateCard`) inside both the 3458A Stacked Monitor and Deep Stability Analyzer views so wiring-change and safety prompts can be resolved directly from the web console.
+- **Pandora-PPA Web Server & Manual Console (`pandora-core`, `pandora-gui`)**:
+  - **Stale Tab Conflict Protection (`409 Conflict`)**: Enforced `control_seq` validation on mutating `Pandora-PPA` web control routes (`/api/run`, `/api/idn`, `/api/clear-data`, `/api/preset`, `/api/config`, `/api/bus-scan`, `/api/manual-io`), rejecting stale or missing sequence numbers with HTTP `409 Conflict` while keeping safety stops (`/api/emergency-off`, `/api/stop`, `/api/bus-scan-cancel`) unconditional.
+  - **PPA Web Config Save & Error Surfacing**: Fixed mismatched `SmuSenseMode` (`two_wire`) and `DeltaDetectorKind` (`keithley2001_or2002`, `generic_scpi_voltmeter`) `<option>` values in the PPA Web UI and surfaced HTTP error/conflict responses directly in the status banner.
+  - **PPA Manual Console Guard & Flight Log Deduplication**: Checked `WriteGateMode::SmuCharacterization` before emitting `Tx` in both simulated and hardware manual console operations (emitting `GateRefused` instead of `Tx` for refused commands such as `smua.cal.save()`), and eliminated duplicate flight-log writes by forwarding session `BusMonitor` events directly for hardware sessions and recording simulated bus events once.
+- **MCP Framing, LXI Raw Socket Performance, 3458A Memory & Prompt Logging (`pandora-transport`, `pandora-core`)**:
+  - **MCP Stdio Resynchronization**: Updated `read_mcp_frame_checked` to resynchronize onto subsequent `Content-Length:` headers or newline-delimited JSON-RPC requests after oversized (`4 GB`), `usize::MAX`, or negative `Content-Length` headers accompanied by unconsumed short bodies.
+  - **LXI Raw Socket Linear-Time Reads (`O(N)`)**: Changed `LxiRawSession::read_bytes_to_eoi` to scan only newly received bytes for line terminators (with 64 KiB read chunks), eliminating quadratic `O(N^2)` buffer re-scanning on multi-megabyte replies.
+  - **HP 3458A Long-Session RAM Compaction**: Reduced in-memory full 253-constant snapshot retention (`KEEP_FULL_253_IN_RAM`) from `64` to `4` recent cycles (preserving baseline index `0` and full on-disk `.dsv`/CSV snapshots) and skipped serializing empty `extra_constants` maps.
+  - **Operator Prompt Activity Logging**: Logged every resolved `OperatorGate` decision deterministically inside `await_operator_gate` and `await_meter_only_gate` so operator answers are always recorded in the activity log across desktop, web, and MCP runs.
+
 ## [0.6.118] - 2026-12-25
 
 ### Fixed

@@ -1559,6 +1559,62 @@ fn trim_ascii_bytes(bytes: &[u8]) -> &[u8] {
     &bytes[start..end]
 }
 
+fn find_ascii_case_insensitive(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
+}
+
+fn read_content_length_frame<R: BufRead>(
+    reader: &mut R,
+    rest_bytes: &[u8],
+) -> std::io::Result<McpFrameRead> {
+    let len_res = std::str::from_utf8(trim_ascii_bytes(rest_bytes))
+        .map_err(|e| e.to_string())
+        .and_then(|s| s.parse::<usize>().map_err(|e| e.to_string()));
+    // Always consume remaining header lines up to the blank line so stream framing stays aligned.
+    consume_remaining_headers(reader)?;
+    let len = match len_res {
+        Ok(n) => n,
+        Err(e) => {
+            return Ok(McpFrameRead::BadFrame {
+                use_content_length: true,
+                message: format!("Invalid Content-Length: {e}"),
+            });
+        }
+    };
+    if len > MAX_MCP_FRAME_BYTES {
+        return Ok(McpFrameRead::BadFrame {
+            use_content_length: true,
+            message: format!(
+                "Content-Length {len} exceeds maximum allowed frame size ({MAX_MCP_FRAME_BYTES} bytes)"
+            ),
+        });
+    }
+    let mut body = Vec::with_capacity(len.min(65_536));
+    let mut limited = reader.take(len as u64);
+    limited.read_to_end(&mut body)?;
+    if body.len() < len {
+        return Ok(McpFrameRead::BadFrame {
+            use_content_length: true,
+            message: format!(
+                "Truncated Content-Length frame: expected {len} bytes, got {}",
+                body.len()
+            ),
+        });
+    }
+    match serde_json::from_slice::<Value>(&body) {
+        Ok(val) => Ok(McpFrameRead::Frame(val, true)),
+        Err(e) => Ok(McpFrameRead::BadFrame {
+            use_content_length: true,
+            message: format!("Invalid JSON: {e}"),
+        }),
+    }
+}
+
 fn read_mcp_frame_checked<R: BufRead>(reader: &mut R) -> std::io::Result<McpFrameRead> {
     loop {
         let Some((raw_line, truncated)) = read_bounded_line(reader, MAX_MCP_FRAME_BYTES)? else {
@@ -1577,54 +1633,29 @@ fn read_mcp_frame_checked<R: BufRead>(reader: &mut R) -> std::io::Result<McpFram
             continue;
         }
         if let Some(rest_bytes) = strip_ascii_prefix(trimmed, b"content-length:") {
-            let len_res = std::str::from_utf8(trim_ascii_bytes(rest_bytes))
-                .map_err(|e| e.to_string())
-                .and_then(|s| s.parse::<usize>().map_err(|e| e.to_string()));
-            // Always consume remaining header lines up to the blank line so stream framing stays aligned.
-            consume_remaining_headers(reader)?;
-            let len = match len_res {
-                Ok(n) => n,
-                Err(e) => {
-                    return Ok(McpFrameRead::BadFrame {
-                        use_content_length: true,
-                        message: format!("Invalid Content-Length: {e}"),
-                    });
-                }
-            };
-            if len > MAX_MCP_FRAME_BYTES {
-                return Ok(McpFrameRead::BadFrame {
-                    use_content_length: true,
-                    message: format!(
-                        "Content-Length {len} exceeds maximum allowed frame size ({MAX_MCP_FRAME_BYTES} bytes)"
-                    ),
-                });
-            }
-            let mut body = Vec::with_capacity(len.min(65_536));
-            let mut limited = reader.take(len as u64);
-            limited.read_to_end(&mut body)?;
-            if body.len() < len {
-                return Ok(McpFrameRead::BadFrame {
-                    use_content_length: true,
-                    message: format!(
-                        "Truncated Content-Length frame: expected {len} bytes, got {}",
-                        body.len()
-                    ),
-                });
-            }
-            return match serde_json::from_slice::<Value>(&body) {
-                Ok(val) => Ok(McpFrameRead::Frame(val, true)),
-                Err(e) => Ok(McpFrameRead::BadFrame {
-                    use_content_length: true,
-                    message: format!("Invalid JSON: {e}"),
-                }),
-            };
+            return read_content_length_frame(reader, rest_bytes);
+        }
+        // Resynchronize after a rejected Content-Length header whose short body lacked a trailing
+        // newline and therefore got concatenated with the next `Content-Length:` header line.
+        if let Some(pos) = find_ascii_case_insensitive(trimmed, b"content-length:") {
+            let rest_bytes = &trimmed[pos + b"content-length:".len()..];
+            return read_content_length_frame(reader, rest_bytes);
         }
         return match serde_json::from_slice::<Value>(trimmed) {
             Ok(val) => Ok(McpFrameRead::Frame(val, false)),
-            Err(e) => Ok(McpFrameRead::BadFrame {
-                use_content_length: false,
-                message: format!("Invalid JSON: {e}"),
-            }),
+            Err(e) => {
+                // Also resynchronize if trailing unconsumed bytes from a prior bad frame were
+                // concatenated onto a subsequent newline-delimited JSON-RPC request.
+                if let Some(pos) = find_ascii_case_insensitive(trimmed, b"{\"jsonrpc\"") {
+                    if let Ok(val) = serde_json::from_slice::<Value>(&trimmed[pos..]) {
+                        return Ok(McpFrameRead::Frame(val, false));
+                    }
+                }
+                Ok(McpFrameRead::BadFrame {
+                    use_content_length: false,
+                    message: format!("Invalid JSON: {e}"),
+                })
+            }
         };
     }
 }
@@ -2058,6 +2089,52 @@ mod tests {
         );
         assert_eq!(responses[7]["id"], json!(42), "{}", responses[7]);
         assert_eq!(responses[7]["result"], json!({}), "{}", responses[7]);
+
+        let _ = sess.channels.cmd_tx.send(EngineCommand::Shutdown);
+    }
+
+    #[test]
+    fn mcp_stdio_resynchronizes_after_bad_content_length_with_short_body() {
+        let sess = McpEngineSession::spawn_standalone(
+            "Pandora-57xx",
+            "0.6.119",
+            CalibratorFamily::Fluke5720A,
+            true,
+        );
+
+        let mk_framed = |id: u64| {
+            let body = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#);
+            format!("Content-Length: {}\r\n\r\n{}", body.len(), body)
+        };
+
+        let mut input = Vec::new();
+        // 1. 4 GB Content-Length followed by a short body WITHOUT a trailing newline,
+        //    immediately followed by a valid Content-Length framed ping (#101).
+        input.extend_from_slice(b"Content-Length: 4294967296\r\n\r\n{\"short\":true}");
+        input.extend_from_slice(mk_framed(101).as_bytes());
+        // 2. 2^64-1 Content-Length followed by short body + valid ping (#102).
+        input.extend_from_slice(b"Content-Length: 18446744073709551615\r\n\r\nshort");
+        input.extend_from_slice(mk_framed(102).as_bytes());
+        // 3. Negative Content-Length followed by short body + valid ping (#103).
+        input.extend_from_slice(b"Content-Length: -5\r\n\r\nshort_neg");
+        input.extend_from_slice(mk_framed(103).as_bytes());
+
+        let mut out_buf = Vec::new();
+        serve_mcp_stdio_with(Cursor::new(input), &mut out_buf, |req| {
+            sess.handle_jsonrpc_value(req)
+        })
+        .expect("serve_mcp_stdio_with must resync cleanly");
+
+        let mut out_cursor = Cursor::new(out_buf);
+        let mut responses = Vec::new();
+        while let Some((val, _)) = read_mcp_frame(&mut out_cursor).unwrap() {
+            responses.push(val);
+        }
+        let ids: Vec<u64> = responses
+            .iter()
+            .filter_map(|r| r.get("id").and_then(|v| v.as_u64()))
+            .collect();
+        assert_eq!(ids, vec![101, 102, 103], "responses: {responses:?}");
 
         let _ = sess.channels.cmd_tx.send(EngineCommand::Shutdown);
     }

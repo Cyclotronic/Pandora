@@ -1070,6 +1070,36 @@ enum CampaignAbort {
     Error(String),
 }
 
+/// Concise human-readable label for an [`OperatorGate`] written to the activity log.
+fn operator_gate_log_label(gate: &OperatorGate) -> String {
+    match gate {
+        OperatorGate::WiringChange { title, .. } => format!("Wiring change: {title}"),
+        OperatorGate::AcalRecommended { .. } => "ACAL recommended".to_string(),
+        OperatorGate::ConfirmCalStore { .. } => "Confirm CAL_STORE".to_string(),
+        OperatorGate::DiagnosticFaultHalt { substate, .. } => {
+            format!("Diagnostic fault halt: {substate}")
+        }
+        OperatorGate::ConfirmHighVoltage {
+            max_voltage_v,
+            function,
+        } => format!("Confirm HV ({function}, {max_voltage_v:.1} V)"),
+        OperatorGate::ProtocolStepGate {
+            point_label,
+            message,
+        } => format!("Protocol step ({point_label}): {message}"),
+    }
+}
+
+fn gate_decision_log_label(decision: GateDecision) -> String {
+    match decision {
+        GateDecision::Proceed => "Proceed".to_string(),
+        GateDecision::ProceedWithHarness(h) => format!("Proceed ({h:?})"),
+        GateDecision::RunAcalThenProceed => "Run ACAL then proceed".to_string(),
+        GateDecision::SkipStep => "Skip step".to_string(),
+        GateDecision::AbortToStandby => "Abort to standby".to_string(),
+    }
+}
+
 /// Returns the URL fragment anchor (`#section`) in the illustrated HTML Wiring & Procedure Help
 /// corresponding to `group`.
 pub fn help_anchor_for_wiring_group(group: WiringGroup) -> &'static str {
@@ -8050,6 +8080,7 @@ impl EngineWorker {
 
         self.next_gate_id = self.next_gate_id.wrapping_add(1).max(1);
         let expected_gate_id = self.next_gate_id;
+        let gate_label = operator_gate_log_label(&gate);
         let _ = self.ev_tx.send(EngineEvent::GatePending {
             gate_id: expected_gate_id,
             gate,
@@ -8065,6 +8096,13 @@ impl EngineWorker {
                 match cmd {
                     EngineCommand::ResolveGate { gate_id, decision } => {
                         if gate_id == expected_gate_id {
+                            self.log(
+                                LogLevel::Info,
+                                format!(
+                                    "Operator answered prompt #{gate_id} ({gate_label}): {}",
+                                    gate_decision_log_label(decision)
+                                ),
+                            );
                             return Ok(decision);
                         }
                         self.log(
@@ -8103,6 +8141,7 @@ impl EngineWorker {
         }
         self.next_gate_id = self.next_gate_id.wrapping_add(1).max(1);
         let expected_gate_id = self.next_gate_id;
+        let gate_label = operator_gate_log_label(&gate);
         let _ = self.ev_tx.send(EngineEvent::GatePending {
             gate_id: expected_gate_id,
             gate,
@@ -8116,6 +8155,13 @@ impl EngineWorker {
                 match cmd {
                     EngineCommand::ResolveGate { gate_id, decision } => {
                         if gate_id == expected_gate_id {
+                            self.log(
+                                LogLevel::Info,
+                                format!(
+                                    "Operator answered prompt #{gate_id} ({gate_label}): {}",
+                                    gate_decision_log_label(decision)
+                                ),
+                            );
                             return Ok(decision);
                         }
                         self.log(
@@ -16463,14 +16509,16 @@ impl Cal72MonitorWorker {
                     let excess = hist.len() - MAX_IN_MEMORY_CAL72_SAMPLES;
                     hist.drain(1..=excess);
                 }
-                // Compact older samples' 253-constant maps in RAM beyond the newest 64 cycles
-                // (full 253-constant snapshots remain on disk in the per-meter `.dsv` & CSV logs).
-                const KEEP_FULL_253_IN_RAM: usize = 64;
-                if hist.len() > KEEP_FULL_253_IN_RAM {
-                    let compact_idx = hist.len() - KEEP_FULL_253_IN_RAM - 1;
-                    if compact_idx > 0 {
-                        hist[compact_idx].extra_constants.clear();
-                        hist[compact_idx].extra_constants = std::collections::BTreeMap::new();
+                // Compact older samples' 253-constant maps in RAM beyond the newest 4 cycles
+                // while preserving baseline index 0 (full 253-constant snapshots remain on disk
+                // in the per-meter `.dsv` & CSV logs).
+                const KEEP_FULL_253_IN_RAM: usize = 4;
+                if hist.len() > KEEP_FULL_253_IN_RAM + 1 {
+                    let compact_end = hist.len() - KEEP_FULL_253_IN_RAM;
+                    for item in &mut hist[1..compact_end] {
+                        if !item.extra_constants.is_empty() {
+                            item.extra_constants = std::collections::BTreeMap::new();
+                        }
                     }
                 }
                 let samples_snapshot = hist.clone();

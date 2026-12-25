@@ -2764,6 +2764,55 @@ fn handle_http_connection(
             let Ok(req) = serde_json::from_slice::<ConfigUpdateReq>(body_bytes) else {
                 return write_json(&mut stream, 400, r#"{"error":"Invalid config JSON"}"#);
             };
+            {
+                let g = shared.read().unwrap_or_else(|e| e.into_inner());
+                let cur_reads = g.run_config.readings_per_point;
+                if let Err(msg) = validate_config_update_limits(
+                    req.nplc,
+                    req.ac_aperture_secs,
+                    req.readings_per_point,
+                    req.discard_first_readings,
+                    cur_reads,
+                    if req.clear_custom_ref_uncert == Some(true) {
+                        None
+                    } else {
+                        req.custom_ref_uncert_ppm
+                    },
+                    if req.clear_global_soak_delay == Some(true) {
+                        None
+                    } else {
+                        req.global_soak_delay_secs
+                    },
+                    req.samples_to_settle.as_ref(),
+                    if g.run_config.adjustments_unlocked {
+                        req.artifact_10v_pos
+                    } else {
+                        None
+                    },
+                    if g.run_config.adjustments_unlocked {
+                        req.artifact_10v_neg
+                    } else {
+                        None
+                    },
+                    if g.run_config.adjustments_unlocked {
+                        req.artifact_10k_ohm
+                    } else {
+                        None
+                    },
+                    if g.run_config.adjustments_unlocked {
+                        req.artifact_1_ohm
+                    } else {
+                        None
+                    },
+                ) {
+                    drop(g);
+                    return write_json(
+                        &mut stream,
+                        400,
+                        &serde_json::json!({ "error": msg }).to_string(),
+                    );
+                }
+            }
             let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
                 return Ok(());
             };
@@ -2827,18 +2876,20 @@ fn handle_http_connection(
                         g.run_config.artifact_1_ohm = v;
                     }
                 }
-                if let Some(v) = req.nplc.filter(|x| x.is_finite()) {
-                    g.run_config.nplc = v.clamp(0.001, 1000.0);
+                if let Some(v) = req.nplc {
+                    g.run_config.nplc = v;
                 }
-                if let Some(v) = req.ac_aperture_secs.filter(|x| x.is_finite()) {
-                    g.run_config.ac_aperture_secs = v.clamp(5.0e-7, 1.0);
+                if let Some(v) = req.ac_aperture_secs {
+                    g.run_config.ac_aperture_secs = v;
                 }
                 if let Some(v) = req.readings_per_point {
-                    g.run_config.readings_per_point = v.clamp(1, 100_000);
+                    g.run_config.readings_per_point = v;
                 }
                 if let Some(v) = req.discard_first_readings {
-                    let max_d = g.run_config.readings_per_point.saturating_sub(1);
-                    g.run_config.discard_first_readings = v.min(max_d);
+                    g.run_config.discard_first_readings = v;
+                } else if g.run_config.discard_first_readings >= g.run_config.readings_per_point {
+                    g.run_config.discard_first_readings =
+                        g.run_config.readings_per_point.saturating_sub(1);
                 }
                 if let Some(v) = req.allow_hv_above_100v {
                     g.run_config.allow_hv_above_100v = v;
@@ -2884,19 +2935,13 @@ fn handle_http_connection(
                 }
                 if req.clear_custom_ref_uncert == Some(true) {
                     g.run_config.custom_ref_uncert_ppm = None;
-                } else if let Some(u) = req
-                    .custom_ref_uncert_ppm
-                    .filter(|x| x.is_finite() && *x > 0.0)
-                {
-                    g.run_config.custom_ref_uncert_ppm = Some(u.clamp(0.05, 50_000.0));
+                } else if let Some(u) = req.custom_ref_uncert_ppm {
+                    g.run_config.custom_ref_uncert_ppm = Some(u);
                 }
                 if req.clear_global_soak_delay == Some(true) {
                     g.run_config.global_soak_delay_secs = None;
-                } else if let Some(s) = req
-                    .global_soak_delay_secs
-                    .filter(|x| x.is_finite() && *x >= 0.0)
-                {
-                    g.run_config.global_soak_delay_secs = Some(s.clamp(0.0, 3600.0));
+                } else if let Some(s) = req.global_soak_delay_secs {
+                    g.run_config.global_soak_delay_secs = Some(s);
                 }
                 if let Some(sts) = req.samples_to_settle {
                     g.run_config.samples_to_settle = sts;
@@ -3382,6 +3427,13 @@ fn handle_http_connection(
                     r#"{"error":"Wideband (WBV) sweep requires Fluke 5790A/B reference meter"}"#,
                 );
             }
+            if let Err(msg) = validate_ac_flatness_config(&sw) {
+                return write_json(
+                    &mut stream,
+                    400,
+                    &serde_json::json!({ "error": msg }).to_string(),
+                );
+            }
             let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
                 return Ok(());
             };
@@ -3408,6 +3460,13 @@ fn handle_http_connection(
                         &mut stream,
                         400,
                         r#"{"error":"Wideband (WBV) sweep requires Fluke 5790A/B reference meter"}"#,
+                    );
+                }
+                if let Err(msg) = validate_ac_flatness_config(sw) {
+                    return write_json(
+                        &mut stream,
+                        400,
+                        &serde_json::json!({ "error": msg }).to_string(),
                     );
                 }
             }
@@ -3559,6 +3618,19 @@ fn handle_http_connection(
                     r#"{"error":"Invalid linearity config JSON"}"#,
                 );
             };
+            let is_datron = shared
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .run_config
+                .calibrator_family
+                .is_datron();
+            if let Err(msg) = validate_linearity_config(&sw, is_datron) {
+                return write_json(
+                    &mut stream,
+                    400,
+                    &serde_json::json!({ "error": msg }).to_string(),
+                );
+            }
             let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
                 return Ok(());
             };
@@ -3570,10 +3642,25 @@ fn handle_http_connection(
             write_ok_with_seq(&mut stream, seq)
         }
         ("POST", "/api/linearity/start") => {
+            let sweep_opt = serde_json::from_slice::<LinearitySweepConfig>(body_bytes).ok();
+            if let Some(ref sw) = sweep_opt {
+                let is_datron = shared
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .run_config
+                    .calibrator_family
+                    .is_datron();
+                if let Err(msg) = validate_linearity_config(sw, is_datron) {
+                    return write_json(
+                        &mut stream,
+                        400,
+                        &serde_json::json!({ "error": msg }).to_string(),
+                    );
+                }
+            }
             let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
                 return Ok(());
             };
-            let sweep_opt = serde_json::from_slice::<LinearitySweepConfig>(body_bytes).ok();
             let (cfg, sweep) = {
                 let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
                 let sw = sweep_opt.unwrap_or_else(|| g.linearity_config.clone());
@@ -3887,10 +3974,16 @@ fn handle_http_connection(
                 let running = g.phase_status.3;
                 let prior = g.completed_results.clone();
                 let o_dir = g.run_config.output_dir.clone();
-                if g.app_flavor == AppFlavor::Cal57xx {
+                if matches!(g.app_flavor, AppFlavor::Cal57xx | AppFlavor::Datron4708) {
                     g.completed_results.clear();
                     g.completed_results_epoch = g.completed_results_epoch.wrapping_add(1).max(1);
+                    g.ac_flatness_records.clear();
+                    g.wbv_records.clear();
+                    g.linearity_records.clear();
                     g.web_results_dirty = true;
+                    g.web_ac_flatness_dirty = true;
+                    g.web_wbv_dirty = true;
+                    g.web_linearity_dirty = true;
                     g.pending_gate = None;
                     g.settling_countdown = None;
                     g.phase_status = (None, "Fresh session ready".into(), 0.0, false);
@@ -3912,10 +4005,11 @@ fn handle_http_connection(
                     let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
                     let arch_dir = out_dir.join(format!("archive_{ts}"));
                     let _ = std::fs::create_dir_all(&arch_dir);
+                    let bin = flavor.bin_name();
                     let _ = channels.cmd_tx.send(EngineCommand::ExportCsvJson {
                         results: prior_results,
-                        csv_path: arch_dir.join(format!("57xxCal_archived_{ts}.csv")),
-                        json_path: arch_dir.join(format!("57xxCal_archived_{ts}.json")),
+                        csv_path: arch_dir.join(format!("{bin}_archived_{ts}.csv")),
+                        json_path: arch_dir.join(format!("{bin}_archived_{ts}.json")),
                     });
                 }
             }
@@ -4028,8 +4122,13 @@ fn validate_editable_test_point(pt: &mut EditableTestPoint) -> Result<(), String
         return Err(format!("Unsupported test point function '{fn_up}'"));
     }
     pt.function = fn_up;
-    if !pt.value.is_finite() || !pt.freq_hz.is_finite() || pt.freq_hz < 0.0 {
-        return Err("Setpoint value and frequency must be finite non-negative numbers".to_string());
+    if !pt.value.is_finite()
+        || !pt.freq_hz.is_finite()
+        || !(0.0..=30_000_000.0).contains(&pt.freq_hz)
+    {
+        return Err(
+            "Setpoint value must be finite and frequency must be in 0..=30,000,000 Hz".to_string(),
+        );
     }
     if pt.is_gate_row() {
         pt.range_token = "GATE".to_string();
@@ -4060,31 +4159,282 @@ fn validate_editable_test_point(pt: &mut EditableTestPoint) -> Result<(), String
         }
         .to_string();
     }
-    if let Some(ref mut nplc) = pt.nplc_override {
-        if !nplc.is_finite() {
-            return Err("nplc_override must be finite".to_string());
+    if let Some(nplc) = pt.nplc_override {
+        if !nplc.is_finite() || !(crate::limits::NPLC_MIN..=crate::limits::NPLC_MAX).contains(&nplc)
+        {
+            return Err(format!(
+                "nplc_override must be in {}..={}",
+                crate::limits::NPLC_MIN,
+                crate::limits::NPLC_MAX
+            ));
         }
-        *nplc = nplc.clamp(0.001, 1000.0);
     }
-    if let Some(ref mut aper) = pt.aper_override {
-        if !aper.is_finite() {
-            return Err("aper_override must be finite".to_string());
+    if let Some(aper) = pt.aper_override {
+        if !aper.is_finite() || !(5.0e-7..=1.0).contains(&aper) {
+            return Err("aper_override must be in 5e-7..=1.0 s".to_string());
         }
-        *aper = aper.clamp(5.0e-7, 1.0);
     }
-    if let Some(ref mut soak) = pt.soak_delay_secs {
-        if !soak.is_finite() || *soak < 0.0 {
-            return Err("soak_delay_secs must be finite and >= 0".to_string());
+    if let Some(soak) = pt.soak_delay_secs {
+        if !soak.is_finite() || !(0.0..=600.0).contains(&soak) {
+            return Err("soak_delay_secs must be in 0.0..=600.0 s".to_string());
         }
-        *soak = soak.clamp(0.0, 3600.0);
     }
-    if let Some(ref mut u) = pt.custom_ref_uncert_ppm {
-        if !u.is_finite() || *u <= 0.0 {
-            return Err("custom_ref_uncert_ppm must be finite and > 0".to_string());
+    if let Some(u) = pt.custom_ref_uncert_ppm {
+        if !u.is_finite() || !(0.05..=50_000.0).contains(&u) {
+            return Err("custom_ref_uncert_ppm must be in 0.05..=50000.0 ppm".to_string());
         }
-        *u = u.clamp(0.05, 50_000.0);
     }
-    pt.max_retries = pt.max_retries.min(MAX_POINT_RETRIES);
+    if let Some(samples) = pt.samples_override {
+        if !(crate::limits::READINGS_PER_POINT_MIN..=crate::limits::READINGS_PER_POINT_MAX)
+            .contains(&samples)
+        {
+            return Err(format!(
+                "samples_override must be in {}..={}",
+                crate::limits::READINGS_PER_POINT_MIN,
+                crate::limits::READINGS_PER_POINT_MAX
+            ));
+        }
+        if let Some(rej) = pt.reject_override {
+            if rej >= samples {
+                return Err("reject_override must be less than samples_override".to_string());
+            }
+        }
+    }
+    if pt.max_retries > MAX_POINT_RETRIES {
+        return Err(format!("max_retries must be in 0..={MAX_POINT_RETRIES}"));
+    }
+    Ok(())
+}
+
+fn validate_samples_to_settle(sts: &SamplesToSettleConfig) -> Result<(), String> {
+    if !(pandora_core::MIN_SAMPLES_TO_SETTLE_WINDOW..=pandora_core::MAX_SAMPLES_TO_SETTLE_WINDOW)
+        .contains(&sts.window_samples)
+    {
+        return Err(format!(
+            "samples_to_settle.window_samples must be in {}..={}",
+            pandora_core::MIN_SAMPLES_TO_SETTLE_WINDOW,
+            pandora_core::MAX_SAMPLES_TO_SETTLE_WINDOW
+        ));
+    }
+    if let Some(thr) = sts.threshold_ppm {
+        if !thr.is_finite() || !(0.0..=100_000.0).contains(&thr) {
+            return Err(
+                "samples_to_settle.threshold_ppm must be in 0.0..=100000.0 ppm".to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_config_update_limits(
+    nplc: Option<f64>,
+    ac_aperture_secs: Option<f64>,
+    readings_per_point: Option<usize>,
+    discard_first_readings: Option<usize>,
+    current_readings_per_point: usize,
+    custom_ref_uncert_ppm: Option<f64>,
+    global_soak_delay_secs: Option<f64>,
+    samples_to_settle: Option<&SamplesToSettleConfig>,
+    artifact_10v_pos: Option<f64>,
+    artifact_10v_neg: Option<f64>,
+    artifact_10k_ohm: Option<f64>,
+    artifact_1_ohm: Option<f64>,
+) -> Result<(), String> {
+    if let Some(v) = nplc {
+        if !v.is_finite() || !(crate::limits::NPLC_MIN..=crate::limits::NPLC_MAX).contains(&v) {
+            return Err(format!(
+                "nplc must be in {}..={}",
+                crate::limits::NPLC_MIN,
+                crate::limits::NPLC_MAX
+            ));
+        }
+    }
+    if let Some(v) = ac_aperture_secs {
+        if !v.is_finite() || !(5.0e-7..=1.0).contains(&v) {
+            return Err("ac_aperture_secs must be in 5e-7..=1.0 s".to_string());
+        }
+    }
+    if let Some(v) = readings_per_point {
+        if !(crate::limits::READINGS_PER_POINT_MIN..=crate::limits::READINGS_PER_POINT_MAX)
+            .contains(&v)
+        {
+            return Err(format!(
+                "readings_per_point must be in {}..={}",
+                crate::limits::READINGS_PER_POINT_MIN,
+                crate::limits::READINGS_PER_POINT_MAX
+            ));
+        }
+    }
+    let eff_reads = readings_per_point.unwrap_or(current_readings_per_point);
+    if let Some(v) = discard_first_readings {
+        if v >= eff_reads {
+            return Err(format!(
+                "discard_first_readings ({v}) must be less than readings_per_point ({eff_reads})"
+            ));
+        }
+    }
+    if let Some(v) = custom_ref_uncert_ppm {
+        if !v.is_finite() || !(0.05..=50_000.0).contains(&v) {
+            return Err("custom_ref_uncert_ppm must be in 0.05..=50000.0 ppm".to_string());
+        }
+    }
+    if let Some(v) = global_soak_delay_secs {
+        if !v.is_finite() || !(0.0..=600.0).contains(&v) {
+            return Err("global_soak_delay_secs must be in 0.0..=600.0 s".to_string());
+        }
+    }
+    if let Some(sts) = samples_to_settle {
+        validate_samples_to_settle(sts)?;
+    }
+    if let Some(v) = artifact_10v_pos {
+        if !v.is_finite()
+            || !(crate::limits::ARTIFACT_10V_MIN..=crate::limits::ARTIFACT_10V_MAX).contains(&v)
+        {
+            return Err(format!(
+                "artifact_10v_pos must be in {}..={} V",
+                crate::limits::ARTIFACT_10V_MIN,
+                crate::limits::ARTIFACT_10V_MAX
+            ));
+        }
+    }
+    if let Some(v) = artifact_10v_neg {
+        if !v.is_finite()
+            || !(-crate::limits::ARTIFACT_10V_MAX..=-crate::limits::ARTIFACT_10V_MIN).contains(&v)
+        {
+            return Err(format!(
+                "artifact_10v_neg must be in {}..={} V",
+                -crate::limits::ARTIFACT_10V_MAX,
+                -crate::limits::ARTIFACT_10V_MIN
+            ));
+        }
+    }
+    if let Some(v) = artifact_10k_ohm {
+        if !v.is_finite()
+            || !(crate::limits::ARTIFACT_10K_OHM_MIN..=crate::limits::ARTIFACT_10K_OHM_MAX)
+                .contains(&v)
+        {
+            return Err(format!(
+                "artifact_10k_ohm must be in {}..={} ohm",
+                crate::limits::ARTIFACT_10K_OHM_MIN,
+                crate::limits::ARTIFACT_10K_OHM_MAX
+            ));
+        }
+    }
+    if let Some(v) = artifact_1_ohm {
+        if !v.is_finite() || !(0.5..=1.5).contains(&v) {
+            return Err("artifact_1_ohm must be in 0.5..=1.5 ohm".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn validate_ac_flatness_config(sw: &pandora_core::AcFlatnessSweepConfig) -> Result<(), String> {
+    let is_wbv = sw.is_wideband();
+    let max_amp = if is_wbv {
+        3.5
+    } else if sw.function.eq_ignore_ascii_case("ACI") {
+        2.2
+    } else if sw.ref_meter == LinearityRefMeter::Fluke5790A {
+        1000.0
+    } else {
+        700.0
+    };
+    let max_freq_hz = if is_wbv { 30_000_000.0 } else { 1_200_000.0 };
+    for (name, val) in [
+        ("amp_start", sw.amp_start),
+        ("amp_stop", sw.amp_stop),
+        ("amp_step", sw.amp_step),
+        ("ref_amp", sw.ref_amp),
+    ] {
+        if !val.is_finite() || !(1e-5..=max_amp).contains(&val) {
+            return Err(format!("{name} must be in 1e-5..={max_amp}"));
+        }
+    }
+    for (name, val) in [
+        ("freq_start_hz", sw.freq_start_hz),
+        ("freq_stop_hz", sw.freq_stop_hz),
+        ("ref_freq_hz", sw.ref_freq_hz),
+    ] {
+        if !val.is_finite() || !(10.0..=max_freq_hz).contains(&val) {
+            return Err(format!("{name} must be in 10.0..={max_freq_hz} Hz"));
+        }
+    }
+    if !sw.freq_step_hz.is_finite() || !(1.0..=max_freq_hz).contains(&sw.freq_step_hz) {
+        return Err(format!("freq_step_hz must be in 1.0..={max_freq_hz} Hz"));
+    }
+    if !(2..=200).contains(&sw.freq_log_points) {
+        return Err("freq_log_points must be in 2..=200".to_string());
+    }
+    if !sw.soak_secs.is_finite() || !(0.0..=600.0).contains(&sw.soak_secs) {
+        return Err("soak_secs must be in 0.0..=600.0 s".to_string());
+    }
+    if !(1..=100_000).contains(&sw.samples_per_step) {
+        return Err("samples_per_step must be in 1..=100000".to_string());
+    }
+    if sw.reject_first_samples >= sw.samples_per_step {
+        return Err("reject_first_samples must be less than samples_per_step".to_string());
+    }
+    if !sw.nplc.is_finite()
+        || !(crate::limits::NPLC_MIN..=crate::limits::NPLC_MAX).contains(&sw.nplc)
+    {
+        return Err(format!(
+            "nplc must be in {}..={}",
+            crate::limits::NPLC_MIN,
+            crate::limits::NPLC_MAX
+        ));
+    }
+    if !sw.ac_aperture_secs.is_finite() || !(5.0e-7..=1.0).contains(&sw.ac_aperture_secs) {
+        return Err("ac_aperture_secs must be in 5e-7..=1.0 s".to_string());
+    }
+    validate_samples_to_settle(&sw.samples_to_settle)?;
+    Ok(())
+}
+
+fn validate_linearity_config(sw: &LinearitySweepConfig, is_datron: bool) -> Result<(), String> {
+    let pct_limit = if is_datron { 199.999 } else { 110.0 };
+    if !sw.full_scale_value.is_finite() || sw.full_scale_value <= 0.0 {
+        return Err("full_scale_value must be finite and > 0".to_string());
+    }
+    if !sw.freq_hz.is_finite() || !(0.0..=30_000_000.0).contains(&sw.freq_hz) {
+        return Err("freq_hz must be in 0.0..=30000000.0 Hz".to_string());
+    }
+    for (name, val) in [
+        ("start_pct_fs", sw.start_pct_fs),
+        ("stop_pct_fs", sw.stop_pct_fs),
+    ] {
+        if !val.is_finite() || !(-pct_limit..=pct_limit).contains(&val) {
+            return Err(format!("{name} must be in -{pct_limit}..={pct_limit} % FS"));
+        }
+    }
+    if !(3..=401).contains(&sw.step_count) {
+        return Err("step_count must be in 3..=401".to_string());
+    }
+    if !sw.soak_secs.is_finite() || !(0.0..=600.0).contains(&sw.soak_secs) {
+        return Err("soak_secs must be in 0.0..=600.0 s".to_string());
+    }
+    if !sw.nplc.is_finite()
+        || !(crate::limits::NPLC_MIN..=crate::limits::NPLC_MAX).contains(&sw.nplc)
+    {
+        return Err(format!(
+            "nplc must be in {}..={}",
+            crate::limits::NPLC_MIN,
+            crate::limits::NPLC_MAX
+        ));
+    }
+    if !(crate::limits::READINGS_PER_POINT_MIN..=crate::limits::READINGS_PER_POINT_MAX)
+        .contains(&sw.samples_per_step)
+    {
+        return Err(format!(
+            "samples_per_step must be in {}..={}",
+            crate::limits::READINGS_PER_POINT_MIN,
+            crate::limits::READINGS_PER_POINT_MAX
+        ));
+    }
+    if sw.reject_first_samples >= sw.samples_per_step {
+        return Err("reject_first_samples must be less than samples_per_step".to_string());
+    }
+    validate_samples_to_settle(&sw.samples_to_settle)?;
     Ok(())
 }
 
@@ -6641,6 +6991,139 @@ mod tests {
                 ..
             }) if query == "TEMP?"
         ));
+
+        srv.stop();
+    }
+
+    #[test]
+    fn web_config_accepts_lowercase_spec_interval_rejects_out_of_range_and_clears_datron_session() {
+        let (mut srv, shared, _cmd_rx) = spawn_unlocked_test_server();
+        let addr = srv.bound_addr.clone();
+        {
+            let mut g = shared.write().unwrap();
+            g.app_flavor = AppFlavor::Datron4708;
+            g.run_config.calibrator_family = pandora_core::CalibratorFamily::Datron4808;
+            let stats = pandora_core::SampleBurstStats::compute_with_discard(
+                10.0,
+                vec![10.0; 4],
+                0,
+                Some(1.0),
+            );
+            g.completed_results.push(RangePointResult {
+                index: 0,
+                completed_at: Utc::now(),
+                phase: CalibrationPhase::PerformanceVerification,
+                function: "DCV".into(),
+                range_token: "R6".into(),
+                point_label: "DCV 10 V".into(),
+                nominal_setpoint: Some(10.0),
+                nominal: 10.0,
+                unit: "V".into(),
+                freq_hz: 0.0,
+                measured_freq_hz: None,
+                spec_ppm: 10.0,
+                ref_uncert_ppm: Some(1.5),
+                tur: Some(6.6),
+                pre_stats: stats,
+                post_stats: None,
+                applied_adjustment: None,
+                pre_grade: pandora_core::SpecGrade::Pass,
+                post_grade: None,
+                pct_of_spec_pre: 10.0,
+                pct_of_spec_post: None,
+                notes: String::new(),
+                spec_source: "UNCERT?".into(),
+                skipped_reason: None,
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
+                env_temp_std_c: None,
+                env_rh_std_pct: None,
+                env_pressure_std_hpa: None,
+                env_sample_count: 0,
+                env_temp_samples_c: Vec::new(),
+                env_rh_samples_pct: Vec::new(),
+                env_pressure_samples_hpa: Vec::new(),
+                annotation: None,
+                run_id: None,
+                attempt: None,
+                capture_stage: None,
+                units_basis: None,
+                readback_source: None,
+                instrument_roles: None,
+                post_run_id: None,
+                post_attempt: None,
+                superseded_post: Vec::new(),
+                point_id: String::new(),
+                readback_at: None,
+                failed_attempts: Vec::new(),
+                env_age_secs: None,
+            });
+        }
+
+        // 1. Lowercase ref_spec_interval ("days90") is accepted by /api/config/update (2.1)
+        let seq = seq_of(&shared);
+        let (c_iv, b_iv) = raw_http_call_seq(
+            &addr,
+            "/api/config/update",
+            None,
+            Some(seq),
+            r#"{"ref_spec_interval":"days90"}"#,
+        );
+        assert_eq!(c_iv, 200, "days90 must be accepted: {b_iv}");
+        assert_eq!(
+            shared.read().unwrap().run_config.ref_spec_interval,
+            CalInterval::Days90
+        );
+
+        // 2. Out-of-range numeric fields are rejected with HTTP 400 and NOT stored (2.3)
+        let orig_aper = shared.read().unwrap().run_config.ac_aperture_secs;
+        let seq = seq_of(&shared);
+        let (c_low, _) = raw_http_call_seq(
+            &addr,
+            "/api/config/update",
+            None,
+            Some(seq),
+            r#"{"ac_aperture_secs":2.5e-7}"#,
+        );
+        assert_eq!(c_low, 400);
+        let (c_high, _) = raw_http_call_seq(
+            &addr,
+            "/api/config/update",
+            None,
+            Some(seq),
+            r#"{"ac_aperture_secs":2.0}"#,
+        );
+        assert_eq!(c_high, 400);
+        let (c_nplc, _) = raw_http_call_seq(
+            &addr,
+            "/api/config/update",
+            None,
+            Some(seq),
+            r#"{"nplc":0.0}"#,
+        );
+        assert_eq!(c_nplc, 400);
+        assert_eq!(
+            shared.read().unwrap().run_config.ac_aperture_secs,
+            orig_aper
+        );
+
+        // 3. Fresh session reset on Datron clears completed_results (2.4)
+        assert_eq!(shared.read().unwrap().completed_results.len(), 1);
+        let seq = seq_of(&shared);
+        let (c_rst, _) = raw_http_call_seq(
+            &addr,
+            "/api/session/reset",
+            None,
+            Some(seq),
+            r#"{"start_immediately":false}"#,
+        );
+        assert_eq!(c_rst, 200);
+        assert!(shared.read().unwrap().completed_results.is_empty());
+
+        // 4. Web UI HTML uses `sampleCal72` (reading `cal72`) and renders pending gate card in 3458A views (2.2, 2.10)
+        assert!(WEB_UI_HTML.contains("function sampleCal72(p)"));
+        assert!(WEB_UI_HTML.contains("id=\"drift-gate-host\""));
 
         srv.stop();
     }

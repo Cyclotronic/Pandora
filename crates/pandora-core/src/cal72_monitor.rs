@@ -403,7 +403,7 @@ pub struct Cal72Sample {
     /// Additional `CAL?` constants captured after `ACAL` or imported from full-suite logs
     /// (`CAL78_R10k`, `CAL79_R100k`, `CAL71_DCV1V`, `CAL70_DCV100mV`, `CAL86_R1kO`, `CAL87_R10kO`,
     /// `CAL97_DCI1mA`, `CAL176_ACAL_TEMP`, `CAL59_CAL10V_TEMP`, etc.).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra_constants: BTreeMap<String, f64>,
     /// Recorded ambient lab temperature (`°C`) from LAN THP sensor, when enabled.
     #[serde(default)]
