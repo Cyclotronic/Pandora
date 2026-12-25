@@ -212,6 +212,13 @@ impl CharacterizationApp {
         };
         let channels = spawn_vi_tracer_worker();
         let thermal_sync = pandora_core::ppa_datalogger::SharedThermalSync::default();
+        let thermal_a_init = config.thermal_a_config.clone().unwrap_or_default();
+        let thermal_b_init = config
+            .thermal_b_config
+            .clone()
+            .unwrap_or_else(pandora_core::thermal_sweep::ThermalSweepConfig::default_channel_b);
+        let dl_interval_init = config.datalogger_interval_secs.clamp(0.05, 3600.0);
+        let dl_ppm_init = config.datalogger_plot_ppm_mode;
         let mut app = Self {
             doc_family: config.family,
             endpoint_kind: EndpointKindUi::Simulated,
@@ -278,9 +285,20 @@ impl CharacterizationApp {
             doc_tab: DocTab::Operation,
             about_modal_open: false,
             lab_config_ui: crate::panels::lab_config::LabConfigUiState::default(),
-            thermal_control_a: thermal_sweep_ui::ThermalSweepUiState::new(),
-            thermal_control_b: thermal_sweep_ui::ThermalSweepUiState::new_channel_b(),
-            datalogger_ui: ppa_datalogger_ui::PpaDataloggerUiState::new(thermal_sync.clone()),
+            thermal_control_a: thermal_sweep_ui::ThermalSweepUiState::new_instance(
+                "thermal_a",
+                thermal_a_init,
+            ),
+            thermal_control_b: thermal_sweep_ui::ThermalSweepUiState::new_instance(
+                "thermal_b",
+                thermal_b_init,
+            ),
+            datalogger_ui: {
+                let mut dl = ppa_datalogger_ui::PpaDataloggerUiState::new(thermal_sync.clone());
+                dl.sample_interval_secs = dl_interval_init;
+                dl.plot_ppm_mode = dl_ppm_init;
+                dl
+            },
             thermal_sync,
             update_check_state: Arc::new(Mutex::new(UpdateUiState::Idle)),
             channels,
@@ -324,6 +342,10 @@ impl CharacterizationApp {
         let mut snap = self.config.clone();
         snap.ui_zoom = self.ui_zoom.clamp(0.75, 2.25);
         snap.dark_theme = self.theme_mode == ThemeMode::Dark;
+        snap.thermal_a_config = Some(self.thermal_control_a.config.clone());
+        snap.thermal_b_config = Some(self.thermal_control_b.config.clone());
+        snap.datalogger_interval_secs = self.datalogger_ui.sample_interval_secs;
+        snap.datalogger_plot_ppm_mode = self.datalogger_ui.plot_ppm_mode;
         snap.sync_primary_to_selected();
         let path = Self::store_path();
         match serde_json::to_string_pretty(&snap) {
@@ -1545,215 +1567,233 @@ impl CharacterizationApp {
             ui.add_space(6.0);
         }
 
-        // Compact sweep & step configuration bar + Master SMU Sweep Active toggle
-        egui::CollapsingHeader::new(RichText::new("Sweep & Compliance Setup").strong())
-            .default_open(true)
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let smu_act = self.config.smu_sweep_active;
-                    if ui
-                        .checkbox(
-                            &mut self.config.smu_sweep_active,
-                            RichText::new(if smu_act {
-                                "● SMU Sweep ACTIVE"
-                            } else {
-                                "○ SMU Sweep Inactive"
-                            })
-                            .strong()
-                            .color(if smu_act { pal.pass } else { pal.text_muted }),
-                        )
-                        .on_hover_text(
-                            "Enable or deactivate SMU parametric sweeps independently of Datalogger and Thermal Control A/B.",
-                        )
-                        .changed()
-                    {
-                        self.save_local_config();
-                    }
-                    ui.separator();
-                    ui.label("Topology:");
-                    egui::ComboBox::from_id_salt("vi_topo_combo")
-                        .selected_text(self.config.topology.label())
-                        .show_ui(ui, |ui| {
-                            for t in ViTestTopology::ALL {
-                                if ui
-                                    .selectable_value(&mut self.config.topology, t, t.label())
-                                    .changed()
-                                {
-                                    self.save_local_config();
-                                }
-                            }
-                        });
+        // Master SMU Sweep Active toggle (always enabled; when inactive, controls below are grayed out while preserving state)
+        ui.horizontal_wrapped(|ui| {
+            let smu_act = self.config.smu_sweep_active;
+            if ui
+                .checkbox(
+                    &mut self.config.smu_sweep_active,
+                    RichText::new(if smu_act {
+                        "● SMU Sweep ACTIVE"
+                    } else {
+                        "○ SMU Sweep Inactive (Standby — Controls Grayed Out)"
+                    })
+                    .strong()
+                    .color(if smu_act { pal.pass } else { pal.text_muted }),
+                )
+                .on_hover_text(
+                    "Enable or deactivate SMU parametric sweeps independently of Datalogger and Thermal Control A/B. When inactive, controls are grayed out while preserving all settings.",
+                )
+                .changed()
+            {
+                self.save_local_config();
+            }
+        });
 
-                    if matches!(self.config.endpoint, EndpointConfig::Simulated { .. }) {
-                        ui.label("Sim DUT:");
-                        egui::ComboBox::from_id_salt("vi_sim_dut_combo")
-                            .selected_text(self.config.sim_dut.label())
+        let vi_page_active = self.config.smu_sweep_active;
+        ui.add_enabled_ui(vi_page_active, |ui| {
+            // Compact sweep & step configuration bar
+            egui::CollapsingHeader::new(RichText::new("Sweep & Compliance Setup").strong())
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Topology:");
+                        egui::ComboBox::from_id_salt("vi_topo_combo")
+                            .selected_text(self.config.topology.label())
                             .show_ui(ui, |ui| {
-                                for d in SimDutProfile::ALL {
-                                    ui.selectable_value(&mut self.config.sim_dut, d, d.label());
+                                for t in ViTestTopology::ALL {
+                                    if ui
+                                        .selectable_value(&mut self.config.topology, t, t.label())
+                                        .changed()
+                                    {
+                                        self.save_local_config();
+                                    }
                                 }
                             });
-                    }
 
-                    ui.label("Scale:");
-                    egui::ComboBox::from_id_salt("vi_scale_combo")
-                        .selected_text(self.config.primary.scale.label())
-                        .show_ui(ui, |ui| {
-                            for s in SweepScale::ALL {
-                                ui.selectable_value(&mut self.config.primary.scale, s, s.label());
-                            }
-                        });
-                });
-
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Start:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.config.primary.start)
-                            .speed(0.1)
-                            .suffix(self.config.primary.source_mode.unit()),
-                    );
-                    ui.label("Stop:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.config.primary.stop)
-                            .speed(0.1)
-                            .suffix(self.config.primary.source_mode.unit()),
-                    );
-                    ui.label("Points:");
-                    ui.add(egui::DragValue::new(&mut self.config.primary.points).range(2..=1001));
-                    ui.label("Compliance:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.config.primary.compliance_limit)
-                            .speed(0.001)
-                            .range(1e-6..=1000.0)
-                            .suffix(
-                                if self.config.primary.source_mode == SmuSourceMode::Voltage {
-                                    " A"
-                                } else {
-                                    " V"
-                                },
-                            ),
-                    );
-                    ui.label("NPLC:");
-                    ui.add(
-                        egui::DragValue::new(&mut self.config.primary.nplc)
-                            .speed(0.05)
-                            .range(0.001..=255.0),
-                    );
-                    egui::ComboBox::from_id_salt("vi_sense_combo")
-                        .selected_text(self.config.primary.sense_mode.label())
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.config.primary.sense_mode,
-                                SmuSenseMode::TwoWire,
-                                SmuSenseMode::TwoWire.label(),
-                            );
-                            ui.selectable_value(
-                                &mut self.config.primary.sense_mode,
-                                SmuSenseMode::FourWireKelvin,
-                                SmuSenseMode::FourWireKelvin.label(),
-                            );
-                        });
-                    ui.checkbox(&mut self.config.primary.guard_enabled, "Guard");
-                    ui.separator();
-                    crate::theme::show_samples_to_settle_controls(
-                        ui,
-                        &mut self.config.samples_to_settle,
-                        !self.running,
-                    );
-                    if ui
-                        .checkbox(&mut self.log_y_axis, "Log |I| Y-Axis")
-                        .changed()
-                    {
-                        if let Some(p0) = self.multi_vi.panes.first_mut() {
-                            p0.log_y = self.log_y_axis;
+                        if matches!(self.config.endpoint, EndpointConfig::Simulated { .. }) {
+                            ui.label("Sim DUT:");
+                            egui::ComboBox::from_id_salt("vi_sim_dut_combo")
+                                .selected_text(self.config.sim_dut.label())
+                                .show_ui(ui, |ui| {
+                                    for d in SimDutProfile::ALL {
+                                        ui.selectable_value(&mut self.config.sim_dut, d, d.label());
+                                    }
+                                });
                         }
-                    }
-                    if ui
-                        .checkbox(&mut self.show_compliance_markers, "Compliance Markers")
-                        .changed()
-                    {
-                        for pane in &mut self.multi_vi.panes {
-                            pane.show_compliance_markers = self.show_compliance_markers;
-                        }
-                    }
-                });
 
-                if self.config.topology.requires_step_channel() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut self.config.secondary.enabled, "Secondary Step Channel");
-                        ui.label(format!("{} Start:", self.config.topology.step_param_name()));
-                        ui.add(
-                            egui::DragValue::new(&mut self.config.secondary.start)
-                                .speed(1e-5)
-                                .max_decimals(6),
-                        );
-                        ui.label("Step:");
-                        ui.add(
-                            egui::DragValue::new(&mut self.config.secondary.step)
-                                .speed(1e-5)
-                                .max_decimals(6),
-                        );
-                        ui.label("Traces:");
-                        ui.add(
-                            egui::DragValue::new(&mut self.config.secondary.count).range(1..=15),
-                        );
-                        ui.label("Step Limit:");
-                        ui.add(
-                            egui::DragValue::new(&mut self.config.secondary.compliance_limit)
-                                .speed(0.01)
-                                .range(1e-6..=200.0),
-                        );
+                        ui.label("Scale:");
+                        egui::ComboBox::from_id_salt("vi_scale_combo")
+                            .selected_text(self.config.primary.scale.label())
+                            .show_ui(ui, |ui| {
+                                for s in SweepScale::ALL {
+                                    ui.selectable_value(
+                                        &mut self.config.primary.scale,
+                                        s,
+                                        s.label(),
+                                    );
+                                }
+                            });
                     });
-                }
-            });
 
-        ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Start:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.config.primary.start)
+                                .speed(0.1)
+                                .suffix(self.config.primary.source_mode.unit()),
+                        );
+                        ui.label("Stop:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.config.primary.stop)
+                                .speed(0.1)
+                                .suffix(self.config.primary.source_mode.unit()),
+                        );
+                        ui.label("Points:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.config.primary.points).range(2..=1001),
+                        );
+                        ui.label("Compliance:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.config.primary.compliance_limit)
+                                .speed(0.001)
+                                .range(1e-6..=1000.0)
+                                .suffix(
+                                    if self.config.primary.source_mode == SmuSourceMode::Voltage {
+                                        " A"
+                                    } else {
+                                        " V"
+                                    },
+                                ),
+                        );
+                        ui.label("NPLC:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.config.primary.nplc)
+                                .speed(0.05)
+                                .range(0.001..=255.0),
+                        );
+                        egui::ComboBox::from_id_salt("vi_sense_combo")
+                            .selected_text(self.config.primary.sense_mode.label())
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.config.primary.sense_mode,
+                                    SmuSenseMode::TwoWire,
+                                    SmuSenseMode::TwoWire.label(),
+                                );
+                                ui.selectable_value(
+                                    &mut self.config.primary.sense_mode,
+                                    SmuSenseMode::FourWireKelvin,
+                                    SmuSenseMode::FourWireKelvin.label(),
+                                );
+                            });
+                        ui.checkbox(&mut self.config.primary.guard_enabled, "Guard");
+                        ui.separator();
+                        crate::theme::show_samples_to_settle_controls(
+                            ui,
+                            &mut self.config.samples_to_settle,
+                            !self.running,
+                        );
+                        if ui
+                            .checkbox(&mut self.log_y_axis, "Log |I| Y-Axis")
+                            .changed()
+                        {
+                            if let Some(p0) = self.multi_vi.panes.first_mut() {
+                                p0.log_y = self.log_y_axis;
+                            }
+                        }
+                        if ui
+                            .checkbox(&mut self.show_compliance_markers, "Compliance Markers")
+                            .changed()
+                        {
+                            for pane in &mut self.multi_vi.panes {
+                                pane.show_compliance_markers = self.show_compliance_markers;
+                            }
+                        }
+                    });
 
-        // Extracted parameter KPI strip
-        if let Some(fam) = &self.active_family {
-            ui.horizontal_wrapped(|ui| {
-                for (k, v) in &fam.extracted.summary_items {
-                    egui::Frame::group(ui.style())
-                        .fill(pal.card_bg)
-                        .stroke(Stroke::new(1.0_f32, pal.border))
-                        .corner_radius(CornerRadius::same(6))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(k).size(11.0).color(pal.text_muted));
-                            ui.label(
-                                RichText::new(v)
-                                    .monospace()
-                                    .strong()
-                                    .size(14.0)
-                                    .color(pal.cyan),
+                    if self.config.topology.requires_step_channel() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(
+                                &mut self.config.secondary.enabled,
+                                "Secondary Step Channel",
+                            );
+                            ui.label(format!("{} Start:", self.config.topology.step_param_name()));
+                            ui.add(
+                                egui::DragValue::new(&mut self.config.secondary.start)
+                                    .speed(1e-5)
+                                    .max_decimals(6),
+                            );
+                            ui.label("Step:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.config.secondary.step)
+                                    .speed(1e-5)
+                                    .max_decimals(6),
+                            );
+                            ui.label("Traces:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.config.secondary.count)
+                                    .range(1..=15),
+                            );
+                            ui.label("Step Limit:");
+                            ui.add(
+                                egui::DragValue::new(&mut self.config.secondary.compliance_limit)
+                                    .speed(0.01)
+                                    .range(1e-6..=200.0),
                             );
                         });
-                }
-            });
-            ui.add_space(6.0);
-        }
+                    }
+                });
 
-        // Configurable Single / Dual / Multi-VI (up to 8 concurrent panes) Plot Workspace
-        draw_multi_vi_workspace(
-            ctx,
-            ui,
-            pal,
-            &self.config,
-            &mut self.multi_vi,
-            &self.live_traces,
-            &mut self.reference_traces,
-            self.running,
-        );
+            ui.add_space(6.0);
+
+            // Extracted parameter KPI strip
+            if let Some(fam) = &self.active_family {
+                ui.horizontal_wrapped(|ui| {
+                    for (k, v) in &fam.extracted.summary_items {
+                        egui::Frame::group(ui.style())
+                            .fill(pal.card_bg)
+                            .stroke(Stroke::new(1.0_f32, pal.border))
+                            .corner_radius(CornerRadius::same(6))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(k).size(11.0).color(pal.text_muted));
+                                ui.label(
+                                    RichText::new(v)
+                                        .monospace()
+                                        .strong()
+                                        .size(14.0)
+                                        .color(pal.cyan),
+                                );
+                            });
+                    }
+                });
+                ui.add_space(6.0);
+            }
+
+            // Configurable Single / Dual / Multi-VI (up to 8 concurrent panes) + Analysis Charts
+            draw_multi_vi_workspace(
+                ctx,
+                ui,
+                pal,
+                &self.config,
+                &mut self.multi_vi,
+                &self.live_traces,
+                &mut self.reference_traces,
+                &self.thermal_sync,
+                &self.datalogger_ui.samples_by_slot,
+                &self.datalogger_ui.channel_labels,
+                self.running,
+            );
+        }); // end add_enabled_ui(vi_page_active)
     }
 
     fn draw_instrument_workspace(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         self.config.ensure_default_instrument();
         egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.heading(
-                RichText::new("Hardware Setup — Multi-Instrument Rack & Detectors")
-                    .color(pal.table_chart_title),
-            );
+            // Compact Header: Title + Mode + 0-SMU Preset
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("PPA Function Mode:").strong());
+                ui.heading(RichText::new("Hardware Setup").color(pal.table_chart_title));
+                ui.separator();
+                ui.label(RichText::new("Mode:").strong());
                 for m in pandora_core::vi_tracer::PpaOperatingMode::ALL {
                     if ui
                         .selectable_value(&mut self.config.operating_mode, m, m.label())
@@ -1763,46 +1803,8 @@ impl CharacterizationApp {
                     }
                 }
                 ui.separator();
-                egui::ComboBox::from_id_salt("ppa_quick_add_dmm_kind")
-                    .selected_text(self.add_dmm_kind.short_label())
-                    .width(165.0)
-                    .show_ui(ui, |ui| {
-                        for dmm in DeltaDetectorKind::ALL {
-                            ui.selectable_value(&mut self.add_dmm_kind, dmm, dmm.label());
-                        }
-                    });
                 if ui
-                    .add_enabled(
-                        self.config.instruments.len() < MAX_PPA_INSTRUMENTS,
-                        egui::Button::new(RichText::new("+ Add DMM Detector").strong()),
-                    )
-                    .clicked()
-                {
-                    let count = self.config.instruments.len();
-                    let pad = ((self.add_dmm_kind.default_gpib_pad() as usize + count) % 30)
-                        .max(1) as u8;
-                    let ep = EndpointConfig::Simulated {
-                        profile: self.add_dmm_kind.short_label().to_string(),
-                        pad,
-                    };
-                    if let Ok(new_idx) = self.config.add_instrument_instance(
-                        SmuFamily::ExternalDmm,
-                        PpaInstrumentRole::ExternalDetector,
-                        ep,
-                        Some(format!("DMM-{} ({})", count + 1, self.add_dmm_kind.short_label())),
-                    ) {
-                        if let Some(inst) = self.config.instruments.get_mut(new_idx) {
-                            inst.detector_kind = self.add_dmm_kind;
-                        }
-                        self.select_instrument(new_idx);
-                        self.status_banner = format!(
-                            "Added DMM detector {} to Hardware Setup.",
-                            self.add_dmm_kind.short_label()
-                        );
-                    }
-                }
-                if ui
-                    .button("0-SMU Detector-Only Setup")
+                    .button("0-SMU Detector-Only Preset")
                     .on_hover_text(
                         "Configure PPA without any SMU (for manual or non-remote excitation sources + Datalogger mode)",
                     )
@@ -1820,255 +1822,297 @@ impl CharacterizationApp {
             });
             ui.add_space(6.0);
 
-            // Multi-Instrument Instance Manager (up to 32 independent instruments: same model on
-            // different buses or different drivers/models altogether)
+            // Per-Instrument Tab Strip with `+` (Add) and `🗑` (Delete) icon buttons
+            let selected_now = self.config.selected_instrument_idx;
+            let count = self.config.instruments.len();
+            let can_add = count < MAX_PPA_INSTRUMENTS;
+            let can_remove = count > 1;
+            let mut select_idx: Option<usize> = None;
+            let mut remove_idx: Option<usize> = None;
+
             egui::Frame::group(ui.style())
                 .fill(pal.card_bg)
-                .stroke(Stroke::new(1.0_f32, pal.cyan))
+                .stroke(Stroke::new(1.0_f32, pal.border_strong))
                 .corner_radius(CornerRadius::same(6))
                 .show(ui, |ui| {
-                    let count = self.config.instruments.len();
-                    let active_count = self.config.active_instruments().len();
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "Multi-Instrument Experiment Rack ({active_count} active / {count} configured, max {MAX_PPA_INSTRUMENTS})"
-                            ))
-                            .strong()
-                            .color(pal.cyan),
-                        );
-                        ui.separator();
-                        egui::ComboBox::from_id_salt("ppa_add_inst_family")
-                            .selected_text(self.add_inst_family.short_label())
-                            .width(175.0)
-                            .show_ui(ui, |ui| {
-                                for fam in SmuFamily::ALL {
-                                    ui.selectable_value(
-                                        &mut self.add_inst_family,
-                                        fam,
-                                        fam.short_label(),
-                                    );
-                                }
-                            });
-                        egui::ComboBox::from_id_salt("ppa_add_inst_role")
-                            .selected_text(self.add_inst_role.label())
-                            .width(165.0)
-                            .show_ui(ui, |ui| {
-                                for role in PpaInstrumentRole::ALL {
-                                    ui.selectable_value(
-                                        &mut self.add_inst_role,
-                                        role,
-                                        role.label(),
-                                    );
-                                }
-                            });
-                        let can_add = count < MAX_PPA_INSTRUMENTS;
-                        if ui
-                            .add_enabled(
-                                can_add,
-                                egui::Button::new(RichText::new("+ Add Instrument").strong()),
+                        for (idx, inst) in self.config.instruments.iter().enumerate() {
+                            let is_sel = idx == selected_now;
+                            let dot_col = if inst.enabled { pal.pass } else { pal.text_muted };
+                            let tab_label = format!("{}  {}", idx + 1, inst.alias);
+                            let btn = egui::Button::new(
+                                RichText::new(format!("● {tab_label}"))
+                                    .strong()
+                                    .size(12.5)
+                                    .color(if is_sel {
+                                        pal.text_primary
+                                    } else {
+                                        dot_col
+                                    }),
                             )
-                            .on_hover_text(if can_add {
-                                "Add another independent instrument instance (same model on a different bus or a different driver/model)"
+                            .fill(if is_sel {
+                                pal.cyan.gamma_multiply(0.24)
                             } else {
-                                "Maximum of 32 configured instruments reached"
+                                pal.card_alt_bg
+                            })
+                            .stroke(Stroke::new(
+                                if is_sel { 1.5_f32 } else { 1.0_f32 },
+                                if is_sel { pal.cyan } else { pal.border },
+                            ))
+                            .corner_radius(CornerRadius::same(5));
+                            if ui
+                                .add(btn)
+                                .on_hover_text(format!(
+                                    "{} — {} ({})",
+                                    inst.display_summary(),
+                                    inst.role.label(),
+                                    inst.endpoint.bus_summary()
+                                ))
+                                .clicked()
+                            {
+                                select_idx = Some(idx);
+                            }
+                        }
+
+                        ui.separator();
+
+                        // Icon button `+` to add a new SMU or DMM instrument tab
+                        ui.add_enabled_ui(can_add, |ui| {
+                            ui.menu_button(
+                                RichText::new("＋").strong().size(14.0).color(pal.pass),
+                                |ui| {
+                                    ui.set_min_width(240.0);
+                                    ui.label(
+                                        RichText::new("Add Source / SMU Instrument")
+                                            .strong()
+                                            .color(pal.source_digits),
+                                    );
+                                    for fam in SmuFamily::ALL {
+                                        if !fam.is_smu() {
+                                            continue;
+                                        }
+                                        if ui.button(fam.short_label()).clicked() {
+                                            let next_pad =
+                                                ((fam.default_gpib_pad() as usize + count) % 30)
+                                                    .max(1) as u8;
+                                            let ep = EndpointConfig::Simulated {
+                                                profile: fam.short_label().to_string(),
+                                                pad: next_pad,
+                                            };
+                                            let role = if self.config.has_any_smu() {
+                                                PpaInstrumentRole::SecondaryStep
+                                            } else {
+                                                PpaInstrumentRole::PrimarySource
+                                            };
+                                            if let Ok(new_idx) = self.config.add_instrument_instance(
+                                                fam, role, ep, None,
+                                            ) {
+                                                select_idx = Some(new_idx);
+                                                self.status_banner = format!(
+                                                    "Added {} (tab #{}).",
+                                                    fam.short_label(),
+                                                    new_idx + 1
+                                                );
+                                            }
+                                            ui.close_menu();
+                                        }
+                                    }
+                                    ui.separator();
+                                    ui.label(
+                                        RichText::new("Add DMM / Nanovoltmeter Detector")
+                                            .strong()
+                                            .color(pal.cyan),
+                                    );
+                                    for dmm in DeltaDetectorKind::ALL {
+                                        if ui.button(dmm.label()).clicked() {
+                                            let next_pad =
+                                                ((dmm.default_gpib_pad() as usize + count) % 30)
+                                                    .max(1) as u8;
+                                            let ep = EndpointConfig::Simulated {
+                                                profile: dmm.short_label().to_string(),
+                                                pad: next_pad,
+                                            };
+                                            if let Ok(new_idx) = self.config.add_instrument_instance(
+                                                SmuFamily::ExternalDmm,
+                                                PpaInstrumentRole::ExternalDetector,
+                                                ep,
+                                                Some(format!(
+                                                    "DMM-{} ({})",
+                                                    count + 1,
+                                                    dmm.short_label()
+                                                )),
+                                            ) {
+                                                if let Some(inst) =
+                                                    self.config.instruments.get_mut(new_idx)
+                                                {
+                                                    inst.detector_kind = dmm;
+                                                    if let Some(&first_fn) =
+                                                        PpaHardwareParamConfig::dmm_supported_functions(
+                                                            dmm,
+                                                        )
+                                                        .first()
+                                                    {
+                                                        inst.datalog_function = first_fn;
+                                                    }
+                                                }
+                                                select_idx = Some(new_idx);
+                                                self.status_banner = format!(
+                                                    "Added DMM {} (tab #{}).",
+                                                    dmm.short_label(),
+                                                    new_idx + 1
+                                                );
+                                            }
+                                            ui.close_menu();
+                                        }
+                                    }
+                                },
+                            )
+                            .response
+                            .on_hover_text("Add a new SMU or DMM instrument tab");
+                        });
+
+                        // Icon button `🗑` to delete the currently selected instrument tab
+                        let del_btn = egui::Button::new(
+                            RichText::new("🗑")
+                                .size(13.5)
+                                .color(if can_remove { pal.fail } else { pal.text_muted }),
+                        )
+                        .min_size(egui::vec2(26.0, 24.0));
+                        if ui
+                            .add_enabled(can_remove, del_btn)
+                            .on_hover_text(if can_remove {
+                                "Delete selected instrument tab"
+                            } else {
+                                "At least one instrument must remain configured"
                             })
                             .clicked()
                         {
-                            let next_pad =
-                                ((self.add_inst_family.default_gpib_pad() as usize + count) % 30)
-                                    .max(1) as u8;
-                            let ep = EndpointConfig::Simulated {
-                                profile: self.add_inst_family.short_label().to_string(),
-                                pad: next_pad,
-                            };
-                            match self.config.add_instrument_instance(
-                                self.add_inst_family,
-                                self.add_inst_role,
-                                ep,
-                                None,
-                            ) {
-                                Ok(new_idx) => {
-                                    self.select_instrument(new_idx);
-                                    self.status_banner = format!(
-                                        "Added instrument #{} ({}) to experiment rack.",
-                                        new_idx + 1,
-                                        self.add_inst_family.short_label()
-                                    );
-                                }
-                                Err(e) => {
-                                    self.last_error = Some(e);
-                                }
-                            }
+                            remove_idx = Some(selected_now);
                         }
                     });
-                    ui.add_space(4.0);
-
-                    let mut select_idx: Option<usize> = None;
-                    let mut remove_idx: Option<usize> = None;
-                    let mut rack_changed = false;
-                    let can_remove = self.config.instruments.len() > 1;
-                    let selected_now = self.config.selected_instrument_idx;
-
-                    crate::theme::show_bidirectional_grid(
-                        ui,
-                        "ppa_multi_inst_rack_scroll",
-                        24.0,
-                        90.0,
-                        Some(210.0),
-                        |ui| {
-                            egui::Grid::new("ppa_multi_inst_rack_grid")
-                                .num_columns(7)
-                                .striped(true)
-                                .show(ui, |ui| {
-                                    for h in [
-                                        "#",
-                                        "Active",
-                                        "Alias",
-                                        "Driver / Family",
-                                        "Role",
-                                        "Interface / Bus",
-                                        "Actions",
-                                    ] {
-                                        ui.label(RichText::new(h).strong().color(pal.text_muted));
-                                    }
-                                    ui.end_row();
-                                    for (idx, inst) in
-                                        self.config.instruments.iter_mut().enumerate()
-                                    {
-                                        let is_sel = idx == selected_now;
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{}#{}",
-                                                if is_sel { "▶ " } else { "" },
-                                                idx + 1
-                                            ))
-                                            .strong()
-                                            .color(if is_sel {
-                                                pal.cyan
-                                            } else {
-                                                pal.text_primary
-                                            }),
-                                        );
-                                        if ui.checkbox(&mut inst.enabled, "").changed() {
-                                            rack_changed = true;
-                                        }
-                                        if ui
-                                            .add(
-                                                egui::TextEdit::singleline(&mut inst.alias)
-                                                    .desired_width(150.0),
-                                            )
-                                            .changed()
-                                        {
-                                            rack_changed = true;
-                                        }
-                                        ui.label(inst.display_summary());
-                                        egui::ComboBox::from_id_salt(format!(
-                                            "ppa_inst_role_{}",
-                                            inst.id
-                                        ))
-                                        .selected_text(inst.role.short_badge())
-                                        .width(96.0)
-                                        .show_ui(ui, |ui| {
-                                            for role in PpaInstrumentRole::ALL {
-                                                if ui
-                                                    .selectable_value(
-                                                        &mut inst.role,
-                                                        role,
-                                                        role.label(),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    rack_changed = true;
-                                                }
-                                            }
-                                        });
-                                        ui.label(
-                                            RichText::new(inst.endpoint.bus_summary())
-                                                .monospace()
-                                                .size(11.5),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            if ui
-                                                .selectable_label(
-                                                    is_sel,
-                                                    if is_sel { "Editing" } else { "Select" },
-                                                )
-                                                .clicked()
-                                            {
-                                                select_idx = Some(idx);
-                                            }
-                                            if can_remove && ui.small_button("Remove").clicked() {
-                                                remove_idx = Some(idx);
-                                            }
-                                        });
-                                        ui.end_row();
-                                    }
-                                });
-                        },
-                    );
-                    if let Some(idx) = select_idx {
-                        self.select_instrument(idx);
-                    }
-                    if let Some(idx) = remove_idx {
-                        if let Err(e) = self.config.remove_instrument_instance(idx) {
-                            self.last_error = Some(e);
-                        } else {
-                            self.sync_endpoint_buffers_from_config();
-                            self.multi_vi.sync_with_instrument(&self.config);
-                            self.save_local_config();
-                        }
-                    } else if rack_changed {
-                        self.save_local_config();
-                    }
                 });
+
+            if let Some(idx) = select_idx {
+                self.select_instrument(idx);
+            }
+            if let Some(idx) = remove_idx {
+                if let Err(e) = self.config.remove_instrument_instance(idx) {
+                    self.last_error = Some(e);
+                } else {
+                    self.sync_endpoint_buffers_from_config();
+                    self.multi_vi.sync_with_instrument(&self.config);
+                    self.save_local_config();
+                }
+            }
+
             ui.add_space(8.0);
 
-            let editing_label = self
-                .config
-                .instruments
-                .get(self.config.selected_instrument_idx)
-                .map(|i| {
-                    format!(
-                        "Selected Instrument #{} — {} ({})",
-                        self.config.selected_instrument_idx + 1,
-                        i.alias,
-                        i.role.label()
-                    )
-                })
-                .unwrap_or_else(|| "Selected Instrument".to_string());
-
-            egui::Frame::group(ui.style())
-                .fill(pal.card_bg)
-                .stroke(Stroke::new(1.0_f32, pal.border))
-                .corner_radius(CornerRadius::same(6))
-                .show(ui, |ui| {
-                    ui.label(RichText::new(editing_label).strong().color(pal.text_primary));
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Target SMU Family:").strong());
-                        for fam in SmuFamily::ALL {
-                            if ui
-                                .selectable_label(self.config.family == fam, fam.short_label())
-                                .clicked()
-                                && self.config.family != fam
-                            {
-                                self.config.family = fam;
-                                if let Some(inst) = self
-                                    .config
-                                    .instruments
-                                    .get_mut(self.config.selected_instrument_idx)
-                                {
-                                    inst.family = fam;
-                                }
-                                self.doc_family = fam;
-                                self.sync_endpoint_buffers_from_config();
-                                self.multi_vi.sync_with_instrument(&self.config);
-                                self.save_local_config();
+            // Active Instrument Tab Page — Two-Column Clean Layout
+            let mut tab_dirty = false;
+            ui.columns(2, |cols| {
+                // Column 1: Identity, Model & Bus Connection
+                cols[0].group(|ui| {
+                    if let Some(inst) = self
+                        .config
+                        .instruments
+                        .get_mut(self.config.selected_instrument_idx)
+                    {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("1. Instrument Identity & Bus Link")
+                                    .strong()
+                                    .color(pal.cyan),
+                            );
+                            ui.separator();
+                            if ui.checkbox(&mut inst.enabled, "Enabled in Rack").changed() {
+                                tab_dirty = true;
                             }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Alias:");
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut inst.alias)
+                                        .desired_width(190.0),
+                                )
+                                .changed()
+                            {
+                                tab_dirty = true;
+                            }
+                            ui.label("Role:");
+                            egui::ComboBox::from_id_salt(format!("ppa_tab_role_{}", inst.id))
+                                .selected_text(inst.role.label())
+                                .show_ui(ui, |ui| {
+                                    for role in PpaInstrumentRole::ALL {
+                                        if ui
+                                            .selectable_value(&mut inst.role, role, role.label())
+                                            .changed()
+                                        {
+                                            tab_dirty = true;
+                                        }
+                                    }
+                                });
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Instrument Family:");
+                            let mut fam_sel = inst.family;
+                            egui::ComboBox::from_id_salt(format!("ppa_tab_fam_{}", inst.id))
+                                .selected_text(fam_sel.short_label())
+                                .width(230.0)
+                                .show_ui(ui, |ui| {
+                                    for fam in SmuFamily::ALL {
+                                        ui.selectable_value(
+                                            &mut fam_sel,
+                                            fam,
+                                            fam.short_label(),
+                                        );
+                                    }
+                                });
+                            if fam_sel != inst.family {
+                                inst.family = fam_sel;
+                                self.config.family = fam_sel;
+                                self.doc_family = fam_sel;
+                                tab_dirty = true;
+                            }
+                        });
+                        if !inst.family.is_smu() {
+                            ui.horizontal(|ui| {
+                                ui.label("DMM / Detector Model:");
+                                egui::ComboBox::from_id_salt(format!("ppa_tab_dmm_{}", inst.id))
+                                    .selected_text(inst.detector_kind.label())
+                                    .width(230.0)
+                                    .show_ui(ui, |ui| {
+                                        for dmm in DeltaDetectorKind::ALL {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut inst.detector_kind,
+                                                    dmm,
+                                                    dmm.label(),
+                                                )
+                                                .changed()
+                                            {
+                                                let fns =
+                                                    PpaHardwareParamConfig::dmm_supported_functions(
+                                                        dmm,
+                                                    );
+                                                if !fns.contains(&inst.datalog_function) {
+                                                    if let Some(&f0) = fns.first() {
+                                                        inst.datalog_function = f0;
+                                                    }
+                                                }
+                                                inst.hw_params.fixed_measure_range = None;
+                                                inst.datalog_range = None;
+                                                self.config.detector_kind = dmm;
+                                                tab_dirty = true;
+                                            }
+                                        }
+                                    });
+                            });
                         }
-                    });
-                    ui.add_space(6.0);
+                    }
+
+                    ui.separator();
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Transport:");
                         egui::ComboBox::from_id_salt("char_ep_kind")
@@ -2117,7 +2161,7 @@ impl CharacterizationApp {
                                 ui.add(egui::DragValue::new(&mut self.gpib_pad).range(1..=30));
                             }
                             EndpointKindUi::Visa => {
-                                ui.label("VISA Resource:");
+                                ui.label("VISA:");
                                 ui.text_edit_singleline(&mut self.visa_resource);
                             }
                             EndpointKindUi::Vxi11 => {
@@ -2135,7 +2179,7 @@ impl CharacterizationApp {
                                 ui.add(egui::DragValue::new(&mut self.gpib_pad).range(1..=30));
                             }
                             EndpointKindUi::PrologixUsb => {
-                                ui.label("Serial Port:");
+                                ui.label("Port:");
                                 ui.text_edit_singleline(&mut self.usb_port);
                                 ui.label("PAD:");
                                 ui.add(egui::DragValue::new(&mut self.gpib_pad).range(1..=30));
@@ -2145,7 +2189,6 @@ impl CharacterizationApp {
                                 ui.text_edit_singleline(&mut self.lan_host);
                                 ui.label("Port:");
                                 ui.add(egui::DragValue::new(&mut self.lxi_port).range(1..=65535));
-                                ui.label("Terminator:");
                                 egui::ComboBox::from_id_salt("char_lxi_term")
                                     .selected_text(self.lxi_terminator.short_label())
                                     .show_ui(ui, |ui| {
@@ -2165,7 +2208,8 @@ impl CharacterizationApp {
                                 ui.text_edit_singleline(&mut self.lxi_device);
                             }
                         }
-
+                    });
+                    ui.horizontal(|ui| {
                         if ui.button("Apply Link").clicked() {
                             self.apply_endpoint_buffers_to_config();
                         }
@@ -2180,28 +2224,289 @@ impl CharacterizationApp {
                     ui.label(
                         RichText::new(format!("IDN: {}", self.last_idn))
                             .monospace()
+                            .size(11.5)
                             .color(pal.text_secondary),
                     );
-                    ui.horizontal(|ui| {
-                        ui.label("Hardware Safety Interlock:");
-                        egui::ComboBox::from_id_salt("char_interlock_combo")
-                            .selected_text(self.config.interlock_state.label())
-                            .show_ui(ui, |ui| {
-                                for st in [
-                                    SmuInterlockState::ClosedReady,
-                                    SmuInterlockState::OpenTripped,
-                                    SmuInterlockState::NotApplicable,
-                                    SmuInterlockState::Unknown,
-                                ] {
-                                    ui.selectable_value(
-                                        &mut self.config.interlock_state,
-                                        st,
-                                        st.label(),
-                                    );
+                    if self.config.family.is_smu() {
+                        ui.horizontal(|ui| {
+                            ui.label("Safety Interlock:");
+                            egui::ComboBox::from_id_salt("char_interlock_combo")
+                                .selected_text(self.config.interlock_state.label())
+                                .show_ui(ui, |ui| {
+                                    for st in [
+                                        SmuInterlockState::ClosedReady,
+                                        SmuInterlockState::OpenTripped,
+                                        SmuInterlockState::NotApplicable,
+                                        SmuInterlockState::Unknown,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut self.config.interlock_state,
+                                            st,
+                                            st.label(),
+                                        );
+                                    }
+                                });
+                        });
+                    }
+                });
+
+                // Column 2: Model-Specific Hardware Parameters (strictly capability-gated per instrument!)
+                cols[1].group(|ui| {
+                    if let Some(inst) = self
+                        .config
+                        .instruments
+                        .get_mut(self.config.selected_instrument_idx)
+                    {
+                        let is_dmm = !inst.family.is_smu();
+                        let caps = if is_dmm {
+                            PpaHardwareParamConfig::capabilities_for_dmm(inst.detector_kind)
+                        } else {
+                            PpaHardwareParamConfig::capabilities_for_smu(inst.family)
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "2. {} — Supported Parameters",
+                                inst.display_summary()
+                            ))
+                            .strong()
+                            .color(pal.table_chart_title),
+                        );
+                        ui.add_space(4.0);
+
+                        let mut hw_changed = false;
+                        if is_dmm {
+                            let supported_fns =
+                                PpaHardwareParamConfig::dmm_supported_functions(inst.detector_kind);
+                            if !supported_fns.contains(&inst.datalog_function) {
+                                if let Some(&f0) = supported_fns.first() {
+                                    inst.datalog_function = f0;
+                                    hw_changed = true;
+                                }
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Function:");
+                                egui::ComboBox::from_id_salt(format!("hw_fn_{}", inst.id))
+                                    .selected_text(inst.datalog_function.label())
+                                    .show_ui(ui, |ui| {
+                                        for &f in supported_fns {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut inst.datalog_function,
+                                                    f,
+                                                    f.label(),
+                                                )
+                                                .changed()
+                                            {
+                                                inst.hw_params.fixed_measure_range = None;
+                                                inst.datalog_range = None;
+                                                hw_changed = true;
+                                            }
+                                        }
+                                    });
+
+                                let fn_ranges = PpaHardwareParamConfig::dmm_ranges_for_function(
+                                    inst.detector_kind,
+                                    inst.datalog_function,
+                                );
+                                if !fn_ranges.is_empty() {
+                                    let rng_lbl = inst
+                                        .hw_params
+                                        .fixed_measure_range
+                                        .and_then(|v| {
+                                            fn_ranges
+                                                .iter()
+                                                .find(|&&(rv, _)| (rv - v).abs() <= rv * 1e-6 + 1e-12)
+                                                .map(|&(_, lbl)| lbl.to_string())
+                                        })
+                                        .unwrap_or_else(|| "Auto".into());
+                                    ui.label("Range:");
+                                    egui::ComboBox::from_id_salt(format!("hw_mrng_{}", inst.id))
+                                        .selected_text(rng_lbl)
+                                        .show_ui(ui, |ui| {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut inst.hw_params.fixed_measure_range,
+                                                    None,
+                                                    "Auto",
+                                                )
+                                                .changed()
+                                            {
+                                                inst.datalog_range = None;
+                                                hw_changed = true;
+                                            }
+                                            for &(r, lbl) in fn_ranges {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut inst.hw_params.fixed_measure_range,
+                                                        Some(r),
+                                                        lbl,
+                                                    )
+                                                    .changed()
+                                                {
+                                                    inst.datalog_range = Some(r);
+                                                    hw_changed = true;
+                                                }
+                                            }
+                                        });
                                 }
                             });
-                    });
+                        }
+
+                        ui.horizontal_wrapped(|ui| {
+                            if caps.has_nplc {
+                                let nplcs = if is_dmm {
+                                    PpaHardwareParamConfig::dmm_nplc_steps(inst.detector_kind)
+                                } else {
+                                    PpaHardwareParamConfig::smu_nplc_steps(inst.family)
+                                };
+                                ui.label("Integration (NPLC):");
+                                egui::ComboBox::from_id_salt(format!("hw_nplc_{}", inst.id))
+                                    .selected_text(format!("{} NPLC", inst.hw_params.nplc))
+                                    .show_ui(ui, |ui| {
+                                        for &n in nplcs {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut inst.hw_params.nplc,
+                                                    n,
+                                                    format!("{n} NPLC"),
+                                                )
+                                                .changed()
+                                            {
+                                                inst.datalog_nplc = n;
+                                                hw_changed = true;
+                                            }
+                                        }
+                                    });
+                            }
+                            if caps.has_dual_channel_input {
+                                ui.label("Input:");
+                                if ui
+                                    .selectable_value(&mut inst.hw_params.input_channel, 1, "CH 1")
+                                    .changed()
+                                {
+                                    hw_changed = true;
+                                }
+                                if ui
+                                    .selectable_value(&mut inst.hw_params.input_channel, 2, "CH 2")
+                                    .changed()
+                                {
+                                    hw_changed = true;
+                                }
+                            }
+                        });
+
+                        let is_ohms_fn = matches!(
+                            inst.datalog_function,
+                            pandora_core::datalogger::DatalogFunction::Ohms2W
+                                | pandora_core::datalogger::DatalogFunction::Ohms4W
+                        );
+                        let is_dcv_fn = inst.datalog_function
+                            == pandora_core::datalogger::DatalogFunction::DcVolts;
+
+                        ui.horizontal_wrapped(|ui| {
+                            if caps.has_auto_zero
+                                && ui
+                                    .checkbox(&mut inst.hw_params.auto_zero, "Auto-Zero")
+                                    .changed()
+                            {
+                                hw_changed = true;
+                            }
+                            if caps.has_offset_comp
+                                && (!is_dmm || is_ohms_fn)
+                                && ui
+                                    .checkbox(&mut inst.hw_params.offset_comp, "Offset Comp (Ω)")
+                                    .changed()
+                            {
+                                hw_changed = true;
+                            }
+                            if caps.has_high_z_input
+                                && (!is_dmm || is_dcv_fn)
+                                && ui
+                                    .checkbox(
+                                        &mut inst.hw_params.high_input_impedance,
+                                        "Hi-Z Input (>10 GΩ)",
+                                    )
+                                    .changed()
+                            {
+                                hw_changed = true;
+                            }
+                            if caps.has_front_rear_terminals
+                                && ui
+                                    .checkbox(&mut inst.hw_params.rear_terminals, "Rear Terminals")
+                                    .changed()
+                            {
+                                hw_changed = true;
+                            }
+                            if caps.has_four_wire_sense
+                                && ui
+                                    .checkbox(&mut inst.hw_params.four_wire_sense, "4W Remote Sense")
+                                    .changed()
+                            {
+                                hw_changed = true;
+                            }
+                            if caps.has_guard
+                                && ui
+                                    .checkbox(&mut inst.hw_params.guard_enabled, "Guard")
+                                    .changed()
+                            {
+                                hw_changed = true;
+                            }
+                            if caps.has_line_sync
+                                && ui
+                                    .checkbox(&mut inst.hw_params.line_sync, "Line Sync")
+                                    .changed()
+                            {
+                                hw_changed = true;
+                            }
+                            if caps.has_analog_filter
+                                && ui
+                                    .checkbox(&mut inst.hw_params.analog_filter, "Analog Filter")
+                                    .changed()
+                            {
+                                hw_changed = true;
+                            }
+                            if caps.has_digital_filter {
+                                if ui
+                                    .checkbox(&mut inst.hw_params.filter_enabled, "Digital Filter")
+                                    .changed()
+                                {
+                                    hw_changed = true;
+                                }
+                                if inst.hw_params.filter_enabled {
+                                    ui.label("N:");
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut inst.hw_params.filter_count)
+                                                .range(1..=100),
+                                        )
+                                        .changed()
+                                    {
+                                        hw_changed = true;
+                                    }
+                                }
+                            }
+                        });
+
+                        if hw_changed {
+                            if !is_dmm {
+                                self.config.primary.nplc = inst.hw_params.nplc;
+                                self.config.primary.guard_enabled = inst.hw_params.guard_enabled;
+                                self.config.primary.sense_mode = if inst.hw_params.four_wire_sense {
+                                    SmuSenseMode::FourWireKelvin
+                                } else {
+                                    SmuSenseMode::TwoWire
+                                };
+                            }
+                            tab_dirty = true;
+                        }
+                    }
                 });
+            });
+
+            if tab_dirty {
+                self.multi_vi.sync_with_instrument(&self.config);
+                self.save_local_config();
+            }
 
             // Native Keithley 2450 / 2460 / 2470 Touch SourceMeter Series (SCPI & TSP/Lua)
             if self.config.family == SmuFamily::Keithley2450Series {
@@ -2416,192 +2721,6 @@ impl CharacterizationApp {
                             self.config.sync_primary_to_selected();
                             self.multi_vi.sync_with_instrument(&self.config);
                             self.save_local_config();
-                        }
-                    });
-            }
-
-            // Explicit Manual-Verified Instrument Parameters Panel (Item 17 — No Auto-Defaults)
-            if let Some(inst) = self
-                .config
-                .instruments
-                .get_mut(self.config.selected_instrument_idx)
-            {
-                ui.add_space(8.0);
-                egui::Frame::group(ui.style())
-                    .fill(pal.card_bg)
-                    .stroke(Stroke::new(1.0_f32, pal.border_strong))
-                    .corner_radius(CornerRadius::same(6))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "Manual-Verified Hardware Parameters — {} (Explicitly Programmed on Init)",
-                                inst.alias
-                            ))
-                            .strong()
-                            .color(pal.table_chart_title),
-                        );
-                        let mut hw_changed = false;
-                        ui.horizontal_wrapped(|ui| {
-                            if !inst.family.is_smu() {
-                                ui.label("Function:");
-                                egui::ComboBox::from_id_salt(format!("hw_fn_{}", inst.id))
-                                    .selected_text(inst.datalog_function.label())
-                                    .show_ui(ui, |ui| {
-                                        for &f in pandora_core::datalogger::DatalogFunction::ALL {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut inst.datalog_function,
-                                                    f,
-                                                    f.label(),
-                                                )
-                                                .changed()
-                                            {
-                                                hw_changed = true;
-                                            }
-                                        }
-                                    });
-                                let v_rngs =
-                                    PpaHardwareParamConfig::dmm_voltage_ranges(inst.detector_kind);
-                                let rng_lbl = inst
-                                    .hw_params
-                                    .fixed_measure_range
-                                    .map(|r| format!("{r}"))
-                                    .unwrap_or_else(|| "Auto".into());
-                                ui.label("Fixed Range:");
-                                egui::ComboBox::from_id_salt(format!("hw_mrng_{}", inst.id))
-                                    .selected_text(rng_lbl)
-                                    .show_ui(ui, |ui| {
-                                        if ui
-                                            .selectable_value(
-                                                &mut inst.hw_params.fixed_measure_range,
-                                                None,
-                                                "Auto",
-                                            )
-                                            .changed()
-                                        {
-                                            inst.datalog_range = None;
-                                            hw_changed = true;
-                                        }
-                                        for &r in v_rngs {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut inst.hw_params.fixed_measure_range,
-                                                    Some(r),
-                                                    format!("{r}"),
-                                                )
-                                                .changed()
-                                            {
-                                                inst.datalog_range = Some(r);
-                                                hw_changed = true;
-                                            }
-                                        }
-                                    });
-                                let nplcs =
-                                    PpaHardwareParamConfig::dmm_nplc_steps(inst.detector_kind);
-                                ui.label("NPLC:");
-                                egui::ComboBox::from_id_salt(format!("hw_nplc_{}", inst.id))
-                                    .selected_text(format!("{}", inst.hw_params.nplc))
-                                    .show_ui(ui, |ui| {
-                                        for &n in nplcs {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut inst.hw_params.nplc,
-                                                    n,
-                                                    format!("{n} NPLC"),
-                                                )
-                                                .changed()
-                                            {
-                                                inst.datalog_nplc = n;
-                                                hw_changed = true;
-                                            }
-                                        }
-                                    });
-                            } else {
-                                let nplcs = PpaHardwareParamConfig::smu_nplc_steps(inst.family);
-                                ui.label("NPLC:");
-                                egui::ComboBox::from_id_salt(format!("hw_smu_nplc_{}", inst.id))
-                                    .selected_text(format!("{}", inst.hw_params.nplc))
-                                    .show_ui(ui, |ui| {
-                                        for &n in nplcs {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut inst.hw_params.nplc,
-                                                    n,
-                                                    format!("{n} NPLC"),
-                                                )
-                                                .changed()
-                                            {
-                                                hw_changed = true;
-                                            }
-                                        }
-                                    });
-                            }
-                            if ui
-                                .checkbox(&mut inst.hw_params.auto_zero, "Auto-Zero")
-                                .changed()
-                            {
-                                hw_changed = true;
-                            }
-                            if ui
-                                .checkbox(&mut inst.hw_params.offset_comp, "Offset Comp (Ω)")
-                                .changed()
-                            {
-                                hw_changed = true;
-                            }
-                            if ui
-                                .checkbox(
-                                    &mut inst.hw_params.high_input_impedance,
-                                    "Hi-Z Input (>10 GΩ)",
-                                )
-                                .changed()
-                            {
-                                hw_changed = true;
-                            }
-                            if ui
-                                .checkbox(&mut inst.hw_params.rear_terminals, "Rear Terminals")
-                                .changed()
-                            {
-                                hw_changed = true;
-                            }
-                            if ui
-                                .checkbox(&mut inst.hw_params.four_wire_sense, "4W Kelvin Sense")
-                                .changed()
-                            {
-                                hw_changed = true;
-                            }
-                            if ui
-                                .checkbox(&mut inst.hw_params.guard_enabled, "Guard")
-                                .changed()
-                            {
-                                hw_changed = true;
-                            }
-                            if ui
-                                .checkbox(&mut inst.hw_params.filter_enabled, "Digital Filter")
-                                .changed()
-                            {
-                                hw_changed = true;
-                            }
-                            if inst.hw_params.filter_enabled {
-                                ui.label("N:");
-                                if ui
-                                    .add(
-                                        egui::DragValue::new(&mut inst.hw_params.filter_count)
-                                            .range(1..=100),
-                                    )
-                                    .changed()
-                                {
-                                    hw_changed = true;
-                                }
-                            }
-                        });
-                        if hw_changed {
-                            self.config.primary.nplc = inst.hw_params.nplc;
-                            self.config.primary.guard_enabled = inst.hw_params.guard_enabled;
-                            self.config.primary.sense_mode = if inst.hw_params.four_wire_sense {
-                                SmuSenseMode::FourWireKelvin
-                            } else {
-                                SmuSenseMode::TwoWire
-                            };
                         }
                     });
             }
@@ -4711,6 +4830,10 @@ impl CharacterizationApp {
 impl eframe::App for CharacterizationApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.update_ui(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_local_config();
     }
 }
 

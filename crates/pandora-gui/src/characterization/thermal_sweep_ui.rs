@@ -5,9 +5,10 @@
 //! sensor (including Ambient THP), real-time `tckit`-style TC & hysteresis plotting,
 //! `teckit`-compatible `.dsv` export, and vector PDF report generation.
 
+use crate::characterization::multi_vi::compute_auto_bounds;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, RichText};
-use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoint, PlotPoints, Points, Text};
+use egui_plot::{Legend, Line, LineStyle, PlotPoint, PlotPoints, Points, Text};
 use pandora_core::thermal_sweep::{
     analyze_thermal_sweep, export_thermal_dsv, spawn_thermal_sweep_worker,
     write_thermal_tc_pdf_report, ThermalDurationUnit, ThermalLiveSyncSnapshot, ThermalSlopeShape,
@@ -15,12 +16,37 @@ use pandora_core::thermal_sweep::{
     ThermalSweepSample, ThermalTcAnalysis,
 };
 use pandora_instruments::thermal::{
-    Arroyo5300SensorType, Keithley2510Excitation, Keithley2510ResistanceRange,
-    Keithley2510Transducer, TecControllerKind, ThermalReferenceSensor, ThermometerCalModel,
-    ThermometerSensorType,
+    Arroyo5300ControlMode, Arroyo5300FanMode, Arroyo5300HeatCoolMode, Arroyo5300SensorType,
+    Keithley2510ControlMode, Keithley2510Excitation, Keithley2510OutputOffMode,
+    Keithley2510ResistanceRange, Keithley2510Transducer, TecControllerKind, ThermalReferenceSensor,
+    ThermometerCalModel, ThermometerSensorType,
 };
 use pandora_transport::{resolve_app_path, EndpointConfig, LxiTerminator};
 use std::sync::atomic::Ordering;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ThermalUiTab {
+    #[default]
+    ProfileAndCharts,
+    TecController,
+    ThermometersAndRef,
+}
+
+impl ThermalUiTab {
+    const ALL: [Self; 3] = [
+        Self::ProfileAndCharts,
+        Self::TecController,
+        Self::ThermometersAndRef,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::ProfileAndCharts => "Profile & Live Charts",
+            Self::TecController => "TEC Controller Setup",
+            Self::ThermometersAndRef => "Thermometers & Reference",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ThermalEndpointMode {
@@ -65,6 +91,7 @@ pub struct ThermalSweepUiState {
     pub measured_dt_s: Option<f64>,
     /// Dynamically computed total sample count from `total_duration_s / measured_dt_s`.
     pub dynamic_total_samples: Option<usize>,
+    active_tab: ThermalUiTab,
     selected_f1529_ch_cfg: usize,
     tec_ep_mode: ThermalEndpointMode,
     tec_host: String,
@@ -104,6 +131,7 @@ impl ThermalSweepUiState {
             last_export_msg: None,
             measured_dt_s: None,
             dynamic_total_samples: None,
+            active_tab: ThermalUiTab::ProfileAndCharts,
             selected_f1529_ch_cfg: 0,
             tec_ep_mode: ThermalEndpointMode::Simulated,
             tec_host: "192.0.2.25".to_string(),
@@ -316,8 +344,8 @@ impl ThermalSweepUiState {
     }
 
     pub fn draw(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            // Header + Master Active Toggle + Action Bar
+        theme::begin_plot_safe_scroll_area(ui).show(ui, |ui| {
+            // Header + Master Active Toggle + Emergency Safety Off (always enabled)
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!("{} — Sweep & TC Control", self.config.channel_name))
@@ -339,13 +367,13 @@ impl ThermalSweepUiState {
                         RichText::new(if is_active {
                             "● ACTIVE (Parallel Sync ON)"
                         } else {
-                            "○ Inactive (Standby)"
+                            "○ Inactive (Standby — Controls Grayed Out)"
                         })
                         .strong()
                         .color(active_color),
                     )
                     .on_hover_text(
-                        "When activated, this thermal controller runs coherently in parallel with VI-Tracer sweeps and Datalogger sampling.",
+                        "When activated, this thermal controller runs coherently in parallel with VI-Tracer sweeps and Datalogger sampling. When inactive, all controls are grayed out while preserving settings.",
                     )
                     .changed()
                     && !self.config.active
@@ -355,19 +383,6 @@ impl ThermalSweepUiState {
                 }
 
                 ui.separator();
-
-                if ui
-                    .add_enabled(
-                        !self.running,
-                        egui::Button::new("Read from Instrument"),
-                    )
-                    .on_hover_text(
-                        "Query live transducer, PID, safety limits, and Fluke 1529 settings from connected hardware (ReadOnly).",
-                    )
-                    .clicked()
-                {
-                    self.read_from_instrument();
-                }
 
                 let off_btn = egui::Button::new(
                     RichText::new("TEC Output OFF")
@@ -384,9 +399,28 @@ impl ThermalSweepUiState {
                         .size(11.0)
                         .color(pal.text_muted),
                 );
+            });
 
+            // All controls below are grayed out when this Thermal Control page is inactive (state preserved!)
+            ui.add_enabled_ui(self.config.active, |ui| {
+            // Sub-tab navigation + quick actions bar
+            ui.horizontal_wrapped(|ui| {
+                for tab in ThermalUiTab::ALL {
+                    ui.selectable_value(&mut self.active_tab, tab, RichText::new(tab.label()).strong());
+                }
                 ui.separator();
-
+                if ui
+                    .add_enabled(
+                        !self.running,
+                        egui::Button::new("Read from Instrument"),
+                    )
+                    .on_hover_text(
+                        "Query live transducer, PID, safety limits, and Fluke 1529 settings from connected hardware (ReadOnly).",
+                    )
+                    .clicked()
+                {
+                    self.read_from_instrument();
+                }
                 let has_data = !self.samples.is_empty();
                 if ui
                     .add_enabled(has_data, egui::Button::new("Export DSV (.dsv)"))
@@ -405,7 +439,6 @@ impl ThermalSweepUiState {
                         }
                     }
                 }
-
                 if ui
                     .add_enabled(
                         self.analysis.is_some(),
@@ -445,7 +478,8 @@ impl ThermalSweepUiState {
             }
             ui.add_space(6.0);
 
-            // Streamlined Horizontal Configuration Cards: Row 1 (2 wide columns: TEC + Thermometers)
+            if self.active_tab == ThermalUiTab::TecController {
+            // Clean 2-column TEC Controller Setup Tab (Controller + Link/Mode/Limits on left, Sensor/Cal on right)
             ui.columns(2, |cols| {
                 // Column 1: TEC Controller & Hardware Safety Limits
                 cols[0].group(|ui| {
@@ -564,14 +598,186 @@ impl ThermalSweepUiState {
                         );
                     });
                     ui.separator();
-                    egui::CollapsingHeader::new(
-                        RichText::new("TEC Temperature Sensor & Calibration")
+                    // Documented controller-specific operating mode & hardware options
+                    match self.config.controller {
+                        TecControllerKind::Keithley2510 => {
+                            ui.label(
+                                RichText::new("Keithley 2510 / 2510-AT Mode & Measurement Options")
+                                    .strong()
+                                    .size(11.5)
+                                    .color(pal.cyan),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Control Mode:");
+                                egui::ComboBox::from_id_salt(format!("{}_k2510_cmode", self.id_salt))
+                                    .selected_text(self.config.keithley2510_config.control_mode.label())
+                                    .show_ui(ui, |ui| {
+                                        for m in Keithley2510ControlMode::ALL {
+                                            ui.selectable_value(
+                                                &mut self.config.keithley2510_config.control_mode,
+                                                m,
+                                                m.label(),
+                                            );
+                                        }
+                                    });
+                                ui.label("Output-Off:");
+                                egui::ComboBox::from_id_salt(format!("{}_k2510_omode", self.id_salt))
+                                    .selected_text(
+                                        self.config.keithley2510_config.output_off_mode.label(),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        for m in Keithley2510OutputOffMode::ALL {
+                                            ui.selectable_value(
+                                                &mut self.config.keithley2510_config.output_off_mode,
+                                                m,
+                                                m.label(),
+                                            );
+                                        }
+                                    });
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("NPLC:");
+                                egui::ComboBox::from_id_salt(format!("{}_k2510_nplc", self.id_salt))
+                                    .selected_text(format!(
+                                        "{} NPLC",
+                                        self.config.keithley2510_config.nplc
+                                    ))
+                                    .width(88.0)
+                                    .show_ui(ui, |ui| {
+                                        for &n in &[0.01_f64, 0.1, 1.0, 5.0, 10.0] {
+                                            ui.selectable_value(
+                                                &mut self.config.keithley2510_config.nplc,
+                                                n,
+                                                format!("{n} NPLC"),
+                                            );
+                                        }
+                                    });
+                                ui.label("Cable R:");
+                                ui.add(
+                                    egui::DragValue::new(
+                                        &mut self.config.keithley2510_config.cable_resistance_ohms,
+                                    )
+                                    .range(0.0..=10.0)
+                                    .speed(0.01)
+                                    .suffix(" Ω"),
+                                );
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.checkbox(
+                                    &mut self.config.keithley2510_config.open_lead_detect,
+                                    "Open-Lead Detect",
+                                );
+                                ui.checkbox(
+                                    &mut self.config.keithley2510_config.auto_zero,
+                                    "Auto-Zero",
+                                );
+                                ui.checkbox(
+                                    &mut self.config.keithley2510_config.line_sync,
+                                    "Line Sync",
+                                );
+                                ui.checkbox(
+                                    &mut self.config.keithley2510_config.filter_enabled,
+                                    "Avg Filter",
+                                );
+                                if self.config.keithley2510_config.filter_enabled {
+                                    ui.label("N:");
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut self.config.keithley2510_config.filter_count,
+                                        )
+                                        .range(1..=100),
+                                    );
+                                }
+                            });
+                        }
+                        TecControllerKind::Arroyo5300 => {
+                            ui.label(
+                                RichText::new("Arroyo 5300 Series Mode, Fan & Tolerance Options")
+                                    .strong()
+                                    .size(11.5)
+                                    .color(pal.cyan),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Control Mode:");
+                                egui::ComboBox::from_id_salt(format!("{}_arr_cmode", self.id_salt))
+                                    .selected_text(self.config.arroyo_config.control_mode.label())
+                                    .show_ui(ui, |ui| {
+                                        for m in Arroyo5300ControlMode::ALL {
+                                            ui.selectable_value(
+                                                &mut self.config.arroyo_config.control_mode,
+                                                m,
+                                                m.label(),
+                                            );
+                                        }
+                                    });
+                                ui.label("Heat/Cool:");
+                                egui::ComboBox::from_id_salt(format!("{}_arr_hc", self.id_salt))
+                                    .selected_text(self.config.arroyo_config.heat_cool_mode.label())
+                                    .show_ui(ui, |ui| {
+                                        for m in Arroyo5300HeatCoolMode::ALL {
+                                            ui.selectable_value(
+                                                &mut self.config.arroyo_config.heat_cool_mode,
+                                                m,
+                                                m.label(),
+                                            );
+                                        }
+                                    });
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Fan:");
+                                egui::ComboBox::from_id_salt(format!("{}_arr_fan", self.id_salt))
+                                    .selected_text(self.config.arroyo_config.fan_mode.label())
+                                    .width(96.0)
+                                    .show_ui(ui, |ui| {
+                                        for m in Arroyo5300FanMode::ALL {
+                                            ui.selectable_value(
+                                                &mut self.config.arroyo_config.fan_mode,
+                                                m,
+                                                m.label(),
+                                            );
+                                        }
+                                    });
+                                if self.config.arroyo_config.fan_mode == Arroyo5300FanMode::On {
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut self.config.arroyo_config.fan_speed_pct,
+                                        )
+                                        .range(1..=100)
+                                        .suffix("%"),
+                                    );
+                                }
+                                ui.label("Tolerance: ±");
+                                ui.add(
+                                    egui::DragValue::new(
+                                        &mut self.config.arroyo_config.tolerance_c,
+                                    )
+                                    .range(0.001..=10.0)
+                                    .speed(0.005)
+                                    .suffix(" °C"),
+                                );
+                                ui.label("for");
+                                ui.add(
+                                    egui::DragValue::new(
+                                        &mut self.config.arroyo_config.tolerance_time_s,
+                                    )
+                                    .range(0.1..=3600.0)
+                                    .speed(0.5)
+                                    .suffix(" s"),
+                                );
+                            });
+                        }
+                    }
+                });
+
+                // Column 2 (TEC Controller Tab): TEC Temperature Sensor & Calibration
+                cols[1].group(|ui| {
+                    ui.label(
+                        RichText::new("2. TEC Temperature Sensor & Calibration")
                             .strong()
-                            .size(11.5),
-                    )
-                    .id_salt(format!("{}_tec_sensor_cfg", self.id_salt))
-                    .default_open(false)
-                    .show(ui, |ui| {
+                            .color(pal.cyan),
+                    );
+                    ui.add_space(4.0);
+                    {
                         match self.config.controller {
                             TecControllerKind::Keithley2510 => {
                                 let is_rtd = matches!(
@@ -867,13 +1073,17 @@ impl ThermalSweepUiState {
                                 });
                             }
                         }
-                    });
+                    }
                 });
+            });
+            } // end ThermalUiTab::TecController
 
-                // Column 2: Thermometers & Selectable Reference Sensor
-                cols[1].group(|ui| {
+            if self.active_tab == ThermalUiTab::ThermometersAndRef {
+            // Clean 2-column Thermometers & Reference Sensor Tab
+            ui.columns(2, |cols| {
+                cols[0].group(|ui| {
                     ui.label(
-                        RichText::new("2. Thermometers & Reference Sensor")
+                        RichText::new("1. Fluke 1529 Chub-E4 Reference Thermometer")
                             .strong()
                             .color(pal.cyan),
                     );
@@ -1043,11 +1253,13 @@ impl ThermalSweepUiState {
                         &mut self.config.ambient_thp_enabled,
                         "Log Ambient THP Sensor",
                     );
-                    ui.separator();
+                });
+
+                cols[1].group(|ui| {
                     ui.label(
-                        RichText::new("Reference Sensor for TC Analysis:")
+                        RichText::new("2. Reference Sensor & TC Analysis Settings")
                             .strong()
-                            .size(11.5),
+                            .color(pal.cyan),
                     );
                     let mut tc_dirty = false;
                     egui::ComboBox::from_id_salt(format!("{}_ref_sensor", self.id_salt))
@@ -1095,10 +1307,10 @@ impl ThermalSweepUiState {
                     });
                 });
             });
+            } // end ThermalUiTab::ThermometersAndRef
 
-            ui.add_space(6.0);
-
-            // Row 2: Full-width horizontal Software-Slope Profile Card (Item 13)
+            if self.active_tab == ThermalUiTab::ProfileAndCharts {
+            // Profile & Live Charts Tab: Software-Slope Profile Card + KPI Strip + Dual Interactive Plots
             ui.group(|ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
@@ -1458,11 +1670,21 @@ impl ThermalSweepUiState {
                 ui.add_space(4.0);
             }
 
-            // Dual Real-Time Plots (User-Resizable): Time Series (left) + tckit TC & Hysteresis Curve (right)
+            // Dual Real-Time Plots (Interactive Zoom/Pan/Autoscale + Reset Zoom): Time Series + TC Curve
             let ts_id = format!("{}_time_series_h", self.id_salt);
             let tc_id = format!("{}_tc_curve_h", self.id_salt);
-            let ts_h = theme::resizable_chart_height(ui, &ts_id, 340.0, 180.0, 900.0);
-            let tc_h = theme::resizable_chart_height(ui, &tc_id, 340.0, 180.0, 900.0);
+            let ts_plot_id: &'static str = if self.id_salt == "thermal_b" {
+                "thermal_b_time_series_plot"
+            } else {
+                "thermal_a_time_series_plot"
+            };
+            let tc_plot_id: &'static str = if self.id_salt == "thermal_b" {
+                "thermal_b_tc_curve_plot"
+            } else {
+                "thermal_a_tc_curve_plot"
+            };
+            let ts_h = theme::resizable_chart_height(ui, &ts_id, 360.0, 180.0, 900.0);
+            let tc_h = theme::resizable_chart_height(ui, &tc_id, 360.0, 180.0, 900.0);
             ui.columns(2, |cols| {
                 // Plot 1: Time Series with Planned SV segment & vertex annotations
                 cols[0].group(|ui| {
@@ -1474,94 +1696,110 @@ impl ThermalSweepUiState {
                     );
                     let preview = self.config.profile.preview_trajectory(120);
                     let annots = self.config.profile.annotated_segments();
-                    Plot::new(format!("{}_time_series_plot", self.id_salt))
-                        .height(ts_h)
-                        .legend(Legend::default())
-                        .x_axis_label("Elapsed Time (hours)")
-                        .y_axis_label("Temperature (°C) / DUT Deviation (ppm)")
-                        .show(ui, |plot_ui| {
-                            plot_ui.line(
-                                Line::new(PlotPoints::from_iter(
-                                    preview.iter().map(|&(h, t)| [h, t]),
-                                ))
-                                .name("Planned SV (°C)")
-                                .style(LineStyle::dashed_dense())
-                                .color(Color32::from_rgb(120, 175, 255)),
-                            );
-                            // Outline exact segment vertices and annotate durations (A..I / X..Y) + temperatures (T1..T5)
-                            let mut vertex_pts: Vec<[f64; 2]> = Vec::new();
-                            for seg in &annots {
-                                vertex_pts.push([seg.t_start_h, seg.temp_start_c]);
-                                vertex_pts.push([seg.t_end_h, seg.temp_end_c]);
-                                let mid_x = 0.5 * (seg.t_start_h + seg.t_end_h);
-                                let mid_y = 0.5 * (seg.temp_start_c + seg.temp_end_c);
-                                plot_ui.text(
-                                    Text::new(
-                                        PlotPoint::new(mid_x, mid_y + 0.45),
-                                        RichText::new(&seg.seg_label).size(10.0),
-                                    )
-                                    .color(Color32::from_rgb(170, 210, 255)),
+                    let mut ts_all_pts: Vec<[f64; 2]> =
+                        preview.iter().map(|&(h, t)| [h, t]).collect();
+                    let pv_pts: Vec<[f64; 2]> = self
+                        .samples
+                        .iter()
+                        .map(|s| [s.elapsed_s / 3600.0, s.pv_temp_c])
+                        .collect();
+                    let ref_pts: Vec<[f64; 2]> = self
+                        .samples
+                        .iter()
+                        .map(|s| {
+                            [
+                                s.elapsed_s / 3600.0,
+                                s.temperature_for(self.config.reference_sensor),
+                            ]
+                        })
+                        .collect();
+                    let dut_pts: Vec<[f64; 2]> = self
+                        .samples
+                        .iter()
+                        .map(|s| [s.elapsed_s / 3600.0, s.dut_ppm])
+                        .collect();
+                    ts_all_pts.extend_from_slice(&pv_pts);
+                    ts_all_pts.extend_from_slice(&ref_pts);
+                    ts_all_pts.extend_from_slice(&dut_pts);
+                    let (ts_x, ts_y) = compute_auto_bounds(&ts_all_pts, (0.0, 24.0), (15.0, 35.0));
+
+                    let ts_resp = theme::with_subtle_plot_grid(ui, pal, |ui| {
+                        theme::interactive_plot(ts_plot_id, 0)
+                            .height(ts_h)
+                            .legend(Legend::default())
+                            .x_axis_label("Elapsed Time (hours)")
+                            .y_axis_label("Temperature (°C) / DUT Deviation (ppm)")
+                            .y_grid_spacer(theme::bounded_dynamic_y_grid_spacer(ts_h, None))
+                            .y_axis_formatter(theme::bounded_dynamic_y_axis_formatter(None))
+                            .show(ui, |plot_ui| {
+                                theme::apply_time_plot_zoom_and_bounds(
+                                    plot_ui, ts_plot_id, 0, ts_x, ts_y, None, None,
                                 );
-                                if !seg.vertex_label.is_empty() {
+                                plot_ui.line(
+                                    Line::new(PlotPoints::from_iter(
+                                        preview.iter().map(|&(h, t)| [h, t]),
+                                    ))
+                                    .name("Planned SV (°C)")
+                                    .style(LineStyle::dashed_dense())
+                                    .color(Color32::from_rgb(120, 175, 255)),
+                                );
+                                let mut vertex_pts: Vec<[f64; 2]> = Vec::new();
+                                for seg in &annots {
+                                    vertex_pts.push([seg.t_start_h, seg.temp_start_c]);
+                                    vertex_pts.push([seg.t_end_h, seg.temp_end_c]);
+                                    let mid_x = 0.5 * (seg.t_start_h + seg.t_end_h);
+                                    let mid_y = 0.5 * (seg.temp_start_c + seg.temp_end_c);
                                     plot_ui.text(
                                         Text::new(
-                                            PlotPoint::new(mid_x, seg.temp_start_c - 0.55),
-                                            RichText::new(&seg.vertex_label).strong().size(10.5),
+                                            PlotPoint::new(mid_x, mid_y + 0.45),
+                                            RichText::new(&seg.seg_label).size(10.0),
                                         )
-                                        .color(Color32::from_rgb(255, 220, 120)),
+                                        .color(Color32::from_rgb(170, 210, 255)),
+                                    );
+                                    if !seg.vertex_label.is_empty() {
+                                        plot_ui.text(
+                                            Text::new(
+                                                PlotPoint::new(mid_x, seg.temp_start_c - 0.55),
+                                                RichText::new(&seg.vertex_label)
+                                                    .strong()
+                                                    .size(10.5),
+                                            )
+                                            .color(Color32::from_rgb(255, 220, 120)),
+                                        );
+                                    }
+                                }
+                                if !vertex_pts.is_empty() {
+                                    plot_ui.points(
+                                        Points::new(PlotPoints::from(vertex_pts))
+                                            .name("SV Vertices")
+                                            .radius(3.8_f32)
+                                            .color(Color32::from_rgb(255, 215, 90)),
                                     );
                                 }
-                            }
-                            if !vertex_pts.is_empty() {
-                                plot_ui.points(
-                                    Points::new(PlotPoints::from(vertex_pts))
-                                        .name("SV Vertices")
-                                        .radius(3.8_f32)
-                                        .color(Color32::from_rgb(255, 215, 90)),
-                                );
-                            }
-                            if !self.samples.is_empty() {
-                                let pv_pts: Vec<[f64; 2]> = self
-                                    .samples
-                                    .iter()
-                                    .map(|s| [s.elapsed_s / 3600.0, s.pv_temp_c])
-                                    .collect();
-                                plot_ui.line(
-                                    Line::new(PlotPoints::from(pv_pts))
-                                        .name("TEC PV (°C)")
-                                        .color(Color32::from_rgb(255, 165, 60)),
-                                );
-                                let ref_pts: Vec<[f64; 2]> = self
-                                    .samples
-                                    .iter()
-                                    .map(|s| {
-                                        [
-                                            s.elapsed_s / 3600.0,
-                                            s.temperature_for(self.config.reference_sensor),
-                                        ]
-                                    })
-                                    .collect();
-                                plot_ui.line(
-                                    Line::new(PlotPoints::from(ref_pts))
-                                        .name(format!(
-                                            "Ref {} (°C)",
-                                            self.config.reference_sensor.short_label()
-                                        ))
-                                        .color(Color32::from_rgb(90, 225, 150)),
-                                );
-                                let dut_pts: Vec<[f64; 2]> = self
-                                    .samples
-                                    .iter()
-                                    .map(|s| [s.elapsed_s / 3600.0, s.dut_ppm])
-                                    .collect();
-                                plot_ui.line(
-                                    Line::new(PlotPoints::from(dut_pts))
-                                        .name("DUT (ppm)")
-                                        .color(Color32::from_rgb(60, 215, 235)),
-                                );
-                            }
-                        });
-                    theme::resizable_chart_handle(ui, &ts_id, 340.0, 180.0, 900.0, pal);
+                                if !pv_pts.is_empty() {
+                                    plot_ui.line(
+                                        Line::new(PlotPoints::from(pv_pts))
+                                            .name("TEC PV (°C)")
+                                            .color(Color32::from_rgb(255, 165, 60)),
+                                    );
+                                    plot_ui.line(
+                                        Line::new(PlotPoints::from(ref_pts))
+                                            .name(format!(
+                                                "Ref {} (°C)",
+                                                self.config.reference_sensor.short_label()
+                                            ))
+                                            .color(Color32::from_rgb(90, 225, 150)),
+                                    );
+                                    plot_ui.line(
+                                        Line::new(PlotPoints::from(dut_pts))
+                                            .name("DUT (ppm)")
+                                            .color(Color32::from_rgb(60, 215, 235)),
+                                    );
+                                }
+                            })
+                    });
+                    theme::draw_plot_reset_zoom_button(ui, pal, &ts_resp.response, ts_plot_id, 0);
+                    theme::resizable_chart_handle(ui, &ts_id, 360.0, 180.0, 900.0, pal);
                 });
 
                 // Plot 2: tckit-style TC Curve (DUT ppm vs Reference Temp + Quadratic Fit + Box)
@@ -1572,95 +1810,111 @@ impl ThermalSweepUiState {
                             .size(12.5)
                             .color(pal.table_chart_title),
                     );
-                    Plot::new(format!("{}_tc_curve_plot", self.id_salt))
-                        .height(tc_h)
-                        .legend(Legend::default())
-                        .x_axis_label(format!(
-                            "Reference Temperature — {} (°C)",
-                            self.config.reference_sensor.short_label()
-                        ))
-                        .y_axis_label("DUT Deviation (ppm)")
-                        .show(ui, |plot_ui| {
-                            if let Some(ref tc) = self.analysis {
-                                let up_pts: Vec<[f64; 2]> = tc
-                                    .points
-                                    .iter()
-                                    .filter(|&&(_, _, ph)| ph.is_ramp_up())
-                                    .map(|&(t, y, _)| [t, y])
-                                    .collect();
-                                let dn_pts: Vec<[f64; 2]> = tc
-                                    .points
-                                    .iter()
-                                    .filter(|&&(_, _, ph)| ph.is_ramp_down())
-                                    .map(|&(t, y, _)| [t, y])
-                                    .collect();
-                                let hold_pts: Vec<[f64; 2]> = tc
-                                    .points
-                                    .iter()
-                                    .filter(|&&(_, _, ph)| !ph.is_ramp_up() && !ph.is_ramp_down())
-                                    .map(|&(t, y, _)| [t, y])
-                                    .collect();
-                                if !up_pts.is_empty() {
-                                    plot_ui.points(
-                                        Points::new(PlotPoints::from(up_pts))
-                                            .name("Ramp Up")
-                                            .radius(2.8_f32)
-                                            .color(Color32::from_rgb(255, 130, 80)),
+                    let tc_all_pts: Vec<[f64; 2]> = self
+                        .analysis
+                        .as_ref()
+                        .map(|tc| tc.points.iter().map(|&(t, y, _)| [t, y]).collect())
+                        .unwrap_or_default();
+                    let (tc_x, tc_y) = compute_auto_bounds(&tc_all_pts, (18.0, 28.0), (-5.0, 5.0));
+
+                    let tc_resp = theme::with_subtle_plot_grid(ui, pal, |ui| {
+                        theme::interactive_plot(tc_plot_id, 0)
+                            .height(tc_h)
+                            .legend(Legend::default())
+                            .x_axis_label(format!(
+                                "Reference Temperature — {} (°C)",
+                                self.config.reference_sensor.short_label()
+                            ))
+                            .y_axis_label("DUT Deviation (ppm)")
+                            .y_grid_spacer(theme::bounded_dynamic_y_grid_spacer(tc_h, None))
+                            .y_axis_formatter(theme::bounded_dynamic_y_axis_formatter(None))
+                            .show(ui, |plot_ui| {
+                                theme::apply_plot_zoom_and_preset_bounds(
+                                    plot_ui, tc_plot_id, 0, tc_x, tc_y, None, None,
+                                );
+                                if let Some(ref tc) = self.analysis {
+                                    let up_pts: Vec<[f64; 2]> = tc
+                                        .points
+                                        .iter()
+                                        .filter(|&&(_, _, ph)| ph.is_ramp_up())
+                                        .map(|&(t, y, _)| [t, y])
+                                        .collect();
+                                    let dn_pts: Vec<[f64; 2]> = tc
+                                        .points
+                                        .iter()
+                                        .filter(|&&(_, _, ph)| ph.is_ramp_down())
+                                        .map(|&(t, y, _)| [t, y])
+                                        .collect();
+                                    let hold_pts: Vec<[f64; 2]> = tc
+                                        .points
+                                        .iter()
+                                        .filter(|&&(_, _, ph)| {
+                                            !ph.is_ramp_up() && !ph.is_ramp_down()
+                                        })
+                                        .map(|&(t, y, _)| [t, y])
+                                        .collect();
+                                    if !up_pts.is_empty() {
+                                        plot_ui.points(
+                                            Points::new(PlotPoints::from(up_pts))
+                                                .name("Ramp Up")
+                                                .radius(2.8_f32)
+                                                .color(Color32::from_rgb(255, 130, 80)),
+                                        );
+                                    }
+                                    if !dn_pts.is_empty() {
+                                        plot_ui.points(
+                                            Points::new(PlotPoints::from(dn_pts))
+                                                .name("Ramp Down")
+                                                .radius(2.8_f32)
+                                                .color(Color32::from_rgb(80, 175, 255)),
+                                        );
+                                    }
+                                    if !hold_pts.is_empty() {
+                                        plot_ui.points(
+                                            Points::new(PlotPoints::from(hold_pts))
+                                                .name("Soak / Hold")
+                                                .radius(2.4_f32)
+                                                .color(Color32::from_rgb(160, 175, 195)),
+                                        );
+                                    }
+                                    let box_rect = vec![
+                                        [tc.t_min_c, tc.ppm_min],
+                                        [tc.t_max_c, tc.ppm_min],
+                                        [tc.t_max_c, tc.ppm_max],
+                                        [tc.t_min_c, tc.ppm_max],
+                                        [tc.t_min_c, tc.ppm_min],
+                                    ];
+                                    plot_ui.line(
+                                        Line::new(PlotPoints::from(box_rect))
+                                            .name("Box Method Envelope")
+                                            .style(LineStyle::dashed_loose())
+                                            .color(Color32::from_rgb(235, 185, 70)),
+                                    );
+                                    let q_pts: Vec<[f64; 2]> =
+                                        tc.quad_curve.iter().map(|&(t, y)| [t, y]).collect();
+                                    plot_ui.line(
+                                        Line::new(PlotPoints::from(q_pts))
+                                            .name("Quadratic Fit")
+                                            .width(2.0_f32)
+                                            .color(Color32::from_rgb(240, 80, 95)),
+                                    );
+                                    let l_pts: Vec<[f64; 2]> =
+                                        tc.linear_curve.iter().map(|&(t, y)| [t, y]).collect();
+                                    plot_ui.line(
+                                        Line::new(PlotPoints::from(l_pts))
+                                            .name("Linear Fit")
+                                            .style(LineStyle::dotted_dense())
+                                            .color(Color32::from_rgb(120, 230, 140)),
                                     );
                                 }
-                                if !dn_pts.is_empty() {
-                                    plot_ui.points(
-                                        Points::new(PlotPoints::from(dn_pts))
-                                            .name("Ramp Down")
-                                            .radius(2.8_f32)
-                                            .color(Color32::from_rgb(80, 175, 255)),
-                                    );
-                                }
-                                if !hold_pts.is_empty() {
-                                    plot_ui.points(
-                                        Points::new(PlotPoints::from(hold_pts))
-                                            .name("Soak / Hold")
-                                            .radius(2.4_f32)
-                                            .color(Color32::from_rgb(160, 175, 195)),
-                                    );
-                                }
-                                // Box-Method bounding rectangle
-                                let box_rect = vec![
-                                    [tc.t_min_c, tc.ppm_min],
-                                    [tc.t_max_c, tc.ppm_min],
-                                    [tc.t_max_c, tc.ppm_max],
-                                    [tc.t_min_c, tc.ppm_max],
-                                    [tc.t_min_c, tc.ppm_min],
-                                ];
-                                plot_ui.line(
-                                    Line::new(PlotPoints::from(box_rect))
-                                        .name("Box Method Envelope")
-                                        .style(LineStyle::dashed_loose())
-                                        .color(Color32::from_rgb(235, 185, 70)),
-                                );
-                                // Quadratic regression fit
-                                let q_pts: Vec<[f64; 2]> =
-                                    tc.quad_curve.iter().map(|&(t, y)| [t, y]).collect();
-                                plot_ui.line(
-                                    Line::new(PlotPoints::from(q_pts))
-                                        .name("Quadratic Fit")
-                                        .width(2.0_f32)
-                                        .color(Color32::from_rgb(240, 80, 95)),
-                                );
-                                // Linear regression fit
-                                let l_pts: Vec<[f64; 2]> =
-                                    tc.linear_curve.iter().map(|&(t, y)| [t, y]).collect();
-                                plot_ui.line(
-                                    Line::new(PlotPoints::from(l_pts))
-                                        .name("Linear Fit")
-                                        .style(LineStyle::dotted_dense())
-                                        .color(Color32::from_rgb(120, 230, 140)),
-                                );
-                            }
-                        });
-                    theme::resizable_chart_handle(ui, &tc_id, 340.0, 180.0, 900.0, pal);
+                            })
+                    });
+                    theme::draw_plot_reset_zoom_button(ui, pal, &tc_resp.response, tc_plot_id, 0);
+                    theme::resizable_chart_handle(ui, &tc_id, 360.0, 180.0, 900.0, pal);
                 });
             });
+            } // end ThermalUiTab::ProfileAndCharts
+            }); // end add_enabled_ui(self.config.active)
         });
     }
 }

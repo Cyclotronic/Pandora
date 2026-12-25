@@ -329,10 +329,23 @@ pub struct PpaHardwareParamConfig {
     /// Digital averaging filter count (`1..=100`).
     #[serde(default = "default_filter_count")]
     pub filter_count: u8,
+    /// Hardware analog low-pass filter enable (e.g., Keithley 2182A, Keithley 182, HP 34420A).
+    #[serde(default)]
+    pub analog_filter: bool,
+    /// Power-line synchronization (`LSYNC`) for NMRR rejection (e.g., Keithley 2182A, 2001/2002, DMM6500).
+    #[serde(default)]
+    pub line_sync: bool,
+    /// Selected front-panel input channel (`1` or `2`) on dual-input detectors (Keithley 2182A, HP 34420A, Fluke 5790A).
+    #[serde(default = "default_input_channel")]
+    pub input_channel: u8,
 }
 
 fn default_filter_count() -> u8 {
     10
+}
+
+fn default_input_channel() -> u8 {
+    1
 }
 
 impl Default for PpaHardwareParamConfig {
@@ -349,12 +362,634 @@ impl Default for PpaHardwareParamConfig {
             guard_enabled: false,
             filter_enabled: false,
             filter_count: 10,
+            analog_filter: false,
+            line_sync: false,
+            input_channel: 1,
         }
     }
 }
 
+/// Hardware-documented capability flags unique to each instrument model/family.
+/// Controls in the GUI are rendered ONLY when the corresponding flag is `true` for that instrument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PpaInstrumentCapabilities {
+    pub has_nplc: bool,
+    pub has_auto_zero: bool,
+    pub has_offset_comp: bool,
+    pub has_high_z_input: bool,
+    pub has_front_rear_terminals: bool,
+    pub has_four_wire_sense: bool,
+    pub has_guard: bool,
+    pub has_digital_filter: bool,
+    pub has_analog_filter: bool,
+    pub has_line_sync: bool,
+    pub has_dual_channel_input: bool,
+}
+
 impl PpaHardwareParamConfig {
-    /// Manual-verified discrete DC voltage ranges for a given DMM detector.
+    /// Documented measurement functions supported by each DMM detector model.
+    /// Never includes functions the hardware does not possess (e.g. Keithley 2182A has ONLY DCV & Temp).
+    pub const fn dmm_supported_functions(
+        det: DeltaDetectorKind,
+    ) -> &'static [crate::datalogger::DatalogFunction] {
+        use crate::datalogger::DatalogFunction as F;
+        match det {
+            DeltaDetectorKind::Keithley2182A => &[F::DcVolts],
+            DeltaDetectorKind::Keithley182 => &[F::DcVolts],
+            DeltaDetectorKind::Hp34420A => &[F::DcVolts, F::Ohms2W, F::Ohms4W],
+            DeltaDetectorKind::Fluke5790A => &[F::AcVolts, F::DcVolts],
+            DeltaDetectorKind::Hp3458A => &[
+                F::DcVolts,
+                F::AcVolts,
+                F::DcCurrent,
+                F::AcCurrent,
+                F::Ohms2W,
+                F::Ohms4W,
+                F::Frequency,
+            ],
+            DeltaDetectorKind::Fluke8508A => &[
+                F::DcVolts,
+                F::AcVolts,
+                F::DcCurrent,
+                F::AcCurrent,
+                F::Ohms2W,
+                F::Ohms4W,
+            ],
+            DeltaDetectorKind::Datron1281 | DeltaDetectorKind::Datron1271 => &[
+                F::DcVolts,
+                F::AcVolts,
+                F::DcCurrent,
+                F::AcCurrent,
+                F::Ohms2W,
+                F::Ohms4W,
+            ],
+            DeltaDetectorKind::Datron4950 => &[
+                F::DcVolts,
+                F::AcVolts,
+                F::DcCurrent,
+                F::AcCurrent,
+                F::Ohms4W,
+            ],
+            DeltaDetectorKind::Keithley2001Or2002 | DeltaDetectorKind::KeithleyDmm6500 => &[
+                F::DcVolts,
+                F::AcVolts,
+                F::DcCurrent,
+                F::AcCurrent,
+                F::Ohms2W,
+                F::Ohms4W,
+                F::Frequency,
+            ],
+            DeltaDetectorKind::GenericScpiVoltmeter => &[F::DcVolts, F::AcVolts],
+        }
+    }
+
+    /// Documented detector measurement functions supported by each SMU family when logging.
+    pub const fn smu_supported_functions(
+        family: SmuFamily,
+    ) -> &'static [crate::datalogger::DatalogFunction] {
+        use crate::datalogger::DatalogFunction as F;
+        match family {
+            SmuFamily::Keithley2400
+            | SmuFamily::Keithley2450Series
+            | SmuFamily::Keithley2600Series => &[F::DcVolts, F::DcCurrent, F::Ohms2W, F::Ohms4W],
+            SmuFamily::Keithley6430 => &[F::DcVolts, F::DcCurrent, F::Ohms2W, F::Ohms4W],
+            SmuFamily::KeithleyElectrometer => &[F::DcVolts, F::DcCurrent, F::Ohms2W],
+            SmuFamily::Keithley236
+            | SmuFamily::Keithley237
+            | SmuFamily::Keithley238
+            | SmuFamily::Hp4142B
+            | SmuFamily::KeysightU2722A => &[F::DcVolts, F::DcCurrent],
+            SmuFamily::ExternalDmm => &[F::DcVolts],
+        }
+    }
+
+    /// Exact hardware-documented discrete ranges `(value, display_label)` for `(detector, function)`.
+    pub const fn dmm_ranges_for_function(
+        det: DeltaDetectorKind,
+        func: crate::datalogger::DatalogFunction,
+    ) -> &'static [(f64, &'static str)] {
+        use crate::datalogger::DatalogFunction as F;
+        match (det, func) {
+            (DeltaDetectorKind::Keithley2182A, F::DcVolts) => &[
+                (0.01, "10 mV"),
+                (0.1, "100 mV"),
+                (1.0, "1 V"),
+                (10.0, "10 V"),
+                (100.0, "100 V"),
+            ],
+            (DeltaDetectorKind::Keithley182, F::DcVolts) => &[
+                (0.003, "3 mV"),
+                (0.03, "30 mV"),
+                (0.3, "300 mV"),
+                (3.0, "3 V"),
+                (30.0, "30 V"),
+            ],
+            (DeltaDetectorKind::Hp34420A, F::DcVolts) => &[
+                (0.001, "1 mV"),
+                (0.01, "10 mV"),
+                (0.1, "100 mV"),
+                (1.0, "1 V"),
+                (10.0, "10 V"),
+                (100.0, "100 V"),
+            ],
+            (DeltaDetectorKind::Hp34420A, F::Ohms2W | F::Ohms4W) => &[
+                (1.0, "1 Ω"),
+                (10.0, "10 Ω"),
+                (100.0, "100 Ω"),
+                (1e3, "1 kΩ"),
+                (10e3, "10 kΩ"),
+                (100e3, "100 kΩ"),
+                (1e6, "1 MΩ"),
+            ],
+            (DeltaDetectorKind::Fluke5790A, F::AcVolts | F::DcVolts) => &[
+                (0.0022, "2.2 mV"),
+                (0.007, "7 mV"),
+                (0.022, "22 mV"),
+                (0.07, "70 mV"),
+                (0.22, "220 mV"),
+                (0.7, "700 mV"),
+                (2.2, "2.2 V"),
+                (7.0, "7 V"),
+                (22.0, "22 V"),
+                (70.0, "70 V"),
+                (220.0, "220 V"),
+                (700.0, "700 V"),
+                (1000.0, "1000 V"),
+            ],
+            (DeltaDetectorKind::Hp3458A, F::DcVolts) => &[
+                (0.1, "100 mV"),
+                (1.0, "1 V"),
+                (10.0, "10 V"),
+                (100.0, "100 V"),
+                (1000.0, "1000 V"),
+            ],
+            (DeltaDetectorKind::Hp3458A, F::AcVolts) => &[
+                (0.01, "10 mV"),
+                (0.1, "100 mV"),
+                (1.0, "1 V"),
+                (10.0, "10 V"),
+                (100.0, "100 V"),
+                (1000.0, "1000 V"),
+            ],
+            (DeltaDetectorKind::Hp3458A, F::DcCurrent) => &[
+                (1e-7, "100 nA"),
+                (1e-6, "1 µA"),
+                (1e-5, "10 µA"),
+                (1e-4, "100 µA"),
+                (1e-3, "1 mA"),
+                (1e-2, "10 mA"),
+                (0.1, "100 mA"),
+                (1.0, "1 A"),
+            ],
+            (DeltaDetectorKind::Hp3458A, F::AcCurrent) => &[
+                (1e-4, "100 µA"),
+                (1e-3, "1 mA"),
+                (1e-2, "10 mA"),
+                (0.1, "100 mA"),
+                (1.0, "1 A"),
+            ],
+            (DeltaDetectorKind::Hp3458A, F::Ohms2W | F::Ohms4W) => &[
+                (10.0, "10 Ω"),
+                (100.0, "100 Ω"),
+                (1e3, "1 kΩ"),
+                (10e3, "10 kΩ"),
+                (100e3, "100 kΩ"),
+                (1e6, "1 MΩ"),
+                (10e6, "10 MΩ"),
+                (100e6, "100 MΩ"),
+                (1e9, "1 GΩ"),
+            ],
+            (DeltaDetectorKind::Fluke8508A, F::DcVolts | F::AcVolts) => &[
+                (0.2, "200 mV"),
+                (2.0, "2 V"),
+                (20.0, "20 V"),
+                (200.0, "200 V"),
+                (1000.0, "1000 V"),
+            ],
+            (DeltaDetectorKind::Fluke8508A, F::DcCurrent | F::AcCurrent) => &[
+                (2e-4, "200 µA"),
+                (2e-3, "2 mA"),
+                (2e-2, "20 mA"),
+                (0.2, "200 mA"),
+                (2.0, "2 A"),
+                (20.0, "20 A"),
+            ],
+            (DeltaDetectorKind::Fluke8508A, F::Ohms2W | F::Ohms4W) => &[
+                (2.0, "2 Ω"),
+                (20.0, "20 Ω"),
+                (200.0, "200 Ω"),
+                (2e3, "2 kΩ"),
+                (20e3, "20 kΩ"),
+                (200e3, "200 kΩ"),
+                (2e6, "2 MΩ"),
+                (20e6, "20 MΩ"),
+                (200e6, "200 MΩ"),
+                (2e9, "2 GΩ"),
+                (20e9, "20 GΩ"),
+            ],
+            (
+                DeltaDetectorKind::Datron1281 | DeltaDetectorKind::Datron1271,
+                F::DcVolts | F::AcVolts,
+            ) => &[
+                (0.1, "100 mV"),
+                (1.0, "1 V"),
+                (10.0, "10 V"),
+                (100.0, "100 V"),
+                (1000.0, "1000 V"),
+            ],
+            (
+                DeltaDetectorKind::Datron1281
+                | DeltaDetectorKind::Datron1271
+                | DeltaDetectorKind::Datron4950,
+                F::DcCurrent | F::AcCurrent,
+            ) => &[
+                (1e-4, "100 µA"),
+                (1e-3, "1 mA"),
+                (1e-2, "10 mA"),
+                (0.1, "100 mA"),
+                (1.0, "1 A"),
+            ],
+            (
+                DeltaDetectorKind::Datron1281 | DeltaDetectorKind::Datron1271,
+                F::Ohms2W | F::Ohms4W,
+            ) => &[
+                (10.0, "10 Ω"),
+                (100.0, "100 Ω"),
+                (1e3, "1 kΩ"),
+                (10e3, "10 kΩ"),
+                (100e3, "100 kΩ"),
+                (1e6, "1 MΩ"),
+                (10e6, "10 MΩ"),
+                (100e6, "100 MΩ"),
+                (1e9, "1 GΩ"),
+            ],
+            (DeltaDetectorKind::Datron4950, F::DcVolts) => &[
+                (0.1, "100 mV"),
+                (1.0, "1 V"),
+                (10.0, "10 V"),
+                (100.0, "100 V"),
+                (1000.0, "1000 V"),
+            ],
+            (DeltaDetectorKind::Datron4950, F::AcVolts) => &[
+                (0.001, "1 mV"),
+                (0.01, "10 mV"),
+                (0.1, "100 mV"),
+                (1.0, "1 V"),
+                (10.0, "10 V"),
+                (100.0, "100 V"),
+                (1000.0, "1000 V"),
+            ],
+            (DeltaDetectorKind::Datron4950, F::Ohms4W) => &[
+                (1.0, "1 Ω"),
+                (10.0, "10 Ω"),
+                (100.0, "100 Ω"),
+                (1e3, "1 kΩ"),
+                (10e3, "10 kΩ"),
+                (100e3, "100 kΩ"),
+                (1e6, "1 MΩ"),
+                (10e6, "10 MΩ"),
+                (100e6, "100 MΩ"),
+            ],
+            (DeltaDetectorKind::Keithley2001Or2002, F::DcVolts | F::AcVolts) => &[
+                (0.2, "200 mV"),
+                (2.0, "2 V"),
+                (20.0, "20 V"),
+                (200.0, "200 V"),
+                (1000.0, "1000 V"),
+            ],
+            (DeltaDetectorKind::Keithley2001Or2002, F::DcCurrent | F::AcCurrent) => &[
+                (2e-4, "200 µA"),
+                (2e-3, "2 mA"),
+                (2e-2, "20 mA"),
+                (0.2, "200 mA"),
+                (2.0, "2 A"),
+            ],
+            (DeltaDetectorKind::Keithley2001Or2002, F::Ohms2W | F::Ohms4W) => &[
+                (20.0, "20 Ω"),
+                (200.0, "200 Ω"),
+                (2e3, "2 kΩ"),
+                (20e3, "20 kΩ"),
+                (200e3, "200 kΩ"),
+                (2e6, "2 MΩ"),
+                (20e6, "20 MΩ"),
+                (200e6, "200 MΩ"),
+                (1e9, "1 GΩ"),
+            ],
+            (DeltaDetectorKind::KeithleyDmm6500, F::DcVolts | F::AcVolts) => &[
+                (0.1, "100 mV"),
+                (1.0, "1 V"),
+                (10.0, "10 V"),
+                (100.0, "100 V"),
+                (1000.0, "1000 V"),
+            ],
+            (DeltaDetectorKind::KeithleyDmm6500, F::DcCurrent | F::AcCurrent) => &[
+                (1e-5, "10 µA"),
+                (1e-4, "100 µA"),
+                (1e-3, "1 mA"),
+                (1e-2, "10 mA"),
+                (0.1, "100 mA"),
+                (1.0, "1 A"),
+                (3.0, "3 A"),
+                (10.0, "10 A"),
+            ],
+            (DeltaDetectorKind::KeithleyDmm6500, F::Ohms2W | F::Ohms4W) => &[
+                (10.0, "10 Ω"),
+                (100.0, "100 Ω"),
+                (1e3, "1 kΩ"),
+                (10e3, "10 kΩ"),
+                (100e3, "100 kΩ"),
+                (1e6, "1 MΩ"),
+                (10e6, "10 MΩ"),
+                (100e6, "100 MΩ"),
+            ],
+            (DeltaDetectorKind::GenericScpiVoltmeter, F::DcVolts | F::AcVolts) => &[
+                (0.1, "100 mV"),
+                (1.0, "1 V"),
+                (10.0, "10 V"),
+                (100.0, "100 V"),
+                (1000.0, "1000 V"),
+            ],
+            _ => &[],
+        }
+    }
+
+    /// Documented hardware capability flags unique to each DMM detector model.
+    pub const fn capabilities_for_dmm(det: DeltaDetectorKind) -> PpaInstrumentCapabilities {
+        match det {
+            DeltaDetectorKind::Keithley2182A => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: true,
+                has_offset_comp: false,
+                has_high_z_input: false,
+                has_front_rear_terminals: false,
+                has_four_wire_sense: false,
+                has_guard: false,
+                has_digital_filter: true,
+                has_analog_filter: true,
+                has_line_sync: true,
+                has_dual_channel_input: true,
+            },
+            DeltaDetectorKind::Keithley182 => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: false,
+                has_offset_comp: false,
+                has_high_z_input: false,
+                has_front_rear_terminals: false,
+                has_four_wire_sense: false,
+                has_guard: false,
+                has_digital_filter: true,
+                has_analog_filter: true,
+                has_line_sync: false,
+                has_dual_channel_input: false,
+            },
+            DeltaDetectorKind::Hp34420A => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: true,
+                has_offset_comp: true,
+                has_high_z_input: false,
+                has_front_rear_terminals: false,
+                has_four_wire_sense: false,
+                has_guard: false,
+                has_digital_filter: true,
+                has_analog_filter: true,
+                has_line_sync: false,
+                has_dual_channel_input: true,
+            },
+            DeltaDetectorKind::Fluke5790A => PpaInstrumentCapabilities {
+                has_nplc: false,
+                has_auto_zero: false,
+                has_offset_comp: false,
+                has_high_z_input: false,
+                has_front_rear_terminals: false,
+                has_four_wire_sense: false,
+                has_guard: true,
+                has_digital_filter: false,
+                has_analog_filter: false,
+                has_line_sync: false,
+                has_dual_channel_input: true,
+            },
+            DeltaDetectorKind::Hp3458A => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: true,
+                has_offset_comp: true,
+                has_high_z_input: true,
+                has_front_rear_terminals: true,
+                has_four_wire_sense: false,
+                has_guard: true,
+                has_digital_filter: false,
+                has_analog_filter: false,
+                has_line_sync: false,
+                has_dual_channel_input: false,
+            },
+            DeltaDetectorKind::Fluke8508A => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: false,
+                has_offset_comp: true,
+                has_high_z_input: true,
+                has_front_rear_terminals: true,
+                has_four_wire_sense: false,
+                has_guard: true,
+                has_digital_filter: true,
+                has_analog_filter: false,
+                has_line_sync: false,
+                has_dual_channel_input: false,
+            },
+            DeltaDetectorKind::Datron1281 | DeltaDetectorKind::Datron1271 => {
+                PpaInstrumentCapabilities {
+                    has_nplc: true,
+                    has_auto_zero: false,
+                    has_offset_comp: true,
+                    has_high_z_input: true,
+                    has_front_rear_terminals: true,
+                    has_four_wire_sense: false,
+                    has_guard: true,
+                    has_digital_filter: true,
+                    has_analog_filter: false,
+                    has_line_sync: false,
+                    has_dual_channel_input: false,
+                }
+            }
+            DeltaDetectorKind::Datron4950 => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: false,
+                has_offset_comp: false,
+                has_high_z_input: true,
+                has_front_rear_terminals: false,
+                has_four_wire_sense: false,
+                has_guard: true,
+                has_digital_filter: true,
+                has_analog_filter: false,
+                has_line_sync: false,
+                has_dual_channel_input: false,
+            },
+            DeltaDetectorKind::Keithley2001Or2002 => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: true,
+                has_offset_comp: true,
+                has_high_z_input: false,
+                has_front_rear_terminals: true,
+                has_four_wire_sense: false,
+                has_guard: false,
+                has_digital_filter: true,
+                has_analog_filter: false,
+                has_line_sync: true,
+                has_dual_channel_input: false,
+            },
+            DeltaDetectorKind::KeithleyDmm6500 => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: true,
+                has_offset_comp: true,
+                has_high_z_input: true,
+                has_front_rear_terminals: true,
+                has_four_wire_sense: false,
+                has_guard: false,
+                has_digital_filter: true,
+                has_analog_filter: false,
+                has_line_sync: true,
+                has_dual_channel_input: false,
+            },
+            DeltaDetectorKind::GenericScpiVoltmeter => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: false,
+                has_offset_comp: false,
+                has_high_z_input: false,
+                has_front_rear_terminals: false,
+                has_four_wire_sense: false,
+                has_guard: false,
+                has_digital_filter: false,
+                has_analog_filter: false,
+                has_line_sync: false,
+                has_dual_channel_input: false,
+            },
+        }
+    }
+
+    /// Documented hardware capability flags unique to each SMU family.
+    pub const fn capabilities_for_smu(family: SmuFamily) -> PpaInstrumentCapabilities {
+        match family {
+            SmuFamily::Keithley2400 => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: true,
+                has_offset_comp: true,
+                has_high_z_input: false,
+                has_front_rear_terminals: true,
+                has_four_wire_sense: true,
+                has_guard: false,
+                has_digital_filter: true,
+                has_analog_filter: false,
+                has_line_sync: false,
+                has_dual_channel_input: false,
+            },
+            SmuFamily::Keithley2450Series => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: true,
+                has_offset_comp: false,
+                has_high_z_input: false,
+                has_front_rear_terminals: true,
+                has_four_wire_sense: true,
+                has_guard: true,
+                has_digital_filter: true,
+                has_analog_filter: false,
+                has_line_sync: false,
+                has_dual_channel_input: false,
+            },
+            SmuFamily::Keithley2600Series => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: true,
+                has_offset_comp: false,
+                has_high_z_input: false,
+                has_front_rear_terminals: false,
+                has_four_wire_sense: true,
+                has_guard: true,
+                has_digital_filter: true,
+                has_analog_filter: false,
+                has_line_sync: false,
+                has_dual_channel_input: false,
+            },
+            SmuFamily::Keithley6430 => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: true,
+                has_offset_comp: false,
+                has_high_z_input: false,
+                has_front_rear_terminals: false,
+                has_four_wire_sense: true,
+                has_guard: true,
+                has_digital_filter: true,
+                has_analog_filter: false,
+                has_line_sync: false,
+                has_dual_channel_input: false,
+            },
+            SmuFamily::KeithleyElectrometer => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: true,
+                has_offset_comp: false,
+                has_high_z_input: false,
+                has_front_rear_terminals: false,
+                has_four_wire_sense: false,
+                has_guard: true,
+                has_digital_filter: true,
+                has_analog_filter: false,
+                has_line_sync: false,
+                has_dual_channel_input: false,
+            },
+            SmuFamily::Keithley236 | SmuFamily::Keithley237 | SmuFamily::Keithley238 => {
+                PpaInstrumentCapabilities {
+                    has_nplc: true,
+                    has_auto_zero: false,
+                    has_offset_comp: false,
+                    has_high_z_input: false,
+                    has_front_rear_terminals: false,
+                    has_four_wire_sense: true,
+                    has_guard: true,
+                    has_digital_filter: true,
+                    has_analog_filter: false,
+                    has_line_sync: false,
+                    has_dual_channel_input: false,
+                }
+            }
+            SmuFamily::Hp4142B => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: true,
+                has_offset_comp: false,
+                has_high_z_input: false,
+                has_front_rear_terminals: false,
+                has_four_wire_sense: true,
+                has_guard: true,
+                has_digital_filter: false,
+                has_analog_filter: false,
+                has_line_sync: false,
+                has_dual_channel_input: false,
+            },
+            SmuFamily::KeysightU2722A => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: false,
+                has_offset_comp: false,
+                has_high_z_input: false,
+                has_front_rear_terminals: false,
+                has_four_wire_sense: true,
+                has_guard: false,
+                has_digital_filter: false,
+                has_analog_filter: false,
+                has_line_sync: false,
+                has_dual_channel_input: false,
+            },
+            SmuFamily::ExternalDmm => PpaInstrumentCapabilities {
+                has_nplc: true,
+                has_auto_zero: false,
+                has_offset_comp: false,
+                has_high_z_input: false,
+                has_front_rear_terminals: false,
+                has_four_wire_sense: false,
+                has_guard: false,
+                has_digital_filter: false,
+                has_analog_filter: false,
+                has_line_sync: false,
+                has_dual_channel_input: false,
+            },
+        }
+    }
+
+    /// Documented discrete DC voltage ranges for a given DMM detector.
     pub const fn dmm_voltage_ranges(det: DeltaDetectorKind) -> &'static [f64] {
         match det {
             DeltaDetectorKind::Keithley2182A => &[0.01, 0.1, 1.0, 10.0, 100.0],
@@ -733,6 +1368,18 @@ pub struct ViTracerConfig {
     /// Explicit master activation toggle for PPA Datalogger engine (green sidebar highlight when active).
     #[serde(default)]
     pub datalogger_active: bool,
+    /// Persisted Thermal Control A configuration (preserved across restarts even when inactive).
+    #[serde(default)]
+    pub thermal_a_config: Option<crate::thermal_sweep::ThermalSweepConfig>,
+    /// Persisted Thermal Control B configuration (preserved across restarts even when inactive).
+    #[serde(default)]
+    pub thermal_b_config: Option<crate::thermal_sweep::ThermalSweepConfig>,
+    /// Persisted Datalogger sample interval in seconds.
+    #[serde(default = "default_datalog_nplc")]
+    pub datalogger_interval_secs: f64,
+    /// Persisted Datalogger relative ppm plot toggle.
+    #[serde(default = "default_true")]
+    pub datalogger_plot_ppm_mode: bool,
 }
 
 /// Default TCP port for the `Pandora-PPA` embedded HTTP/JSON Web UI.
@@ -1031,6 +1678,10 @@ impl ViTracerConfig {
             detector_kind: DeltaDetectorKind::default(),
             smu_sweep_active: family.is_smu(),
             datalogger_active: !family.is_smu(),
+            thermal_a_config: None,
+            thermal_b_config: None,
+            datalogger_interval_secs: 1.0,
+            datalogger_plot_ppm_mode: true,
         }
     }
 
@@ -3402,6 +4053,93 @@ mod tests {
         assert!(
             bus_dirs.contains(&BusDirection::GateRefused),
             "refused command must be emitted as GateRefused: {bus_dirs:?}"
+        );
+    }
+
+    #[test]
+    fn per_instrument_capabilities_and_functions_match_hardware_docs() {
+        use crate::datalogger::DatalogFunction as F;
+
+        // Keithley 2182A nanovoltmeter: DC Volts only (NO current, NO resistance, NO AC, NO rear terminals)
+        let fns_2182a =
+            PpaHardwareParamConfig::dmm_supported_functions(DeltaDetectorKind::Keithley2182A);
+        assert_eq!(fns_2182a, &[F::DcVolts]);
+        let caps_2182a =
+            PpaHardwareParamConfig::capabilities_for_dmm(DeltaDetectorKind::Keithley2182A);
+        assert!(caps_2182a.has_nplc);
+        assert!(caps_2182a.has_auto_zero);
+        assert!(caps_2182a.has_analog_filter);
+        assert!(caps_2182a.has_digital_filter);
+        assert!(caps_2182a.has_line_sync);
+        assert!(caps_2182a.has_dual_channel_input);
+        assert!(!caps_2182a.has_offset_comp);
+        assert!(!caps_2182a.has_front_rear_terminals);
+        assert!(!caps_2182a.has_four_wire_sense);
+        assert!(!caps_2182a.has_guard);
+        assert_eq!(
+            PpaHardwareParamConfig::dmm_ranges_for_function(
+                DeltaDetectorKind::Keithley2182A,
+                F::DcVolts
+            )
+            .len(),
+            5
+        );
+        assert!(PpaHardwareParamConfig::dmm_ranges_for_function(
+            DeltaDetectorKind::Keithley2182A,
+            F::Ohms4W
+        )
+        .is_empty());
+
+        // Keithley 182: DC Volts only, 3 mV..30 V
+        assert_eq!(
+            PpaHardwareParamConfig::dmm_supported_functions(DeltaDetectorKind::Keithley182),
+            &[F::DcVolts]
+        );
+        assert_eq!(
+            PpaHardwareParamConfig::dmm_ranges_for_function(
+                DeltaDetectorKind::Keithley182,
+                F::DcVolts
+            )
+            .len(),
+            5
+        );
+
+        // HP 34420A: DCV, 2W/4W Ohms only (NO AC, NO current)
+        let fns_34420a =
+            PpaHardwareParamConfig::dmm_supported_functions(DeltaDetectorKind::Hp34420A);
+        assert_eq!(fns_34420a, &[F::DcVolts, F::Ohms2W, F::Ohms4W]);
+        assert_eq!(
+            PpaHardwareParamConfig::dmm_ranges_for_function(DeltaDetectorKind::Hp34420A, F::Ohms4W)
+                .len(),
+            7
+        );
+
+        // Fluke 5790A: ACV & DCV only, no NPLC
+        assert_eq!(
+            PpaHardwareParamConfig::dmm_supported_functions(DeltaDetectorKind::Fluke5790A),
+            &[F::AcVolts, F::DcVolts]
+        );
+        assert!(
+            !PpaHardwareParamConfig::capabilities_for_dmm(DeltaDetectorKind::Fluke5790A).has_nplc
+        );
+
+        // HP 3458A: full 7-function DMM with per-function ranges
+        assert_eq!(
+            PpaHardwareParamConfig::dmm_supported_functions(DeltaDetectorKind::Hp3458A).len(),
+            7
+        );
+        assert_eq!(
+            PpaHardwareParamConfig::dmm_ranges_for_function(
+                DeltaDetectorKind::Hp3458A,
+                F::DcCurrent
+            )
+            .len(),
+            8
+        );
+        assert_eq!(
+            PpaHardwareParamConfig::dmm_ranges_for_function(DeltaDetectorKind::Hp3458A, F::Ohms4W)
+                .len(),
+            9
         );
     }
 }

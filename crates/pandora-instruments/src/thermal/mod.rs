@@ -367,12 +367,106 @@ impl Keithley2510Transducer {
     }
 }
 
+/// Documented source/control mode for Keithley 2510 / 2510-AT (`:SOUR:FUNC:MODE`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Keithley2510ControlMode {
+    #[default]
+    Temperature,
+    Current,
+    Voltage,
+    Resistance,
+}
+
+impl Keithley2510ControlMode {
+    pub const ALL: [Self; 4] = [
+        Self::Temperature,
+        Self::Current,
+        Self::Voltage,
+        Self::Resistance,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Temperature => "Temperature (PID)",
+            Self::Current => "Constant Current (I)",
+            Self::Voltage => "Constant Voltage (V)",
+            Self::Resistance => "Constant Resistance (R)",
+        }
+    }
+
+    pub const fn scpi_token(self) -> &'static str {
+        match self {
+            Self::Temperature => "TEMP",
+            Self::Current => "CURR",
+            Self::Voltage => "VOLT",
+            Self::Resistance => "RES",
+        }
+    }
+}
+
+/// Documented output-off state for Keithley 2510 / 2510-AT (`:OUTP:SMOD`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Keithley2510OutputOffMode {
+    #[default]
+    Normal,
+    HighImpedance,
+    Zero,
+}
+
+impl Keithley2510OutputOffMode {
+    pub const ALL: [Self; 3] = [Self::Normal, Self::HighImpedance, Self::Zero];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal (0 V / 0 A)",
+            Self::HighImpedance => "High-Z (Relay Open)",
+            Self::Zero => "Zero (Shorted)",
+        }
+    }
+
+    pub const fn scpi_token(self) -> &'static str {
+        match self {
+            Self::Normal => "NORM",
+            Self::HighImpedance => "HIMP",
+            Self::Zero => "ZERO",
+        }
+    }
+}
+
 /// Configuration for the Keithley 2510 / 2510-AT TEC SourceMeter driver.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Keithley2510Config {
     pub transducer: Keithley2510Transducer,
     pub pid: TecPidParams,
     pub limits: TecSafetyLimits,
+    /// Control mode (`TEMP`, `CURR`, `VOLT`, `RES`).
+    #[serde(default)]
+    pub control_mode: Keithley2510ControlMode,
+    /// Output-off relay/state mode (`NORM`, `HIMP`, `ZERO`).
+    #[serde(default)]
+    pub output_off_mode: Keithley2510OutputOffMode,
+    /// Open-sensor-lead fault detector (`:SENS:TEMP:OPEN:STAT ON|OFF`).
+    #[serde(default = "default_true_thermal")]
+    pub open_lead_detect: bool,
+    /// Cable resistance compensation in Ohms (`0.0..=10.0`).
+    #[serde(default)]
+    pub cable_resistance_ohms: f64,
+    /// Integration time in NPLC (`0.01, 0.1, 1.0, 5.0, 10.0`).
+    #[serde(default = "default_one")]
+    pub nplc: f64,
+    /// Auto-Zero state (`:SYST:AZER:STAT`).
+    #[serde(default = "default_true_thermal")]
+    pub auto_zero: bool,
+    /// Line synchronization (`:SYST:LSYN:STAT`).
+    #[serde(default)]
+    pub line_sync: bool,
+    /// Digital averaging filter enable & count (`:SENS:AVER:STAT`, `:SENS:AVER:COUN`).
+    #[serde(default)]
+    pub filter_enabled: bool,
+    #[serde(default = "default_k2510_filter_count")]
+    pub filter_count: u8,
     /// Optional user calibration offset (°C) applied to sensor readout.
     #[serde(default)]
     pub sensor_cal_offset_c: f64,
@@ -384,6 +478,14 @@ pub struct Keithley2510Config {
     pub sensor_min_ohms: f64,
     #[serde(default = "default_sensor_max_ohm")]
     pub sensor_max_ohms: f64,
+}
+
+fn default_true_thermal() -> bool {
+    true
+}
+
+fn default_k2510_filter_count() -> u8 {
+    10
 }
 
 fn default_one() -> f64 {
@@ -404,6 +506,15 @@ impl Default for Keithley2510Config {
             transducer: Keithley2510Transducer::default(),
             pid: TecPidParams::default(),
             limits: TecSafetyLimits::default(),
+            control_mode: Keithley2510ControlMode::Temperature,
+            output_off_mode: Keithley2510OutputOffMode::Normal,
+            open_lead_detect: true,
+            cable_resistance_ohms: 0.0,
+            nplc: 1.0,
+            auto_zero: true,
+            line_sync: false,
+            filter_enabled: false,
+            filter_count: 10,
             sensor_cal_offset_c: 0.0,
             sensor_cal_gain: 1.0,
             sensor_min_ohms: 10.0,
@@ -440,7 +551,60 @@ impl<'a> Keithley2510Driver<'a> {
     /// Does NOT turn output on until [`Self::set_output`] is explicitly invoked.
     pub fn initialize(&mut self) -> Result<(), ThermalDriverError> {
         self.config.limits.validate()?;
-        self.session.write(":SOUR:FUNC:MODE TEMP", self.timeout)?;
+        self.session.write(
+            &format!(":SOUR:FUNC:MODE {}", self.config.control_mode.scpi_token()),
+            self.timeout,
+        )?;
+        self.session.write(
+            &format!(":OUTP:SMOD {}", self.config.output_off_mode.scpi_token()),
+            self.timeout,
+        )?;
+        self.session.write(
+            &format!(":SENS:TEMP:NPLC {:.3}", self.config.nplc.clamp(0.01, 10.0)),
+            self.timeout,
+        )?;
+        self.session.write(
+            if self.config.auto_zero {
+                ":SYST:AZER:STAT ON"
+            } else {
+                ":SYST:AZER:STAT OFF"
+            },
+            self.timeout,
+        )?;
+        self.session.write(
+            if self.config.line_sync {
+                ":SYST:LSYN:STAT ON"
+            } else {
+                ":SYST:LSYN:STAT OFF"
+            },
+            self.timeout,
+        )?;
+        self.session.write(
+            if self.config.open_lead_detect {
+                ":SENS:TEMP:OPEN:STAT ON"
+            } else {
+                ":SENS:TEMP:OPEN:STAT OFF"
+            },
+            self.timeout,
+        )?;
+        if self.config.cable_resistance_ohms > 0.0 {
+            self.session.write(
+                &format!(
+                    ":SOUR:TEMP:CABL:RES {:.4}",
+                    self.config.cable_resistance_ohms.clamp(0.0, 10.0)
+                ),
+                self.timeout,
+            )?;
+        }
+        if self.config.filter_enabled {
+            self.session.write(
+                &format!(":SENS:AVER:COUN {}", self.config.filter_count.clamp(1, 100)),
+                self.timeout,
+            )?;
+            self.session.write(":SENS:AVER:STAT ON", self.timeout)?;
+        } else {
+            self.session.write(":SENS:AVER:STAT OFF", self.timeout)?;
+        }
         match self.config.transducer {
             Keithley2510Transducer::Rtd {
                 range_ohms,
@@ -762,13 +926,111 @@ impl Arroyo5300SensorType {
     }
 }
 
+/// Documented control mode for Arroyo 5300 Series (`TEC:MODE:T`, `TEC:MODE:R`, `TEC:MODE:ITE`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Arroyo5300ControlMode {
+    #[default]
+    Temperature,
+    Resistance,
+    CurrentIte,
+}
+
+impl Arroyo5300ControlMode {
+    pub const ALL: [Self; 3] = [Self::Temperature, Self::Resistance, Self::CurrentIte];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Temperature => "Temperature (T)",
+            Self::Resistance => "Resistance (R)",
+            Self::CurrentIte => "Constant Current (ITE)",
+        }
+    }
+
+    pub const fn scpi_cmd(self) -> &'static str {
+        match self {
+            Self::Temperature => "TEC:MODE:T",
+            Self::Resistance => "TEC:MODE:R",
+            Self::CurrentIte => "TEC:MODE:ITE",
+        }
+    }
+}
+
+/// Documented heat/cool output polarity mode for Arroyo 5300 Series (`TEC:HEATCOOL`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Arroyo5300HeatCoolMode {
+    #[default]
+    Both,
+    HeatOnly,
+    CoolOnly,
+}
+
+impl Arroyo5300HeatCoolMode {
+    pub const ALL: [Self; 3] = [Self::Both, Self::HeatOnly, Self::CoolOnly];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Both => "Bi-Directional (Heat & Cool)",
+            Self::HeatOnly => "Heat Only",
+            Self::CoolOnly => "Cool Only",
+        }
+    }
+
+    pub const fn scpi_token(self) -> &'static str {
+        match self {
+            Self::Both => "BOTH",
+            Self::HeatOnly => "HEAT",
+            Self::CoolOnly => "COOL",
+        }
+    }
+}
+
+/// Documented fan control mode for Arroyo 5300 Series (`TEC:FAN`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Arroyo5300FanMode {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl Arroyo5300FanMode {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::On, Self::Off];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::On => "Always On",
+            Self::Off => "Off",
+        }
+    }
+}
+
 /// Configuration for the Arroyo 5300 Series (5305 / 5310) TECSource driver.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Arroyo5300Config {
     pub sensor: Arroyo5300SensorType,
     pub pid: TecPidParams,
     pub limits: TecSafetyLimits,
-    /// Sensor excitation current in microamps (`10.0` or `100.0` µA on Arroyo 5300).
+    /// Control mode (`T`, `R`, `ITE`).
+    #[serde(default)]
+    pub control_mode: Arroyo5300ControlMode,
+    /// Bi-directional heat/cool polarity mode (`BOTH`, `HEAT`, `COOL`).
+    #[serde(default)]
+    pub heat_cool_mode: Arroyo5300HeatCoolMode,
+    /// Fan mode (`AUTO`, `ON`, `OFF`) and manual fan speed percentage (`1..=100`).
+    #[serde(default)]
+    pub fan_mode: Arroyo5300FanMode,
+    #[serde(default = "default_arroyo_fan_pct")]
+    pub fan_speed_pct: u8,
+    /// Settling tolerance window (±°C) and dwell time (s) (`TEC:TOLERANCE`).
+    #[serde(default = "default_arroyo_tol_c")]
+    pub tolerance_c: f64,
+    #[serde(default = "default_arroyo_tol_s")]
+    pub tolerance_time_s: f64,
+    /// Sensor excitation current in microamps (`10.0`, `100.0`, or `1000.0` µA on Arroyo 5300).
     #[serde(default = "default_arroyo_sensor_ua")]
     pub sensor_current_ua: f64,
     /// Steinhart-Hart / RTD calibration coefficients (`TEC:CONST a,b,c`).
@@ -788,6 +1050,16 @@ pub struct Arroyo5300Config {
     pub sensor_min_limit: f64,
     #[serde(default = "default_sensor_max_ohm")]
     pub sensor_max_limit: f64,
+}
+
+fn default_arroyo_fan_pct() -> u8 {
+    75
+}
+fn default_arroyo_tol_c() -> f64 {
+    0.05
+}
+fn default_arroyo_tol_s() -> f64 {
+    5.0
 }
 
 fn default_arroyo_sensor_ua() -> f64 {
@@ -813,6 +1085,12 @@ impl Default for Arroyo5300Config {
                 kd: 0.0,
             },
             limits: TecSafetyLimits::default(),
+            control_mode: Arroyo5300ControlMode::Temperature,
+            heat_cool_mode: Arroyo5300HeatCoolMode::Both,
+            fan_mode: Arroyo5300FanMode::Auto,
+            fan_speed_pct: 75,
+            tolerance_c: 0.05,
+            tolerance_time_s: 5.0,
             sensor_current_ua: 100.0,
             cal_a: default_sh_a(),
             cal_b: default_sh_b(),
@@ -851,7 +1129,28 @@ impl<'a> Arroyo5300Driver<'a> {
 
     pub fn initialize(&mut self) -> Result<(), ThermalDriverError> {
         self.config.limits.validate()?;
-        self.session.write("TEC:MODE:T", self.timeout)?;
+        self.session
+            .write(self.config.control_mode.scpi_cmd(), self.timeout)?;
+        self.session.write(
+            &format!("TEC:HEATCOOL {}", self.config.heat_cool_mode.scpi_token()),
+            self.timeout,
+        )?;
+        match self.config.fan_mode {
+            Arroyo5300FanMode::Auto => self.session.write("TEC:FAN AUTO", self.timeout)?,
+            Arroyo5300FanMode::Off => self.session.write("TEC:FAN OFF", self.timeout)?,
+            Arroyo5300FanMode::On => self.session.write(
+                &format!("TEC:FAN {}", self.config.fan_speed_pct.clamp(1, 100)),
+                self.timeout,
+            )?,
+        }
+        self.session.write(
+            &format!(
+                "TEC:TOLERANCE {:.3},{:.1}",
+                self.config.tolerance_c.clamp(0.001, 10.0),
+                self.config.tolerance_time_s.clamp(0.1, 3600.0)
+            ),
+            self.timeout,
+        )?;
         self.session.write(
             &format!("TEC:SENSOR {}", self.config.sensor.scpi_code()),
             self.timeout,
