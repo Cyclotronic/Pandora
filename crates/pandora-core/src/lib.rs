@@ -2,6 +2,7 @@
 
 pub mod cal72_analyzer;
 pub mod cal72_monitor;
+pub mod cal_deep_analyzer;
 pub mod datalogger;
 pub mod datron_specs;
 pub mod diagnostics;
@@ -31,6 +32,7 @@ pub mod vi_tracer;
 
 pub use cal72_analyzer::*;
 pub use cal72_monitor::*;
+pub use cal_deep_analyzer::*;
 pub use datalogger::*;
 pub use diagnostics::*;
 pub use divider::*;

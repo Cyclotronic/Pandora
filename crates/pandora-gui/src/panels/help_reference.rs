@@ -45,6 +45,7 @@ pub struct HelpReferenceState {
 /// with the instruments the application itself drives listed first.
 pub fn family_order(flavor: AppFlavor) -> [usize; 4] {
     match flavor {
+        AppFlavor::Calibration => [1, 2, 0, 3],
         AppFlavor::Cal57xx => [1, 0, 3, 2],
         AppFlavor::Datron4708 => [2, 0, 1, 3],
         AppFlavor::Study3458a => [0, 1, 2, 3],

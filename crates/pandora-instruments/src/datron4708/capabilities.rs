@@ -21,7 +21,8 @@ pub enum DatronOption {
     Opt40Current,
     /// Option 50 (4808) / Option 30 (4708): Cardinal Resistance (`10 Ω..100 MΩ`).
     Opt50Resistance,
-    /// Option 60 (4808 only): `10 A` transconductance range (`R6`) via Model 4600.
+    /// Option 60 (4808) / Slave Model 4600 (4708 fw >= 5.00 with Opt 30 + Opt 10/20):
+    /// `10 A` transconductance range (`R6`, up to `±11 A` / `20 kHz`) via rear-bus Model 4600.
     Opt60Current10A,
     /// Option 70 (4808 only): `10 Hz..30 MHz` Wideband AC option.
     Opt70Wideband,

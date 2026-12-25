@@ -805,7 +805,41 @@ impl ConnectionPanel {
                 let mut meta_changed = false;
                 let mut sim_knobs_dirty = false;
 
-                let is_datron = app.flavor == AppFlavor::Datron4708;
+                if app.flavor == AppFlavor::Calibration {
+                    card_frame(pal).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            draw_pill(ui, "ACTIVE CALIBRATOR", Color32::WHITE, pal.accent);
+                            let mut selected_fam = app.config.calibrator_family;
+                            for fam in [
+                                CalibratorFamily::Fluke5700A,
+                                CalibratorFamily::Fluke5720A,
+                                CalibratorFamily::Fluke5730A,
+                                CalibratorFamily::Datron4708,
+                                CalibratorFamily::Datron4808,
+                            ] {
+                                if ui
+                                    .selectable_label(selected_fam == fam, fam.label())
+                                    .clicked()
+                                {
+                                    selected_fam = fam;
+                                }
+                            }
+                            if selected_fam != app.config.calibrator_family {
+                                app.switch_calibrator_family(selected_fam);
+                            }
+                        });
+                        ui.label(
+                            RichText::new(
+                                "Per-model GPIB endpoints, options, and custom test points are stored independently in Pandora-Calibration.local.json. Switching disarms write-gates and never probes hardware until you click Connect / Validate.",
+                            )
+                            .size(11.8)
+                            .color(pal.text_muted),
+                        );
+                    });
+                    ui.add_space(8.0);
+                }
+                let is_datron = app.is_datron_active();
                 let (cal_sub, cal_visa_hint) = if is_datron {
                     (
                         "Datron / Wavetek 4708 or 4808 Multifunction Standard",
@@ -2552,20 +2586,21 @@ impl ConnectionPanel {
                                 ui.add_space(4.0);
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label("Hardware Model:");
-                                    meta_changed |= ui
-                                        .selectable_value(
-                                            &mut app.config.calibrator_family,
-                                            CalibratorFamily::Datron4808,
-                                            "Datron / Wavetek 4808",
-                                        )
-                                        .changed();
-                                    meta_changed |= ui
-                                        .selectable_value(
-                                            &mut app.config.calibrator_family,
-                                            CalibratorFamily::Datron4708,
-                                            "Datron 4708",
-                                        )
-                                        .changed();
+                                    let mut picked = app.config.calibrator_family;
+                                    ui.selectable_value(
+                                        &mut picked,
+                                        CalibratorFamily::Datron4808,
+                                        "Datron / Wavetek 4808",
+                                    );
+                                    ui.selectable_value(
+                                        &mut picked,
+                                        CalibratorFamily::Datron4708,
+                                        "Datron 4708",
+                                    );
+                                    if picked != app.config.calibrator_family {
+                                        app.switch_calibrator_family(picked);
+                                        meta_changed = true;
+                                    }
                                 });
                                 ui.horizontal_wrapped(|ui| {
                                     meta_changed |= ui

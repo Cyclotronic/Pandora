@@ -197,13 +197,15 @@ pub fn format_elapsed_engineering(elapsed_secs: f64) -> String {
     }
     let abs = elapsed_secs.abs();
     let sign = if elapsed_secs < -1e-9 { "-" } else { "" };
-    if abs < 120.0 {
-        format!("{sign}{abs:.1} s")
-    } else if abs < 7_200.0 {
+    if (abs * 10.0).round() < 1_200.0 {
+        let v = (abs * 10.0).round() / 10.0;
+        let s = if v == 0.0 { "" } else { sign };
+        format!("{s}{v:.1} s")
+    } else if ((abs / 60.0) * 100.0).round() < 12_000.0 {
         format!("{sign}{:.2} min", abs / 60.0)
-    } else if abs < 172_800.0 {
+    } else if ((abs / 3_600.0) * 100.0).round() < 4_800.0 {
         format!("{sign}{:.2} h", abs / 3_600.0)
-    } else if abs < 7_776_000.0 {
+    } else if ((abs / 86_400.0) * 100.0).round() < 9_000.0 {
         format!("{sign}{:.2} d", abs / 86_400.0)
     } else {
         format!("{sign}{:.2} mo", abs / 2_592_000.0)
@@ -393,14 +395,16 @@ pub fn format_elapsed_tick(elapsed_secs: f64, span_secs: f64) -> String {
     }
     let (unit, div) = elapsed_axis_unit(span_secs);
     let val = elapsed_secs / div;
-    let abs_v = if val.abs() < 1e-9 { 0.0 } else { val };
     let span_u = (span_secs.abs() / div).max(1e-6);
     if span_u < 2.0 {
-        format!("{abs_v:.2} {unit}")
+        let v = if val.abs() < 0.005 { 0.0 } else { val };
+        format!("{v:.2} {unit}")
     } else if span_u < 20.0 {
-        format!("{abs_v:.1} {unit}")
+        let v = if val.abs() < 0.05 { 0.0 } else { val };
+        format!("{v:.1} {unit}")
     } else {
-        format!("{abs_v:.0} {unit}")
+        let v = if val.abs() < 0.5 { 0.0 } else { val };
+        format!("{v:.0} {unit}")
     }
 }
 
@@ -693,5 +697,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn elapsed_formatting_advances_unit_before_rounded_threshold_and_avoids_minus_zero() {
+        assert_eq!(format_elapsed_engineering(119.94), "119.9 s");
+        assert_eq!(format_elapsed_engineering(119.95), "2.00 min");
+        assert_eq!(format_elapsed_engineering(-0.0), "0.0 s");
+        assert_eq!(format_elapsed_engineering(-0.01), "0.0 s");
+        assert_eq!(format_elapsed_tick(-0.001, 10.0), "0.0 s");
+        assert_eq!(format_elapsed_tick(-0.001, 1.0), "0.00 s");
+        assert_eq!(format_elapsed_tick(-0.1, 100.0), "0 s");
     }
 }

@@ -45,10 +45,11 @@ pub fn format_metrology_reading(
     }
     if raw_scientific {
         let prec = sig_digits.saturating_sub(1).clamp(3, 9);
+        let v = if value == 0.0 { 0.0 } else { value };
         return if force_sign {
-            format!("{value:+.prec$E} {u}")
+            format!("{v:+.prec$E} {u}")
         } else {
-            format!("{value:.prec$E} {u}")
+            format!("{v:.prec$E} {u}")
         };
     }
 
@@ -81,10 +82,15 @@ pub fn format_metrology_reading(
         1
     };
     let frac_digits = sig_digits.saturating_sub(int_digits).clamp(2, 8);
-    let raw = if force_sign && !is_ohm {
-        format!("{scaled:+.frac_digits$}")
+    let scaled_clean = if scaled.abs() < 0.5 * 10.0_f64.powi(-(frac_digits as i32)) {
+        0.0
     } else {
-        format!("{scaled:.frac_digits$}")
+        scaled
+    };
+    let raw = if force_sign && !is_ohm {
+        format!("{scaled_clean:+.frac_digits$}")
+    } else {
+        format!("{scaled_clean:.frac_digits$}")
     };
     let grouped = group_fractional_digits(&raw);
     if u.is_empty() {
@@ -116,6 +122,11 @@ pub fn format_setpoint(value: f64, base_unit: &str) -> String {
     // Trim unnecessary trailing zeros while preserving exact non-zero digits (e.g. `10 V` vs `10.000001 V`)
     let s = format!("{scaled:.8}");
     let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    let trimmed = if trimmed == "-0" || trimmed == "-" || trimmed.is_empty() {
+        "0"
+    } else {
+        trimmed
+    };
     format!("{trimmed} {prefix}{u}")
 }
 
@@ -156,16 +167,16 @@ pub fn format_count_eng(count: usize) -> String {
     if count < 1_000 {
         return count.to_string();
     }
-    let (scaled, suffix) = if count >= 1_000_000_000 {
+    let (scaled, suffix) = if count >= 999_500_000 {
         (count as f64 / 1_000_000_000.0, "G")
-    } else if count >= 1_000_000 {
+    } else if count >= 999_500 {
         (count as f64 / 1_000_000.0, "M")
     } else {
         (count as f64 / 1_000.0, "k")
     };
-    if scaled >= 100.0 {
+    if (scaled * 10.0).round() >= 1_000.0 {
         format!("{scaled:.0}{suffix}")
-    } else if scaled >= 10.0 {
+    } else if (scaled * 100.0).round() >= 1_000.0 {
         format!("{scaled:.1}{suffix}")
     } else {
         format!("{scaled:.2}{suffix}")
@@ -203,5 +214,14 @@ mod tests {
         assert_eq!(format_count_eng(123_456), "123k");
         assert_eq!(format_count_eng(1_234_567), "1.23M");
         assert_eq!(format_count_eng(20_000_000), "20.0M");
+        assert_eq!(format_count_eng(999_999), "1.00M");
+    }
+
+    #[test]
+    fn formatters_never_emit_negative_zero() {
+        assert!(!format_metrology_reading(-0.0, "V", 7, false, true).starts_with('-'));
+        assert!(!format_metrology_reading(-0.0, "V", 7, false, false).starts_with('-'));
+        assert!(!format_metrology_reading(-1e-16, "V", 7, false, false).starts_with('-'));
+        assert_eq!(format_setpoint(-1e-15, "V"), "0 µV");
     }
 }

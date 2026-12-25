@@ -581,11 +581,9 @@ fn resistance_spec(model: DatronModel, mag_ohm: f64, four_wire: bool) -> Option<
 }
 
 fn dci_spec(model: DatronModel, mag_a: f64) -> Option<ThreeIntervalSpec> {
-    let max_a = match model {
-        DatronModel::Datron4808 => 11.0,
-        DatronModel::Datron4708 => 2.0,
-    };
-    if mag_a > max_a {
+    // Both Datron 4808 (Opt 60) and Datron 4708 (fw >= 5.00 + Slave Model 4600) support
+    // R6 up to ±11.0 A when the Model 4600 transconductance amplifier is attached.
+    if mag_a > 11.0 {
         return None;
     }
 
@@ -833,11 +831,9 @@ fn acv_spec(model: DatronModel, mag_v: f64, freq_hz: f64) -> Option<ThreeInterva
 }
 
 fn aci_spec(model: DatronModel, mag_a: f64, freq_hz: f64) -> Option<ThreeIntervalSpec> {
-    let max_a = match model {
-        DatronModel::Datron4808 => 11.0,
-        DatronModel::Datron4708 => 2.0,
-    };
-    if mag_a > max_a || freq_hz < 10.0 {
+    // Both Datron 4808 (Opt 60) and Datron 4708 (fw >= 5.00 + Slave Model 4600) support
+    // R6 up to 11.0 A RMS (10 Hz..20 kHz) when the Model 4600 is attached.
+    if mag_a > 11.0 || freq_hz < 10.0 {
         return None;
     }
 
@@ -947,6 +943,125 @@ fn wideband_opt70_spec(model: DatronModel, mag_v: f64, freq_hz: f64) -> Option<T
     ))
 }
 
+// ============================================================================
+// Datron Model 4600 Autocal Transconductance Amplifier — SOLO Mode (1 A/V)
+// ============================================================================
+
+/// Hard software safety clamp on host reference voltage driving the Model 4600 INPUT
+/// terminals in Solo Mode (`1 A/V` => `±11 A` max; 4600 INPUT is damaged above 240 V).
+pub const DATRON_4600_SOLO_MAX_VREF_V: f64 = 11.0;
+
+/// Full-scale current denominator (`20 A`) used by the Model 4600 Handbook Section 4
+/// transconductance specifications.
+pub const DATRON_4600_SOLO_FS_A: f64 = 20.0;
+
+/// Nominal Solo-mode transconductance gain (`1.0 A / V`).
+pub const DATRON_4600_SOLO_GAIN_A_PER_V: f64 = 1.0;
+
+/// Validates and enforces the hard `|V_ref| <= 11.0 V` safety clamp for Datron 4600 Solo Mode.
+/// Returns `Err` if the requested host reference voltage is non-finite or exceeds `±11.0 V`.
+pub fn validate_datron_4600_solo_vref(requested_v: f64) -> Result<f64, String> {
+    if !requested_v.is_finite() {
+        return Err("Datron 4600 Solo safety clamp rejected non-finite reference voltage".into());
+    }
+    if requested_v.abs() > DATRON_4600_SOLO_MAX_VREF_V + 1e-9 {
+        return Err(format!(
+            "Datron 4600 Solo safety interlock: requested reference voltage {requested_v:.4} V exceeds hard ±{DATRON_4600_SOLO_MAX_VREF_V:.1} V clamp (protects 4600 INPUT terminals)"
+        ));
+    }
+    Ok(requested_v.clamp(-DATRON_4600_SOLO_MAX_VREF_V, DATRON_4600_SOLO_MAX_VREF_V))
+}
+
+/// Model 4600 Solo Mode relative transconductance uncertainty (ppm of output current)
+/// per Handbook Section 4 (relative to input reference voltage, FS = 20 A):
+/// - DCI (`0..11 A`): 24h `30+25`, 90d `50+25`, 1y `150+25` ppm
+/// - ACI (`0.9..11 A`, `10 Hz..20 kHz`):
+///   * `10 Hz..1 kHz`: `150+55 / 200+55 / 300+60`
+///   * `1..5 kHz`: `650+70 / 700+70 / 800+80`
+///   * `5..10 kHz`: `1050+300 / 1400+300 / 2100+300`
+///   * `10..20 kHz`: `4000+1660 / 5400+1660 / 7300+1660`
+pub fn datron_4600_solo_relative_spec_ppm(
+    is_ac: bool,
+    current_a: f64,
+    freq_hz: f64,
+    interval: DatronSpecInterval,
+) -> Option<f64> {
+    let i_abs = current_a.abs();
+    if !i_abs.is_finite() || i_abs <= 0.0 || i_abs > DATRON_4600_SOLO_MAX_VREF_V + 1e-9 {
+        return None;
+    }
+    let (ppm_rdg, ppm_fs) = if !is_ac {
+        match interval {
+            DatronSpecInterval::Hours24 => (30.0, 25.0),
+            DatronSpecInterval::Days90 => (50.0, 25.0),
+            DatronSpecInterval::Days180 | DatronSpecInterval::Year1 => (150.0, 25.0),
+        }
+    } else {
+        if i_abs < 0.9 - 1e-9 || !freq_hz.is_finite() || !(10.0..=20_000.0).contains(&freq_hz) {
+            return None;
+        }
+        if freq_hz <= 1_000.0 {
+            match interval {
+                DatronSpecInterval::Hours24 => (150.0, 55.0),
+                DatronSpecInterval::Days90 => (200.0, 55.0),
+                DatronSpecInterval::Days180 | DatronSpecInterval::Year1 => (300.0, 60.0),
+            }
+        } else if freq_hz <= 5_000.0 {
+            match interval {
+                DatronSpecInterval::Hours24 => (650.0, 70.0),
+                DatronSpecInterval::Days90 => (700.0, 70.0),
+                DatronSpecInterval::Days180 | DatronSpecInterval::Year1 => (800.0, 80.0),
+            }
+        } else if freq_hz <= 10_000.0 {
+            match interval {
+                DatronSpecInterval::Hours24 => (1050.0, 300.0),
+                DatronSpecInterval::Days90 => (1400.0, 300.0),
+                DatronSpecInterval::Days180 | DatronSpecInterval::Year1 => (2100.0, 300.0),
+            }
+        } else {
+            match interval {
+                DatronSpecInterval::Hours24 => (4000.0, 1660.0),
+                DatronSpecInterval::Days90 => (5400.0, 1660.0),
+                DatronSpecInterval::Days180 | DatronSpecInterval::Year1 => (7300.0, 1660.0),
+            }
+        }
+    };
+    Some(ppm_rdg + ppm_fs * (DATRON_4600_SOLO_FS_A / i_abs))
+}
+
+/// Combined Solo-mode output current uncertainty (RSS of host calibrator 10 V DCV/ACV spec
+/// and the Model 4600 relative transconductance spec, in ppm of output current).
+pub fn datron_4600_solo_combined_spec_ppm(
+    host_10v_spec_ppm: f64,
+    is_ac: bool,
+    current_a: f64,
+    freq_hz: f64,
+    interval: DatronSpecInterval,
+) -> Option<f64> {
+    if !host_10v_spec_ppm.is_finite() || host_10v_spec_ppm < 0.0 {
+        return None;
+    }
+    let rel = datron_4600_solo_relative_spec_ppm(is_ac, current_a, freq_hz, interval)?;
+    Some(host_10v_spec_ppm.hypot(rel))
+}
+
+/// Handbook settling time in seconds for Datron Model 4600 Solo Mode:
+/// - DCI: `1.0 s`
+/// - ACI `10..32 Hz`: `10.0 s`
+/// - ACI `32..330 Hz`: `3.0 s`
+/// - ACI `330 Hz..20 kHz`: `1.0 s`
+pub fn datron_4600_solo_settling_secs(is_ac: bool, freq_hz: f64) -> f64 {
+    if !is_ac {
+        1.0
+    } else if freq_hz < 32.0 {
+        10.0
+    } else if freq_hz < 330.0 {
+        3.0
+    } else {
+        1.0
+    }
+}
+
 /// Generates the full ordered Datron verification point table for `profile` (`ServiceManual` Section 7 Cardinal
 /// vs `Dmm3458AAligned` `0 / 10% / 50% / 100% / 190%` overrange protocol), including per-range `0` zeroes on all
 /// 8 DCV ranges and all 5 DCI ranges, same-range `+ / -` grouping, `OHM` (4W) + `OHM2W` (2W) across all 8 cardinal
@@ -968,8 +1083,7 @@ pub fn generate_datron_verification_table_for_profile(
     let has_hv = options.is_empty() || options.contains(&DatronOption::Opt30Hv1000V);
     let has_curr = options.is_empty() || options.contains(&DatronOption::Opt40Current);
     let has_res = options.is_empty() || options.contains(&DatronOption::Opt50Resistance);
-    let has_10a =
-        model == DatronModel::Datron4808 && options.contains(&DatronOption::Opt60Current10A);
+    let has_10a = options.contains(&DatronOption::Opt60Current10A) && has_curr;
 
     let mut pts = Vec::with_capacity(if is_aligned { 220 } else { 96 });
 
@@ -1275,7 +1389,7 @@ pub fn generate_datron_verification_table_for_profile(
                             unit: "V",
                             frequency_hz: Some(f_hz),
                             remote_sense: rem_sense,
-                            requires_hv_unlock: r == 8 || volts > 100.0,
+                            requires_hv_unlock: r == 8 || volts > 75.0,
                             requires_external_standard: volts > 700.0 || volts < 5.0e-3,
                             output_request: DatronOutputRequest::acv(
                                 r, volts, f_hz, rem_sense, true,
@@ -1428,7 +1542,7 @@ pub fn generate_datron_verification_table_for_profile(
                             unit: "V",
                             frequency_hz: Some(f_hz),
                             remote_sense: rem_sense,
-                            requires_hv_unlock: r == 8 || volts > 100.0,
+                            requires_hv_unlock: r == 8 || volts > 75.0,
                             requires_external_standard: volts > 700.0 || volts < 5.0e-3,
                             output_request: DatronOutputRequest::acv(
                                 r, volts, f_hz, rem_sense, true,
@@ -2289,5 +2403,53 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn datron_4600_slave_on_4708_and_solo_clamp_specs_settling() {
+        // 1. Slave Mode (R6, 10 A) enabled on Datron 4708 when Opt 30 + Model 4600 Slave is selected
+        let opts_4708 = vec![
+            DatronOption::Opt10Dcv,
+            DatronOption::Opt20Acv,
+            DatronOption::Opt40Current,
+            DatronOption::Opt50Resistance,
+            DatronOption::Opt60Current10A,
+        ];
+        let ver_4708 = generate_datron_verification_table_for_profile(
+            DatronModel::Datron4708,
+            DatronSpecInterval::Days90,
+            crate::manual_specs::VerificationPointProfile::ServiceManual,
+            &opts_4708,
+            DatronResistanceRangeBase::R2ToR9,
+            false,
+        );
+        assert!(
+            ver_4708
+                .iter()
+                .any(|p| p.datron_function == DatronFunction::DcCurrent && p.range_code == 6),
+            "Datron 4708 with Model 4600 Slave must include R6 (10 A) DCI points"
+        );
+
+        // 2. Solo Mode hard |V_ref| <= 11.0 V safety clamp
+        assert!((validate_datron_4600_solo_vref(11.0).unwrap() - 11.0).abs() < 1e-9);
+        assert!((validate_datron_4600_solo_vref(-11.0).unwrap() + 11.0).abs() < 1e-9);
+        assert!(validate_datron_4600_solo_vref(11.05).is_err());
+        assert!(validate_datron_4600_solo_vref(-25.0).is_err());
+        assert!(validate_datron_4600_solo_vref(f64::NAN).is_err());
+
+        // 3. Solo Mode Handbook Section 4 specs & settling times
+        let dci_10a_90d =
+            datron_4600_solo_relative_spec_ppm(false, 10.0, 0.0, DatronSpecInterval::Days90)
+                .unwrap();
+        // 50 + 25 * (20 / 10) = 100 ppm
+        assert!((dci_10a_90d - 100.0).abs() < 1e-6);
+        let comb =
+            datron_4600_solo_combined_spec_ppm(5.0, false, 10.0, 0.0, DatronSpecInterval::Days90)
+                .unwrap();
+        assert!((comb - 100.0_f64.hypot(5.0)).abs() < 1e-6);
+        assert_eq!(datron_4600_solo_settling_secs(false, 0.0), 1.0);
+        assert_eq!(datron_4600_solo_settling_secs(true, 20.0), 10.0);
+        assert_eq!(datron_4600_solo_settling_secs(true, 100.0), 3.0);
+        assert_eq!(datron_4600_solo_settling_secs(true, 1000.0), 1.0);
     }
 }

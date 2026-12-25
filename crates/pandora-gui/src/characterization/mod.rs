@@ -768,7 +768,6 @@ impl CharacterizationApp {
                 self.state_certainty = cert;
             }
             ViTracerEvent::Bus(ev) => {
-                pandora_transport::BusMonitor::record_global_flight_event(&ev);
                 self.bus_events.push_back(ev);
             }
             ViTracerEvent::StatusMessage(msg) => {

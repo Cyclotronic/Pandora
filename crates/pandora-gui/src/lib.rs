@@ -37,21 +37,24 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppFlavor {
-    /// `Pandora-57xx` — Pandora - 5700A / 5720A / 5730A Metrology.
+    /// `Pandora-Calibration` — Unified Calibration Suite (Fluke 5700A/5720A/5730A + Datron 4708/4808).
+    Calibration,
+    /// Legacy alias: `Pandora-57xx` — Pandora - 5700A / 5720A / 5730A Metrology.
     Cal57xx,
     /// `Pandora-3458A` — Pandora - 3458A Stability Lab.
     Study3458a,
-    /// `Pandora-Datron` — Pandora - Datron 4708 / 4808 Metrology.
+    /// Legacy alias: `Pandora-Datron` — Pandora - Datron 4708 / 4808 Metrology.
     Datron4708,
 }
 
 impl AppFlavor {
     pub fn is_calibrator_suite(self) -> bool {
-        matches!(self, Self::Cal57xx | Self::Datron4708)
+        matches!(self, Self::Calibration | Self::Cal57xx | Self::Datron4708)
     }
 
     pub fn bin_name(self) -> &'static str {
         match self {
+            Self::Calibration => "Pandora-Calibration",
             Self::Cal57xx => "Pandora-57xx",
             Self::Study3458a => "Pandora-3458A",
             Self::Datron4708 => "Pandora-Datron",
@@ -60,6 +63,7 @@ impl AppFlavor {
 
     pub fn display_name(self) -> &'static str {
         match self {
+            Self::Calibration => "Pandora - Calibration Suite",
             Self::Cal57xx => "Pandora - 5700A / 5720A / 5730A Metrology",
             Self::Study3458a => "Pandora - 3458A Stability Lab",
             Self::Datron4708 => "Pandora - Datron 4708 / 4808 Metrology",
@@ -77,6 +81,7 @@ impl AppFlavor {
 
     pub fn header_subtitle(self) -> &'static str {
         match self {
+            Self::Calibration => "Fluke 5700A / 5720A / 5730A • Datron 4708 / 4808",
             Self::Cal57xx => "5700A / 5720A / 5730A Metrology",
             Self::Study3458a => "3458A Stability Lab",
             Self::Datron4708 => "Datron 4708 / 4808 Metrology",
@@ -95,6 +100,7 @@ impl AppFlavor {
 
     pub fn default_store_filename(self) -> &'static str {
         match self {
+            Self::Calibration => "Pandora-Calibration.local.json",
             Self::Cal57xx => "Pandora-57xx.local.json",
             Self::Study3458a => "Pandora-3458A.local.json",
             Self::Datron4708 => "Pandora-Datron.local.json",
@@ -103,6 +109,7 @@ impl AppFlavor {
 
     pub fn legacy_store_filename(self) -> &'static str {
         match self {
+            Self::Calibration => "Pandora-57xx.local.json",
             Self::Cal57xx => "57xxCal.local.json",
             Self::Study3458a => "3458aStudy.local.json",
             Self::Datron4708 => "DatronCal.local.json",
@@ -111,6 +118,7 @@ impl AppFlavor {
 
     pub fn default_bundle_filename(self) -> &'static str {
         match self {
+            Self::Calibration => "Pandora-Calibration-bench.config.json",
             Self::Cal57xx => "Pandora-57xx-bench.config.json",
             Self::Study3458a => "Pandora-3458A-bench.config.json",
             Self::Datron4708 => "Pandora-Datron-bench.config.json",
@@ -166,7 +174,7 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
         app.theme_mode = mode;
         app.style_dirty = true;
         match flavor {
-            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 for disp_theme in DisplayTheme::ALL {
                     app.display_theme = disp_theme;
                     let raw = egui::RawInput {
@@ -376,6 +384,32 @@ pub fn run_headless_smoke(flavor: AppFlavor) {
         app.config_bundle_modal_open = false;
         app.about_modal_open = false;
         app.wiring_guide_modal_open = false;
+    }
+
+    if flavor == AppFlavor::Calibration {
+        // 1. Switching MUST be blocked while a run is active (`seed_demo_data` sets `phase_status.3 = true`).
+        app.phase_status.3 = true;
+        assert!(!app.switch_calibrator_family(pandora_core::CalibratorFamily::Datron4808));
+        // 2. Once idle, switching Fluke 5720A <-> Datron 4808 disarms safety gates
+        //    and preserves per-model sub-profiles without issuing hardware probes.
+        app.phase_status.3 = false;
+        app.config.allow_hv_above_100v = true;
+        app.confirm_reset_tw_armed = true;
+        assert!(app.switch_calibrator_family(pandora_core::CalibratorFamily::Datron4808));
+        assert!(app.is_datron_active());
+        assert!(!app.config.allow_hv_above_100v);
+        assert!(!app.confirm_reset_tw_armed);
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                app.update_ui(ctx);
+            },
+        );
+        assert!(app.switch_calibrator_family(pandora_core::CalibratorFamily::Fluke5720A));
+        assert!(app.is_fluke_active());
     }
 
     assert!(!app.bus_events.is_empty());
@@ -917,7 +951,7 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
                 all_ok &= res.ok;
             }
         } else {
-            let cal_kind = if flavor == AppFlavor::Datron4708 {
+            let cal_kind = if app.is_datron_active() {
                 pandora_instruments::InstrumentProbeKind::Datron4708
             } else {
                 pandora_instruments::InstrumentProbeKind::Fluke57xx

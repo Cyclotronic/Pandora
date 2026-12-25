@@ -231,6 +231,9 @@ fn check_single_subcommand(
                 ":MEAS:TEMP?",
                 ":MEAS:CURR?",
                 ":MEAS:VOLT?",
+                ":MEAS:VOLT:DC?",
+                "MEAS:VOLT:DC?",
+                "UNT?",
                 "MEAS:TEMP?",
                 "MEAS:CURR?",
                 "MEAS:VOLT?",
@@ -446,6 +449,9 @@ fn check_single_subcommand(
                 ":MEAS:TEMP?",
                 ":MEAS:CURR?",
                 ":MEAS:VOLT?",
+                ":MEAS:VOLT:DC?",
+                "MEAS:VOLT:DC?",
+                "UNT?",
                 "MEAS:TEMP?",
                 "MEAS:CURR?",
                 "MEAS:VOLT?",
@@ -672,6 +678,9 @@ fn check_single_subcommand(
                 ":MEAS:TEMP?",
                 ":MEAS:CURR?",
                 ":MEAS:VOLT?",
+                ":MEAS:VOLT:DC?",
+                "MEAS:VOLT:DC?",
+                "UNT?",
                 "MEAS:TEMP?",
                 "MEAS:CURR?",
                 "MEAS:VOLT?",
@@ -927,6 +936,9 @@ fn check_single_subcommand(
                 ":MEAS:TEMP?",
                 ":MEAS:CURR?",
                 ":MEAS:VOLT?",
+                ":MEAS:VOLT:DC?",
+                "MEAS:VOLT:DC?",
+                "UNT?",
                 "MEAS:TEMP?",
                 "MEAS:CURR?",
                 "MEAS:VOLT?",
@@ -1148,6 +1160,7 @@ fn is_safe_hp34420a_config(uc: &str, base: &str) -> bool {
     matches!(
         base,
         "CONF:VOLT:DC"
+            | ":CONF:VOLT:DC"
             | "CONF:VOLT:DC:RAT"
             | "CONF:VOLT:DC:DIFF"
             | "CONF:RES"
@@ -1372,6 +1385,16 @@ fn is_smu_emergency_off(uc: &str) -> bool {
             | "N0"
             | "TEC:OUT 0"
             | "TEC:OUT OFF"
+            | ":SOUR:VOLT:STAT OFF"
+            | "SOUR:VOLT:STAT OFF"
+            | ":SOUR:VOLT:STAT 0"
+            | "SOUR:VOLT:STAT 0"
+            | ":SYST:ZCH ON"
+            | "SYST:ZCH ON"
+            | ":SYST:ZCH 1"
+            | "SYST:ZCH 1"
+            | ":SOUR:VOLT 0"
+            | "SOUR:VOLT 0"
     ) || trimmed.starts_with("OUTP OFF,")
         || trimmed.starts_with(":OUTP OFF,")
         || trimmed.starts_with("CL ")
@@ -2470,6 +2493,12 @@ pub fn check_datron_r2d2_stateful(
             if let Some(h) = next.freq_hz {
                 effective.push(DatronR2d2Token::H(h));
             }
+            if tokens.contains(&DatronR2d2Token::O(0)) {
+                effective.push(DatronR2d2Token::O(0));
+            }
+            if tokens.contains(&DatronR2d2Token::O(1)) {
+                effective.push(DatronR2d2Token::O(1));
+            }
             enforce_datron_hv_and_3458a_limits(&effective, allow_hv_above_100v, mode, &refuse)?;
         }
     }
@@ -2582,26 +2611,36 @@ where
     let has_f3 = tokens.contains(&DatronR2d2Token::F(3));
     let has_r8 = tokens.contains(&DatronR2d2Token::R(8));
     let has_r6 = tokens.contains(&DatronR2d2Token::R(6));
+    let has_o0 = tokens.contains(&DatronR2d2Token::O(0));
+    let has_o1 = tokens.contains(&DatronR2d2Token::O(1));
+    let has_m = tokens.iter().any(|t| matches!(t, DatronR2d2Token::M(_)));
     let has_cardinal_fs = tokens
         .iter()
         .any(|t| matches!(t, DatronR2d2Token::A(1 | 2)));
+    // Explicit standby-only range selection (`O0F0R8=` / `O0F1R8=`) forcing Output OFF (`O0`)
+    // without `O1`, magnitude `M`, or cardinal `A1`/`A2` is used by NVM backup and standby
+    // self-diagnostics and cannot energize HV.
+    let is_standby_range_probe_only = has_o0 && !has_o1 && !has_m && !has_cardinal_fs;
     let is_verification_3458a = matches!(mode, WriteGateMode::VerificationOutput { .. });
 
     // Note: in `F4` Resistance, `R7`/`R8`/`R9` and `M` up to `100 MΩ` represent Ohms, NOT Volts.
     if has_f0 || has_f1 {
-        if !allow_hv_above_100v && has_r8 {
+        if !allow_hv_above_100v && has_r8 && !is_standby_range_probe_only {
             return refuse(
                 "Datron 1000 V range (`R8` on `F0`/`F1`) requires explicit high-voltage unlock"
                     .into(),
             );
         }
+        // Per Datron 4708/4808 manual danger sheets, hazardous AC voltage starts at > 75 V RMS
+        // (DC high-voltage interlock remains > 100 V).
+        let hv_threshold_v = if has_f1 { 75.0 } else { 100.0 };
         for tok in tokens {
             if let DatronR2d2Token::M(v_ref) = tok {
                 let v = *v_ref;
                 let v_abs = v.abs();
-                if !allow_hv_above_100v && v_abs > 100.0 {
+                if !allow_hv_above_100v && v_abs > hv_threshold_v {
                     return refuse(format!(
-                        "Datron voltage `{v} V` > 100 V requires explicit high-voltage unlock"
+                        "Datron voltage `{v} V` > {hv_threshold_v} V requires explicit high-voltage unlock"
                     ));
                 }
                 if has_f0 {
@@ -3283,5 +3322,52 @@ mod tests {
         assert_eq!(st_v2.range, Some(6));
         assert!(check_datron_r2d2_stateful("M1.0=", verif_no_hv, &mut st_v2).is_ok());
         assert!(check_datron_r2d2_stateful("M250.0=", verif_no_hv, &mut st_v2).is_err());
+    }
+
+    #[test]
+    fn qa_section_1_safety_and_guard_regressions() {
+        let verif_no_hv = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let verif_hv = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: true,
+        };
+
+        // 1.8: Datron ACV > 75 V RMS requires HV unlock (e.g. 80 V and 100 V on R7)
+        assert!(check_gate("O0F1R7M+75.0000H1000.0=", verif_no_hv).is_ok());
+        assert!(check_gate("O0F1R7M+80.0000H1000.0=", verif_no_hv).is_err());
+        assert!(check_gate("O0F1R7M+100.0000H1000.0=", verif_no_hv).is_err());
+        assert!(check_gate("O0F1R7M+100.0000H1000.0=", verif_hv).is_ok());
+
+        // 1.9: Delta-mode detector commands pass in VerificationOutput (no HV unlock needed)
+        for cmd in [
+            "DCV AUTO",
+            "NPLC 1.000",
+            "TARM SGL",
+            ":CONF:VOLT:DC AUTO",
+            ":MEAS:VOLT:DC?",
+        ] {
+            assert!(
+                check_gate(cmd, verif_no_hv).is_ok(),
+                "delta detector cmd `{cmd}` must pass VerificationOutput"
+            );
+        }
+
+        // 1.10: Keithley electrometer emergency-off commands pass in every mode (including ReadOnly)
+        for cmd in [":SOUR:VOLT:STAT OFF", ":SYST:ZCH ON", ":SOUR:VOLT 0"] {
+            assert!(check_gate(cmd, WriteGateMode::ReadOnly).is_ok());
+            assert!(is_emergency_safe_command(cmd));
+        }
+
+        // 1.11: HP 4142B UNT? allowed in ReadOnly and VerificationOutput
+        assert!(check_gate("UNT?", WriteGateMode::ReadOnly).is_ok());
+        assert!(check_gate("UNT?", verif_no_hv).is_ok());
+
+        // 1.12: Explicit standby range probe `O0F0R8=` / `O0F1R8=` allowed without HV unlock,
+        // while energized or magnitude-bearing R8 commands remain blocked.
+        assert!(check_gate("O0F0R8=", verif_no_hv).is_ok());
+        assert!(check_gate("O0F1R8=", verif_no_hv).is_ok());
+        assert!(check_gate("O1F0R8=", verif_no_hv).is_err());
+        assert!(check_gate("O0F0R8M+1000.0=", verif_no_hv).is_err());
     }
 }

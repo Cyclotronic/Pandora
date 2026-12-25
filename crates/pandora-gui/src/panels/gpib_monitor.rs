@@ -189,7 +189,9 @@ impl GpibMonitor {
 
         let custom_target_open = match app.flavor {
             AppFlavor::Study3458a => app.console_study_slot_idx == usize::MAX,
-            AppFlavor::Cal57xx | AppFlavor::Datron4708 => app.console_cal_target_idx == usize::MAX,
+            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                app.console_cal_target_idx == usize::MAX
+            }
         };
         let bottom_console_h = if custom_target_open {
             142.0_f32
@@ -230,7 +232,7 @@ impl GpibMonitor {
     }
 
     fn resolve_cal_console_target(app: &Cal5700App) -> (EndpointConfig, String, bool) {
-        let cal_name = if app.flavor == AppFlavor::Datron4708 {
+        let cal_name = if app.is_datron_active() {
             "Datron 4708/4808"
         } else {
             "Fluke 5700/5720A"
@@ -280,7 +282,7 @@ impl GpibMonitor {
                     allow_hv_above_100v: false,
                 });
             }
-            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 app.sync_config_from_forms();
                 let (endpoint, label, is_3458a) = Self::resolve_cal_console_target(app);
                 let _ = app.channels.cmd_tx.send(EngineCommand::ManualBusCommand {
@@ -329,7 +331,7 @@ impl GpibMonitor {
                         ("FAULT?", "FAULT?", ManualBusOp::Query),
                         ("RANGE 1000", "RANGE 1000", ManualBusOp::Write),
                     ]
-                } else if app.flavor == AppFlavor::Datron4708 {
+                } else if app.is_datron_active() {
                     &[
                         ("V3= (FW ID)", "V3=", ManualBusOp::Query),
                         ("V2= (Status)", "V2=", ManualBusOp::Query),
@@ -416,11 +418,11 @@ impl GpibMonitor {
                             app.drift_subview = DriftLabSubView::SetupAndSchedule;
                         }
                     }
-                    AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                    AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                         let cal_bus = app.cal_ep_form.to_endpoint().bus_summary();
                         let mtr_bus = app.meter_ep_form.to_endpoint().bus_summary();
                         let m90_bus = app.meter_5790a_form.to_endpoint().bus_summary();
-                        let cal_name = if app.flavor == AppFlavor::Datron4708 {
+                        let cal_name = if app.is_datron_active() {
                             "Datron 4708/4808"
                         } else {
                             "Fluke 5700/5720A"
@@ -544,7 +546,7 @@ impl GpibMonitor {
 
             let show_custom_bar = match app.flavor {
                 AppFlavor::Study3458a => app.console_study_slot_idx == usize::MAX,
-                AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                     app.console_cal_target_idx == usize::MAX
                 }
             };
@@ -770,7 +772,7 @@ impl GpibMonitor {
                             }
                         });
                 }
-                AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                     egui::ComboBox::from_id_salt("gpib_tgt_flt")
                         .selected_text(match app.gpib_target_filter {
                             1 => "Instrument: Calibrator",
@@ -876,7 +878,7 @@ impl GpibMonitor {
                                 Some(want) => contains_ascii_case_insensitive(&inst_lbl, want),
                                 None => true,
                             },
-                            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                                 match app.gpib_target_filter {
                                     1 => {
                                         contains_ascii_case_insensitive(&inst_lbl, "5700")

@@ -7,9 +7,13 @@ use serde::{Deserialize, Serialize};
 /// Calibration specification interval used for UUT grading and HP 3458A reference uncertainty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CalInterval {
+    #[serde(alias = "hours24", alias = "hours_24", alias = "24h")]
     Hours24,
+    #[serde(alias = "days90", alias = "days_90", alias = "90d")]
     Days90,
+    #[serde(alias = "year1", alias = "year_1", alias = "1y")]
     Year1,
+    #[serde(alias = "years2", alias = "years_2", alias = "2y")]
     Years2,
 }
 
@@ -2780,7 +2784,6 @@ pub fn meter_3458a_uncertainty_for_tier(
             12.0 * (v_abs / 1000.0).powi(2)
         } else if func_code.trim().eq_ignore_ascii_case("RES2W")
             || func_code.trim().eq_ignore_ascii_case("OHM2W")
-            || (canonical_func == "OHM" && v_abs >= 1e7)
         {
             let lead_offset_ohm = match interval {
                 CalInterval::Hours24 => 0.050,
@@ -4309,5 +4312,68 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn meter_3458a_10m_and_100m_ohm_specs_match_printed_tables_without_phantom_offset() {
+        for func in ["OHM", "OHMF", "RES4W"] {
+            for tier in [
+                Meter3458ARefTier::Standard,
+                Meter3458ARefTier::Opt002,
+                Meter3458ARefTier::Hfl,
+            ] {
+                let u10m_90d = meter_3458a_uncertainty_for_tier(
+                    func,
+                    10e6,
+                    0.0,
+                    CalInterval::Days90,
+                    tier,
+                    None,
+                )
+                .unwrap();
+                let u10m_1y = meter_3458a_uncertainty_for_tier(
+                    func,
+                    10e6,
+                    0.0,
+                    CalInterval::Year1,
+                    tier,
+                    None,
+                )
+                .unwrap();
+                assert!(
+                    (u10m_90d - 60.0).abs() < 1e-12,
+                    "{func} {tier:?} 10M 90d expected 60.0, got {u10m_90d}"
+                );
+                assert!(
+                    (u10m_1y - 60.0).abs() < 1e-12,
+                    "{func} {tier:?} 10M 1y expected 60.0, got {u10m_1y}"
+                );
+
+                let u100m_1y = meter_3458a_uncertainty_for_tier(
+                    func,
+                    100e6,
+                    0.0,
+                    CalInterval::Year1,
+                    tier,
+                    None,
+                )
+                .unwrap();
+                assert!(
+                    (u100m_1y - 510.0).abs() < 1e-12,
+                    "{func} {tier:?} 100M 1y expected 510.0, got {u100m_1y}"
+                );
+            }
+        }
+        // Explicit 2-wire mode still includes the 0.25 Ohm 1-year lead offset adder.
+        let u10m_2w = meter_3458a_uncertainty_for_tier(
+            "RES2W",
+            10e6,
+            0.0,
+            CalInterval::Year1,
+            Meter3458ARefTier::Standard,
+            None,
+        )
+        .unwrap();
+        assert!((u10m_2w - 60.025).abs() < 1e-12);
     }
 }

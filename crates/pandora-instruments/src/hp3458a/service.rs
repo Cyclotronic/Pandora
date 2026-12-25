@@ -526,8 +526,7 @@ impl Hp3458ADriver {
     }
 
     /// Reads a complete HP 3458A service footprint & condition snapshot (`ID?`, `REV?`, `OPT?`,
-    /// `TEMP?`, `CALSTR?`, `CALNUM?`, `AUXERR?`, `ERRSTR?`, `CAL? 2941` overloads, `CAL? 2,1`,
-    /// `CAL? 1,1`, `CAL? 72`).
+    /// `TEMP?`, `CALSTR?`, `CALNUM?`, `AUXERR?`, `ERRSTR?`, `CAL? 2,1`, `CAL? 1,1`, `CAL? 72`).
     pub fn read_service_footprint(&mut self) -> Result<Hp3458AFootprint, MeterError> {
         let t = self.io_timeout.max(Duration::from_secs(10));
         let (id_str, rev_str) = self.identify_with_timeout(t)?;
@@ -556,9 +555,11 @@ impl Hp3458ADriver {
                     .trim()
                     .parse::<f64>()
                     .ok()
+                    .filter(|v| v.is_finite())
             })
         };
-        let overloads_2941 = parse_cal_f64(&mut *self.session, "CAL? 2941");
+        // HP 3458A Calibration Manual lists valid CAL? constants 1..=253 only; do not query 2941.
+        let overloads_2941 = None;
         let cal_7v_ref = parse_cal_f64(&mut *self.session, "CAL? 2,1");
         let cal_40k_ohm = parse_cal_f64(&mut *self.session, "CAL? 1,1");
         let cal_72 = parse_cal_f64(&mut *self.session, "CAL? 72");
@@ -600,8 +601,9 @@ impl Hp3458ADriver {
         self.prepare_for_queries_with_timeout(t)?;
         let _ = self.drain_errors();
         let _ = self.query_auxerr();
-        on_progress(0.05, "Sending TEST command to HP 3458A...");
-        self.session.write("TEST", t)?;
+        on_progress(0.05, "Sending INBUF ON and TEST command to HP 3458A...");
+        self.session.write("INBUF ON", t)?;
+        self.session.write("TEST", t.max(Duration::from_secs(90)))?;
 
         if !is_sim {
             let total_wait_secs = 85u64;

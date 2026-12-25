@@ -6,7 +6,7 @@ How the application uses the 5790A as an alternate AC measuring standard (Extend
 
 - The application clears the interface, then sends `*IDN?` and `*OPT?`, each as the only query in its message because both return indefinite-length replies.
 - It sends `*CLS; EXTRIG ON` and reads `INPUT?`.
-- To protect the thermal sensor, if the active input is not `INPUT1` or `INPUT2` (for example `SHUNT`, `WBND`, or `AUX` on 5790B) it sends `INPUT INPUT2; RANGE 1000`; otherwise it sends `RANGE 1000`. Errors from this write are ignored. This happens before any source is energized.
+- To protect the thermal sensor, if the active input is not `INPUT1` or `INPUT2` (for example `SHUNT` or `WBND`) it sends `INPUT INPUT2; RANGE 1000`; otherwise it sends `RANGE 1000`. Errors from this write are ignored. This happens before any source is energized.
 - It then reads `ISR?`, `RANGE?`, `EXTGUARD?`, `DFILT?` and `HIRES?`.
 
 ## Measuring

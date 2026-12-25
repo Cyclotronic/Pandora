@@ -207,7 +207,7 @@ jobs:
             cargo build --release --locked -p pandora-gui --bins
             out="target/release"
           fi
-          for bin in "Pandora-57xx" "Pandora-3458A" "Pandora-Datron" "Pandora-PPA"; do
+          for bin in "Pandora-Calibration" "Pandora-3458A" "Pandora-PPA"; do
             src="$out/${bin}${{ matrix.ext }}"
             if [ -n "${{ matrix.file_match }}" ]; then
               file "$src"
@@ -266,9 +266,8 @@ jobs:
               python -c "import sys; d = open(sys.argv[1], 'rb').read().upper(); assert b'VCRUNTIME140.DLL' not in d and b'MSVCP140.DLL' not in d, 'Dynamic MSVC CRT linked!'" "$src"
             fi
           done
-          $EMULATOR "./$out/Pandora-57xx${{ matrix.ext }}" --smoke
+          $EMULATOR "./$out/Pandora-Calibration${{ matrix.ext }}" --smoke
           $EMULATOR "./$out/Pandora-3458A${{ matrix.ext }}" --smoke
-          $EMULATOR "./$out/Pandora-Datron${{ matrix.ext }}" --smoke
           $EMULATOR "./$out/Pandora-PPA${{ matrix.ext }}" --smoke
 
       - name: Run Linux LTS Docker container smoke tests
@@ -284,7 +283,7 @@ jobs:
               "$img" \
               sh -eu -c '
                 ldd --version | head -n 1
-                for bin in Pandora-57xx Pandora-3458A Pandora-Datron Pandora-PPA; do
+                for bin in Pandora-Calibration Pandora-3458A Pandora-PPA; do
                   if ldd "/pandora/$bin" | grep -qi "not found"; then
                     ldd "/pandora/$bin"
                     exit 1
@@ -329,7 +328,7 @@ jobs:
           if [ -n "${{ matrix.target }}" ]; then
             out="target/${{ matrix.target }}/release"
           fi
-          for bin in "Pandora-57xx" "Pandora-3458A" "Pandora-Datron" "Pandora-PPA"; do
+          for bin in "Pandora-Calibration" "Pandora-3458A" "Pandora-PPA"; do
             src="$out/${bin}${{ matrix.ext }}"
             stage_one "$src" "${bin}-${{ matrix.platform_suffix }}"
           done
@@ -391,45 +390,40 @@ jobs:
           footer = """## Verifying your download
 
           Each Pandora tool ships with a `.sha256` checksum file:
-          - `Pandora-57xx` — **Pandora - 5700A / 5720A / 5730A Metrology**
-          - `Pandora-Datron` — **Pandora - Datron 4708 / 4808 Metrology**
+          - `Pandora-Calibration` — **Pandora - Calibration Suite (Fluke 5700A / 5720A / 5730A & Datron 4708 / 4808)**
           - `Pandora-3458A` — **Pandora - 3458A Stability Lab**
           - `Pandora-PPA` — **Pandora Parametric Analyzer (PPA)**
 
           ```powershell
           # Windows (x86-64, statically linked MSVC CRT — no VC++ Redistributable required)
-          Get-FileHash Pandora-57xx-windows-amd64.exe -Algorithm SHA256
-          Get-FileHash Pandora-Datron-windows-amd64.exe -Algorithm SHA256
+          Get-FileHash Pandora-Calibration-windows-amd64.exe -Algorithm SHA256
           Get-FileHash Pandora-3458A-windows-amd64.exe -Algorithm SHA256
           Get-FileHash Pandora-PPA-windows-amd64.exe -Algorithm SHA256
           ```
 
           ```sh
           # macOS (Apple Silicon ARM64, macOS 11+ — no Homebrew or Xcode packages required)
-          shasum -a 256 -c Pandora-57xx-macos-arm64.sha256
-          shasum -a 256 -c Pandora-Datron-macos-arm64.sha256
+          shasum -a 256 -c Pandora-Calibration-macos-arm64.sha256
           shasum -a 256 -c Pandora-3458A-macos-arm64.sha256
           shasum -a 256 -c Pandora-PPA-macos-arm64.sha256
-          chmod +x Pandora-57xx-macos-arm64 Pandora-Datron-macos-arm64 Pandora-3458A-macos-arm64 Pandora-PPA-macos-arm64
-          xattr -cr Pandora-57xx-macos-arm64 Pandora-Datron-macos-arm64 Pandora-3458A-macos-arm64 Pandora-PPA-macos-arm64
+          chmod +x Pandora-Calibration-macos-arm64 Pandora-3458A-macos-arm64 Pandora-PPA-macos-arm64
+          xattr -cr Pandora-Calibration-macos-arm64 Pandora-3458A-macos-arm64 Pandora-PPA-macos-arm64
           ```
 
           ```sh
           # Linux (x86-64, glibc 2.28+ — Ubuntu 20.04+, Debian 10+, RHEL/Rocky/Alma 8+, no VISA/udev/SSL required)
-          sha256sum -c Pandora-57xx-linux-amd64.sha256
-          sha256sum -c Pandora-Datron-linux-amd64.sha256
+          sha256sum -c Pandora-Calibration-linux-amd64.sha256
           sha256sum -c Pandora-3458A-linux-amd64.sha256
           sha256sum -c Pandora-PPA-linux-amd64.sha256
-          chmod +x Pandora-57xx-linux-amd64 Pandora-Datron-linux-amd64 Pandora-3458A-linux-amd64 Pandora-PPA-linux-amd64
+          chmod +x Pandora-Calibration-linux-amd64 Pandora-3458A-linux-amd64 Pandora-PPA-linux-amd64
           ```
 
           ```sh
           # Linux ARM64 (Raspberry Pi 4 / 5 with a 64-bit OS; glibc 2.28+ — Raspberry Pi OS Bullseye/Bookworm/Trixie, Debian 10+, Ubuntu 20.04+)
-          sha256sum -c Pandora-57xx-linux-arm64.sha256
-          sha256sum -c Pandora-Datron-linux-arm64.sha256
+          sha256sum -c Pandora-Calibration-linux-arm64.sha256
           sha256sum -c Pandora-3458A-linux-arm64.sha256
           sha256sum -c Pandora-PPA-linux-arm64.sha256
-          chmod +x Pandora-57xx-linux-arm64 Pandora-Datron-linux-arm64 Pandora-3458A-linux-arm64 Pandora-PPA-linux-arm64
+          chmod +x Pandora-Calibration-linux-arm64 Pandora-3458A-linux-arm64 Pandora-PPA-linux-arm64
           ```
 
           32-bit files for legacy hosts are named `*-windows-i386.exe`, `*-linux-i386` and

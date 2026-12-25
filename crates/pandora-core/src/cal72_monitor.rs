@@ -403,7 +403,7 @@ pub struct Cal72Sample {
     /// Additional `CAL?` constants captured after `ACAL` or imported from full-suite logs
     /// (`CAL78_R10k`, `CAL79_R100k`, `CAL71_DCV1V`, `CAL70_DCV100mV`, `CAL86_R1kO`, `CAL87_R10kO`,
     /// `CAL97_DCI1mA`, `CAL176_ACAL_TEMP`, `CAL59_CAL10V_TEMP`, etc.).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra_constants: BTreeMap<String, f64>,
     /// Recorded ambient lab temperature (`°C`) from LAN THP sensor, when enabled.
     #[serde(default)]
@@ -1996,6 +1996,33 @@ fn migrate_legacy_slot_csv(
     Ok(true)
 }
 
+/// Reads only the leading comment/header lines of a slot CSV (up to 8 KiB / 32 lines) so
+/// appending a new sample stays O(1) regardless of file size.
+fn read_csv_header_snippet(csv_path: &Path) -> std::io::Result<String> {
+    use std::io::BufRead;
+    let file = File::open(csv_path)?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut out = String::new();
+    let mut line = String::new();
+    for _ in 0..32 {
+        line.clear();
+        let n = reader.read_line(&mut line)?;
+        if n == 0 {
+            break;
+        }
+        out.push_str(&line);
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            // Reached the first non-comment (header) line.
+            break;
+        }
+        if out.len() >= 8_192 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 /// Appends one `Cal72Sample` to `csv_path`, creating parent directories and writing the CSV header
 /// when the file is new or empty, and flushing + `sync_data()` immediately for crash resilience.
 pub fn append_sample_csv(csv_path: &Path, sample: &Cal72Sample) -> Result<(), Cal72Error> {
@@ -2015,10 +2042,13 @@ pub fn append_sample_csv_noted(
         }
     }
     let write_header = !csv_path.exists() || fs::metadata(csv_path)?.len() == 0;
-    // Never append to (or mix widths in) a file written by a newer release.
+    // Read only the leading header/comment lines (O(1)) instead of reading the entire CSV file
+    // twice on every append, which previously grew O(N) over multi-day stability sessions.
+    let mut legacy_rows = false;
     if !write_header {
-        if let Ok(text) = fs::read_to_string(csv_path) {
-            if let Some(found) = crate::record_upgrade::slot_csv_version(&text) {
+        let header_snippet = read_csv_header_snippet(csv_path);
+        if let Ok(ref snippet) = header_snippet {
+            if let Some(found) = crate::record_upgrade::slot_csv_version(snippet) {
                 if found > crate::record_upgrade::SLOT_CSV_SCHEMA_VERSION {
                     return Err(Cal72Error::Parse(
                         crate::record_upgrade::UpgradeError::Newer {
@@ -2030,18 +2060,16 @@ pub fn append_sample_csv_noted(
                     ));
                 }
             }
-        }
-    }
-    // An existing file keeps one consistent layout: a legacy-header file is migrated to the
-    // current layout first (header and rows padded, nothing else changed); if that is not
-    // possible, rows are written in the legacy layout so the file never mixes widths.
-    let mut legacy_rows = false;
-    if !write_header {
-        if let Ok(text) = fs::read_to_string(csv_path) {
-            match detect_slot_csv_layout(&text) {
+            match detect_slot_csv_layout(snippet) {
                 SlotCsvLayout::Current => {}
                 SlotCsvLayout::Legacy => {
-                    legacy_rows = !migrate_legacy_slot_csv(csv_path, &text, notes).unwrap_or(false);
+                    // Only read the full file in the one-time legacy-header migration case.
+                    legacy_rows = match fs::read_to_string(csv_path) {
+                        Ok(full_text) => {
+                            !migrate_legacy_slot_csv(csv_path, &full_text, notes).unwrap_or(false)
+                        }
+                        Err(_) => true,
+                    };
                 }
                 SlotCsvLayout::Other => legacy_rows = true,
             }

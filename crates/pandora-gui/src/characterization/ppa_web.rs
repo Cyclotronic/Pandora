@@ -995,6 +995,9 @@ fn handle_http_connection(
                 None,
             );
         }
+        ("GET", "/favicon.ico") => {
+            return write_response(&mut stream, 204, "image/x-icon", &[], None);
+        }
         ("POST", "/api/auth") => {
             #[derive(Deserialize)]
             struct AuthReq {
@@ -1037,6 +1040,38 @@ fn handle_http_connection(
         return write_json(&mut stream, 401, r#"{"error":"PIN unlock required"}"#);
     }
 
+    let client_seq: Option<u64> = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("X-Pandora-Control-Seq"))
+        .and_then(|(_, v)| v.trim().parse::<u64>().ok())
+        .or_else(|| {
+            serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.get("control_seq").and_then(|s| s.as_u64()))
+        });
+
+    let claim_ppa_seq = |stream: &mut TcpStream| -> std::io::Result<Option<u64>> {
+        let mut g = runtime.shared.write().unwrap_or_else(|e| e.into_inner());
+        let expected = g.control_seq;
+        if client_seq != Some(expected) {
+            let msg = if client_seq.is_none() {
+                "Missing control_seq — reload state before sending control commands"
+            } else {
+                "Stale control_seq — another tab or client updated state; refresh and retry"
+            };
+            let err = serde_json::json!({
+                "error": msg,
+                "control_seq": expected,
+            })
+            .to_string();
+            drop(g);
+            write_json(stream, 409, &err)?;
+            return Ok(None);
+        }
+        g.control_seq = g.control_seq.saturating_add(1);
+        Ok(Some(g.control_seq))
+    };
+
     match (method, path) {
         ("GET", "/api/state") => {
             let val = {
@@ -1072,25 +1107,58 @@ fn handle_http_connection(
                     .to_string(),
             )
         }
-        ("POST", "/api/run") => match runtime.start_sweep() {
-            Ok(()) => write_json(&mut stream, 200, r#"{"ok":true}"#),
-            Err(e) => write_json(
-                &mut stream,
-                400,
-                &serde_json::json!({ "error": e }).to_string(),
-            ),
-        },
+        ("POST", "/api/run") => {
+            let Some(seq) = claim_ppa_seq(&mut stream)? else {
+                return Ok(());
+            };
+            match runtime.start_sweep() {
+                Ok(()) => write_json(
+                    &mut stream,
+                    200,
+                    &serde_json::json!({ "ok": true, "control_seq": seq }).to_string(),
+                ),
+                Err(e) => write_json(
+                    &mut stream,
+                    400,
+                    &serde_json::json!({ "error": e, "control_seq": seq }).to_string(),
+                ),
+            }
+        }
         ("POST", "/api/stop") => {
             runtime.stop_sweep();
-            write_json(&mut stream, 200, r#"{"ok":true}"#)
+            let seq = {
+                let mut g = runtime.shared.write().unwrap_or_else(|e| e.into_inner());
+                g.control_seq = g.control_seq.saturating_add(1);
+                g.control_seq
+            };
+            write_json(
+                &mut stream,
+                200,
+                &serde_json::json!({ "ok": true, "control_seq": seq }).to_string(),
+            )
         }
         ("POST", "/api/idn") => {
+            let Some(seq) = claim_ppa_seq(&mut stream)? else {
+                return Ok(());
+            };
             runtime.query_idn();
-            write_json(&mut stream, 200, r#"{"ok":true}"#)
+            write_json(
+                &mut stream,
+                200,
+                &serde_json::json!({ "ok": true, "control_seq": seq }).to_string(),
+            )
         }
         ("POST", "/api/clear-data") => {
+            let Some(_) = claim_ppa_seq(&mut stream)? else {
+                return Ok(());
+            };
             runtime.clear_data();
-            write_json(&mut stream, 200, r#"{"ok":true}"#)
+            let seq = runtime.snapshot().control_seq;
+            write_json(
+                &mut stream,
+                200,
+                &serde_json::json!({ "ok": true, "control_seq": seq }).to_string(),
+            )
         }
         ("POST", "/api/preset") => {
             #[derive(Deserialize)]
@@ -1100,8 +1168,16 @@ fn handle_http_connection(
             }
             match serde_json::from_slice::<PresetReq>(&body) {
                 Ok(req) => {
+                    let Some(_) = claim_ppa_seq(&mut stream)? else {
+                        return Ok(());
+                    };
                     runtime.apply_preset(req.family, req.topology);
-                    write_json(&mut stream, 200, r#"{"ok":true}"#)
+                    let seq = runtime.snapshot().control_seq;
+                    write_json(
+                        &mut stream,
+                        200,
+                        &serde_json::json!({ "ok": true, "control_seq": seq }).to_string(),
+                    )
                 }
                 Err(e) => write_json(
                     &mut stream,
@@ -1117,14 +1193,26 @@ fn handle_http_connection(
                 config: ViTracerConfig,
             }
             match serde_json::from_slice::<CfgReq>(&body) {
-                Ok(req) => match runtime.update_config(req.config) {
-                    Ok(()) => write_json(&mut stream, 200, r#"{"ok":true}"#),
-                    Err(e) => write_json(
-                        &mut stream,
-                        500,
-                        &serde_json::json!({ "error": e }).to_string(),
-                    ),
-                },
+                Ok(req) => {
+                    let Some(_) = claim_ppa_seq(&mut stream)? else {
+                        return Ok(());
+                    };
+                    match runtime.update_config(req.config) {
+                        Ok(()) => {
+                            let seq = runtime.snapshot().control_seq;
+                            write_json(
+                                &mut stream,
+                                200,
+                                &serde_json::json!({ "ok": true, "control_seq": seq }).to_string(),
+                            )
+                        }
+                        Err(e) => write_json(
+                            &mut stream,
+                            500,
+                            &serde_json::json!({ "error": e }).to_string(),
+                        ),
+                    }
+                }
                 Err(e) => write_json(
                     &mut stream,
                     400,
@@ -1142,8 +1230,15 @@ fn handle_http_connection(
             }
             match serde_json::from_slice::<ScanReq>(&body) {
                 Ok(req) => {
+                    let Some(seq) = claim_ppa_seq(&mut stream)? else {
+                        return Ok(());
+                    };
                     runtime.start_bus_scan(req.start_pad, req.end_pad, req.probe_scpi_idn);
-                    write_json(&mut stream, 200, r#"{"ok":true}"#)
+                    write_json(
+                        &mut stream,
+                        200,
+                        &serde_json::json!({ "ok": true, "control_seq": seq }).to_string(),
+                    )
                 }
                 Err(e) => write_json(
                     &mut stream,
@@ -1155,7 +1250,16 @@ fn handle_http_connection(
         }
         ("POST", "/api/bus-scan-cancel") => {
             runtime.cancel_bus_scan();
-            write_json(&mut stream, 200, r#"{"ok":true}"#)
+            let seq = {
+                let mut g = runtime.shared.write().unwrap_or_else(|e| e.into_inner());
+                g.control_seq = g.control_seq.saturating_add(1);
+                g.control_seq
+            };
+            write_json(
+                &mut stream,
+                200,
+                &serde_json::json!({ "ok": true, "control_seq": seq }).to_string(),
+            )
         }
         ("POST", "/api/manual-io") => {
             #[derive(Deserialize)]
@@ -1166,6 +1270,9 @@ fn handle_http_connection(
             }
             match serde_json::from_slice::<IoReq>(&body) {
                 Ok(req) => {
+                    let Some(seq) = claim_ppa_seq(&mut stream)? else {
+                        return Ok(());
+                    };
                     let kind = match req.op.to_ascii_lowercase().as_str() {
                         "write" => ManualBusOpKind::Write,
                         "read" => ManualBusOpKind::Read,
@@ -1173,7 +1280,11 @@ fn handle_http_connection(
                         _ => ManualBusOpKind::Query,
                     };
                     runtime.manual_bus_op(kind, req.command, req.timeout_ms.unwrap_or(3000));
-                    write_json(&mut stream, 200, r#"{"ok":true}"#)
+                    write_json(
+                        &mut stream,
+                        200,
+                        &serde_json::json!({ "ok": true, "control_seq": seq }).to_string(),
+                    )
                 }
                 Err(e) => write_json(
                     &mut stream,
@@ -1281,6 +1392,7 @@ fn write_response(
         403 => "Forbidden",
         404 => "Not Found",
         408 => "Request Timeout",
+        409 => "Conflict",
         413 => "Payload Too Large",
         503 => "Service Unavailable",
         _ => "Internal Server Error",
@@ -1385,8 +1497,20 @@ mod tests {
         assert_eq!(st, 200);
         assert!(docs_json.contains("markdown"));
 
-        // 4. Trigger simulated sweep via POST /api/run and wait for completion
-        let (st, _) = http_post(addr, "/api/run", "{}", &[]);
+        // 4. Stale / missing control_seq is rejected with 409 Conflict
+        let (st_stale, _) = http_post(addr, "/api/run", r#"{"control_seq": 999}"#, &[]);
+        assert_eq!(st_stale, 409);
+        let (st_missing, _) = http_post(addr, "/api/run", "{}", &[]);
+        assert_eq!(st_missing, 409);
+
+        // Trigger simulated sweep via POST /api/run with current control_seq and wait for completion
+        let cur_seq = v["control_seq"].as_u64().unwrap();
+        let (st, _) = http_post(
+            addr,
+            "/api/run",
+            &serde_json::json!({ "control_seq": cur_seq }).to_string(),
+            &[],
+        );
         assert_eq!(st, 200);
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
@@ -1409,18 +1533,23 @@ mod tests {
         assert_eq!(st, 200);
         assert!(json_exp.contains("traces"));
 
-        // 6. Emergency outputs OFF endpoint succeeds
+        // 6. Emergency outputs OFF endpoint succeeds without control_seq
         let (st, _) = http_post(addr, "/api/emergency-off", "{}", &[]);
         assert_eq!(st, 200);
 
         // 7. Config update round-trips native LXI endpoints into /api/state
-        let mut lxi_cfg = rt.snapshot().config;
+        let snap = rt.snapshot();
+        let mut lxi_cfg = snap.config;
         lxi_cfg.endpoint = pandora_transport::EndpointConfig::LxiRaw {
             host: "192.0.2.40".to_string(),
             port: 5025,
             terminator: pandora_transport::LxiTerminator::Lf,
         };
-        let body = serde_json::json!({ "config": lxi_cfg }).to_string();
+        let body = serde_json::json!({
+            "control_seq": snap.control_seq,
+            "config": lxi_cfg
+        })
+        .to_string();
         let (st, _) = http_post(addr, "/api/config", &body, &[]);
         assert_eq!(st, 200);
         let (st, state_json2) = http_get(addr, "/api/state", &[]);

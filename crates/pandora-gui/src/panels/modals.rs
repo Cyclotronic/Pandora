@@ -2032,10 +2032,10 @@ impl Modals {
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                 match app.flavor {
-                AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                     ui.horizontal_wrapped(|ui| {
                         draw_pill(ui, "INTEGRATED HELP MANUAL", Color32::WHITE, pal.accent);
-                        let badge_lbl = if app.flavor == AppFlavor::Datron4708 {
+                        let badge_lbl = if app.is_datron_active() {
                             "DATRON 4708 / 4808 <-> HP 3458A"
                         } else {
                             "FLUKE 5700 / 5720 / 5730A <-> HP 3458A"
@@ -2049,7 +2049,7 @@ impl Modals {
                     });
                     ui.add_space(5.0);
                     ui.label(
-                        RichText::new(if app.flavor == AppFlavor::Datron4708 {
+                        RichText::new(if app.is_datron_active() {
                             "Datron Lead Setups & Calibration Steps"
                         } else {
                             "Bench Wiring Diagrams, Terminal Limits & Calibration Setups"
@@ -2059,7 +2059,7 @@ impl Modals {
                     );
                     ui.add_space(6.0);
 
-                    if app.flavor == AppFlavor::Datron4708 {
+                    if app.is_datron_active() {
                         show_datron_lead_help(app, ctx, ui, pal);
                         return;
                     }

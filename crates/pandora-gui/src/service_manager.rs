@@ -150,6 +150,7 @@ impl ServiceInstallSpec {
 
     pub fn windows_service_name(&self) -> &'static str {
         match self.flavor {
+            AppFlavor::Calibration => "PandoraCalibrationService",
             AppFlavor::Cal57xx => "Pandora57xxService",
             AppFlavor::Study3458a => "Pandora3458aService",
             AppFlavor::Datron4708 => "PandoraDatronService",
@@ -158,6 +159,7 @@ impl ServiceInstallSpec {
 
     pub fn windows_display_name(&self) -> &'static str {
         match self.flavor {
+            AppFlavor::Calibration => "Pandora - Calibration Suite & Web Service",
             AppFlavor::Cal57xx => "Pandora - 5700A/5720A/5730A Metrology & Web Service",
             AppFlavor::Study3458a => "Pandora - 3458A Stability Lab & Web Service",
             AppFlavor::Datron4708 => "Pandora - Datron 4708/4808 Metrology & Web Service",
@@ -166,6 +168,7 @@ impl ServiceInstallSpec {
 
     pub fn systemd_unit_filename(&self) -> &'static str {
         match self.flavor {
+            AppFlavor::Calibration => "pandora-calibration.service",
             AppFlavor::Cal57xx => "pandora-57xx.service",
             AppFlavor::Study3458a => "pandora-3458a.service",
             AppFlavor::Datron4708 => "pandora-datron.service",
@@ -174,6 +177,7 @@ impl ServiceInstallSpec {
 
     pub fn launchd_label(&self) -> &'static str {
         match self.flavor {
+            AppFlavor::Calibration => "io.github.cyclotronic.pandora-calibration",
             AppFlavor::Cal57xx => "io.github.cyclotronic.pandora-57xx",
             AppFlavor::Study3458a => "io.github.cyclotronic.pandora-3458a",
             AppFlavor::Datron4708 => "io.github.cyclotronic.pandora-datron",
@@ -182,6 +186,7 @@ impl ServiceInstallSpec {
 
     pub fn launchd_plist_filename(&self) -> &'static str {
         match self.flavor {
+            AppFlavor::Calibration => "io.github.cyclotronic.pandora-calibration.plist",
             AppFlavor::Cal57xx => "io.github.cyclotronic.pandora-57xx.plist",
             AppFlavor::Study3458a => "io.github.cyclotronic.pandora-3458a.plist",
             AppFlavor::Datron4708 => "io.github.cyclotronic.pandora-datron.plist",
@@ -231,6 +236,7 @@ pub fn detect_primary_lan_ipv4() -> Option<String> {
 /// `57xxCal` (`57xxcal.service`) or `3458aStudy` (`3458astudy.service`).
 pub fn generate_systemd_unit(spec: &ServiceInstallSpec) -> String {
     let desc = match spec.flavor {
+        AppFlavor::Calibration => "Pandora - Unified Calibration Suite & Web Daemon",
         AppFlavor::Cal57xx => "Pandora - 5700A/5720A/5730A Metrology, Verification & Web Daemon",
         AppFlavor::Study3458a => "Pandora - 3458A Stability Lab & Web Daemon",
         AppFlavor::Datron4708 => "Pandora - Datron 4708/4808 Metrology, Verification & Web Daemon",
@@ -1112,6 +1118,7 @@ mod win_scm {
         store_path: PathBuf,
     ) -> Result<(), String> {
         let svc_name = match flavor {
+            AppFlavor::Calibration => "PandoraCalibrationService",
             AppFlavor::Cal57xx => "Pandora57xxService",
             AppFlavor::Study3458a => "Pandora3458aService",
             AppFlavor::Datron4708 => "PandoraDatronService",

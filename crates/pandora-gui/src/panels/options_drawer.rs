@@ -1140,6 +1140,7 @@ mod tests {
             bench_presets: Vec::new(),
             workflow_presets: Vec::new(),
             last_session: Some(snap),
+            ..Default::default()
         };
         let (ch2, _r2, _t2) = EngineChannels::dummy();
         let mut app2 = Cal5700App::new_for_flavor(AppFlavor::Study3458a, ch2, true);

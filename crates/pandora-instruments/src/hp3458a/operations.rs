@@ -216,7 +216,7 @@ impl Hp3458ADriver {
         self.session.write("NRDGS 1,AUTO", t)?;
         self.session.write("DCV 10", t)?;
         self.session.write(&format!("NPLC {nplc}"), t)?;
-        self.session.write("NDIG 9", t)?;
+        self.session.write("NDIG 8", t)?;
         self.bus_prepared = true;
         self.live_state.state_certainty = crate::HardwareStateCertainty::Verified;
         self.live_state.nplc = nplc;
@@ -250,7 +250,7 @@ impl Hp3458ADriver {
         self.session.write(&format!("DCV {abs_r}"), t)?;
         self.session.write("TARM HOLD", t)?;
 
-        self.session.write("NDIG 9", t)?;
+        self.session.write("NDIG 8", t)?;
         self.live_state.active_function = "DCV".to_string();
         self.live_state.meter_range = abs_r;
 
@@ -315,7 +315,7 @@ impl Hp3458ADriver {
 
     /// Configures the HP 3458A once for timed parallel datalogger sampling (`END ALWAYS`,
     /// `TARM HOLD`, `OFORMAT ASCII`, `QFORMAT NORM`, `MEM OFF`, `AZERO ON`, `TRIG AUTO`,
-    /// `NRDGS 1,AUTO`, `NDIG 9`, `FIXEDZ`, `OCOMP`, `DELAY`, optional `SETACV` + `ACBAND`,
+    /// `NRDGS 1,AUTO`, `NDIG 8`, `FIXEDZ`, `OCOMP`, `DELAY`, optional `SETACV` + `ACBAND`,
     /// `<FUNC> <RANGE|AUTO>`, and `APER` or `NPLC`).
     #[allow(clippy::too_many_arguments)]
     pub fn configure_for_datalogger(
@@ -341,7 +341,7 @@ impl Hp3458ADriver {
         self.session.write("AZERO ON", t)?;
         self.session.write("TRIG AUTO", t)?;
         self.session.write("NRDGS 1,AUTO", t)?;
-        self.session.write("NDIG 9", t)?;
+        self.session.write("NDIG 8", t)?;
 
         let func_up = func_cmd.trim().to_ascii_uppercase();
         let range_cmd = match range {
@@ -349,8 +349,11 @@ impl Hp3458ADriver {
             _ => format!("{func_up} AUTO"),
         };
         self.session.write(&range_cmd, t)?;
+        // Per HP 3458A User's Guide p. 180, FIXEDZ ON places 10 MOhm in parallel with the input
+        // terminals and corrupts OHM/OHMF resistance measurements; always force FIXEDZ OFF for OHM/OHMF.
+        let eff_fixedz_10m = fixedz_10m && !matches!(func_up.as_str(), "OHM" | "OHMF");
         self.session.write(
-            if fixedz_10m {
+            if eff_fixedz_10m {
                 "FIXEDZ ON"
             } else {
                 "FIXEDZ OFF"
@@ -884,12 +887,12 @@ impl Hp3458ADriver {
         let per_read_timeout = if is_ac {
             let aper = self.ac_aperture_secs.clamp(5.0e-7, 1.0);
             self.session.write(&format!("APER {aper}"), t_cmd)?;
-            self.session.write("NDIG 9", t_cmd)?;
+            self.session.write("NDIG 8", t_cmd)?;
             self.live_state.aperture_secs = Some(aper);
             Duration::from_millis((aper * 4_000.0 + 25_000.0) as u64).max(self.io_timeout)
         } else {
             self.session.write(&format!("NPLC {nplc}"), t_cmd)?;
-            self.session.write("NDIG 9", t_cmd)?;
+            self.session.write("NDIG 8", t_cmd)?;
             self.live_state.nplc = nplc;
             self.live_state.aperture_secs = None;
             let ocomp_extra_ms = if self.ocomp_active_now {

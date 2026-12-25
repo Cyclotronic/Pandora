@@ -1,8 +1,79 @@
 # Changelog
 
-All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, `Pandora-PPA`, and `Pandora-Gateway`) are documented in this file.
+All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `Pandora-3458A`, `Pandora-PPA`, and `Pandora-Gateway`) are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
+
+## [0.7.0] - 2026-12-25
+
+### Added
+- **Unified `Pandora-Calibration` Application (`pandora-gui`, `pandora-core`)**:
+  - Merged the Fluke 57xx (`5700A`, `5700A/EP`, `5720A`, `5730A`) and Datron/Wavetek (`4708`, `4808`) calibration workflows into a single `Pandora-Calibration` executable with runtime calibrator switching.
+  - Defaults to `Fluke 5720A` on fresh launch with strict zero auto-probing until explicit operator connection or validation.
+  - Added per-model persistent sub-profiles (`CalibratorSubProfile`) stored inside `Pandora-Calibration.local.json`, with automatic non-destructive first-launch import of existing `Pandora-57xx.local.json` (`57xxCal.local.json`) and `Pandora-Datron.local.json` (`DatronCal.local.json`) configurations so GPIB endpoints, hardware options, and custom test point tables are preserved independently per calibrator.
+  - Added safe runtime switching (`switch_calibrator_family`) that blocks changes while a run is active, automatically disarms write-gates, HV unlock, and `FORMAT RNG` armed states, clears live telemetry, and dynamically adapts UI panels, GPIB monitor presets, wiring guides, and vault controls to the active calibrator's capabilities.
+- **Datron Model 4600 Transconductance Amplifier — Slave & Solo Mode (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - **Slave Mode (`R6`, up to `±11 A` / `20 kHz`)**: Enabled Model 4600 Slave current range (`R6`) verification support on both **Datron 4708** (Opt 30 + Opt 10/20, fw >= 5.00) and **Datron 4808** (Opt 60 + Opt 40).
+  - **Solo Mode (`1 A/V` Standalone)**: Added `CurrentPostChoice::Datron4600Solo` selectable with Fluke `5700A/5720A/5730A` and Datron `4708/4808` host calibrators, enforcing a hard `|V_ref| <= 11.0 V` software and hardware `LIMIT` clamp to protect Model 4600 INPUT terminals, handbook Section 4 relative and RSS-combined host+4600 uncertainty calculations, and frequency-dependent handbook settling times (`1 s` DCI, `10 s` / `3 s` / `1 s` ACI).
+- **Expanded Deep CalCheck / CalReport Analyzer, Per-S/N Dataset Isolation & A/B Comparison Studio (`pandora-core`, `pandora-gui`)**:
+  - **Strict Per-S/N Dataset Isolation**: Automatically stores CalCheck and CalReport shift histories and exported reports under `<output_dir>/calibrators/<MODEL>_SN_<SERIAL>/` with `manifest.json` metadata, strict serial-number mismatch rejection on capture/import (`verify_serial_match`), and one-click non-destructive migration of legacy flat CSV files.
+  - **Dedicated Deep Cal Analyzer Workspace Page**: Added `WorkspaceTab::DeepCalAnalyzer` with Historical Constant & Shift Trend plots, Drift & Thermal Analytics (OLS linear regression, Theil-Sen robust slope, MAD-based step-jump detection, 30/90/180/365-day drift forecasts, and temperature-coefficient correlation), and **A/B Comparison Studio** supporting both Same-Instrument Time A/B and Cross-Instrument S/N A/B comparisons with delta bar charts and isolated per-S/N CSV and PDF report exports.
+
+### Changed
+- **0.7.x Release Packaging**: Updated the `release/0.7.x` GitHub Actions release workflow to build, verify standalone linkage, smoke-check, and stage `Pandora-Calibration`, `Pandora-3458A`, and `Pandora-PPA` as standard GitHub Releases.
+
+## [0.6.120] - 2026-12-25
+
+### Fixed
+- **Flatness Gain, Number Formatting, Allan EDF, 3458A Resistance Specs & Web Polish (`pandora-core`, `pandora-instruments`, `pandora-gui`)**:
+  - **Non-Positive Flatness Gain Handling**: Added `flatness_gain_db` returning `NaN` (rendered as `—` in desktop/web/PDF tables and blank in CSV/DSV exports) instead of clamping non-positive gains to `-360 dB`.
+  - **Unit-Threshold Rounding & Negative-Zero Suppression**: Fixed `format_elapsed_engineering` and `format_count_eng` so rounded values advance to the next unit instead of printing threshold values such as `120.0 s` (now `2.00 min`) or `1000k`, and normalized `-0.0` / sub-LSB negative values across `time_axis`, `formatting`, `protocol`, `datalogger`, `units`, and Web UI `fmtSigned`.
+  - **Web AC Flatness & Wideband Precision Parity**: Updated Web UI AC Flatness and Wideband measured-value cells from `toPrecision(8)` (7 decimals) to `toFixed(8)` (8 decimals with unit) to match desktop tables.
+  - **Web Source Title & Favicon Handling**: Normalized Fluke model formatting in the Web UI and report headers so models like `Fluke5720A` render as `Fluke 5720A` instead of `Fluke Fluke5720A`, added `<link rel="icon" href="data:," />` to both Web UIs, and added public `GET /favicon.ico` (`204 No Content`) routes in both `web_server` and `ppa_web`.
+  - **Allan Deviation Shortest-Interval EDF**: Required at least three well-supported strides (`used >= 6`) before departing from White FM in `compute_stability_and_noise`, ensuring short 10-point independent series report the exact White FM shortest-interval EDF (`6.23` instead of `7.07`).
+  - **HP 3458A 10 MΩ & 100 MΩ Specification Tables**: Removed the unprinted 2-wire lead-resistance offset adder from `OHM`/`OHMF`/`RES4W` at `>= 10 MΩ` (keeping it exclusively for explicit `RES2W`/`OHM2W`), so 10 MΩ and 100 MΩ limits match the published `50 + 10 = 60 ppm` and `500 + 10 = 510 ppm` tables exactly.
+  - **Instrument Reference Documentation**: Corrected Datron 4808 DCV maximum (`1100 V`), Datron ACV per-range digit limits (`4.5d` on `1 mV`, `5.5d` on `10 mV`, `6.5d` on `100 mV..1000 V`), removed non-existent `AUX` from Fluke 5790A/B operation docs, and removed the out-of-range constant reference from HP 3458A service docs.
+- **Session-Length Independent Performance (`pandora-core`, `pandora-gui`)**:
+  - **Incremental MCP State Synchronization (`O(Δ)`)**: Added epoch/sequence cursors to `McpTrackedState` and updated `WebMcpSync::pull_into` to incrementally sync `completed_results`, `activity_log`, and `bus_events` instead of deep-cloning full session histories on every status read and `wait_until` poll tick.
+  - **Constant-Time (`O(1)`) 3458A Stability CSV Append**: Replaced two full-file `fs::read_to_string` calls in `append_sample_csv_noted` with a single leading-header snippet read (`<= 8 KiB`), keeping per-poll CSV append cost independent of session length (only reading the full file during one-time legacy header migration).
+
+## [0.6.119] - 2026-12-25
+
+### Fixed
+- **Web Console Settings, Numeric Validation, 3458A Stability UI & Session Reset (`pandora-core`, `pandora-gui`)**:
+  - **Specification Interval Deserialization**: Added lowercase/snake_case serde aliases on `CalInterval` (`hours24`, `days90`, `year1`, `years2`) and aligned the Web UI `Spec Interval` selector options so `POST /api/config/update` saves settings cleanly across Fluke 57xx and Datron apps.
+  - **HP 3458A Stability Sample Log & Epoch Origin**: Fixed Web UI sample field lookup to read `cal72` (via `sampleCal72`) so the `CAL? 72` column displays numeric readings and right-click **Set as Epoch / Origin** and **Reset Epoch / Origin to Start** operate reliably.
+  - **Strict Server-Side Numeric Bounds**: Replaced silent clamping and unvalidated acceptance across `POST /api/config/update`, `POST /api/ac-flatness/config`, `POST /api/ac-flatness/start`, `POST /api/linearity/config`, `POST /api/linearity/start`, and `POST /api/test-points` with strict HTTP `400` rejection matching desktop control limits (including 3458A `APER` `5e-7..=1.0 s`, `NPLC` `0.001..=1000.0`, soak delays, sample/reject counts, amplitude/frequency ranges, and settling thresholds), and added matching HTML `min`/`max` bounds.
+  - **Datron Fresh Session Reset**: Extended `POST /api/session/reset` to clear `completed_results`, AC flatness, wideband, and linearity records for both `Pandora-57xx` and `Pandora-Datron` (with flavor-matched archive filenames).
+  - **HP 3458A Web Wiring-Change Prompt Card**: Rendered the interactive operator gate card (`renderPendingGateCard`) inside both the 3458A Stacked Monitor and Deep Stability Analyzer views so wiring-change and safety prompts can be resolved directly from the web console.
+- **Pandora-PPA Web Server & Manual Console (`pandora-core`, `pandora-gui`)**:
+  - **Stale Tab Conflict Protection (`409 Conflict`)**: Enforced `control_seq` validation on mutating `Pandora-PPA` web control routes (`/api/run`, `/api/idn`, `/api/clear-data`, `/api/preset`, `/api/config`, `/api/bus-scan`, `/api/manual-io`), rejecting stale or missing sequence numbers with HTTP `409 Conflict` while keeping safety stops (`/api/emergency-off`, `/api/stop`, `/api/bus-scan-cancel`) unconditional.
+  - **PPA Web Config Save & Error Surfacing**: Fixed mismatched `SmuSenseMode` (`two_wire`) and `DeltaDetectorKind` (`keithley2001_or2002`, `generic_scpi_voltmeter`) `<option>` values in the PPA Web UI and surfaced HTTP error/conflict responses directly in the status banner.
+  - **PPA Manual Console Guard & Flight Log Deduplication**: Checked `WriteGateMode::SmuCharacterization` before emitting `Tx` in both simulated and hardware manual console operations (emitting `GateRefused` instead of `Tx` for refused commands such as `smua.cal.save()`), and eliminated duplicate flight-log writes by forwarding session `BusMonitor` events directly for hardware sessions and recording simulated bus events once.
+- **MCP Framing, LXI Raw Socket Performance, 3458A Memory & Prompt Logging (`pandora-transport`, `pandora-core`)**:
+  - **MCP Stdio Resynchronization**: Updated `read_mcp_frame_checked` to resynchronize onto subsequent `Content-Length:` headers or newline-delimited JSON-RPC requests after oversized (`4 GB`), `usize::MAX`, or negative `Content-Length` headers accompanied by unconsumed short bodies.
+  - **LXI Raw Socket Linear-Time Reads (`O(N)`)**: Changed `LxiRawSession::read_bytes_to_eoi` to scan only newly received bytes for line terminators (with 64 KiB read chunks), eliminating quadratic `O(N^2)` buffer re-scanning on multi-megabyte replies.
+  - **HP 3458A Long-Session RAM Compaction**: Reduced in-memory full 253-constant snapshot retention (`KEEP_FULL_253_IN_RAM`) from `64` to `4` recent cycles (preserving baseline index `0` and full on-disk `.dsv`/CSV snapshots) and skipped serializing empty `extra_constants` maps.
+  - **Operator Prompt Activity Logging**: Logged every resolved `OperatorGate` decision deterministically inside `await_operator_gate` and `await_meter_only_gate` so operator answers are always recorded in the activity log across desktop, web, and MCP runs.
+
+## [0.6.118] - 2026-12-25
+
+### Fixed
+- **Instrument Safety Boundaries & Command Guard Hardening (`pandora-transport`, `pandora-instruments`, `pandora-core`)**:
+  - **Datron 4708/4808 AC High-Voltage Interlock**: Lowered the Datron AC voltage high-voltage interlock threshold from `100 V` to `75 V RMS` per Datron 4708/4808 manual danger sheets and marked `100 V` R7 AC verification points as requiring explicit HV unlock.
+  - **Keithley 2400-LV Voltage Envelope**: Added dedicated `Keithley2400Model::K2400Lv` (`±21 V / ±1.05 A`, `22 W`) and matched `2400-LV` / `2400LV` before `2400` during `*IDN?` auto-detection so 2400-LV units are never permitted up to `210 V`.
+  - **Keithley Electrometer Emergency-Off Allowlist**: Added `:SOUR:VOLT:STAT OFF` / `0`, `:SYST:ZCH ON` / `1`, and `:SOUR:VOLT 0` to unconditional emergency safe-state commands across all write-gate modes.
+  - **Datron Standby Calibration Backup & Self-Diagnostics**: Changed standby range probing in NVM backup and self-diagnostics to explicit Output-OFF `O0F0R8=` / `O0F1R8=` and allowed standby-only `O0` range probes (with no `O1`, magnitude `M`, or cardinal `A1`/`A2`) through the command guard while keeping energized or magnitude-bearing `R8` commands locked behind HV unlock.
+  - **HP 4142B Plug-In Discovery & Delta-Mode Detector Guard**: Added `UNT?` and `:MEAS:VOLT:DC?` to the read-only/verification allowlists, added `:CONF:VOLT:DC` to safe meter configuration, and opened PPA Delta-Mode detector sessions in `VerificationOutput` (no HV unlock) so HP 3458A (`DCV AUTO`, `NPLC`, `TARM SGL`) and generic SCPI voltmeters (`:CONF:VOLT:DC AUTO`, `:MEAS:VOLT:DC?`) operate cleanly.
+- **HP 3458A Command Conformance (`pandora-instruments`, `pandora-gui`, `docs`)**:
+  - Replaced out-of-range `NDIG 9` with `NDIG 8` (maximum valid display/output digit count per HP 3458A Command Reference) across metrology setup, datalogger setup, burst acquisition, and reference docs.
+  - Forced `FIXEDZ OFF` on `OHM` and `OHMF` resistance functions in `configure_for_datalogger` so the 10 MΩ DCV input impedance network is never placed in parallel with resistance terminals.
+  - Sent `INBUF ON` prior to `TEST` with a `90 s` write timeout floor in `run_self_test_cancellable` so built-in self-test does not stall or time out at `10 s`.
+  - Removed out-of-range `CAL? 2941` from `read_service_footprint` (valid `CAL?` constants are `1..=253`).
+- **Reply Parsing, Skipped-Point Activity Logging & Web Wideband Reference Meter (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Hardened `parse_and_normalize_uncert` to reject non-finite nominals, overload sentinels, and overflowing scaled `ppm` / `abs_value` results.
+  - Ensured every skipped verification point across Fluke 57xx (including 5725A-required and gate-skipped rows) and Datron 4708/4808 campaigns emits a `Verification: skipped ...` warning log line.
+  - Restricted the Web UI Wideband (WBV) detector selector to `Fluke 5790A/B` (matching desktop) and rejected non-5790A WBV API requests with HTTP `400` instead of silently substituting a different reference meter.
 
 ## [0.6.117] - 2026-12-24
 

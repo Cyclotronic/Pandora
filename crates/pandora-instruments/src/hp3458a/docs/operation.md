@@ -10,7 +10,7 @@ How the application uses the 3458A as the reference meter in normal work. Comman
 
 ## At the start of a run
 
-- The application initializes the meter for metrology: `PRESET NORM`, then `END ALWAYS`, `TARM HOLD`, `OFORMAT ASCII`, `QFORMAT NORM`, `MEM OFF`, `AZERO ON`, `FIXEDZ OFF`, `TRIG AUTO` and `NRDGS 1,AUTO`. It selects `DCV 10` with the chosen `NPLC` and `NDIG 9`.
+- The application initializes the meter for metrology: `PRESET NORM`, then `END ALWAYS`, `TARM HOLD`, `OFORMAT ASCII`, `QFORMAT NORM`, `MEM OFF`, `AZERO ON`, `FIXEDZ OFF`, `TRIG AUTO` and `NRDGS 1,AUTO`. It selects `DCV 10` with the chosen `NPLC` and `NDIG 8`.
 - Triggers are held (`TARM HOLD`) while it configures measurements, so no conversion starts by itself.
 
 ## Measuring

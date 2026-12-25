@@ -293,6 +293,34 @@ impl LastSessionSnapshot {
     }
 }
 
+/// Per-calibrator-model persistent sub-profile stored inside `Pandora-Calibration.local.json`
+/// so switching between Fluke 5700A/5720A/5730A and Datron 4708/4808 preserves each
+/// instrument's GPIB endpoint, hardware options, booster configuration, and custom test points.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CalibratorSubProfile {
+    pub calibrator_endpoint: EndpointFormState,
+    #[serde(default)]
+    pub calibrator_tag: String,
+    #[serde(default)]
+    pub current_post: pandora_core::CurrentPostChoice,
+    #[serde(default = "default_datron_installed_opt")]
+    pub datron_opt_20_acv: bool,
+    #[serde(default = "default_datron_installed_opt")]
+    pub datron_opt_30_hv_1000v: bool,
+    #[serde(default = "default_datron_installed_opt")]
+    pub datron_opt_40_current: bool,
+    #[serde(default = "default_datron_installed_opt")]
+    pub datron_opt_50_resistance: bool,
+    #[serde(default)]
+    pub datron_opt_60_current_10a: bool,
+    #[serde(default)]
+    pub datron_opt_70_wideband: bool,
+    #[serde(default)]
+    pub custom_points: Vec<pandora_core::EditableTestPoint>,
+    #[serde(default)]
+    pub gpib_default_query: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserProfilesStore {
     /// Version of the saved layout (see `pandora_core::record_upgrade`); a file without it is
@@ -305,6 +333,9 @@ pub struct UserProfilesStore {
     pub workflow_presets: Vec<SavedWorkflowPreset>,
     #[serde(default)]
     pub last_session: Option<LastSessionSnapshot>,
+    /// Independent saved sub-profiles keyed by calibrator family key (e.g. `fluke5720a`, `datron4808`).
+    #[serde(default)]
+    pub calibrator_sub_profiles: std::collections::BTreeMap<String, CalibratorSubProfile>,
 }
 
 fn default_settings_schema_version() -> u32 {
@@ -318,6 +349,7 @@ impl Default for UserProfilesStore {
             bench_presets: Vec::new(),
             workflow_presets: Vec::new(),
             last_session: None,
+            calibrator_sub_profiles: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -478,6 +510,94 @@ impl UserProfilesStore {
             return Self::load_from_for_flavor_with_status(path, flavor);
         }
         if let Some(parent) = path.parent() {
+            if flavor == AppFlavor::Calibration {
+                // First-launch non-destructive auto-import of existing 0.6.x
+                // `Pandora-57xx.local.json` / `57xxCal.local.json` AND
+                // `Pandora-Datron.local.json` / `DatronCal.local.json` into per-family sub-profiles.
+                let mut merged = Self::with_factory_defaults_for_flavor(flavor);
+                let mut imported_any = false;
+                let fluke_candidates = [
+                    parent.join("Pandora-57xx.local.json"),
+                    parent.join("57xxCal.local.json"),
+                ];
+                if let Some(fluke_path) = fluke_candidates.iter().find(|p| p.exists()) {
+                    let (f_store, _) =
+                        Self::load_from_for_flavor_with_status(fluke_path, AppFlavor::Cal57xx);
+                    if let Some(ref snap) = f_store.last_session {
+                        let fam = snap
+                            .calibrator_family
+                            .filter(|f| f.is_fluke())
+                            .unwrap_or(CalibratorFamily::Fluke5720A);
+                        merged.calibrator_sub_profiles.insert(
+                            fam.sub_profile_key().to_string(),
+                            CalibratorSubProfile {
+                                calibrator_endpoint: snap.calibrator.clone(),
+                                calibrator_tag: snap.user_tags.calibrator.clone(),
+                                current_post: pandora_core::CurrentPostChoice::Aux,
+                                datron_opt_20_acv: snap.datron_opt_20_acv,
+                                datron_opt_30_hv_1000v: snap.datron_opt_30_hv_1000v,
+                                datron_opt_40_current: snap.datron_opt_40_current,
+                                datron_opt_50_resistance: snap.datron_opt_50_resistance,
+                                datron_opt_60_current_10a: snap.datron_opt_60_current_10a,
+                                datron_opt_70_wideband: snap.datron_opt_70_wideband,
+                                custom_points: Vec::new(),
+                                gpib_default_query: "*IDN?".to_string(),
+                            },
+                        );
+                        merged.last_session = Some(snap.clone());
+                    }
+                    for bp in f_store.bench_presets {
+                        merged.upsert_bench(bp);
+                    }
+                    for wp in f_store.workflow_presets {
+                        merged.upsert_workflow(wp);
+                    }
+                    imported_any = true;
+                }
+                let datron_candidates = [
+                    parent.join("Pandora-Datron.local.json"),
+                    parent.join("DatronCal.local.json"),
+                ];
+                if let Some(datron_path) = datron_candidates.iter().find(|p| p.exists()) {
+                    let (d_store, _) =
+                        Self::load_from_for_flavor_with_status(datron_path, AppFlavor::Datron4708);
+                    if let Some(ref snap) = d_store.last_session {
+                        let fam = snap
+                            .calibrator_family
+                            .filter(|f| f.is_datron())
+                            .unwrap_or(CalibratorFamily::Datron4808);
+                        merged.calibrator_sub_profiles.insert(
+                            fam.sub_profile_key().to_string(),
+                            CalibratorSubProfile {
+                                calibrator_endpoint: snap.calibrator.clone(),
+                                calibrator_tag: snap.user_tags.calibrator.clone(),
+                                current_post: pandora_core::CurrentPostChoice::Aux,
+                                datron_opt_20_acv: snap.datron_opt_20_acv,
+                                datron_opt_30_hv_1000v: snap.datron_opt_30_hv_1000v,
+                                datron_opt_40_current: snap.datron_opt_40_current,
+                                datron_opt_50_resistance: snap.datron_opt_50_resistance,
+                                datron_opt_60_current_10a: snap.datron_opt_60_current_10a,
+                                datron_opt_70_wideband: snap.datron_opt_70_wideband,
+                                custom_points: Vec::new(),
+                                gpib_default_query: "V3=".to_string(),
+                            },
+                        );
+                        if merged.last_session.is_none() {
+                            merged.last_session = Some(snap.clone());
+                        }
+                    }
+                    for bp in d_store.bench_presets {
+                        merged.upsert_bench(bp);
+                    }
+                    for wp in d_store.workflow_presets {
+                        merged.upsert_workflow(wp);
+                    }
+                    imported_any = true;
+                }
+                if imported_any {
+                    return (merged, None);
+                }
+            }
             let legacy_flavor = parent.join(flavor.legacy_store_filename());
             if legacy_flavor.exists() {
                 return Self::load_from_for_flavor_with_status(&legacy_flavor, flavor);

@@ -2018,18 +2018,35 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
                         let t0 = Instant::now();
                         let timeout = Duration::from_millis(timeout_ms.clamp(200, 30_000));
                         let op_name = format!("{op:?}");
+                        let gate = WriteGateMode::SmuCharacterization {
+                            allow_hv_above_100v: false,
+                        };
                         if matches!(endpoint, EndpointConfig::Simulated { .. }) {
                             let reply = match op {
                                 ManualBusOpKind::Write => {
-                                    emit_bus_raw(
-                                        &ev_tx,
-                                        &mut bus_seq,
-                                        &target_label,
-                                        &endpoint,
-                                        BusDirection::Tx,
-                                        &command,
-                                    );
-                                    Ok("(Simulated Write OK)".to_string())
+                                    if let Err(e) =
+                                        pandora_transport::gate::check_gate(&command, gate)
+                                    {
+                                        emit_bus_raw(
+                                            &ev_tx,
+                                            &mut bus_seq,
+                                            &target_label,
+                                            &endpoint,
+                                            BusDirection::GateRefused,
+                                            &command,
+                                        );
+                                        Err(e.to_string())
+                                    } else {
+                                        emit_bus_raw(
+                                            &ev_tx,
+                                            &mut bus_seq,
+                                            &target_label,
+                                            &endpoint,
+                                            BusDirection::Tx,
+                                            &command,
+                                        );
+                                        Ok("(Simulated Write OK)".to_string())
+                                    }
                                 }
                                 ManualBusOpKind::Read => {
                                     let rx = "PANDORA-SIM,OK,0.000000E+00".to_string();
@@ -2044,30 +2061,45 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
                                     Ok(rx)
                                 }
                                 ManualBusOpKind::Query => {
-                                    emit_bus_raw(
-                                        &ev_tx,
-                                        &mut bus_seq,
-                                        &target_label,
-                                        &endpoint,
-                                        BusDirection::Tx,
-                                        &command,
-                                    );
-                                    let rx = if command.trim().eq_ignore_ascii_case("*IDN?") {
-                                        format!("PANDORA-SIM,{target_label},SN000001,FW1.00")
-                                    } else if command.trim().eq_ignore_ascii_case(":SYST:ERR?") {
-                                        "0,\"No error\"".to_string()
+                                    if let Err(e) =
+                                        pandora_transport::gate::check_gate(&command, gate)
+                                    {
+                                        emit_bus_raw(
+                                            &ev_tx,
+                                            &mut bus_seq,
+                                            &target_label,
+                                            &endpoint,
+                                            BusDirection::GateRefused,
+                                            &command,
+                                        );
+                                        Err(e.to_string())
                                     } else {
-                                        format!("SIM_OK({command})")
-                                    };
-                                    emit_bus_raw(
-                                        &ev_tx,
-                                        &mut bus_seq,
-                                        &target_label,
-                                        &endpoint,
-                                        BusDirection::Rx,
-                                        &rx,
-                                    );
-                                    Ok(rx)
+                                        emit_bus_raw(
+                                            &ev_tx,
+                                            &mut bus_seq,
+                                            &target_label,
+                                            &endpoint,
+                                            BusDirection::Tx,
+                                            &command,
+                                        );
+                                        let rx = if command.trim().eq_ignore_ascii_case("*IDN?") {
+                                            format!("PANDORA-SIM,{target_label},SN000001,FW1.00")
+                                        } else if command.trim().eq_ignore_ascii_case(":SYST:ERR?")
+                                        {
+                                            "0,\"No error\"".to_string()
+                                        } else {
+                                            format!("SIM_OK({command})")
+                                        };
+                                        emit_bus_raw(
+                                            &ev_tx,
+                                            &mut bus_seq,
+                                            &target_label,
+                                            &endpoint,
+                                            BusDirection::Rx,
+                                            &rx,
+                                        );
+                                        Ok(rx)
+                                    }
                                 }
                                 ManualBusOpKind::Clear => {
                                     emit_bus_raw(
@@ -2089,77 +2121,36 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
                             });
                         } else {
                             let hub = TransportHub::new();
-                            let gate = WriteGateMode::SmuCharacterization {
-                                allow_hv_above_100v: false,
-                            };
-                            let res = match hub.open_session(&target_label, endpoint.clone(), gate) {
+                            let bus_rx = hub.monitor.subscribe();
+                            let res = match hub.open_session(&target_label, endpoint.clone(), gate)
+                            {
                                 Ok(mut sess) => match op {
-                                    ManualBusOpKind::Write => {
-                                        emit_bus_raw(
-                                            &ev_tx,
-                                            &mut bus_seq,
-                                            &target_label,
-                                            &endpoint,
-                                            BusDirection::Tx,
-                                            &command,
-                                        );
-                                        sess.write(&command, timeout)
-                                            .map(|_| "(Write OK)".to_string())
-                                            .map_err(|e| e.to_string())
-                                    }
+                                    ManualBusOpKind::Write => sess
+                                        .write(&command, timeout)
+                                        .map(|_| "(Write OK)".to_string())
+                                        .map_err(|e| e.to_string()),
                                     ManualBusOpKind::Read => sess
                                         .read_to_eoi(timeout)
-                                        .map(|r| {
-                                            emit_bus_raw(
-                                                &ev_tx,
-                                                &mut bus_seq,
-                                                &target_label,
-                                                &endpoint,
-                                                BusDirection::Rx,
-                                                r.trim(),
-                                            );
-                                            r.trim().to_string()
-                                        })
+                                        .map(|r| r.trim().to_string())
                                         .map_err(|e| e.to_string()),
-                                    ManualBusOpKind::Query => {
-                                        emit_bus_raw(
-                                            &ev_tx,
-                                            &mut bus_seq,
-                                            &target_label,
-                                            &endpoint,
-                                            BusDirection::Tx,
-                                            &command,
-                                        );
-                                        sess.query(&command, timeout)
-                                            .map(|r| {
-                                                emit_bus_raw(
-                                                    &ev_tx,
-                                                    &mut bus_seq,
-                                                    &target_label,
-                                                    &endpoint,
-                                                    BusDirection::Rx,
-                                                    r.trim(),
-                                                );
-                                                r.trim().to_string()
-                                            })
-                                            .map_err(|e| e.to_string())
-                                    }
-                                    ManualBusOpKind::Clear => {
-                                        emit_bus_raw(
-                                            &ev_tx,
-                                            &mut bus_seq,
-                                            &target_label,
-                                            &endpoint,
-                                            BusDirection::Clear,
-                                            "DCL / Clear",
-                                        );
-                                        sess.clear()
-                                            .map(|_| "(Device Clear OK)".to_string())
-                                            .map_err(|e| e.to_string())
-                                    }
+                                    ManualBusOpKind::Query => sess
+                                        .query(&command, timeout)
+                                        .map(|r| r.trim().to_string())
+                                        .map_err(|e| e.to_string()),
+                                    ManualBusOpKind::Clear => sess
+                                        .clear()
+                                        .map(|_| "(Device Clear OK)".to_string())
+                                        .map_err(|e| e.to_string()),
                                 },
                                 Err(e) => Err(e.to_string()),
                             };
+                            // Forward the exact bus events emitted by the session (already logged
+                            // once to the global flight log by `BusMonitor::broadcast`).
+                            while let Ok(mut ev) = bus_rx.try_recv() {
+                                ev.seq = bus_seq;
+                                bus_seq += 1;
+                                let _ = ev_tx.send(ViTracerEvent::Bus(ev));
+                            }
                             let _ = ev_tx.send(ViTracerEvent::ManualBusResult {
                                 op: op_name,
                                 target: target_label,
@@ -2450,6 +2441,9 @@ fn emit_bus_raw(
         elapsed_us: 120,
     };
     *seq += 1;
+    if matches!(endpoint, EndpointConfig::Simulated { .. }) {
+        pandora_transport::BusMonitor::record_global_flight_event(&ev);
+    }
     let _ = ev_tx.send(ViTracerEvent::Bus(ev));
 }
 
@@ -2473,6 +2467,9 @@ fn emit_bus(
         elapsed_us: 120,
     };
     *seq += 1;
+    if matches!(endpoint, EndpointConfig::Simulated { .. }) {
+        pandora_transport::BusMonitor::record_global_flight_event(&ev);
+    }
     let _ = ev_tx.send(ViTracerEvent::Bus(ev));
 }
 
@@ -2742,7 +2739,9 @@ fn execute_sweep(
                         let mut det_sess = match hub.open_session(
                             cfg.delta_mode.detector.short_label(),
                             cfg.delta_mode.detector_endpoint.clone(),
-                            WriteGateMode::ReadOnly,
+                            WriteGateMode::VerificationOutput {
+                                allow_hv_above_100v: false,
+                            },
                         ) {
                             Ok(s) => s,
                             Err(e) => {
@@ -3362,5 +3361,47 @@ mod tests {
         assert!(res.passed);
         assert_eq!(res.procedure, PpaServiceProcedure::SelfTest);
         assert_eq!(res.raw_reply, "0");
+    }
+
+    #[test]
+    fn ppa_manual_console_refuses_cal_save_without_emitting_tx() {
+        let channels = spawn_vi_tracer_worker();
+        channels
+            .cmd_tx
+            .send(ViTracerCommand::ManualBusOp {
+                target_label: "SMU-1".to_string(),
+                endpoint: EndpointConfig::Simulated {
+                    profile: "Keithley 2600 Series".to_string(),
+                    pad: 26,
+                },
+                op: ManualBusOpKind::Write,
+                command: "smua.cal.save()".to_string(),
+                timeout_ms: 1000,
+            })
+            .expect("send manual bus op");
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut bus_dirs = Vec::new();
+        let mut got_err = false;
+        while Instant::now() < deadline {
+            match channels.ev_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(ViTracerEvent::Bus(ev)) => bus_dirs.push(ev.direction),
+                Ok(ViTracerEvent::ManualBusResult { reply, .. }) => {
+                    assert!(reply.is_err(), "smua.cal.save() must be refused: {reply:?}");
+                    got_err = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(got_err, "expected ManualBusResult error");
+        assert!(
+            !bus_dirs.contains(&BusDirection::Tx),
+            "refused command must never be emitted as Tx: {bus_dirs:?}"
+        );
+        assert!(
+            bus_dirs.contains(&BusDirection::GateRefused),
+            "refused command must be emitted as GateRefused: {bus_dirs:?}"
+        );
     }
 }

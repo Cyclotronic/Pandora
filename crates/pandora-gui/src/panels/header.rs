@@ -453,7 +453,7 @@ impl HeaderPanel {
 
             // Self-contained Integrated Help button in 57xxCal, DatronCal, and 3458aStudy
             let help_lbl = match app.flavor {
-                AppFlavor::Cal57xx | AppFlavor::Datron4708 => "Help & Wiring",
+                AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => "Help & Wiring",
                 AppFlavor::Study3458a => "Help",
             };
             let help_btn = egui::Button::new(
@@ -1352,7 +1352,7 @@ impl HeaderPanel {
                                         pandora_core::CalibratorModel::Datron4808
                                             | pandora_core::CalibratorModel::Datron4708
                                     )
-                                    || app.flavor == AppFlavor::Datron4708;
+                                    || app.is_datron_active();
                                 let is_unknown = matches!(
                                     cs.state_certainty,
                                     pandora_instruments::HardwareStateCertainty::Unknown { .. }
@@ -1753,11 +1753,10 @@ impl HeaderPanel {
                                 };
                                 Self::draw_vfd_annunciator_row(ui, &vfd, inner_w, &tiles);
                             } else {
-                                let offline_title = match app.flavor {
-                                    AppFlavor::Datron4708 => {
-                                        "Datron / Wavetek 4708 / 4808 Calibrator"
-                                    }
-                                    _ => "Fluke 5700 / 5720 / 5730A Calibrator",
+                                let offline_title = if app.is_datron_active() {
+                                    "Datron / Wavetek 4708 / 4808 Calibrator"
+                                } else {
+                                    "Fluke 5700 / 5720 / 5730A Calibrator"
                                 };
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(inner_w, 24.0),

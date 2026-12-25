@@ -72,12 +72,13 @@ pub enum WorkspaceTab {
     AcFlatness = 6,
     WbvTest = 7,
     Vault = 8,
-    GpibMonitor = 9,
-    WebAndService = 10,
+    DeepCalAnalyzer = 9,
+    GpibMonitor = 10,
+    WebAndService = 11,
 }
 
 impl WorkspaceTab {
-    pub const ALL_CALIBRATOR: [Self; 11] = [
+    pub const ALL_CALIBRATOR: [Self; 12] = [
         Self::Connect,
         Self::Workflow,
         Self::TestPointProtocol,
@@ -87,6 +88,7 @@ impl WorkspaceTab {
         Self::AcFlatness,
         Self::WbvTest,
         Self::Vault,
+        Self::DeepCalAnalyzer,
         Self::GpibMonitor,
         Self::WebAndService,
     ];
@@ -848,6 +850,7 @@ pub struct Cal5700App {
 
     // Automated Visual QA Tour & Service/Linearity/AC Flatness Workspaces
     pub service_linearity_ws: CalCheckAndLinearityWorkspace,
+    pub deep_cal_analyzer: crate::panels::cal_deep_analyzer_ui::CalDeepAnalyzerPanel,
     pub ac_flatness_ws: AcFlatnessPanel,
     pub wbv_test_ws: AcFlatnessPanel,
     pub screenshot_tour: Option<ScreenshotTour>,
@@ -908,12 +911,164 @@ impl Cal5700App {
         }
     }
 
+    /// Returns `true` when the currently active calibrator model belongs to the Datron 4708/4808 family.
+    /// In unified `Pandora-Calibration`, this follows the runtime-selected calibrator rather than
+    /// a compile-time binary flavor.
+    pub fn is_datron_active(&self) -> bool {
+        self.config.calibrator_family.is_datron()
+    }
+
+    /// Returns `true` when the currently active calibrator model belongs to the Fluke 57xx family.
+    pub fn is_fluke_active(&self) -> bool {
+        self.config.calibrator_family.is_fluke()
+    }
+
+    /// Safely switches the active calibrator family/model at runtime in `Pandora-Calibration`:
+    /// - Blocks switching while any campaign, sweep, or service operation is active.
+    /// - Saves the outgoing model's GPIB endpoint, hardware options, and custom test points
+    ///   into its dedicated `CalibratorSubProfile`.
+    /// - Immediately disarms write-gates, HV unlock, and `confirm_reset_tw_armed`, and clears
+    ///   runtime calibrator state without issuing any GPIB/VISA probe.
+    /// - Restores the incoming model's saved sub-profile (or clean model defaults).
+    pub fn switch_calibrator_family(&mut self, new_family: CalibratorFamily) -> bool {
+        let old_family = self.config.calibrator_family;
+        if old_family == new_family {
+            return true;
+        }
+        if self.phase_status.3 || self.service_op_progress.is_some() {
+            self.push_log(
+                LogLevel::Warn,
+                "Cannot switch calibrator while an operation or campaign is active. Stop/Standby first.".to_string(),
+            );
+            return false;
+        }
+
+        // 1. Save outgoing model sub-profile
+        let old_profile = crate::presets::CalibratorSubProfile {
+            calibrator_endpoint: self.cal_ep_form.clone(),
+            calibrator_tag: self.config.user_tags.calibrator.clone(),
+            current_post: self.config.current_post,
+            datron_opt_20_acv: self.config.datron_opt_20_acv,
+            datron_opt_30_hv_1000v: self.config.datron_opt_30_hv_1000v,
+            datron_opt_40_current: self.config.datron_opt_40_current,
+            datron_opt_50_resistance: self.config.datron_opt_50_resistance,
+            datron_opt_60_current_10a: self.config.datron_opt_60_current_10a,
+            datron_opt_70_wideband: self.config.datron_opt_70_wideband,
+            custom_points: self.config.custom_points.clone(),
+            gpib_default_query: self.console_query.clone(),
+        };
+        self.profiles_store
+            .calibrator_sub_profiles
+            .insert(old_family.sub_profile_key().to_string(), old_profile);
+
+        // 2. Disarm all safety / write-gate / adjustment armed states & clear live telemetry
+        self.config.perform_adjustment = false;
+        self.config.allow_hv_above_100v = false;
+        self.confirm_reset_tw_armed = false;
+        self.calibrator_state = None;
+        self.calibrator_unknown_reason = None;
+        self.active_meter_bezel_5790a = false;
+        self.config.calibrator_family = new_family;
+        if self.config.operation_mode.writes_nvm() {
+            self.config.operation_mode = OperationMode::BasicCalibration;
+        }
+
+        // 3. Restore saved sub-profile for `new_family`, or apply clean model defaults (zero probing!)
+        let start_in_sim = self.cal_ep_form.backend_idx == 4;
+        if let Some(saved) = self
+            .profiles_store
+            .calibrator_sub_profiles
+            .get(new_family.sub_profile_key())
+            .cloned()
+        {
+            self.cal_ep_form = saved.calibrator_endpoint;
+            self.config.user_tags.calibrator = saved.calibrator_tag;
+            self.config.current_post = saved.current_post;
+            self.config.datron_opt_20_acv = saved.datron_opt_20_acv;
+            self.config.datron_opt_30_hv_1000v = saved.datron_opt_30_hv_1000v;
+            self.config.datron_opt_40_current = saved.datron_opt_40_current;
+            self.config.datron_opt_50_resistance = saved.datron_opt_50_resistance;
+            self.config.datron_opt_60_current_10a = saved.datron_opt_60_current_10a;
+            self.config.datron_opt_70_wideband = saved.datron_opt_70_wideband;
+            if !saved.custom_points.is_empty() {
+                self.config.custom_points = saved.custom_points;
+            } else {
+                self.reset_default_points_for_active_family();
+            }
+            if !saved.gpib_default_query.trim().is_empty() {
+                self.console_query = saved.gpib_default_query;
+            } else {
+                self.console_query = if new_family.is_datron() {
+                    "V3=".to_string()
+                } else {
+                    "*IDN?".to_string()
+                };
+            }
+        } else {
+            self.cal_ep_form = if new_family.is_datron() {
+                EndpointFormState::default_datron(start_in_sim)
+            } else {
+                EndpointFormState::default_calibrator(start_in_sim)
+            };
+            if new_family == CalibratorFamily::Datron4708 {
+                self.cal_ep_form.sim_profile = "4708".to_string();
+            } else if new_family == CalibratorFamily::Datron4808 {
+                self.cal_ep_form.sim_profile = "4808".to_string();
+            } else {
+                self.cal_ep_form.sim_profile = new_family.sub_profile_key().to_string();
+            }
+            self.config.current_post = pandora_core::CurrentPostChoice::Aux;
+            self.console_query = if new_family.is_datron() {
+                "V3=".to_string()
+            } else {
+                "*IDN?".to_string()
+            };
+            self.reset_default_points_for_active_family();
+        }
+
+        // If switching away from Fluke while on DeepCalAnalyzer, stay valid (works for all S/Ns).
+        self.sync_config_from_forms();
+        self.persist_local_state();
+        self.push_log(
+            LogLevel::Info,
+            format!(
+                "Switched active calibrator to {} (write-gates disarmed; no hardware probed until connect)",
+                new_family.label()
+            ),
+        );
+        true
+    }
+
+    fn reset_default_points_for_active_family(&mut self) {
+        if self.config.calibrator_family.is_datron() {
+            let dm = if self.config.calibrator_family == CalibratorFamily::Datron4708 {
+                pandora_instruments::DatronModel::Datron4708
+            } else {
+                pandora_instruments::DatronModel::Datron4808
+            };
+            self.config.custom_points = pandora_core::protocol::default_editable_points_for_datron(
+                dm,
+                pandora_core::datron_specs::DatronSpecInterval::Year1,
+                false,
+            );
+        } else {
+            self.config.custom_points = pandora_core::default_editable_points_for_profile(
+                pandora_core::manual_specs::VerificationPointProfile::ServiceManual,
+            );
+            pandora_core::backfill_missing_custom_point_functions(
+                &mut self.config.custom_points,
+                self.config.point_profile,
+            );
+        }
+    }
+
     /// Opens the self-contained Integrated In-App Help & Wiring Manual directly inside the native GUI
     /// at the chapter matching `anchor` (zero external files or `file://` path dependencies!).
     pub fn open_wiring_help_guide(&mut self, _ctx: &egui::Context, anchor: &str) {
         let key = anchor.trim().trim_start_matches('#').to_ascii_lowercase();
+        let is_datron = self.is_datron_active();
         self.wiring_guide_tab = match self.flavor {
-            AppFlavor::Cal57xx => {
+            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 if !is_datron => {
                 if key.contains("model") {
                     11
                 } else if key.contains("pentahose") {
@@ -940,7 +1095,7 @@ impl Cal5700App {
                     0 // Overview & Warm-Up
                 }
             }
-            AppFlavor::Datron4708 => {
+            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 if key.contains("opt") || key.contains("4600") {
                     4
                 } else if key.contains("sec") || key.contains("cal") || key.contains("w1") {
@@ -1041,7 +1196,7 @@ impl Cal5700App {
                 .or_else(|| self.cal72_slots.first())
                 .map(|s| s.ep_form.clone())
                 .unwrap_or_else(|| self.meter_ep_form.clone()),
-            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 if self.meter_ep_form.backend_idx != 4 {
                     self.meter_ep_form.clone()
                 } else if self.cal_ep_form.backend_idx != 4 {
@@ -1054,7 +1209,7 @@ impl Cal5700App {
         self.monitor_subtab = 1;
         match self.flavor {
             AppFlavor::Study3458a => self.drift_subview = DriftLabSubView::GpibBusMonitor,
-            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 self.active_workspace = WorkspaceTab::GpibMonitor;
             }
         }
@@ -1067,7 +1222,7 @@ impl Cal5700App {
             }
             Some(GpibScannerReturnTarget::BenchConnection) | None => match self.flavor {
                 AppFlavor::Study3458a => self.drift_subview = DriftLabSubView::SetupAndSchedule,
-                AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                     self.active_workspace = WorkspaceTab::Connect;
                 }
             },
@@ -1076,7 +1231,7 @@ impl Cal5700App {
 
     pub fn open_web_and_service_tab(&mut self) {
         match self.flavor {
-            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 self.active_workspace = WorkspaceTab::WebAndService
             }
             AppFlavor::Study3458a => self.drift_subview = DriftLabSubView::WebAndService,
@@ -1165,7 +1320,9 @@ impl Cal5700App {
             .unwrap_or_else(|_| "metrology".to_string());
         let detected_lan_ip = detect_primary_lan_ipv4();
         let top_area = match flavor {
-            AppFlavor::Cal57xx | AppFlavor::Datron4708 => TopFunctionalArea::Calibration,
+            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                TopFunctionalArea::Calibration
+            }
             AppFlavor::Study3458a => TopFunctionalArea::DriftLab,
         };
         let web_security = WebSecurityConfig {
@@ -1323,7 +1480,7 @@ impl Cal5700App {
             console_query: match flavor {
                 AppFlavor::Study3458a => "ID?".to_string(),
                 AppFlavor::Datron4708 => "V3=".to_string(),
-                AppFlavor::Cal57xx => "*IDN?".to_string(),
+                AppFlavor::Calibration | AppFlavor::Cal57xx => "*IDN?".to_string(),
             },
             console_last_reply: None,
             vault_diff: None,
@@ -1450,6 +1607,7 @@ impl Cal5700App {
             service_op_rx: None,
             service_preview_tab: 0,
             service_linearity_ws: CalCheckAndLinearityWorkspace::default(),
+            deep_cal_analyzer: crate::panels::cal_deep_analyzer_ui::CalDeepAnalyzerPanel::default(),
             ac_flatness_ws: AcFlatnessPanel::default(),
             wbv_test_ws: AcFlatnessPanel::new_wbv(),
             screenshot_tour: None,
@@ -1680,7 +1838,7 @@ impl Cal5700App {
                         start_immediately,
                     });
             }
-            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 if self.phase_status.3 {
                     self.channels.trigger_emergency_standby();
                 }
@@ -2498,6 +2656,7 @@ impl Cal5700App {
             self.config.cable_harness = snap.cable_harness;
             if let Some(saved_fam) = snap.calibrator_family {
                 let fam_matches_flavor = match self.flavor {
+                    AppFlavor::Calibration => true,
                     AppFlavor::Datron4708 => saved_fam.is_datron(),
                     AppFlavor::Cal57xx => !saved_fam.is_datron(),
                     AppFlavor::Study3458a => true,
@@ -3229,7 +3388,7 @@ impl Cal5700App {
         );
 
         match self.flavor {
-            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 let _ = writeln!(buf, "[Configuration]");
                 let _ = writeln!(
                     buf,
@@ -5056,14 +5215,16 @@ impl Cal5700App {
         ];
 
         let total_steps = match self.flavor {
-            AppFlavor::Cal57xx => cal57xx_plan.len(),
+            AppFlavor::Calibration | AppFlavor::Cal57xx => cal57xx_plan.len(),
             AppFlavor::Datron4708 => datron_plan.len(),
             AppFlavor::Study3458a => study3458a_plan.len(),
         };
 
         if let Some(img) = received_img {
             let filename_opt = match self.flavor {
-                AppFlavor::Cal57xx => cal57xx_plan.get(tour.step).map(|t| t.4),
+                AppFlavor::Calibration | AppFlavor::Cal57xx => {
+                    cal57xx_plan.get(tour.step).map(|t| t.4)
+                }
                 AppFlavor::Datron4708 => datron_plan.get(tour.step).map(|t| t.4),
                 AppFlavor::Study3458a => study3458a_plan.get(tour.step).map(|t| t.5),
             };
@@ -5082,8 +5243,8 @@ impl Cal5700App {
         }
 
         match self.flavor {
-            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
-                let active_plan = if self.flavor == AppFlavor::Datron4708 {
+            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                let active_plan = if self.config.calibrator_family.is_datron() {
                     datron_plan
                 } else {
                     cal57xx_plan
@@ -5452,7 +5613,7 @@ impl Cal5700App {
             .iter()
             .filter(|p| p.enabled)
             .count();
-        let nav_items: [(WorkspaceTab, &str, Option<String>); 11] = [
+        let nav_items: [(WorkspaceTab, &str, Option<String>); 12] = [
             (
                 WorkspaceTab::Connect,
                 "Bench Connection",
@@ -5521,6 +5682,15 @@ impl Cal5700App {
                         .map(|d| format!("{} Δ", d.changed_count))
                         .unwrap_or_else(|| "SVC".to_string()),
                 ),
+            ),
+            (
+                WorkspaceTab::DeepCalAnalyzer,
+                "Deep Cal Analyzer",
+                Some(if self.deep_cal_analyzer.discovered_stores.is_empty() {
+                    "A/B".to_string()
+                } else {
+                    format!("{} S/N", self.deep_cal_analyzer.discovered_stores.len())
+                }),
             ),
             (
                 WorkspaceTab::GpibMonitor,
@@ -5890,7 +6060,9 @@ impl Cal5700App {
         self.cal72_pointer_over_plot = false;
         let pal = self.palette();
         self.top_area = match self.flavor {
-            AppFlavor::Cal57xx | AppFlavor::Datron4708 => TopFunctionalArea::Calibration,
+            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                TopFunctionalArea::Calibration
+            }
             AppFlavor::Study3458a => TopFunctionalArea::DriftLab,
         };
 
@@ -6043,7 +6215,9 @@ impl Cal5700App {
         // 3. Persistent (and hideable) Left Navigation Rail (never hijacked by plot subtabs!)
         if !self.left_panel_collapsed {
             let rail_id = match self.flavor {
-                AppFlavor::Cal57xx | AppFlavor::Datron4708 => "cal_workspace_rail",
+                AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                    "cal_workspace_rail"
+                }
                 AppFlavor::Study3458a => "drift_lab_rail",
             };
             egui::SidePanel::left(rail_id)
@@ -6059,7 +6233,9 @@ impl Cal5700App {
                 .show(ctx, |ui| {
                     ui.set_max_width(ui.available_width());
                     let needed = match self.flavor {
-                        AppFlavor::Cal57xx | AppFlavor::Datron4708 => 760.0,
+                        AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                            800.0
+                        }
                         AppFlavor::Study3458a => 500.0 + 56.0 * self.cal72_slots.len() as f32,
                     };
                     let height = ui.available_height().max(needed);
@@ -6220,92 +6396,120 @@ impl Cal5700App {
                 }
 
                 match self.flavor {
-                    AppFlavor::Cal57xx | AppFlavor::Datron4708 => match self.active_workspace {
-                        WorkspaceTab::Connect => ConnectionPanel::show(self, ui, &pal),
-                        WorkspaceTab::Workflow => {
-                            SequencerPanel::show_calibration_settings(self, ui, &pal);
+                    AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                        match self.active_workspace {
+                            WorkspaceTab::Connect => ConnectionPanel::show(self, ui, &pal),
+                            WorkspaceTab::Workflow => {
+                                SequencerPanel::show_calibration_settings(self, ui, &pal);
+                            }
+                            WorkspaceTab::TestPointProtocol => {
+                                SequencerPanel::show_test_point_protocol(self, ui, &pal);
+                            }
+                            WorkspaceTab::GraphAndResults => {
+                                self.show_graph_and_results(ui, &pal);
+                            }
+                            WorkspaceTab::Adjustments => {
+                                SequencerPanel::show_adjustments(self, ui, &pal);
+                            }
+                            WorkspaceTab::ServiceAndLinearity => {
+                                self.sync_config_from_forms();
+                                self.service_linearity_ws.show_linearity_only(
+                                    ui,
+                                    &pal,
+                                    &self.config,
+                                    &self.channels,
+                                    self.calibrator_state.as_ref(),
+                                    self.meter_state.as_ref(),
+                                    self.meter_5790a_state.as_ref(),
+                                    self.phase_status.3 || self.service_op_progress.is_some(),
+                                    self.campaign_paused,
+                                );
+                                self.last_inner_split_bottom_rect =
+                                    self.service_linearity_ws.linearity.last_table_panel_rect;
+                            }
+                            WorkspaceTab::AcFlatness => {
+                                self.sync_config_from_forms();
+                                self.ac_flatness_ws.show(
+                                    ui,
+                                    &pal,
+                                    &self.config,
+                                    &self.channels,
+                                    self.calibrator_state.as_ref(),
+                                    self.meter_state.as_ref(),
+                                    self.meter_5790a_state.as_ref(),
+                                    self.phase_status.3 || self.service_op_progress.is_some(),
+                                    self.campaign_paused,
+                                );
+                                self.last_inner_split_bottom_rect =
+                                    self.ac_flatness_ws.last_table_panel_rect;
+                            }
+                            WorkspaceTab::WbvTest => {
+                                self.sync_config_from_forms();
+                                self.wbv_test_ws.show(
+                                    ui,
+                                    &pal,
+                                    &self.config,
+                                    &self.channels,
+                                    self.calibrator_state.as_ref(),
+                                    self.meter_state.as_ref(),
+                                    self.meter_5790a_state.as_ref(),
+                                    self.phase_status.3 || self.service_op_progress.is_some(),
+                                    self.campaign_paused,
+                                );
+                                self.last_inner_split_bottom_rect =
+                                    self.wbv_test_ws.last_table_panel_rect;
+                            }
+                            WorkspaceTab::Vault => {
+                                self.sync_config_from_forms();
+                                egui::ScrollArea::vertical()
+                                    .id_salt("service_and_backups_scroll")
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        self.service_linearity_ws.service.show(
+                                            ui,
+                                            &pal,
+                                            &self.config,
+                                            &self.channels,
+                                            self.calibrator_state.as_ref(),
+                                            &self.completed_results,
+                                            self.phase_status.3
+                                                || self.service_op_progress.is_some(),
+                                        );
+                                        ui.add_space(14.0);
+                                        ui.separator();
+                                        ui.add_space(10.0);
+                                        VaultPanel::show(self, ui, &pal);
+                                    });
+                            }
+                            WorkspaceTab::DeepCalAnalyzer => {
+                                let out_dir = PathBuf::from(self.output_dir_text.trim());
+                                let active_model = self
+                                    .calibrator_state
+                                    .as_ref()
+                                    .map(|c| format!("{:?}", c.model))
+                                    .unwrap_or_else(|| {
+                                        self.config.calibrator_family.label().to_string()
+                                    });
+                                let active_serial = self
+                                    .calibrator_state
+                                    .as_ref()
+                                    .map(|c| c.serial.clone())
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or_else(|| "UNKNOWN".to_string());
+                                self.deep_cal_analyzer.show(
+                                    ui,
+                                    &pal,
+                                    &out_dir,
+                                    &self.service_linearity_ws.service.history_rows,
+                                    &self.service_linearity_ws.service.cal_history_rows,
+                                    &active_model,
+                                    &active_serial,
+                                );
+                            }
+                            WorkspaceTab::GpibMonitor => GpibMonitor::show(self, ui, &pal),
+                            WorkspaceTab::WebAndService => ServicePanel::show(self, ui, &pal),
                         }
-                        WorkspaceTab::TestPointProtocol => {
-                            SequencerPanel::show_test_point_protocol(self, ui, &pal);
-                        }
-                        WorkspaceTab::GraphAndResults => {
-                            self.show_graph_and_results(ui, &pal);
-                        }
-                        WorkspaceTab::Adjustments => {
-                            SequencerPanel::show_adjustments(self, ui, &pal);
-                        }
-                        WorkspaceTab::ServiceAndLinearity => {
-                            self.sync_config_from_forms();
-                            self.service_linearity_ws.show_linearity_only(
-                                ui,
-                                &pal,
-                                &self.config,
-                                &self.channels,
-                                self.calibrator_state.as_ref(),
-                                self.meter_state.as_ref(),
-                                self.meter_5790a_state.as_ref(),
-                                self.phase_status.3 || self.service_op_progress.is_some(),
-                                self.campaign_paused,
-                            );
-                            self.last_inner_split_bottom_rect =
-                                self.service_linearity_ws.linearity.last_table_panel_rect;
-                        }
-                        WorkspaceTab::AcFlatness => {
-                            self.sync_config_from_forms();
-                            self.ac_flatness_ws.show(
-                                ui,
-                                &pal,
-                                &self.config,
-                                &self.channels,
-                                self.calibrator_state.as_ref(),
-                                self.meter_state.as_ref(),
-                                self.meter_5790a_state.as_ref(),
-                                self.phase_status.3 || self.service_op_progress.is_some(),
-                                self.campaign_paused,
-                            );
-                            self.last_inner_split_bottom_rect =
-                                self.ac_flatness_ws.last_table_panel_rect;
-                        }
-                        WorkspaceTab::WbvTest => {
-                            self.sync_config_from_forms();
-                            self.wbv_test_ws.show(
-                                ui,
-                                &pal,
-                                &self.config,
-                                &self.channels,
-                                self.calibrator_state.as_ref(),
-                                self.meter_state.as_ref(),
-                                self.meter_5790a_state.as_ref(),
-                                self.phase_status.3 || self.service_op_progress.is_some(),
-                                self.campaign_paused,
-                            );
-                            self.last_inner_split_bottom_rect =
-                                self.wbv_test_ws.last_table_panel_rect;
-                        }
-                        WorkspaceTab::Vault => {
-                            self.sync_config_from_forms();
-                            egui::ScrollArea::vertical()
-                                .id_salt("service_and_backups_scroll")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    self.service_linearity_ws.service.show(
-                                        ui,
-                                        &pal,
-                                        &self.config,
-                                        &self.channels,
-                                        self.calibrator_state.as_ref(),
-                                        &self.completed_results,
-                                        self.phase_status.3 || self.service_op_progress.is_some(),
-                                    );
-                                    ui.add_space(14.0);
-                                    ui.separator();
-                                    ui.add_space(10.0);
-                                    VaultPanel::show(self, ui, &pal);
-                                });
-                        }
-                        WorkspaceTab::GpibMonitor => GpibMonitor::show(self, ui, &pal),
-                        WorkspaceTab::WebAndService => ServicePanel::show(self, ui, &pal),
-                    },
+                    }
                     AppFlavor::Study3458a => match self.drift_subview {
                         DriftLabSubView::GpibBusMonitor => GpibMonitor::show(self, ui, &pal),
                         DriftLabSubView::WebAndService => ServicePanel::show(self, ui, &pal),
@@ -6935,9 +7139,38 @@ impl Cal5700App {
             EngineEvent::CalCheckCompleted(summary) => {
                 self.service_op_progress = None;
                 let out_dir = PathBuf::from(self.output_dir_text.trim());
+                let is_cal_shifts = summary.is_cal_report;
+                let isolated_rows: Vec<pandora_core::CalCheckHistoryRow> = summary
+                    .shifts
+                    .iter()
+                    .filter(|s| s.shift_ppm_or_val.is_finite())
+                    .map(|s| pandora_core::CalCheckHistoryRow {
+                        captured_at_utc: summary.captured_at_utc.clone(),
+                        model: summary.model.clone(),
+                        serial: summary.serial.clone(),
+                        firmware: summary.firmware.clone(),
+                        cal_date: summary.cal_date.clone(),
+                        zero_date: summary.zero_date.clone(),
+                        cal_days: summary.cal_days,
+                        cal_temp_c: summary.cal_temp_c,
+                        constant_or_range: s.constant_or_range.clone(),
+                        shift_ppm_or_val: s.shift_ppm_or_val,
+                        fault_count: summary.faults.len(),
+                    })
+                    .collect();
+                if !isolated_rows.is_empty() {
+                    let _ = pandora_core::append_rows_to_isolated_sn_store(
+                        &out_dir,
+                        &summary.model,
+                        &summary.serial,
+                        is_cal_shifts,
+                        &isolated_rows,
+                    );
+                }
                 self.service_linearity_ws
                     .service
                     .on_calcheck_completed(summary, &out_dir);
+                self.deep_cal_analyzer.refresh_stores(&out_dir);
             }
             EngineEvent::SelfTestCompleted {
                 status_code,
@@ -7288,7 +7521,7 @@ mod tests {
                 app.theme_mode = mode;
                 app.style_dirty = true;
                 match flavor {
-                    AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                    AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                         for ws in WorkspaceTab::ALL_CALIBRATOR {
                             app.active_workspace = ws;
                             let _ = ctx.run(egui::RawInput::default(), |ctx| {
@@ -7440,7 +7673,9 @@ mod tests {
             app.show_pyvisa_drawer = true;
 
             let tabs: Vec<WorkspaceTab> = match flavor {
-                AppFlavor::Cal57xx | AppFlavor::Datron4708 => WorkspaceTab::ALL_CALIBRATOR.to_vec(),
+                AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                    WorkspaceTab::ALL_CALIBRATOR.to_vec()
+                }
                 AppFlavor::Study3458a => vec![WorkspaceTab::Connect],
             };
 

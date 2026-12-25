@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," />
 <title>Pandora - Electrical Metrology &amp; 3458A Stability Console</title>
 <style>
   :root[data-theme="dark"] {
@@ -481,10 +482,17 @@ function formatElapsedTick(secs, spanSecs) {
   return `${v.toFixed(dec)} ${unit}`;
 }
 
+function sampleCal72(p) {
+  if (!p) return null;
+  const v = p.cal72 != null ? p.cal72 : p.cal72_value;
+  return v != null ? v : null;
+}
+
 function isValidCal72WebSample(p) {
   if (!p) return false;
   if (String(p.event_kind || '').toUpperCase() === 'FAULT') return false;
-  return p.cal72_value != null && Number.isFinite(p.cal72_value) && Math.abs(p.cal72_value) > 1e-12;
+  const v = sampleCal72(p);
+  return v != null && Number.isFinite(v) && Math.abs(v) > 1e-12;
 }
 
 function formatEpochUtcDisplay(isoStr) {
@@ -542,7 +550,7 @@ function getEpochSamples(sl, slotIdx) {
   const ep = resolveSlotEpochIdx(sl, epochMs);
   if (ep < 0) return [];
   const orig = sl.samples[ep];
-  const c0 = isValidCal72WebSample(orig) ? orig.cal72_value : null;
+  const c0 = isValidCal72WebSample(orig) ? sampleCal72(orig) : null;
   const baseH = orig.elapsed_hours || 0;
   const basePpm = orig.cal72_ppm || 0;
   return sl.samples.slice(ep).map((p, k) => {
@@ -550,8 +558,9 @@ function getEpochSamples(sl, slotIdx) {
     const eh = (Number.isFinite(epochMs) && Number.isFinite(tMs))
       ? Math.max(0, (tMs - epochMs) / 3600000)
       : Math.max(0, (p.elapsed_hours || 0) - baseH);
+    const pv = sampleCal72(p);
     const ppm = isValidCal72WebSample(p)
-      ? ((c0 != null) ? ((p.cal72_value - c0) / c0) * 1e6 : ((p.cal72_ppm || 0) - basePpm))
+      ? ((c0 != null && pv != null) ? ((pv - c0) / c0) * 1e6 : ((p.cal72_ppm || 0) - basePpm))
       : NaN;
     return { origIdx: ep + k, p, elapsed_hours: eh, cal72_ppm: ppm };
   });
@@ -1269,9 +1278,12 @@ function renderStackedMonitor(main, st) {
 
   const existingTable = document.getElementById('tbl-health-summary');
   const existingBody = document.getElementById('tbl-health-summary-body');
+  const existingGateHost = document.getElementById('drift-gate-host');
   const isTableLive = existingTable && isTableSelectionLive(existingTable);
+  const gateHtml = renderPendingGateCard(st);
 
   if (existingTable && existingBody && document.getElementById('cv-stack-1')) {
+    if (existingGateHost) existingGateHost.innerHTML = gateHtml;
     if (isTableLive) {
       pendingTableUpdate = true;
     } else {
@@ -1279,6 +1291,7 @@ function renderStackedMonitor(main, st) {
     }
   } else {
     main.innerHTML = `
+      <div id="drift-gate-host">${gateHtml}</div>
       <div class="card">
         <div class="toolbar">
           <span class="card-title" style="margin:0">Synchronized Stacked Stability Graphs</span>
@@ -1486,6 +1499,7 @@ function renderDeepAnalyzer(main, st, idx) {
   }
 
   main.innerHTML = `
+    ${renderPendingGateCard(st)}
     <div class="card">
       <div class="toolbar">
         <button onclick="S.driftSub='stack';render()">&lt;- Stacked Monitor</button>
@@ -2585,10 +2599,10 @@ function renderAcFlatnessTabHtml(st, isWbv) {
     <td>${r.is_reference_point ? '<span class="chip chip-pass">REF</span>' : (idx + 1)}</td>
     <td class="mono">${Number(r.programmed_amplitude||0).toPrecision(5)} ${esc(r.unit||'V')}</td>
     <td class="mono">${Number(r.programmed_freq_hz||0).toFixed(1)} Hz</td>
-    <td class="mono">${Number(r.measured_mean||0).toPrecision(8)}</td>
+    <td class="mono">${Number(r.measured_mean||0).toFixed(8)} ${esc(r.unit||'')}</td>
     <td class="mono">${fmtSigned(r.error_ppm||0, 2)} ppm</td>
     <td class="mono">${r.flatness_vs_ref_ppm != null ? fmtSigned(r.flatness_vs_ref_ppm, 2)+' ppm' : '—'}</td>
-    <td class="mono">${fmtSigned((r.error_db||0)*1000, 2)} mdB</td>
+    <td class="mono">${r.error_db != null && Number.isFinite(Number(r.error_db)) ? fmtSigned(Number(r.error_db)*1000, 2)+' mdB' : '—'}</td>
     <td class="mono">${Number(r.stdev_ppm||0).toFixed(2)} ppm</td>
   </tr>`).join('');
   return `
@@ -2596,7 +2610,7 @@ function renderAcFlatnessTabHtml(st, isWbv) {
       <div class="card-title" id="${pfx}-card-title">${renderAcFlatnessTitleInner(st, isWbv)}</div>
       <div class="toolbar" style="font-size:12.5px">
         ${isWbv ? '' : `<label>Func: <select id="${pfx}-func"><option value="ACV" ${sw.function!=='ACI'?'selected':''}>ACV</option><option value="ACI" ${sw.function==='ACI'?'selected':''}>ACI</option></select></label>`}
-        <label>Detector: <select id="${pfx}-meter" onchange="saveWebAcFlatnessConfig(${isWbv})"><option value="hp3458_a" ${!is5790?'selected':''}>HP 3458A</option><option value="fluke5790_a" ${is5790?'selected':''}>Fluke 5790A/B</option></select></label>
+        <label>Detector: <select id="${pfx}-meter" onchange="saveWebAcFlatnessConfig(${isWbv})">${isWbv ? `<option value="fluke5790_a" selected>Fluke 5790A/B</option>` : `<option value="hp3458_a" ${!is5790?'selected':''}>HP 3458A</option><option value="fluke5790_a" ${is5790?'selected':''}>Fluke 5790A/B</option>`}</select></label>
         <label>Meter Range: <select id="${pfx}-dmmrng">${dmmRanges.map(([v,l])=>`<option value="${v}" ${String(sw.dmm_range_override ?? '')===v?'selected':''}>${esc(l)}</option>`).join('')}</select></label>
         ${is5790 ? `
           <label>5790A Input: <select id="${pfx}-5790in">
@@ -3138,16 +3152,16 @@ function renderCalArea(main, st) {
       </div>
       <div class="toolbar" style="font-size:12.5px">
         <label>Calibrator Family: <select id="cfg-cal-fam">${famOpts.map(([k,l])=>`<option value="${k}" ${rc.calibrator_family===k?'selected':''}>${l}</option>`).join('')}</select></label>
-        <label>Spec Interval: <select id="cfg-spec-iv"><option value="hours24" ${specIv==='hours24'?'selected':''}>24 Hours</option><option value="days90" ${specIv==='days90'?'selected':''}>90 Days</option><option value="year1" ${specIv==='year1'?'selected':''}>1 Year</option></select></label>
+        <label>Spec Interval: <select id="cfg-spec-iv"><option value="Hours24" ${specIv==='hours24'?'selected':''}>24 Hours</option><option value="Days90" ${specIv==='days90'?'selected':''}>90 Days</option><option value="Year1" ${specIv==='year1'?'selected':''}>1 Year</option><option value="Years2" ${specIv==='years2'?'selected':''}>2 Years</option></select></label>
         <label>3458A Tier: <select id="cfg-3458-tier"><option value="standard" ${mTier==='standard'?'selected':''}>Standard (8 ppm/yr)</option><option value="opt002" ${mTier==='opt002'?'selected':''}>Opt 002 (4 ppm/yr)</option><option value="hfl" ${mTier==='hfl'?'selected':''}>HFL (2 ppm/yr)</option></select></label>
         <label>OCOMP: <select id="cfg-ocomp"><option value="auto" ${ocomp==='auto'?'selected':''}>Auto (&lt;=100kΩ)</option><option value="on" ${ocomp==='on'?'selected':''}>Always ON</option><option value="off" ${ocomp==='off'?'selected':''}>OFF</option></select></label>
         <label>Current Post: <select id="cfg-cur-post"><option value="normal" ${curPost==='normal'?'selected':''}>Normal</option><option value="aux" ${curPost==='aux'?'selected':''}>AUX</option><option value="boost5725_a" ${curPost==='boost5725_a'?'selected':''}>5725A Boost</option></select></label>
       </div>
       <div class="toolbar" style="font-size:13px">
-        <label>DC / Ohms NPLC: <input id="cfg-nplc" type="number" step="any" style="width:86px" value="${rc.nplc ?? 10}"/></label>
-        <label>3458A AC Aperture (APER s): <input id="cfg-aper" type="number" step="any" style="width:94px" value="${rc.ac_aperture_secs ?? 0.01}"/></label>
-        <label>Samples: <input id="cfg-reads" type="number" style="width:72px" value="${rc.readings_per_point ?? 10}"/></label>
-        <label>Reject First: <input id="cfg-rej" type="number" style="width:68px" value="${rc.discard_first_readings ?? 2}"/></label>
+        <label>DC / Ohms NPLC: <input id="cfg-nplc" type="number" min="0.001" max="1000" step="any" style="width:86px" value="${rc.nplc ?? 10}"/></label>
+        <label>3458A AC Aperture (APER s): <input id="cfg-aper" type="number" min="0.0000005" max="1" step="any" style="width:94px" value="${rc.ac_aperture_secs ?? 0.01}"/></label>
+        <label>Samples: <input id="cfg-reads" type="number" min="1" max="1000000" style="width:72px" value="${rc.readings_per_point ?? 10}"/></label>
+        <label>Reject First: <input id="cfg-rej" type="number" min="0" max="999999" style="width:68px" value="${rc.discard_first_readings ?? 2}"/></label>
       </div>
       <div class="toolbar" style="font-size:13px">
         <strong>Detectors &amp; 5790A:</strong>
@@ -3168,11 +3182,11 @@ function renderCalArea(main, st) {
       <div class="toolbar" style="font-size:12.5px">
         <label>Stage: <select id="cfg-stage"><option value="as_found" ${stage==='as_found'?'selected':''}>As-Found</option><option value="as_returned" ${stage==='as_returned'?'selected':''}>As-Returned</option></select></label>
         <label>Harness: <select id="cfg-harness"><option value="individual_leads" ${harness==='individual_leads'?'selected':''}>Individual Leads</option><option value="shielded_service_manual" ${harness==='shielded_service_manual'?'selected':''}>Shielded Leads</option><option value="pentahose5_wire" ${harness==='pentahose5_wire'?'selected':''}>5-Wire Pentahose</option><option value="hexahose6_wire_guard" ${harness==='hexahose6_wire_guard'?'selected':''}>6-Wire Hexahose</option></select></label>
-        <label>Ref Uncert (ppm): <input id="cfg-ref-unc" type="number" step="any" placeholder="Auto" style="width:80px" value="${rc.custom_ref_uncert_ppm ?? ''}"/></label>
-        <label>Global Soak (s): <input id="cfg-global-soak" type="number" step="any" placeholder="Auto" style="width:76px" value="${rc.global_soak_delay_secs ?? ''}"/></label>
+        <label>Ref Uncert (ppm): <input id="cfg-ref-unc" type="number" min="0.05" max="50000" step="any" placeholder="Auto" style="width:80px" value="${rc.custom_ref_uncert_ppm ?? ''}"/></label>
+        <label>Global Soak (s): <input id="cfg-global-soak" type="number" min="0" max="600" step="any" placeholder="Auto" style="width:76px" value="${rc.global_soak_delay_secs ?? ''}"/></label>
         <label><input id="cfg-sts-en" type="checkbox" ${sts.enabled?'checked':''}/> Auto-Settle</label>
-        <label>Win: <input id="cfg-sts-win" type="number" style="width:54px" value="${sts.window_samples ?? 8}"/></label>
-        <label>Thr (ppm): <input id="cfg-sts-thr" type="number" step="any" placeholder="Auto" style="width:64px" value="${sts.threshold_ppm ?? ''}"/></label>
+        <label>Win: <input id="cfg-sts-win" type="number" min="3" max="200" style="width:54px" value="${sts.window_samples ?? 8}"/></label>
+        <label>Thr (ppm): <input id="cfg-sts-thr" type="number" min="0" max="100000" step="any" placeholder="Auto" style="width:64px" value="${sts.threshold_ppm ?? ''}"/></label>
       </div>
       <div class="toolbar">
         <button class="btn-accent" onclick="saveWebConfig()">Save Settings</button>
@@ -3259,10 +3273,10 @@ function renderCalArea(main, st) {
       <td>${r.is_reference_point ? '<span class="chip chip-pass">REF</span>' : (idx + 1)}</td>
       <td class="mono">${Number(r.programmed_amplitude||0).toPrecision(5)} ${esc(r.unit||'V')}</td>
       <td class="mono">${Number(r.programmed_freq_hz||0).toFixed(1)} Hz</td>
-      <td class="mono">${Number(r.measured_mean||0).toPrecision(8)}</td>
+      <td class="mono">${Number(r.measured_mean||0).toFixed(8)} ${esc(r.unit||'')}</td>
       <td class="mono">${fmtSigned(r.error_ppm||0, 2)} ppm</td>
       <td class="mono">${r.flatness_vs_ref_ppm != null ? fmtSigned(r.flatness_vs_ref_ppm, 2)+' ppm' : '—'}</td>
-      <td class="mono">${fmtSigned((r.error_db||0)*1000, 2)} mdB</td>
+      <td class="mono">${r.error_db != null && Number.isFinite(Number(r.error_db)) ? fmtSigned(Number(r.error_db)*1000, 2)+' mdB' : '—'}</td>
       <td class="mono">${Number(r.stdev_ppm||0).toFixed(2)} ppm</td>
     </tr>`).join('');
   } else if (S.calSub === 'linearity') {
@@ -3359,7 +3373,7 @@ function renderCalArea(main, st) {
   const srcOnlineTitle = cs
     ? ((String(cs.model || '').startsWith('Datron') || isDatronApp)
         ? `${esc(String(cs.model || 'Datron'))} • FW ${esc(cs.firmware || '')}`
-        : `Fluke ${esc(cs.model)} • SN ${esc(cs.serial)} (FW ${esc(cs.firmware || '')})`)
+        : `${esc(formatFlukeModel(cs.model))} • SN ${esc(cs.serial)} (FW ${esc(cs.firmware || '')})`)
     : srcOfflineTitle;
   const calStateChip = !cs
     ? `<span class="chip chip-muted">OFFLINE</span>`
@@ -3442,7 +3456,7 @@ function renderCalArea(main, st) {
         </div>
         ${show5790Bezel ? `<div class="bezel">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
-            <strong>${f5790 ? `Fluke ${esc(f5790.model || '5790A')} • SN ${esc(f5790.serial || '')}` : 'Fluke 5790A / 5790B AC Standard'} ${tagsTop.meter_5790a ? `<span class="chip chip-pass">${esc(tagsTop.meter_5790a)}</span>` : ''}</strong>
+            <strong>${f5790 ? `${esc(formatFlukeModel(f5790.model || '5790A'))} • SN ${esc(f5790.serial || '')}` : 'Fluke 5790A / 5790B AC Standard'} ${tagsTop.meter_5790a ? `<span class="chip chip-pass">${esc(tagsTop.meter_5790a)}</span>` : ''}</strong>
             <span class="chip ${f5790 ? 'chip-good' : 'chip-muted'}">${f5790 ? 'ONLINE' : 'STANDBY'}</span>
           </div>
           <div class="bezel-glass">
@@ -4161,7 +4175,18 @@ async function exportConfigBundle() {
   a.click();
 }
 
-function fmtSigned(v, d) { return (v >= 0 ? '+' : '') + v.toFixed(d); }
+function formatFlukeModel(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 'Fluke';
+  const stripped = s.replace(/^fluke[\s_-]*/i, '');
+  return stripped ? `Fluke ${stripped}` : 'Fluke';
+}
+function fmtSigned(v, d) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  const clean = Math.abs(n) < 0.5 * Math.pow(10, -d) ? 0 : n;
+  return (clean >= 0 ? '+' : '') + clean.toFixed(d);
+}
 function fmtDur(s) {
   const h = Math.floor(s/3600), m = Math.floor((s%3600)/60), sec = s%60;
   return `${String(h).padStart(2,'0')}h ${String(m).padStart(2,'0')}m ${String(sec).padStart(2,'0')}s`;
@@ -4223,7 +4248,7 @@ function showSampleInWebTable(slotIdx, sampleIdx, focusAnnotation) {
   const ep = getSlotEpochIdx(slotIdx);
   const origSample = ep > 0 ? sl.samples[ep] : null;
   const origT0Ms = origSample ? (Date.parse(origSample.timestamp_utc || '') || 0) : 0;
-  const origC0 = (origSample && origSample.cal72_value != null && Math.abs(origSample.cal72_value) > 1e-12) ? origSample.cal72_value : null;
+  const origC0 = isValidCal72WebSample(origSample) ? sampleCal72(origSample) : null;
   const n = sl.samples.length;
   tbody.innerHTML = sl.samples.slice().reverse().map((p, revIdx) => {
     const origIdx = n - 1 - revIdx;
@@ -4235,15 +4260,16 @@ function showSampleInWebTable(slotIdx, sampleIdx, focusAnnotation) {
     const dispHours = origSample
       ? ((origT0Ms && Date.parse(p.timestamp_utc || '')) ? ((Date.parse(p.timestamp_utc) - origT0Ms) / 3600000) : (p.elapsed_hours - origSample.elapsed_hours))
       : p.elapsed_hours;
+    const pv = sampleCal72(p);
     const dispPpm = origSample
-      ? ((origC0 != null && p.cal72_value != null) ? ((p.cal72_value - origC0) / origC0) * 1e6 : (p.cal72_ppm - origSample.cal72_ppm))
+      ? ((origC0 != null && pv != null) ? ((pv - origC0) / origC0) * 1e6 : (p.cal72_ppm - origSample.cal72_ppm))
       : p.cal72_ppm;
     return `<tr${hl}${rowStyle} data-sample-idx="${origIdx}">
       <td class="mono">${origIdx + 1}</td>
       <td class="mono">${esc(ts)}</td>
       <td class="mono">${(dispHours / 24).toFixed(3)} d</td>
       <td class="mono">${p.temp_c.toFixed(2)} °C</td>
-      <td class="mono">${p.cal72_value != null ? p.cal72_value.toFixed(8) : '—'}</td>
+      <td class="mono">${pv != null && Number.isFinite(pv) ? pv.toFixed(8) : '—'}</td>
       <td class="mono">${fmtSigned(dispPpm, 4)}</td>
       <td class="mono">${p.rms_noise_ppm != null ? p.rms_noise_ppm.toFixed(4) : '—'}</td>
       <td><input type="text" class="ann-input" data-slot-idx="${slotIdx}" data-sample-idx="${origIdx}" value="${esc(p.annotation || '')}" placeholder="Add note…" style="width:100%;min-width:140px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:2px 6px;font-size:12px" /></td>

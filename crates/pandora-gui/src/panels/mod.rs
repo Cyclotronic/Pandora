@@ -1,6 +1,7 @@
 pub mod ac_flatness;
 pub mod cal72_analyzer_ui;
 pub mod cal72_monitor;
+pub mod cal_deep_analyzer_ui;
 pub mod calcheck_service;
 pub mod config_modal;
 pub mod connection;

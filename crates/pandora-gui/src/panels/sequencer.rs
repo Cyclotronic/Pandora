@@ -1495,6 +1495,7 @@ impl SequencerPanel {
                             } else {
                                 "Calibrator Family:"
                             });
+                            let mut picked_fam = app.config.calibrator_family;
                             egui::ComboBox::from_id_salt("seq_calibrator_family")
                                 .selected_text(app.config.calibrator_family.label())
                                 .width(220.0)
@@ -1510,13 +1511,12 @@ impl SequencerPanel {
                                         {
                                             continue;
                                         }
-                                        ui.selectable_value(
-                                            &mut app.config.calibrator_family,
-                                            fam,
-                                            fam.label(),
-                                        );
+                                        ui.selectable_value(&mut picked_fam, fam, fam.label());
                                     }
                                 });
+                            if picked_fam != app.config.calibrator_family {
+                                app.switch_calibrator_family(picked_fam);
+                            }
                             if ui
                                 .small_button("Model Reference & Manuals ->")
                                 .on_hover_text(
@@ -1551,6 +1551,13 @@ impl SequencerPanel {
                                         app.config.datron_opt_40_current = opt30_4708;
                                         app.config.datron_opt_50_resistance = opt30_4708;
                                     }
+                                    ui.checkbox(
+                                        &mut app.config.datron_opt_60_current_10a,
+                                        "Model 4600 Slave (10 A / R6)",
+                                    )
+                                    .on_hover_text(
+                                        "Datron 4600 Transconductance Amplifier in Slave mode (R6, up to ±11 A / 20 kHz, requires 4708 fw >= 5.00 + Opt 30 + rear LEMO/D-sub cables)",
+                                    );
                                 } else {
                                     ui.checkbox(&mut app.config.datron_opt_20_acv, "Opt 20 (ACV)");
                                     ui.checkbox(
@@ -1576,6 +1583,41 @@ impl SequencerPanel {
                                 }
                             });
                         }
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("External 4600 Solo Mode:")
+                                    .size(12.2)
+                                    .color(pal.text_secondary),
+                            );
+                            let mut solo_on = app.config.current_post.is_datron_4600_solo();
+                            if ui
+                                .checkbox(
+                                    &mut solo_on,
+                                    "Datron 4600 Solo (1 A/V standalone, <= 11 A)",
+                                )
+                                .on_hover_text(
+                                    "Host calibrator drives 0..±11 V DC / 0.9..11 V AC into 4600 HI/LO INPUT (4W Remote Sense ON, Local Guard). Enforces hard |V_ref| <= 11.0 V software clamp.",
+                                )
+                                .changed()
+                            {
+                                app.config.current_post = if solo_on {
+                                    CurrentPostChoice::Datron4600Solo
+                                } else {
+                                    CurrentPostChoice::Aux
+                                };
+                            }
+                            if app.config.current_post.is_datron_4600_solo() {
+                                draw_pill(ui, "|V_ref| <= 11.0 V CLAMP", Color32::WHITE, Color32::from_rgb(217, 119, 6));
+                                ui.label(
+                                    RichText::new(
+                                        "Manual 4600 front-panel output ON/OFF • <= 2 V compliance • Bond Load LO -> 4600 INPUT GND for AC",
+                                    )
+                                    .size(11.6)
+                                    .color(pal.text_muted),
+                                );
+                            }
+                        });
                         ui.add_space(4.0);
 
                         Self::show_function_checkboxes(app, ui, pal, is_datron);

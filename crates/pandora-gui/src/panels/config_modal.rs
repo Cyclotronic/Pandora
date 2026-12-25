@@ -86,7 +86,7 @@ impl ConfigModal {
 
         let win_title = match app.flavor {
             AppFlavor::Study3458a => "Start New Fresh 3458A Session (Archive & Reset Baseline)",
-            AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                 "Start New Fresh Calibration / Verification Session"
             }
         };
@@ -181,7 +181,7 @@ impl ConfigModal {
                         }
                     });
                 }
-                AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
+                AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                     let pt_cnt = app.completed_results.len();
                     let out_dir = app.output_dir_text.trim();
                     Frame::NONE

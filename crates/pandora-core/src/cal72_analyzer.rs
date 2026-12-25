@@ -2121,10 +2121,28 @@ fn compute_stability_and_noise(
         }
     }
 
-    let raw_pairs: Vec<(f64, f64)> = raw_strides.iter().map(|s| (s.1, s.2)).collect();
-    let norm_pairs: Vec<(f64, f64)> = raw_strides.iter().map(|s| (s.1, s.3)).collect();
-    let raw_noise = identify_allan_noise_type(&raw_pairs);
-    let norm_noise = identify_allan_noise_type(&norm_pairs);
+    let raw_pairs: Vec<(f64, f64)> = raw_strides
+        .iter()
+        .filter(|s| s.4 >= 6)
+        .map(|s| (s.1, s.2))
+        .collect();
+    let norm_pairs: Vec<(f64, f64)> = raw_strides
+        .iter()
+        .filter(|s| s.4 >= 6)
+        .map(|s| (s.1, s.3))
+        .collect();
+    // Require at least 3 well-supported strides (`used >= 6`) before departing from White FM
+    // so short series (e.g. N=10 where only m=1 is reliable) use exact White FM EDF.
+    let raw_noise = if raw_pairs.len() >= 3 {
+        identify_allan_noise_type(&raw_pairs)
+    } else {
+        AllanNoiseType::White
+    };
+    let norm_noise = if norm_pairs.len() >= 3 {
+        identify_allan_noise_type(&norm_pairs)
+    } else {
+        AllanNoiseType::White
+    };
 
     let mut allan_strides = Vec::with_capacity(raw_strides.len());
     for (m, tau_hours, raw_allan_ppm, temp_norm_allan_ppm, used, n_eff_pts) in raw_strides {
@@ -3206,6 +3224,57 @@ Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,
             s64.edf < 2.0,
             "expected RWFM EDF < 2.0 at N=200 m=64, got {}",
             s64.edf
+        );
+    }
+
+    #[test]
+    fn allan_shortest_interval_edf_for_10_independent_values_is_exact_6_23() {
+        let t0 = Utc.with_ymd_and_hms(2026, 8, 1, 0, 0, 0).unwrap();
+        let c0 = 1.000_000_f64;
+        // 10 independent values whose 3-stride slope could otherwise trip Flicker FM (7.07 EDF).
+        let vals = [0.0, 0.4, -0.2, 0.5, -0.4, 0.3, -0.1, 0.6, -0.5, 0.2];
+        let samples: Vec<Cal72Sample> = vals
+            .iter()
+            .enumerate()
+            .map(|(i, &ppm)| Cal72Sample {
+                timestamp_utc: t0 + chrono::Duration::hours(i as i64),
+                elapsed_hours: i as f64,
+                slot_id: "slot_10".into(),
+                meter_id: "HP3458A".into(),
+                event_kind: "ACAL_DCV".into(),
+                temp_c: 35.0,
+                temp_imputed: false,
+                cal72: c0 * (1.0 + ppm * 1e-6),
+                cal72_ppm: ppm,
+                cal73: None,
+                cal_40k_ohm: None,
+                cal_7v_ref: None,
+                calnum: Some(1),
+                dcv_mean_v: None,
+                rms_noise_ppm: None,
+                allan_dev_ppm: None,
+                nplc1_vs_100_ppm: None,
+                err_codes: String::new(),
+                extra_constants: BTreeMap::new(),
+                env_pressure_hpa: None,
+                calstr: String::new(),
+                annotation: None,
+                env_rh_pct: None,
+                env_temp_c: None,
+            })
+            .collect();
+        let deep = analyze_slot_deep("slot_10", &samples, &AnalysisWindowSpec::default());
+        let s1 = deep
+            .stability
+            .allan_strides
+            .iter()
+            .find(|s| s.stride_m == 1)
+            .expect("m=1 stride");
+        let exact = 2.0 * 9.0 * 9.0 / (3.0 * 9.0 - 1.0); // 162/26 = 6.230769...
+        assert!(
+            (s1.edf - exact).abs() < 1e-6,
+            "expected exact White FM EDF {exact:.6} for 10 independent values, got {:.6}",
+            s1.edf
         );
     }
 }

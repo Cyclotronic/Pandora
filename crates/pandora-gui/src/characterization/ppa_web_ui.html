@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," />
 <title>Pandora Parametric Analyzer (PPA) — Web Console</title>
 <style>
   :root {
@@ -253,7 +254,7 @@
           <div class="field"><label>Points (2..2001)</label><input id="cfgPPts" type="number" min="2" max="2001" value="51"></div>
           <div class="field"><label>Compliance Limit (A or V)</label><input id="cfgPComp" type="number" step="any" value="0.05"></div>
           <div class="field"><label>Sense Mode</label>
-            <select id="cfgPSense"><option value="four_wire_kelvin">4-Wire Kelvin</option><option value="two_wire_local">2-Wire Local</option></select>
+            <select id="cfgPSense"><option value="four_wire_kelvin">4-Wire Kelvin</option><option value="two_wire">2-Wire Local</option></select>
           </div>
           <div class="field"><label>NPLC</label><input id="cfgPNplc" type="number" step="any" value="1.0"></div>
           <div class="field"><label>Settling (ms)</label><input id="cfgPSettle" type="number" min="0" value="5"></div>
@@ -298,8 +299,8 @@
             <select id="cfgDeltaDet">
               <option value="keithley2182_a">Keithley 2182 / 2182A Nanovoltmeter</option>
               <option value="hp3458_a">HP 3458A Multimeter</option>
-              <option value="keithley2001">Keithley 2001 / 2002 Multimeter</option>
-              <option value="generic_scpi">Generic SCPI Voltmeter</option>
+              <option value="keithley2001_or2002">Keithley 2001 / 2002 Multimeter</option>
+              <option value="generic_scpi_voltmeter">Generic SCPI Voltmeter</option>
             </select>
           </div>
           <div class="field"><label>Detector Channel</label><input id="cfgDeltaCh" type="number" min="1" max="2" value="1"></div>
@@ -617,53 +618,81 @@ function buildConfigFromForm() {
   return c;
 }
 
+function showBannerError(msg) {
+  const el = document.getElementById('statusBanner');
+  if (el) {
+    el.textContent = 'ERROR: ' + msg;
+    el.style.borderColor = '#ef4444';
+  }
+}
+
+async function apiPostChecked(url, payload) {
+  const res = await apiFetch(url, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+  let data = null;
+  try { data = await res.json(); } catch (_) {}
+  if (!res.ok) {
+    const err = (data && data.error) ? data.error : ('HTTP ' + res.status);
+    showBannerError(err);
+    if (res.status === 409) {
+      formSynced = false;
+      await pollState();
+    }
+    return false;
+  }
+  if (data && typeof data.control_seq === 'number' && appState) {
+    appState.control_seq = data.control_seq;
+  }
+  return true;
+}
+
 async function saveConfig() {
   if (!appState) return;
   const cfg = buildConfigFromForm();
-  await apiFetch('/api/config', {
-    method: 'POST',
-    body: JSON.stringify({ control_seq: appState.control_seq, config: cfg })
-  });
-  formSynced = false;
-  await pollState();
+  const ok = await apiPostChecked('/api/config', { control_seq: appState.control_seq, config: cfg });
+  if (ok) {
+    formSynced = false;
+    await pollState();
+  }
 }
 
 async function applyQuickPreset() {
   if (!appState) return;
-  await apiFetch('/api/preset', {
-    method: 'POST',
-    body: JSON.stringify({
-      control_seq: appState.control_seq,
-      family: document.getElementById('quickFamily').value,
-      topology: document.getElementById('quickTopology').value
-    })
+  const ok = await apiPostChecked('/api/preset', {
+    control_seq: appState.control_seq,
+    family: document.getElementById('quickFamily').value,
+    topology: document.getElementById('quickTopology').value
   });
-  formSynced = false;
-  await pollState();
+  if (ok) {
+    formSynced = false;
+    await pollState();
+  }
 }
 
 async function applyPresetFromForm() {
   if (!appState) return;
-  await apiFetch('/api/preset', {
-    method: 'POST',
-    body: JSON.stringify({
-      control_seq: appState.control_seq,
-      family: document.getElementById('cfgFamily').value,
-      topology: document.getElementById('cfgTopology').value
-    })
+  const ok = await apiPostChecked('/api/preset', {
+    control_seq: appState.control_seq,
+    family: document.getElementById('cfgFamily').value,
+    topology: document.getElementById('cfgTopology').value
   });
-  formSynced = false;
-  await pollState();
+  if (ok) {
+    formSynced = false;
+    await pollState();
+  }
 }
 
 async function apiRun() {
   if (!appState) return;
-  await apiFetch('/api/run', { method: 'POST', body: JSON.stringify({ control_seq: appState.control_seq }) });
-  await pollState();
+  if (await apiPostChecked('/api/run', { control_seq: appState.control_seq })) {
+    await pollState();
+  }
 }
 async function apiStop() {
   if (!appState) return;
-  await apiFetch('/api/stop', { method: 'POST', body: JSON.stringify({ control_seq: appState.control_seq }) });
+  await apiPostChecked('/api/stop', { control_seq: appState.control_seq });
   await pollState();
 }
 async function apiEmergencyOff() {
@@ -672,44 +701,42 @@ async function apiEmergencyOff() {
 }
 async function apiIdn() {
   if (!appState) return;
-  await apiFetch('/api/idn', { method: 'POST', body: JSON.stringify({ control_seq: appState.control_seq }) });
-  setTimeout(pollState, 250);
+  if (await apiPostChecked('/api/idn', { control_seq: appState.control_seq })) {
+    setTimeout(pollState, 250);
+  }
 }
 async function apiClearData() {
   if (!appState) return;
-  await apiFetch('/api/clear-data', { method: 'POST', body: JSON.stringify({ control_seq: appState.control_seq }) });
-  await pollState();
+  if (await apiPostChecked('/api/clear-data', { control_seq: appState.control_seq })) {
+    await pollState();
+  }
 }
 async function apiBusScan() {
   if (!appState) return;
-  await apiFetch('/api/bus-scan', {
-    method: 'POST',
-    body: JSON.stringify({
-      control_seq: appState.control_seq,
-      start_pad: parseInt(document.getElementById('scanStart').value || '1', 10),
-      end_pad: parseInt(document.getElementById('scanEnd').value || '30', 10),
-      probe_scpi_idn: document.getElementById('scanScpi').checked
-    })
-  });
-  await pollState();
+  if (await apiPostChecked('/api/bus-scan', {
+    control_seq: appState.control_seq,
+    start_pad: parseInt(document.getElementById('scanStart').value || '1', 10),
+    end_pad: parseInt(document.getElementById('scanEnd').value || '30', 10),
+    probe_scpi_idn: document.getElementById('scanScpi').checked
+  })) {
+    await pollState();
+  }
 }
 async function apiBusScanCancel() {
   if (!appState) return;
-  await apiFetch('/api/bus-scan-cancel', { method: 'POST', body: JSON.stringify({ control_seq: appState.control_seq }) });
+  await apiPostChecked('/api/bus-scan-cancel', { control_seq: appState.control_seq });
   await pollState();
 }
 async function apiManualIo(op) {
   if (!appState) return;
-  await apiFetch('/api/manual-io', {
-    method: 'POST',
-    body: JSON.stringify({
-      control_seq: appState.control_seq,
-      op,
-      command: document.getElementById('manualCmd').value,
-      timeout_ms: parseInt(document.getElementById('manualTimeout').value || '3000', 10)
-    })
-  });
-  setTimeout(pollState, 250);
+  if (await apiPostChecked('/api/manual-io', {
+    control_seq: appState.control_seq,
+    op,
+    command: document.getElementById('manualCmd').value,
+    timeout_ms: parseInt(document.getElementById('manualTimeout').value || '3000', 10)
+  })) {
+    setTimeout(pollState, 250);
+  }
 }
 
 async function downloadExport(fmt) {

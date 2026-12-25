@@ -67,12 +67,15 @@ pub struct NormalizedUncert {
 }
 
 pub fn parse_and_normalize_uncert(uncert: &str, nominal: f64) -> Result<NormalizedUncert, String> {
+    if !nominal.is_finite() {
+        return Err("Non-finite nominal value".to_string());
+    }
     let parts: Vec<&str> = uncert.split(',').collect();
     if parts.len() != 3 {
         return Err("Invalid UNCERT? format".to_string());
     }
     let val = f64::from_str(parts[0].trim()).map_err(|_| "Bad value".to_string())?;
-    if !val.is_finite() {
+    if !val.is_finite() || val.abs() >= 9.9e36 {
         return Err("Non-finite UNCERT? value".to_string());
     }
     if val < 0.0 {
@@ -110,6 +113,12 @@ pub fn parse_and_normalize_uncert(uncert: &str, nominal: f64) -> Result<Normaliz
         if abs_nom > 0.0 {
             ppm = (abs_value / abs_nom) * 1e6;
         }
+    }
+
+    if !ppm.is_finite() || !abs_value.is_finite() {
+        return Err(format!(
+            "Non-finite normalized UNCERT? result (ppm={ppm}, abs={abs_value})"
+        ));
     }
 
     Ok(NormalizedUncert {
@@ -398,6 +407,8 @@ pub fn format_trimmed_value(val: f64, max_decimals: usize) -> String {
         } else {
             trimmed.to_string()
         }
+    } else if s == "-0" {
+        "0".to_string()
     } else {
         s
     }
@@ -553,6 +564,12 @@ mod truncate_tests {
         assert!(parse_and_normalize_uncert("-1.0,PCT,90", 1.0).is_err());
         assert!(parse_and_normalize_uncert("NaN,PPM,90", 10.0).is_err());
         assert!(parse_and_normalize_uncert("inf,V,90", 10.0).is_err());
+        assert!(parse_and_normalize_uncert("1e308,GOHM,90", 10.0).is_err());
+        assert!(parse_and_normalize_uncert("1e305,PCT,90", 10.0).is_err());
+        assert!(parse_and_normalize_uncert("1.0,PPM,90", f64::NAN).is_err());
+        assert!(parse_and_normalize_uncert("1.0e,PPM,90", 10.0).is_err());
+        assert!(parse_and_normalize_uncert("1.0E+,V,90", 10.0).is_err());
+        assert!(parse_and_normalize_uncert("9.91E+37,V,90", 10.0).is_err());
     }
 }
 

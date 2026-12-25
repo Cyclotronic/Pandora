@@ -316,7 +316,14 @@ fn poll_env_sample_throttled(
 }
 
 fn compute_fluke_limits(config: &RunConfiguration, hv_allowed: bool) -> (f64, f64) {
-    let v_lim = if hv_allowed { 1005.0 } else { 105.0 };
+    let v_lim = if config.current_post.is_datron_4600_solo() {
+        // Hard software/hardware clamp protecting Model 4600 Solo INPUT terminals (<= 11.0 V).
+        crate::datron_specs::DATRON_4600_SOLO_MAX_VREF_V
+    } else if hv_allowed {
+        1005.0
+    } else {
+        105.0
+    };
     let has_shunt = config.external_shunt_ohms.is_some()
         || (config.operation_mode == crate::OperationMode::ExtendedCalibration
             && config.extended_standards.use_fixed_current_shunts);
@@ -1068,6 +1075,36 @@ enum CampaignAbort {
     EmergencyStop,
     GateAborted,
     Error(String),
+}
+
+/// Concise human-readable label for an [`OperatorGate`] written to the activity log.
+fn operator_gate_log_label(gate: &OperatorGate) -> String {
+    match gate {
+        OperatorGate::WiringChange { title, .. } => format!("Wiring change: {title}"),
+        OperatorGate::AcalRecommended { .. } => "ACAL recommended".to_string(),
+        OperatorGate::ConfirmCalStore { .. } => "Confirm CAL_STORE".to_string(),
+        OperatorGate::DiagnosticFaultHalt { substate, .. } => {
+            format!("Diagnostic fault halt: {substate}")
+        }
+        OperatorGate::ConfirmHighVoltage {
+            max_voltage_v,
+            function,
+        } => format!("Confirm HV ({function}, {max_voltage_v:.1} V)"),
+        OperatorGate::ProtocolStepGate {
+            point_label,
+            message,
+        } => format!("Protocol step ({point_label}): {message}"),
+    }
+}
+
+fn gate_decision_log_label(decision: GateDecision) -> String {
+    match decision {
+        GateDecision::Proceed => "Proceed".to_string(),
+        GateDecision::ProceedWithHarness(h) => format!("Proceed ({h:?})"),
+        GateDecision::RunAcalThenProceed => "Run ACAL then proceed".to_string(),
+        GateDecision::SkipStep => "Skip step".to_string(),
+        GateDecision::AbortToStandby => "Abort to standby".to_string(),
+    }
 }
 
 /// Returns the URL fragment anchor (`#section`) in the illustrated HTML Wiring & Procedure Help
@@ -6237,6 +6274,13 @@ impl EngineWorker {
                     |this: &mut Self, pc: &mut usize, reason: String, extra_note: Option<&str>| {
                         let idx = *pc;
                         *pc += 1;
+                        this.log(
+                            LogLevel::Warn,
+                            format!(
+                                "Verification: skipped {point_label} ({}) — {reason}",
+                                row.range_token
+                            ),
+                        );
                         let mut notes = format!("SKIPPED: {reason}");
                         if let Some(en) = extra_note {
                             notes.push_str(" | ");
@@ -6339,13 +6383,6 @@ impl EngineWorker {
                     if is_zero_pt || raw_5790_v < FLUKE_5790A_MIN_MEASURABLE_V {
                         let reason = "Below Fluke 5790A 600 µV minimum measurable input threshold"
                             .to_string();
-                        self.log(
-                            LogLevel::Info,
-                            format!(
-                                "Verification: skipped {} {} ({}) — {reason}",
-                                row.nominal, unit_str, row.range_token
-                            ),
-                        );
                         emit_skipped(self, point_counter, reason, None);
                         continue;
                     }
@@ -6451,13 +6488,6 @@ impl EngineWorker {
                 }
                 if is_hv && !hv_unlocked_in_run {
                     let reason = "HV >100 V safety lock is active".to_string();
-                    self.log(
-                        LogLevel::Warn,
-                        format!(
-                            "Verification: skipped HV row {} {} ({}) — unlock >100 V to include",
-                            row.nominal, unit_str, row.range_token
-                        ),
-                    );
                     emit_skipped(self, point_counter, reason, None);
                     continue;
                 }
@@ -7126,13 +7156,6 @@ impl EngineWorker {
                     row.freq_hz,
                 );
                 if let Err(reason) = exceeds_3458a_envelope {
-                    self.log(
-                        LogLevel::Warn,
-                        format!(
-                            "Verification: skipped {} {} @ {:.0} Hz ({}): {reason}",
-                            row.nominal, unit_str, row.freq_hz, row.range_token
-                        ),
-                    );
                     let ext_note = (is_extended
                         && func_code == "ACV"
                         && config.extended_standards.use_5790a_acv)
@@ -7147,13 +7170,6 @@ impl EngineWorker {
                     let reason =
                         "Exceeds HP 3458A 1.05 A direct input limit (no external shunt configured)"
                             .to_string();
-                    self.log(
-                        LogLevel::Warn,
-                        format!(
-                            "Verification: skipped {} A ({}) — exceeds HP 3458A 1.05 A direct limit",
-                            row.nominal, row.range_token
-                        ),
-                    );
                     emit_skipped(self, point_counter, reason, None);
                     continue;
                 }
@@ -8071,6 +8087,7 @@ impl EngineWorker {
 
         self.next_gate_id = self.next_gate_id.wrapping_add(1).max(1);
         let expected_gate_id = self.next_gate_id;
+        let gate_label = operator_gate_log_label(&gate);
         let _ = self.ev_tx.send(EngineEvent::GatePending {
             gate_id: expected_gate_id,
             gate,
@@ -8086,6 +8103,13 @@ impl EngineWorker {
                 match cmd {
                     EngineCommand::ResolveGate { gate_id, decision } => {
                         if gate_id == expected_gate_id {
+                            self.log(
+                                LogLevel::Info,
+                                format!(
+                                    "Operator answered prompt #{gate_id} ({gate_label}): {}",
+                                    gate_decision_log_label(decision)
+                                ),
+                            );
                             return Ok(decision);
                         }
                         self.log(
@@ -8124,6 +8148,7 @@ impl EngineWorker {
         }
         self.next_gate_id = self.next_gate_id.wrapping_add(1).max(1);
         let expected_gate_id = self.next_gate_id;
+        let gate_label = operator_gate_log_label(&gate);
         let _ = self.ev_tx.send(EngineEvent::GatePending {
             gate_id: expected_gate_id,
             gate,
@@ -8137,6 +8162,13 @@ impl EngineWorker {
                 match cmd {
                     EngineCommand::ResolveGate { gate_id, decision } => {
                         if gate_id == expected_gate_id {
+                            self.log(
+                                LogLevel::Info,
+                                format!(
+                                    "Operator answered prompt #{gate_id} ({gate_label}): {}",
+                                    gate_decision_log_label(decision)
+                                ),
+                            );
                             return Ok(decision);
                         }
                         self.log(
@@ -11243,7 +11275,7 @@ impl EngineWorker {
                         let abs_err = st.mean - amp_abs;
                         let error_ppm = (abs_err / amp_abs) * 1e6;
                         let error_pct = error_ppm / 10_000.0;
-                        let error_db = 20.0 * (st.mean.abs().max(1e-18) / amp_abs).log10();
+                        let error_db = crate::protocol::flatness_gain_db(st.mean / amp_abs);
                         let pct_of_spec =
                             uut_spec_ppm.map(|sp| (error_ppm / sp.abs().max(1e-9)) * 100.0);
                         let (env_t, env_h, env_p) = match self.latest_env {
@@ -11845,7 +11877,7 @@ impl EngineWorker {
                         let abs_err = st.mean - amp_abs;
                         let error_ppm = (abs_err / amp_abs) * 1e6;
                         let error_pct = error_ppm / 10_000.0;
-                        let error_db = 20.0 * (st.mean.abs().max(1e-18) / amp_abs).log10();
+                        let error_db = crate::protocol::flatness_gain_db(st.mean / amp_abs);
                         let pct_of_spec =
                             uut_spec_ppm.map(|sp| (error_ppm / sp.abs().max(1e-9)) * 100.0);
                         let mut rec = AcFlatnessPointRecord {
@@ -12679,8 +12711,11 @@ impl EngineWorker {
                     unit: unit_st,
                     frequency_hz: freq_opt,
                     remote_sense,
-                    requires_hv_unlock: (range_code == 8 || cp.value.abs() > 100.0)
-                        && matches!(cal_function, CalFunction::DcVolts | CalFunction::AcVolts),
+                    requires_hv_unlock: match cal_function {
+                        CalFunction::DcVolts => range_code == 8 || cp.value.abs() > 100.0,
+                        CalFunction::AcVolts => range_code == 8 || cp.value.abs() > 75.0,
+                        _ => false,
+                    },
                     requires_external_standard: (cal_function == CalFunction::AcVolts
                         && (cp.value.abs() > 700.0 || cp.value.abs() < 5.0e-3))
                         || (cal_function == CalFunction::DcVolts && cp.value.abs() > 1005.0)
@@ -12940,7 +12975,7 @@ impl EngineWorker {
                     self.log(
                         LogLevel::Warn,
                         format!(
-                            "Skipping {} {fc} {point_label}: {reason}",
+                            "Verification: skipped {} {fc} {point_label} — {reason}",
                             target_model.display_name()
                         ),
                     );
@@ -13009,7 +13044,7 @@ impl EngineWorker {
                     self.log(
                         LogLevel::Warn,
                         format!(
-                            "Skipping {} {fc} {point_label}: lead setup {} skipped by operator",
+                            "Verification: skipped {} {fc} {point_label} — lead setup {} skipped by operator",
                             target_model.display_name(),
                             pt.lead_setup.code()
                         ),
@@ -13073,7 +13108,7 @@ impl EngineWorker {
                             self.log(
                                 LogLevel::Warn,
                                 format!(
-                                    "Skipping {} {fc} {point_label}: lead setup {} skipped by operator",
+                                    "Verification: skipped {} {fc} {point_label} — lead setup {} skipped by operator",
                                     target_model.display_name(),
                                     pt.lead_setup.code()
                                 ),
@@ -13212,7 +13247,7 @@ impl EngineWorker {
                         self.log(
                             LogLevel::Warn,
                             format!(
-                                "Skipping {} {fc} {point_label}: below Fluke 5790A minimum measurable voltage",
+                                "Verification: skipped {} {fc} {point_label} — below Fluke 5790A minimum measurable voltage",
                                 target_model.display_name()
                             ),
                         );
@@ -16481,14 +16516,16 @@ impl Cal72MonitorWorker {
                     let excess = hist.len() - MAX_IN_MEMORY_CAL72_SAMPLES;
                     hist.drain(1..=excess);
                 }
-                // Compact older samples' 253-constant maps in RAM beyond the newest 64 cycles
-                // (full 253-constant snapshots remain on disk in the per-meter `.dsv` & CSV logs).
-                const KEEP_FULL_253_IN_RAM: usize = 64;
-                if hist.len() > KEEP_FULL_253_IN_RAM {
-                    let compact_idx = hist.len() - KEEP_FULL_253_IN_RAM - 1;
-                    if compact_idx > 0 {
-                        hist[compact_idx].extra_constants.clear();
-                        hist[compact_idx].extra_constants = std::collections::BTreeMap::new();
+                // Compact older samples' 253-constant maps in RAM beyond the newest 4 cycles
+                // while preserving baseline index 0 (full 253-constant snapshots remain on disk
+                // in the per-meter `.dsv` & CSV logs).
+                const KEEP_FULL_253_IN_RAM: usize = 4;
+                if hist.len() > KEEP_FULL_253_IN_RAM + 1 {
+                    let compact_end = hist.len() - KEEP_FULL_253_IN_RAM;
+                    for item in &mut hist[1..compact_end] {
+                        if !item.extra_constants.is_empty() {
+                            item.extra_constants = std::collections::BTreeMap::new();
+                        }
                     }
                 }
                 let samples_snapshot = hist.clone();
@@ -21641,7 +21678,7 @@ mod tests {
                     level: LogLevel::Warn,
                     message,
                     ..
-                }) if message.starts_with("Skipping ") => {
+                }) if message.starts_with("Verification: skipped ") => {
                     skipped_warns.push(message);
                 }
                 Ok(EngineEvent::PointCompleted(pt)) => {

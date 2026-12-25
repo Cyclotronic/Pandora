@@ -268,20 +268,30 @@ impl LxiRawSession {
         }
     }
 
-    /// Searches `self.rx_buf` for the configured line terminator and drains one complete line.
-    fn take_terminated_line(&mut self) -> Option<Vec<u8>> {
+    /// Searches `self.rx_buf` starting at `scan_from` for the configured line terminator and
+    /// drains one complete line in O(new bytes) instead of re-scanning the entire buffer.
+    fn take_terminated_line_from(&mut self, scan_from: usize) -> Option<Vec<u8>> {
         match self.terminator {
             LxiTerminator::Lf => {
-                let pos = self.rx_buf.iter().position(|&b| b == b'\n')?;
+                let start = scan_from.min(self.rx_buf.len());
+                let rel = self.rx_buf[start..].iter().position(|&b| b == b'\n')?;
+                let pos = start + rel;
                 let line: Vec<u8> = self.rx_buf.drain(..=pos).collect();
                 Some(line)
             }
             LxiTerminator::CrLf => {
-                let pos = self.rx_buf.windows(2).position(|w| w == b"\r\n")?;
+                let start = scan_from.saturating_sub(1).min(self.rx_buf.len());
+                let rel = self.rx_buf[start..].windows(2).position(|w| w == b"\r\n")?;
+                let pos = start + rel;
                 let line: Vec<u8> = self.rx_buf.drain(..pos + 2).collect();
                 Some(line)
             }
         }
+    }
+
+    /// Searches `self.rx_buf` from the beginning for the configured line terminator.
+    fn take_terminated_line(&mut self) -> Option<Vec<u8>> {
+        self.take_terminated_line_from(0)
     }
 }
 
@@ -405,7 +415,7 @@ impl GpibSession for LxiRawSession {
 
         let eff_tmo = timeout.max(Duration::from_millis(1));
         let deadline = start + eff_tmo;
-        let mut tmp = [0u8; 4096];
+        let mut tmp = vec![0u8; 65_536];
 
         loop {
             let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
@@ -469,8 +479,9 @@ impl GpibSession for LxiRawSession {
                             self.endpoint.bus_summary()
                         )));
                     }
+                    let prev_len = self.rx_buf.len();
                     self.rx_buf.extend_from_slice(&tmp[..n]);
-                    if let Some(line) = self.take_terminated_line() {
+                    if let Some(line) = self.take_terminated_line_from(prev_len) {
                         let mut s = String::from_utf8_lossy(&line).into_owned();
                         while s.ends_with('\r') || s.ends_with('\n') {
                             s.pop();
@@ -892,6 +903,44 @@ mod tests {
             sess.write("*IDN?", Duration::from_millis(200)),
             Err(TransportError::DesyncSuspected)
         ));
+
+        drop(sess);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn lxi_raw_large_reply_reads_in_linear_time() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let payload_len: usize = 4 * 1024 * 1024; // 4 MiB
+
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let chunk = vec![b'A'; 4096];
+            let mut remaining = payload_len;
+            while remaining > 0 {
+                let n = remaining.min(chunk.len());
+                stream.write_all(&chunk[..n]).unwrap();
+                remaining -= n;
+            }
+            stream.write_all(b"\r\n").unwrap();
+            stream.flush().unwrap();
+        });
+
+        let monitor = BusMonitor::new();
+        let mut sess = LxiRawSession::new("127.0.0.1", port, LxiTerminator::CrLf, monitor).unwrap();
+        sess.write("*IDN?", Duration::from_secs(2)).unwrap();
+        let t0 = Instant::now();
+        let bytes = sess.read_bytes_to_eoi(Duration::from_secs(5)).unwrap();
+        let elapsed = t0.elapsed();
+        assert_eq!(bytes.len(), payload_len + 2);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "4 MiB LXI read must be O(N), took {elapsed:?}"
+        );
 
         drop(sess);
         handle.join().unwrap();
