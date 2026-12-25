@@ -6,6 +6,7 @@ use thiserror::Error;
 
 mod cal_constants;
 mod capabilities;
+mod commands;
 mod operations;
 mod protocol;
 mod service;
@@ -14,6 +15,7 @@ mod tests;
 
 pub use cal_constants::*;
 pub use capabilities::*;
+pub use commands::*;
 pub use operations::*;
 pub use protocol::*;
 pub use service::*;

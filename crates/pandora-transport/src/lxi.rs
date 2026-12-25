@@ -293,6 +293,148 @@ impl LxiRawSession {
     fn take_terminated_line(&mut self) -> Option<Vec<u8>> {
         self.take_terminated_line_from(0)
     }
+
+    /// Inspects the leading bytes of `self.rx_buf` for an IEEE 488.2 §7.7.6.2 definite-length
+    /// arbitrary block response header (`#<d><len>` where `d` is `'1'..='9'` and `<len>` is
+    /// `d` ASCII decimal digits).
+    ///
+    /// Note: `#0...` is an IEEE 488.2 §7.7.6.3 indefinite-length block, which is terminated by
+    /// NL (`\n`) and therefore uses normal line-terminated framing (`NotABlock`).
+    fn inspect_definite_block_header(&self) -> BlockHeaderState {
+        let buf = &self.rx_buf;
+        if buf.is_empty() || buf[0] != b'#' {
+            return BlockHeaderState::NotABlock;
+        }
+        if buf.len() < 2 {
+            return BlockHeaderState::NeedMoreHeaderBytes;
+        }
+        let digit_count_byte = buf[1];
+        if !(b'1'..=b'9').contains(&digit_count_byte) {
+            return BlockHeaderState::NotABlock;
+        }
+        let n_digits = (digit_count_byte - b'0') as usize;
+        let header_len = 2 + n_digits;
+        let available_len_digits = buf.len().min(header_len);
+        if !buf[2..available_len_digits].iter().all(u8::is_ascii_digit) {
+            return BlockHeaderState::NotABlock;
+        }
+        if buf.len() < header_len {
+            return BlockHeaderState::NeedMoreHeaderBytes;
+        }
+        let Ok(len_str) = std::str::from_utf8(&buf[2..header_len]) else {
+            return BlockHeaderState::NotABlock;
+        };
+        let Ok(payload_len) = len_str.parse::<usize>() else {
+            return BlockHeaderState::TooLarge {
+                declared_total: usize::MAX,
+            };
+        };
+        match header_len.checked_add(payload_len) {
+            Some(total_block_len) if total_block_len <= MAX_LXI_READ_BYTES => {
+                BlockHeaderState::Definite {
+                    header_len,
+                    payload_len,
+                    total_block_len,
+                }
+            }
+            Some(declared_total) => BlockHeaderState::TooLarge { declared_total },
+            None => BlockHeaderState::TooLarge {
+                declared_total: usize::MAX,
+            },
+        }
+    }
+
+    /// Probes briefly for an optional trailing `\n` or `\r\n` response terminator immediately
+    /// after all `total_block_len` bytes of a definite-length block have arrived, so a split-write
+    /// terminator is consumed instead of leaking into the next query, while a peer that sends no
+    /// trailing terminator returns cleanly without timing out.
+    fn drain_definite_block(
+        &mut self,
+        header_len: usize,
+        payload_len: usize,
+        total_block_len: usize,
+        deadline: Instant,
+    ) -> Vec<u8> {
+        if self.rx_buf.len() == total_block_len {
+            if let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+                let probe_tmo = rem
+                    .min(Duration::from_millis(20))
+                    .max(Duration::from_millis(1));
+                if let Some(stream) = self.stream.as_mut() {
+                    if stream.set_read_timeout(Some(probe_tmo)).is_ok() {
+                        let mut tail = [0u8; 2];
+                        if let Ok(n) = stream.read(&mut tail) {
+                            if n > 0 {
+                                self.rx_buf.extend_from_slice(&tail[..n]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // If we got `\r` as the lone trailing byte on a CrLf link, check briefly for `\n`.
+        if self.rx_buf.len() == total_block_len + 1
+            && self.rx_buf[total_block_len] == b'\r'
+            && self.terminator == LxiTerminator::CrLf
+        {
+            if let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+                let probe_tmo = rem
+                    .min(Duration::from_millis(10))
+                    .max(Duration::from_millis(1));
+                if let Some(stream) = self.stream.as_mut() {
+                    if stream.set_read_timeout(Some(probe_tmo)).is_ok() {
+                        let mut tail = [0u8; 1];
+                        if let Ok(1) = stream.read(&mut tail) {
+                            self.rx_buf.push(tail[0]);
+                        }
+                    }
+                }
+            }
+        }
+
+        let after = &self.rx_buf[total_block_len..];
+        let term_len = if after.starts_with(b"\r\n") {
+            2
+        } else if after.starts_with(b"\n") {
+            1
+        } else {
+            0
+        };
+        let drain_len = total_block_len + term_len;
+        let frame: Vec<u8> = self.rx_buf.drain(..drain_len).collect();
+        let _ = (header_len, payload_len);
+        frame
+    }
+
+    fn emit_rx_frame(&self, frame: &[u8], is_binary_block: bool, elapsed: Duration) {
+        if is_binary_block {
+            self.emit(
+                BusDirection::Rx,
+                &format!("[IEEE 488.2 definite block: {} bytes]", frame.len()),
+                elapsed,
+            );
+        } else {
+            let mut s = String::from_utf8_lossy(frame).into_owned();
+            while s.ends_with('\r') || s.ends_with('\n') {
+                s.pop();
+            }
+            self.emit(BusDirection::Rx, &s, elapsed);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockHeaderState {
+    NotABlock,
+    NeedMoreHeaderBytes,
+    Definite {
+        header_len: usize,
+        payload_len: usize,
+        total_block_len: usize,
+    },
+    TooLarge {
+        declared_total: usize,
+    },
 }
 
 impl GpibSession for LxiRawSession {
@@ -404,18 +546,44 @@ impl GpibSession for LxiRawSession {
             self.last_tx.clone()
         };
 
-        if let Some(line) = self.take_terminated_line() {
-            let mut s = String::from_utf8_lossy(&line).into_owned();
-            while s.ends_with('\r') || s.ends_with('\n') {
-                s.pop();
-            }
-            self.emit(BusDirection::Rx, &s, start.elapsed());
-            return Ok(line);
-        }
-
         let eff_tmo = timeout.max(Duration::from_millis(1));
         let deadline = start + eff_tmo;
+
+        match self.inspect_definite_block_header() {
+            BlockHeaderState::NotABlock => {
+                if let Some(line) = self.take_terminated_line() {
+                    self.emit_rx_frame(&line, false, start.elapsed());
+                    return Ok(line);
+                }
+            }
+            BlockHeaderState::Definite {
+                header_len,
+                payload_len,
+                total_block_len,
+            } if self.rx_buf.len() >= total_block_len => {
+                let frame =
+                    self.drain_definite_block(header_len, payload_len, total_block_len, deadline);
+                self.emit_rx_frame(&frame, true, start.elapsed());
+                return Ok(frame);
+            }
+            BlockHeaderState::TooLarge { declared_total } => {
+                self.rx_buf.clear();
+                self.io_broken = true;
+                self.desync_suspected = true;
+                let detail = format!(
+                    "LXI raw TCP definite-length block ({declared_total} bytes) exceeds maximum response size ({MAX_LXI_READ_BYTES} bytes) after `{ctx_cmd}`"
+                );
+                self.emit(BusDirection::Error, &detail, start.elapsed());
+                return Err(TransportError::Io(format!(
+                    "{detail} on {}",
+                    self.endpoint.bus_summary()
+                )));
+            }
+            BlockHeaderState::NeedMoreHeaderBytes | BlockHeaderState::Definite { .. } => {}
+        }
+
         let mut tmp = vec![0u8; 65_536];
+        let mut line_scan_from = 0usize;
 
         loop {
             let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
@@ -479,15 +647,46 @@ impl GpibSession for LxiRawSession {
                             self.endpoint.bus_summary()
                         )));
                     }
-                    let prev_len = self.rx_buf.len();
                     self.rx_buf.extend_from_slice(&tmp[..n]);
-                    if let Some(line) = self.take_terminated_line_from(prev_len) {
-                        let mut s = String::from_utf8_lossy(&line).into_owned();
-                        while s.ends_with('\r') || s.ends_with('\n') {
-                            s.pop();
+
+                    match self.inspect_definite_block_header() {
+                        BlockHeaderState::NotABlock => {
+                            if let Some(line) = self.take_terminated_line_from(line_scan_from) {
+                                self.emit_rx_frame(&line, false, start.elapsed());
+                                return Ok(line);
+                            }
+                            line_scan_from = self.rx_buf.len();
                         }
-                        self.emit(BusDirection::Rx, &s, start.elapsed());
-                        return Ok(line);
+                        BlockHeaderState::NeedMoreHeaderBytes => {}
+                        BlockHeaderState::Definite {
+                            header_len,
+                            payload_len,
+                            total_block_len,
+                        } => {
+                            if self.rx_buf.len() >= total_block_len {
+                                let frame = self.drain_definite_block(
+                                    header_len,
+                                    payload_len,
+                                    total_block_len,
+                                    deadline,
+                                );
+                                self.emit_rx_frame(&frame, true, start.elapsed());
+                                return Ok(frame);
+                            }
+                        }
+                        BlockHeaderState::TooLarge { declared_total } => {
+                            self.rx_buf.clear();
+                            self.io_broken = true;
+                            self.desync_suspected = true;
+                            let detail = format!(
+                                "LXI raw TCP definite-length block ({declared_total} bytes) exceeds maximum response size ({MAX_LXI_READ_BYTES} bytes) after `{ctx_cmd}`"
+                            );
+                            self.emit(BusDirection::Error, &detail, start.elapsed());
+                            return Err(TransportError::Io(format!(
+                                "{detail} on {}",
+                                self.endpoint.bus_summary()
+                            )));
+                        }
                     }
                 }
                 Err(err) if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
@@ -941,6 +1140,139 @@ mod tests {
             elapsed < Duration::from_secs(2),
             "4 MiB LXI read must be O(N), took {elapsed:?}"
         );
+
+        drop(sess);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn lxi_raw_definite_length_binary_block_with_embedded_newlines_preserves_framing() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        // Build a 3000-byte binary payload containing LF at byte 10, CRLF at byte 50,
+        // and NUL bytes throughout.
+        let mut payload = vec![0x5Au8; 3000];
+        payload[10] = b'\n';
+        payload[50] = b'\r';
+        payload[51] = b'\n';
+        payload[100] = 0x00;
+        payload[2999] = b'\n';
+        let expected_block_no_term: Vec<u8> = [b"#43000".as_slice(), payload.as_slice()].concat();
+        let expected_block_with_lf: Vec<u8> =
+            [expected_block_no_term.as_slice(), b"\n".as_slice()].concat();
+
+        let srv_block_with_lf = expected_block_with_lf.clone();
+        let srv_block_no_term = expected_block_no_term.clone();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+
+            // Query 1: definite-length block with trailing LF in one write.
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            stream.write_all(&srv_block_with_lf).unwrap();
+            stream.flush().unwrap();
+
+            // Query 2: normal text query must receive its own reply cleanly.
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            stream.write_all(b"AFTER_BLOCK_OK\n").unwrap();
+            stream.flush().unwrap();
+
+            // Query 3: definite-length block with NO trailing terminator, split across chunks.
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            stream.write_all(&srv_block_no_term[..3]).unwrap();
+            stream.flush().unwrap();
+            thread::sleep(Duration::from_millis(5));
+            stream.write_all(&srv_block_no_term[3..25]).unwrap();
+            stream.flush().unwrap();
+            thread::sleep(Duration::from_millis(5));
+            stream.write_all(&srv_block_no_term[25..]).unwrap();
+            stream.flush().unwrap();
+
+            // Query 4: follow-up text query after terminatorless block.
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            stream.write_all(b"AFTER_BARE_BLOCK_OK\n").unwrap();
+            stream.flush().unwrap();
+
+            // Query 5: zero-length definite block + indefinite block (#0...\n).
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            stream.write_all(b"#10\n").unwrap();
+            stream.flush().unwrap();
+
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            stream.write_all(b"#0INDEF_DATA\n").unwrap();
+            stream.flush().unwrap();
+        });
+
+        let monitor = BusMonitor::new();
+        let mut sess = LxiRawSession::new("127.0.0.1", port, LxiTerminator::Lf, monitor).unwrap();
+
+        // Query 1
+        sess.write("*IDN?", Duration::from_secs(1)).unwrap();
+        let rx1 = sess.read_bytes_to_eoi(Duration::from_secs(2)).unwrap();
+        assert_eq!(rx1, expected_block_with_lf);
+
+        // Query 2
+        assert_eq!(
+            sess.query("*IDN?", Duration::from_secs(1)).unwrap(),
+            "AFTER_BLOCK_OK"
+        );
+
+        // Query 3
+        sess.write("*IDN?", Duration::from_secs(1)).unwrap();
+        let rx3 = sess.read_bytes_to_eoi(Duration::from_secs(2)).unwrap();
+        assert_eq!(rx3, expected_block_no_term);
+
+        // Query 4
+        assert_eq!(
+            sess.query("*IDN?", Duration::from_secs(1)).unwrap(),
+            "AFTER_BARE_BLOCK_OK"
+        );
+
+        // Query 5a: #10\n
+        sess.write("*IDN?", Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            sess.read_bytes_to_eoi(Duration::from_secs(1)).unwrap(),
+            b"#10\n"
+        );
+
+        // Query 5b: #0INDEF_DATA\n
+        assert_eq!(
+            sess.query("*IDN?", Duration::from_secs(1)).unwrap(),
+            "#0INDEF_DATA"
+        );
+
+        assert!(!sess.is_desync_suspected());
+        drop(sess);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn lxi_raw_oversized_definite_block_rejected_immediately() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let _ = stream.write_all(b"#899999999partial");
+            let _ = stream.flush();
+        });
+
+        let monitor = BusMonitor::new();
+        let mut sess = LxiRawSession::new("127.0.0.1", port, LxiTerminator::Lf, monitor).unwrap();
+        sess.write("*IDN?", Duration::from_secs(1)).unwrap();
+        let err = sess.read_bytes_to_eoi(Duration::from_secs(1)).unwrap_err();
+        assert!(matches!(err, TransportError::Io(_)));
+        assert!(sess.is_desync_suspected());
 
         drop(sess);
         handle.join().unwrap();

@@ -4,6 +4,17 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.126] - 2026-12-25
+
+### Fixed
+- **LXI Raw TCP IEEE 488.2 Definite-Length Binary Block Framing (`pandora-transport`)**:
+  - Updated `LxiRawSession::read_bytes_to_eoi` to parse IEEE 488.2 §7.7.6.2 definite-length arbitrary block headers (`#<d><len><payload>`) and read the full declared payload length without splitting on embedded `\n` or `\r\n` bytes inside binary payloads.
+  - Added optional trailing line-terminator absorption (including split-write terminators) so subsequent queries on the same LXI raw socket never receive leftover bytes, preserved indefinite-length block line framing, and rejected headers exceeding `MAX_LXI_READ_BYTES` immediately.
+
+### Added
+- **HP 3458A Documented Command-Set Completeness (`pandora-instruments`)**:
+  - Added typed library support in `pandora_instruments::hp3458a` (`commands.rs`) for all remaining documented HP 3458A User's Guide (`03458-90014`, Chapter 6) commands: `ADDRESS`, `BEEP`, `CALL`, `COMPRESS`, `CONT`, `DEFEAT`, `DEFKEY`, `DELSUB`, `DIAGNOST`, `DSAC`, `DSDC`, `EMASK`, `EXTOUT`, `ISCALE?`, `LEVEL`, `LFREQ`, `LINE?`, `MCOUNT?`, `MENU`, `MFORMAT`, `MMATH`, `MSIZE`, `PAUSE`, `PER`, `PURGE`, `RATIO`, `RMATH`, `RMEM`, `RQS`, `RSTATE`, `SCRATCH`, `SECURE`, `SLOPE`, `SMATH`, `SRQ`, `SSAC`, `SSDC`, `SSPARM?`, `SSRC`, `SSTATE`, `SUB`, `SUBEND`, `SWEEP`, `TBUFF`, `TIMER`, and `TONE`, with parameter range validation and full `WriteGateMode` enforcement preserved.
+
 ## [0.6.125] - 2026-12-25
 
 ### Fixed
