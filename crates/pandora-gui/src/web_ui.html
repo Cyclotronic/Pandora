@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<link rel="icon" href="data:," />
+<link rel="icon" href="/favicon.ico" />
 <title>Pandora - Electrical Metrology &amp; 3458A Stability Console</title>
 <style>
   :root[data-theme="dark"] {
@@ -300,10 +300,10 @@
   <div class="modal">
     <h3 style="margin-top:0">Unlock Operator Control</h3>
     <p style="color:var(--fg-sec);font-size:13px">
-      This instance has a Control PIN configured (factory default: <code>901</code>). Viewing live readouts, 2x2 Deep Analyzer charts, iso-thermal matching, and CSV downloads work in Read-Only mode; enter your PIN to unlock instrument control and imports.
+      This instance has an optional Control PIN enabled. Enter your configured PIN to unlock state, charts, and instrument controls. Emergency Standby remains available without a PIN.
     </p>
     <div class="toolbar">
-      <input type="password" id="pin-input" placeholder="Enter Control PIN (default: 901)..." style="flex:1" onkeydown="if(event.key==='Enter')submitPin()" />
+      <input type="password" id="pin-input" placeholder="Enter Control PIN..." style="flex:1" onkeydown="if(event.key==='Enter')submitPin()" />
       <button class="btn-accent" onclick="submitPin()">Unlock</button>
       <button onclick="closeModals()">Cancel</button>
     </div>
@@ -677,7 +677,12 @@ async function api(path, method='GET', body=null) {
     }
   }
   if (!res.ok) {
-    throw new Error('HTTP ' + res.status);
+    let errMsg = 'HTTP ' + res.status;
+    try {
+      const errBody = await res.json();
+      if (errBody && errBody.error) errMsg = errBody.error;
+    } catch (_) {}
+    throw new Error(errMsg);
   }
   const out = await res.json();
   if (out && typeof out.control_seq === 'number') noteControlSeq(out.control_seq);
@@ -1909,10 +1914,21 @@ async function saveWebConfig(overrideMode) {
   if (soakRaw === '') payload.clear_global_soak_delay = true;
   else payload.global_soak_delay_secs = parseFloat(soakRaw);
 
-  await api('/api/config/update', 'POST', payload);
-  S.cfgMsg = 'Calibration settings saved to host.';
-  S._lastCalSub = null;
-  await pollState();
+  try {
+    await api('/api/config/update', 'POST', payload);
+    S.cfgMsg = 'Calibration settings saved to host.';
+    S.cfgMsgIsErr = false;
+    S._lastCalSub = null;
+    await pollState();
+    return true;
+  } catch (e) {
+    if (e && (e.message === 'PIN required' || e.message === 'STALE_TAB')) return false;
+    S.cfgMsg = 'Save refused: ' + (e && e.message ? e.message : String(e));
+    S.cfgMsgIsErr = true;
+    S._lastCalSub = null;
+    await pollState();
+    return false;
+  }
 }
 
 function applyFnSuitePreset(suite) {
@@ -1934,14 +1950,24 @@ function applyFnSuitePreset(suite) {
 }
 
 async function selectWebOperationMode(mode) {
-  await api('/api/config/update', 'POST', { operation_mode: mode });
-  S._lastCalSub = null;
-  await pollState();
+  try {
+    await api('/api/config/update', 'POST', { operation_mode: mode });
+    S.cfgMsgIsErr = false;
+    S._lastCalSub = null;
+    await pollState();
+  } catch (e) {
+    if (e && (e.message === 'PIN required' || e.message === 'STALE_TAB')) return;
+    S.cfgMsg = 'Save refused: ' + (e && e.message ? e.message : String(e));
+    S.cfgMsgIsErr = true;
+    S._lastCalSub = null;
+    await pollState();
+  }
 }
 
 async function startWebCampaign(mode) {
   if (S.calSub === 'settings') {
-    await saveWebConfig(mode || undefined);
+    const ok = await saveWebConfig(mode || undefined);
+    if (!ok) return;
   }
   await api('/api/campaign/start', 'POST', mode ? { operation_mode: mode } : {});
   S.calSub = 'results';
@@ -2205,14 +2231,24 @@ async function saveWebAdjArtifacts() {
     artifact_10k_ohm: parseFloat(document.getElementById('adj-10k')?.value || '10000.0'),
     artifact_1_ohm: parseFloat(document.getElementById('adj-1r')?.value || '1.0')
   };
-  await api('/api/config/update', 'POST', payload);
-  S.adjMsg = 'Certified artifact values saved.';
-  S._lastCalSub = null;
-  await pollState();
+  try {
+    await api('/api/config/update', 'POST', payload);
+    S.adjMsg = 'Certified artifact values saved.';
+    S._lastCalSub = null;
+    await pollState();
+    return true;
+  } catch (e) {
+    if (e && (e.message === 'PIN required' || e.message === 'STALE_TAB')) return false;
+    S.adjMsg = 'Save refused: ' + (e && e.message ? e.message : String(e));
+    S._lastCalSub = null;
+    await pollState();
+    return false;
+  }
 }
 
 async function startWebAdjustment(mode) {
-  await saveWebAdjArtifacts();
+  const ok = await saveWebAdjArtifacts();
+  if (!ok) return;
   await api('/api/campaign/start', 'POST', { operation_mode: mode });
   S.calSub = 'results';
   S._lastCalSub = null;
@@ -2404,8 +2440,15 @@ async function tpLoadProfile(profile) {
 }
 
 async function tpToggleHv(checked) {
-  await api('/api/config/update', 'POST', { allow_hv_above_100v: !!checked });
-  await pollState();
+  try {
+    await api('/api/config/update', 'POST', { allow_hv_above_100v: !!checked });
+    await pollState();
+  } catch (e) {
+    if (e && (e.message === 'PIN required' || e.message === 'STALE_TAB')) return;
+    S.tpMsg = 'Save refused: ' + (e && e.message ? e.message : String(e));
+    S._lastCalSub = null;
+    await pollState();
+  }
 }
 
 async function tpImportPps(inputEl) {
@@ -3112,7 +3155,7 @@ function renderCalArea(main, st) {
       ? [['datron4808','Datron / Wavetek 4808'],['datron4708','Datron 4708 Autocal']]
       : [['fluke5720_a','Fluke 5720A Series II'],['fluke5700_a','Fluke 5700A'],['fluke5730_a','Fluke 5730A']];
     subHtml = `<div class="card">
-      <div class="card-title">2. Calibration Settings (Read-Only BIPM/GUM Verification) ${S.cfgMsg ? `<span class="chip chip-pass">${esc(S.cfgMsg)}</span>` : ''}</div>
+      <div class="card-title">2. Calibration Settings (Read-Only BIPM/GUM Verification) ${S.cfgMsg ? `<span class="chip ${S.cfgMsgIsErr ? 'chip-bad' : 'chip-pass'}">${esc(S.cfgMsg)}</span>` : ''}</div>
       <div class="toolbar" style="margin-bottom:10px;padding:9px;background:var(--card-alt);border-radius:7px;border:1px solid var(--border)">
         <button class="btn-good" ${st.phase_running?'disabled':''} onclick="startWebCampaign('basic_calibration')">Start Basic Calibration</button>
         <button class="btn-accent" ${st.phase_running?'disabled':''} onclick="startWebCampaign('extended_calibration')">Start Extended Calibration</button>

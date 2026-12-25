@@ -2416,7 +2416,7 @@ impl Modals {
                             "• FORMAT TEMPLATES: Click 'Session & Data Import -> Save Example Import Template' (or in 'Meters & Schedule') to generate a ready-to-fill sample file in your CSV folder.",
                         ],
                         4 => &[
-                            "• CLICKABLE WEB CONSOLE: By default the embedded Web UI listens on port 6380 with Control PIN '901' (0901 also accepted). Click the URL pill in the top bar or open 'Options -> Web & OS Service' to switch between Localhost (127.0.0.1) and All IPs / LAN (0.0.0.0).",
+                            "• CLICKABLE WEB CONSOLE: By default the embedded Web UI listens on port 6380 with no PIN required. Click the URL pill in the top bar or open 'Options -> Web & OS Service' to switch between Localhost (127.0.0.1) and All IPs / LAN (0.0.0.0), or to enable an optional Control PIN.",
                             "• WINDOWS SERVICE & LINUX SYSTEMD: Open 'Options -> Web & OS Service' to install, start, stop, or uninstall the 3458A Stability Lab as a native Windows Service or Linux systemd unit.",
                         ],
                         _ => &[

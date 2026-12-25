@@ -30,7 +30,7 @@ use crate::service_manager::{
 };
 use crate::theme::{DisplayTheme, ThemeMode};
 use eframe::egui;
-use pandora_core::{EngineChannels, DEFAULT_WEB_PIN, DEFAULT_WEB_PORT};
+use pandora_core::{EngineChannels, DEFAULT_WEB_PORT};
 use serde::{Deserialize, Serialize};
 
 /// Identifies which dedicated standalone application binary is running.
@@ -698,7 +698,7 @@ fn print_help(flavor: AppFlavor) {
         "  --tui                      Run interactive terminal UI over SSH/console (Web UI ON by default; --no-web opts out)"
     );
     println!(
-        "  --headless                 Run without desktop GUI/OpenGL with Web UI ON by default (default PIN: {DEFAULT_WEB_PIN})"
+        "  --headless                 Run without desktop GUI/OpenGL with Web UI ON by default (no PIN by default)"
     );
     println!(
         "  --run-service              Windows Service Control Manager (SCM) worker entrypoint"
@@ -714,7 +714,7 @@ fn print_help(flavor: AppFlavor) {
         flavor.default_store_filename()
     );
     println!(
-        "  --set-pin <PIN>            Configure salted SHA-256 Web Control PIN in config store"
+        "  --set-pin <PIN>            Configure optional salted SHA-256 Web Control PIN in config store"
     );
     println!("  --clear-pin                Clear Web Control PIN in config store");
     println!(

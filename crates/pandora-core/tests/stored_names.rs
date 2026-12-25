@@ -63,12 +63,20 @@ fn session_token_is_pinned_for_fixed_salt() {
 }
 
 #[test]
-fn default_web_security_salt_and_digest_are_pinned() {
+fn default_web_security_has_no_pin_and_legacy_default_pin_digest_is_pinned() {
     let cfg = WebSecurityConfig::default();
-    assert_eq!(cfg.pin_salt_hex, DEFAULT_SALT_HEX);
-    assert_eq!(cfg.pin_sha256_hex.as_deref(), Some(DEFAULT_PIN_DIGEST));
-    assert_eq!(cfg.session_token(), DEFAULT_SESSION_TOKEN);
-    assert!(cfg.verify_pin(DEFAULT_WEB_PIN));
+    assert!(!cfg.has_pin(), "Web Control PIN must be off by default");
+    assert_eq!(cfg.pin_sha256_hex, None);
+    assert!(cfg.verify_pin(""));
+
+    // Verify legacy/preset DEFAULT_WEB_PIN digest compatibility with fixed salt
+    let mut preset = WebSecurityConfig {
+        pin_salt_hex: DEFAULT_SALT_HEX.to_string(),
+        ..WebSecurityConfig::default()
+    };
+    preset.pin_sha256_hex = Some(DEFAULT_PIN_DIGEST.to_string());
+    assert_eq!(preset.session_token(), DEFAULT_SESSION_TOKEN);
+    assert!(preset.verify_pin(DEFAULT_WEB_PIN));
 }
 
 #[test]

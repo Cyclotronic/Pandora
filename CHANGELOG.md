@@ -4,6 +4,24 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.124] - 2026-12-25
+
+### Changed
+- **Optional Web Control PIN & Unrestricted LAN Binding (`pandora-core`, `pandora-gui`, `README.md`, `SECURITY.md`)**:
+  - Disabled the Web Control PIN by default (`WebSecurityConfig::default().pin_sha256_hex = None`) so fresh installations answer browser state and control routes without sign-in.
+  - Permitted binding beyond loopback (e.g., `0.0.0.0:6380` / `0.0.0.0:6381`) and OS service installation with no PIN or with any configured PIN, without stopping a running server when a PIN is cleared.
+  - Preserved strict PIN enforcement once an operator enables an optional Control PIN (`--set-pin` or `Web & OS Service`): every state and control route returns `401` without authentication on both localhost and LAN across `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, and `Pandora-PPA`, while Emergency Standby (`POST /api/emergency-standby` / `POST /api/emergency-off`) remains PIN-free and `Origin`/`Host` CSRF checks remain active.
+  - Updated `README.md`, `SECURITY.md`, CLI `--help` output, and web sign-in modal text to match the optional-PIN behavior.
+
+### Fixed
+- **Pandora-PPA Web Config Save & Parameter Bounds Validation (`pandora-gui`)**:
+  - Added server-side bounds validation (`validate_ppa_config_bounds`) on `POST /api/config` matching desktop UI limits (`primary.compliance_limit` `1e-6..=1000`, `primary.nplc` `0.001..=255`, `secondary.compliance_limit` `1e-6..=200`, `delta_mode.detector_nplc` `0.01..=50`, plus sweep point/count/cycle bounds) and matching HTML `min`/`max` attributes so out-of-range values are refused with `400`.
+  - Fixed `ppa_web_ui.html` endpoint serialization and form sync to use internally-tagged `EndpointConfig` JSON (`{"backend": "simulated", ...}`), so **Apply & Save Config** persists sweep and endpoint changes cleanly.
+  - Retained client-side save/action error messages in the PPA status banner across periodic state polls until cleared by a subsequent successful request.
+- **Web Settings Refusal Feedback & CSP-Clean Favicon (`pandora-gui`)**:
+  - Caught non-OK responses from `POST /api/config/update` in `web_ui.html` (`saveWebConfig`, `saveWebAdjArtifacts`, `selectWebOperationMode`, `tpToggleHv`), surfacing the server's refusal reason in an error badge and re-syncing form fields to the values actually held by the host instead of leaving uncaught console errors.
+  - Switched `<link rel="icon">` in `web_ui.html`, `ppa_web_ui.html`, and `wiring_help.html` from an inline `data:,` URI (blocked by `Content-Security-Policy: default-src 'self'`) to `/favicon.ico` (served with `204 No Content`), eliminating CSP console errors on page load.
+
 ## [0.6.123] - 2026-12-25
 
 ### Fixed

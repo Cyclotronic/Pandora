@@ -194,8 +194,7 @@ Redistributable:
 # Archive prior logs to archive_<UTC>\ and start a clean Day-0 session
 .\target\release\Pandora-3458A.exe --fresh-session
 
-# Configure a non-default PIN before binding to 0.0.0.0, then install & start as a Windows Service
-.\target\release\Pandora-3458A.exe --set-pin 7391
+# Install & start as a Windows Service (optional: run --set-pin <PIN> to require a Control PIN)
 .\target\release\Pandora-3458A.exe --install-service --web 0.0.0.0:6380
 .\target\release\Pandora-3458A.exe --start-service
 .\target\release\Pandora-3458A.exe --service-status
@@ -221,8 +220,7 @@ xattr -cr ./Pandora-57xx-macos-arm64 ./Pandora-Datron-macos-arm64 ./Pandora-3458
 ./Pandora-Datron-macos-arm64
 ./Pandora-3458A-macos-arm64
 
-# Run as a headless Web UI daemon or install as a macOS launchd LaunchAgent
-./Pandora-3458A-macos-arm64 --set-pin 7391
+# Run as a headless Web UI daemon or install as a macOS launchd LaunchAgent (optional: --set-pin <PIN>)
 ./Pandora-3458A-macos-arm64 --install-service --web 0.0.0.0:6380
 ./Pandora-3458A-macos-arm64 --service-status
 ```
@@ -253,12 +251,9 @@ chmod +x ./target/release/Pandora-57xx ./target/release/Pandora-Datron ./target/
 ./target/release/Pandora-3458A
 ./target/release/Pandora-PPA
 
-# Configure a non-default PIN, then run as a lightweight headless daemon (< 15 MB RSS, default port 6380)
-./target/release/Pandora-57xx --set-pin 7391
+# Run as a lightweight headless daemon (< 15 MB RSS, default port 6380; optional: --set-pin <PIN>)
 ./target/release/Pandora-57xx --headless --web 0.0.0.0:6380
-./target/release/Pandora-Datron --set-pin 7391
 ./target/release/Pandora-Datron --headless --web 0.0.0.0:6380
-./target/release/Pandora-3458A --set-pin 7391
 ./target/release/Pandora-3458A --headless --web 0.0.0.0:6380
 
 # Generate Linux systemd unit files or install & enable directly
@@ -291,7 +286,7 @@ The three calibration binaries (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3
 | `--service-status` | Query live status of the background OS service |
 | `--write-systemd <PATH>` | Write a Linux `systemd` `.service` unit file to `<PATH>` and exit |
 | `--config <PATH>` | Read and persist configuration/session state using `<PATH>` instead of `Pandora-57xx.local.json`, `Pandora-Datron.local.json`, or `Pandora-3458A.local.json` |
-| `--set-pin <PIN>` | Save a salted `SHA-256` Web Control PIN into the active config store (factory default PIN is `901`) |
+| `--set-pin <PIN>` | Save an optional salted `SHA-256` Web Control PIN into the active config store (off by default) |
 | `--clear-pin` | Clear any saved Web Control PIN from the active config store |
 | `--mcp` | Run the built-in Model Context Protocol (`MCP`) JSON-RPC 2.0 server over `stdin`/`stdout` (standalone engine by default) |
 | `--attach [URL]` | With `--mcp`: bridge `stdio` MCP requests to a live desktop GUI or headless daemon (`POST /mcp`, default `http://127.0.0.1:6380`) |
@@ -308,18 +303,17 @@ printable help manual (`/help`), and background OS service controller
 files, Node.js runtime, or reverse proxy are required when distributing the
 single binary.
 
-### Configuring localhost vs all interfaces, port 6380, and PIN 901
+### Configuring localhost vs all interfaces, port 6380, and optional Control PIN
 
-1. By default, the embedded web server starts automatically on
-   `http://127.0.0.1:6380` with factory-default Control PIN `901` (`0901` is
-   also accepted while at default), and displays a clickable live URL pill in
-   the top bar.
+1. By default, the embedded web server listens on `http://127.0.0.1:6380` with
+   no Control PIN set (state and control routes answer without sign-in) and
+   displays a clickable live URL pill in the top bar.
 2. Open the `Web & OS Service` tab in the left rail (step `7` in `Pandora-57xx`
    and `Pandora-Datron`, step `5` in `Pandora-3458A`) to switch between
-   `Localhost Only (127.0.0.1)`, `All IPs / Interfaces (0.0.0.0)` (which requires
-   setting a custom non-default Control PIN first and displays your detected LAN
-   IPv4 URL as a clickable link), or a specific interface IP, change the TCP
-   port, and update or disable the Control PIN.
+   `Localhost Only (127.0.0.1)`, `All IPs / Interfaces (0.0.0.0)` (which
+   displays your detected LAN IPv4 URL as a clickable link), or a specific
+   interface IP, change the TCP port, and optionally enable or disable a
+   Control PIN.
 3. From the same `Web & OS Service` tab (or via `--install-service`,
    `--start-service`, `--stop-service`, `--uninstall-service`, and
    `--write-systemd`), all three tools can be installed and controlled as a native
@@ -347,16 +341,18 @@ single binary.
 
 ### Control PIN and Emergency Standby safety model
 
-- Configure a Control PIN via `--set-pin <PIN>` or inside `Web & OS Service`.
-  The factory-default PIN is `901` (`0901` also accepted), stored only as a
-  salted `SHA-256` digest.
-- When the PIN is disabled (`Disable PIN` or `--clear-pin`), browser controls
-  are unlocked immediately.
-- When a PIN is configured (recommended whenever binding to `0.0.0.0` on a LAN),
-  browsers open in Read-Only Viewer mode: live telemetry, charts, Deep Analyzer
-  windowing, and CSV downloads work without logging in, while mutating actions
-  require unlocking with the PIN (`POST /api/auth`, returning an
-  `X-Pandora-Token` session header; the legacy name `X-Cal5700-Token` is still accepted).
+- As installed, no Control PIN is set: browser state and control routes work
+  without sign-in, and the server may listen on loopback (`127.0.0.1`) or
+  beyond the local machine (`0.0.0.0`) without a PIN. Note that when listening
+  on a LAN address with no PIN, any host that can reach the port can start a
+  run or change calibrator outputs.
+- An optional Control PIN can be enabled via `--set-pin <PIN>` or inside
+  `Web & OS Service` (stored only as a salted `SHA-256` digest), and removed
+  again with `Disable PIN` or `--clear-pin`.
+- Once a Control PIN is configured, every state and control route refuses
+  requests without a valid session token (`401`) obtained via `POST /api/auth`
+  (returning an `X-Pandora-Token` session header; the legacy name
+  `X-Cal5700-Token` is still accepted).
 - Every control request (start, poll-now, bench connect/disconnect, session reset, gate
   resolution) must also carry the command sequence last seen in `/api/state`
   (`control_seq`) in an `X-Pandora-Seq` header. A stale or replayed request is refused with

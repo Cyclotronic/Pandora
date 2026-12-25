@@ -102,13 +102,14 @@ fn samples_prefix_unchanged(old: &[Cal72Sample], new: &[Cal72Sample]) -> bool {
     })
 }
 
-/// Ensures non-loopback binds always require a custom (non-empty, non-factory-default) Control PIN.
-pub fn validate_lan_bind_security(sec: &WebSecurityConfig, bind_addr: &str) -> Result<(), String> {
-    let mut check_sec = sec.clone();
-    check_sec.bind_addr = bind_addr.to_string();
-    if !check_sec.is_localhost() && (!check_sec.has_pin() || check_sec.is_using_default_pin()) {
-        return Err("Refusing non-loopback bind while Control PIN is unset or at factory default (901). Set a custom PIN first.".to_string());
-    }
+/// Validates LAN bind security settings.
+///
+/// The Web Control PIN is optional and disabled by default. Listening beyond loopback
+/// (e.g. `0.0.0.0`) is permitted with no PIN or with any configured PIN.
+pub fn validate_lan_bind_security(
+    _sec: &WebSecurityConfig,
+    _bind_addr: &str,
+) -> Result<(), String> {
     Ok(())
 }
 
@@ -4985,9 +4986,14 @@ mod tests {
     #[test]
     fn web_security_salted_sha256_pin_hash_verify_and_clear() {
         let mut sec = WebSecurityConfig::default();
-        // Default port 6380, auto-start OFF by default on launch, with factory-default PIN "901" (and "0901" alias)
+        // Default port 6380, auto-start OFF by default on launch, and no PIN set by default
         assert!(!sec.enabled);
         assert_eq!(sec.bind_addr, "127.0.0.1:6380");
+        assert!(!sec.has_pin());
+        assert!(!sec.is_using_default_pin());
+        assert!(sec.verify_pin(""));
+
+        sec.reset_default_pin();
         assert!(sec.has_pin());
         assert!(sec.is_using_default_pin());
         assert!(sec.verify_pin("901"));
@@ -5374,25 +5380,45 @@ mod tests {
     }
 
     #[test]
-    fn non_loopback_bind_refused_with_default_or_unset_pin() {
+    fn non_loopback_bind_allowed_with_unset_or_default_pin() {
         let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
         let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(
             AppFlavor::Study3458a,
             true,
         )));
 
-        // Default PIN (901) must refuse non-loopback bind
-        let err = spawn_web_server("0.0.0.0:6380", shared.clone(), channels.clone())
-            .err()
-            .expect("should refuse 0.0.0.0 with default PIN");
-        assert!(err.contains("Refusing non-loopback bind"));
+        // As installed (no PIN): 0.0.0.0 bind succeeds and state/control routes work without sign-in
+        assert!(!shared.read().unwrap().security.has_pin());
+        let mut srv = spawn_web_server("0.0.0.0:0", shared.clone(), channels.clone())
+            .expect("0.0.0.0 bind with unset PIN must succeed");
+        let port = srv
+            .bound_addr
+            .rsplit_once(':')
+            .expect("bound port")
+            .1
+            .to_string();
+        let local_addr = format!("127.0.0.1:{port}");
+        let (c_state, st_json) = raw_http_call(&local_addr, "GET", "/api/state", None, "");
+        assert_eq!(c_state, 200);
+        assert!(st_json.contains(r#""pin_required":false"#));
+        srv.stop();
 
-        // Unset PIN must also refuse non-loopback bind
-        shared.write().unwrap().security.clear_pin();
-        let err2 = spawn_web_server("0.0.0.0:6380", shared, channels)
-            .err()
-            .expect("should refuse 0.0.0.0 with unset PIN");
-        assert!(err2.contains("Refusing non-loopback bind"));
+        // Factory PIN (901) also allows 0.0.0.0 bind, and enforces PIN on state/control routes
+        shared.write().unwrap().security.reset_default_pin();
+        let mut srv2 = spawn_web_server("0.0.0.0:0", shared.clone(), channels)
+            .expect("0.0.0.0 bind with factory PIN must succeed");
+        let port2 = srv2
+            .bound_addr
+            .rsplit_once(':')
+            .expect("bound port")
+            .1
+            .to_string();
+        let local_addr2 = format!("127.0.0.1:{port2}");
+        let (c_unauth, _) = raw_http_call(&local_addr2, "GET", "/api/state", None, "");
+        assert_eq!(c_unauth, 401, "configured PIN must lock /api/state");
+        let (c_emg, _) = raw_http_call(&local_addr2, "POST", "/api/emergency-standby", None, "{}");
+        assert_eq!(c_emg, 200, "emergency standby remains PIN-free");
+        srv2.stop();
     }
 
     #[test]
@@ -7195,10 +7221,13 @@ mod tests {
         assert!(WEB_UI_HTML.contains("function sampleCal72(p)"));
         assert!(WEB_UI_HTML.contains("id=\"drift-gate-host\""));
 
-        // 5. Favicon returns 204 (not refused/404), AC flatness/wideband use 8 decimals, Fluke model not duplicated (3.3, 3.4)
+        // 5. Favicon returns 204 (not refused/404) and uses /favicon.ico (no CSP-blocked data:,),
+        //    refused config saves show an error message (2.13), AC flatness/wideband use 8 decimals, Fluke model not duplicated (3.3, 3.4)
         let (c_fav, _) = raw_http_call(&addr, "GET", "/favicon.ico", None, "");
         assert_eq!(c_fav, 204);
-        assert!(WEB_UI_HTML.contains("link rel=\"icon\" href=\"data:,\""));
+        assert!(WEB_UI_HTML.contains("link rel=\"icon\" href=\"/favicon.ico\""));
+        assert!(!WEB_UI_HTML.contains("link rel=\"icon\" href=\"data:,\""));
+        assert!(WEB_UI_HTML.contains("Save refused: "));
         assert!(WEB_UI_HTML.contains("function formatFlukeModel(raw)"));
         assert!(WEB_UI_HTML.contains("Number(r.measured_mean||0).toFixed(8)"));
 

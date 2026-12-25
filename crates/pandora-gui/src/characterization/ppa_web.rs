@@ -5,10 +5,10 @@
 //! on a TCP port (`127.0.0.1:6381` by default, or any `--web ADDR:PORT`).
 //!
 //! Security model mirrors `crates/pandora-gui/src/web_server.rs`:
-//! - Non-loopback binds (`0.0.0.0:...`) refuse to start unless a custom non-default Control PIN
-//!   is configured (`--set-pin`).
-//! - When a Control PIN is configured and the server is bound non-loopback (or PIN is enabled),
-//!   state and control routes require `X-Pandora-Token` or `X-Pandora-Pin`.
+//! - By default no Control PIN is set, and both loopback and non-loopback binds (`0.0.0.0:...`)
+//!   serve state and control routes without sign-in.
+//! - The operator may enable an optional Control PIN (`--set-pin`). Once configured, every state
+//!   and control route requires `X-Pandora-Token` or `X-Pandora-Pin`.
 //! - `POST /api/emergency-off` remains PIN-free for operator safety while enforcing `Host` and
 //!   `Origin` checks.
 
@@ -846,16 +846,12 @@ fn check_auth(
     runtime: &PpaRuntime,
     sessions: &Arc<Mutex<Vec<(String, Instant)>>>,
     headers: &[(String, String)],
-    is_loopback_bind: bool,
+    _is_loopback_bind: bool,
 ) -> bool {
     let sec = {
         let g = runtime.shared.read().unwrap_or_else(|e| e.into_inner());
         g.config.web_security.clone()
     };
-    // On localhost with factory default PIN or no PIN, allow frictionless local operation.
-    if is_loopback_bind && (!sec.has_pin() || sec.is_using_default_pin()) {
-        return true;
-    }
     if !sec.has_pin() {
         return true;
     }
@@ -1194,6 +1190,13 @@ fn handle_http_connection(
             }
             match serde_json::from_slice::<CfgReq>(&body) {
                 Ok(req) => {
+                    if let Err(msg) = validate_ppa_config_bounds(&req.config) {
+                        return write_json(
+                            &mut stream,
+                            400,
+                            &serde_json::json!({ "error": msg }).to_string(),
+                        );
+                    }
                     let Some(_) = claim_ppa_seq(&mut stream)? else {
                         return Ok(());
                     };
@@ -1300,6 +1303,66 @@ fn handle_http_connection(
         }
         _ => write_json(&mut stream, 404, r#"{"error":"Not found"}"#),
     }
+}
+
+/// Validates numeric bounds of a PPA configuration against desktop UI limits so
+/// web API updates cannot store out-of-range compliance, NPLC, or sweep parameters.
+pub fn validate_ppa_config_bounds(cfg: &ViTracerConfig) -> Result<(), String> {
+    if !cfg.primary.start.is_finite() || !cfg.primary.stop.is_finite() {
+        return Err("Primary sweep start and stop must be finite numbers.".to_string());
+    }
+    if !(2..=2001).contains(&cfg.primary.points) {
+        return Err(format!(
+            "Primary sweep points ({}) must be between 2 and 2001.",
+            cfg.primary.points
+        ));
+    }
+    if !cfg.primary.compliance_limit.is_finite()
+        || !(1e-6..=1000.0).contains(&cfg.primary.compliance_limit)
+    {
+        return Err(format!(
+            "Primary compliance limit ({}) must be between 1e-6 and 1000.",
+            cfg.primary.compliance_limit
+        ));
+    }
+    if !cfg.primary.nplc.is_finite() || !(0.001..=255.0).contains(&cfg.primary.nplc) {
+        return Err(format!(
+            "Primary NPLC ({}) must be between 0.001 and 255.",
+            cfg.primary.nplc
+        ));
+    }
+    if !cfg.secondary.start.is_finite() || !cfg.secondary.step.is_finite() {
+        return Err("Secondary start and step must be finite numbers.".to_string());
+    }
+    if !(1..=20).contains(&cfg.secondary.count) {
+        return Err(format!(
+            "Secondary step count ({}) must be between 1 and 20.",
+            cfg.secondary.count
+        ));
+    }
+    if !cfg.secondary.compliance_limit.is_finite()
+        || !(1e-6..=200.0).contains(&cfg.secondary.compliance_limit)
+    {
+        return Err(format!(
+            "Secondary compliance limit ({}) must be between 1e-6 and 200.",
+            cfg.secondary.compliance_limit
+        ));
+    }
+    if !cfg.delta_mode.detector_nplc.is_finite()
+        || !(0.01..=50.0).contains(&cfg.delta_mode.detector_nplc)
+    {
+        return Err(format!(
+            "Detector NPLC ({}) must be between 0.01 and 50.",
+            cfg.delta_mode.detector_nplc
+        ));
+    }
+    if !(1..=20).contains(&cfg.delta_mode.alternating_cycles) {
+        return Err(format!(
+            "Delta-mode alternating cycles ({}) must be between 1 and 20.",
+            cfg.delta_mode.alternating_cycles
+        ));
+    }
+    Ok(())
 }
 
 fn handle_export_download(
@@ -1561,14 +1624,114 @@ mod tests {
     }
 
     #[test]
-    fn ppa_web_server_rejects_lan_bind_with_default_pin() {
+    fn ppa_web_server_allows_lan_bind_without_pin_and_enforces_pin_when_set() {
         let cfg = ViTracerConfig::default();
-        let tmp_cfg = std::env::temp_dir().join("pandora_ppa_lan_test.json");
-        let rt = Arc::new(PpaRuntime::spawn(cfg, tmp_cfg));
-        let err = PpaWebServer::start(rt, "0.0.0.0:0")
-            .err()
-            .expect("0.0.0.0 bind with default PIN must be refused");
-        assert!(err.contains("Refusing non-loopback bind"));
+        assert!(!cfg.web_security.has_pin());
+        let tmp_cfg =
+            std::env::temp_dir().join(format!("pandora_ppa_lan_test_{}.json", std::process::id()));
+        let rt = Arc::new(PpaRuntime::spawn(cfg, tmp_cfg.clone()));
+        let mut srv = PpaWebServer::start(Arc::clone(&rt), "0.0.0.0:0")
+            .expect("0.0.0.0 bind with no PIN must succeed");
+        let local = SocketAddr::from(([127, 0, 0, 1], srv.local_addr.port()));
+        let (st, _) = http_get(local, "/api/state", &[]);
+        assert_eq!(st, 200, "state route works without PIN by default");
+        srv.stop();
+
+        // Once operator sets a PIN (even factory 901), state/control routes require it
+        {
+            let mut g = rt.shared.write().unwrap();
+            g.config.web_security.reset_default_pin();
+        }
+        let mut srv2 = PpaWebServer::start(Arc::clone(&rt), "0.0.0.0:0")
+            .expect("0.0.0.0 bind with factory PIN must succeed");
+        let local2 = SocketAddr::from(([127, 0, 0, 1], srv2.local_addr.port()));
+        let (st_unauth, _) = http_get(local2, "/api/state", &[]);
+        assert_eq!(st_unauth, 401, "configured PIN must lock /api/state");
+        let (st_emg, _) = http_post(local2, "/api/emergency-off", "{}", &[]);
+        assert_eq!(st_emg, 200, "emergency-off remains PIN-free");
+        srv2.stop();
+        let _ = std::fs::remove_file(&tmp_cfg);
+    }
+
+    #[test]
+    fn ppa_web_config_rejects_out_of_range_bounds_and_accepts_internally_tagged_endpoint() {
+        let cfg = ViTracerConfig::preset_for(
+            SmuFamily::Keithley2600Series,
+            ViTestTopology::TwoTerminalResistor,
+        );
+        let tmp_cfg = std::env::temp_dir().join(format!(
+            "pandora_ppa_bounds_test_{}.json",
+            std::process::id()
+        ));
+        let rt = Arc::new(PpaRuntime::spawn(cfg.clone(), tmp_cfg.clone()));
+        let mut srv = PpaWebServer::start(Arc::clone(&rt), "127.0.0.1:0").expect("bind PPA");
+        let addr = srv.local_addr;
+
+        // Every out-of-range case for the four desktop-bounded fields must return 400 and leave config unchanged
+        type Mutator = fn(&mut ViTracerConfig);
+        let cases: [(&str, Mutator); 8] = [
+            ("primary compliance low", |c| {
+                c.primary.compliance_limit = 5e-7
+            }),
+            ("primary compliance high", |c| {
+                c.primary.compliance_limit = 1010.0
+            }),
+            ("primary nplc low", |c| c.primary.nplc = 0.0005),
+            ("primary nplc high", |c| c.primary.nplc = 257.55),
+            ("secondary compliance low", |c| {
+                c.secondary.compliance_limit = 5e-7
+            }),
+            ("secondary compliance high", |c| {
+                c.secondary.compliance_limit = 202.0
+            }),
+            ("detector nplc low", |c| c.delta_mode.detector_nplc = 0.005),
+            ("detector nplc high", |c| c.delta_mode.detector_nplc = 51.0),
+        ];
+        for (label, mutate) in cases {
+            let mut bad = cfg.clone();
+            mutate(&mut bad);
+            let snap = rt.snapshot();
+            let body = serde_json::json!({
+                "control_seq": snap.control_seq,
+                "config": bad,
+            })
+            .to_string();
+            let (st, resp) = http_post(addr, "/api/config", &body, &[]);
+            assert_eq!(
+                st, 400,
+                "{label} should be rejected with 400, got {st}: {resp}"
+            );
+        }
+
+        // Valid internally-tagged Simulated endpoint update succeeds and persists
+        let mut good = cfg.clone();
+        good.primary.stop = 150.0;
+        good.primary.points = 5;
+        let snap = rt.snapshot();
+        let mut cfg_val = serde_json::to_value(&good).unwrap();
+        cfg_val["endpoint"] = serde_json::json!({
+            "backend": "simulated",
+            "profile": "keithley2600_series",
+            "pad": 26
+        });
+        let body = serde_json::json!({
+            "control_seq": snap.control_seq,
+            "config": cfg_val,
+        })
+        .to_string();
+        let (st, resp) = http_post(addr, "/api/config", &body, &[]);
+        assert_eq!(st, 200, "valid config save failed: {resp}");
+        let saved = rt.snapshot().config;
+        assert_eq!(saved.primary.stop, 150.0);
+        assert_eq!(saved.primary.points, 5);
+
+        // HTML uses /favicon.ico (no CSP-blocked data:,) and internally-tagged backend
+        assert!(PPA_WEB_UI_HTML.contains(r#"href="/favicon.ico""#));
+        assert!(!PPA_WEB_UI_HTML.contains(r#"href="data:,""#));
+        assert!(PPA_WEB_UI_HTML.contains("backend: 'simulated'"));
+
+        srv.stop();
+        let _ = std::fs::remove_file(&tmp_cfg);
     }
 
     #[test]

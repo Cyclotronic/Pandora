@@ -88,7 +88,7 @@ pub fn print_ppa_help() {
     println!("  --export-xlsx <PATH>        Export completed sweep as Excel (.xlsx) workbook");
     println!("  --json                      Emit machine-readable JSON output for CLI subcommands");
     println!("  --config <PATH>             Use custom JSON config file (default Pandora-PPA.local.json)");
-    println!("  --set-pin <PIN>             Configure salted SHA-256 Web Control PIN (required for LAN 0.0.0.0 bind)");
+    println!("  --set-pin <PIN>             Configure optional salted SHA-256 Web Control PIN in config file");
     println!("  --clear-pin                 Clear Web Control PIN in config file");
     println!();
     println!("DIAGNOSTICS & GENERAL:");

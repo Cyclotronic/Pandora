@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<link rel="icon" href="data:," />
+<link rel="icon" href="/favicon.ico" />
 <title>Pandora Parametric Analyzer (PPA) — Web Console</title>
 <style>
   :root {
@@ -252,11 +252,11 @@
           <div class="field"><label>Start (V or A)</label><input id="cfgPStart" type="number" step="any" value="0"></div>
           <div class="field"><label>Stop (V or A)</label><input id="cfgPStop" type="number" step="any" value="10"></div>
           <div class="field"><label>Points (2..2001)</label><input id="cfgPPts" type="number" min="2" max="2001" value="51"></div>
-          <div class="field"><label>Compliance Limit (A or V)</label><input id="cfgPComp" type="number" step="any" value="0.05"></div>
+          <div class="field"><label>Compliance Limit (A or V)</label><input id="cfgPComp" type="number" min="0.000001" max="1000" step="any" value="0.05"></div>
           <div class="field"><label>Sense Mode</label>
             <select id="cfgPSense"><option value="four_wire_kelvin">4-Wire Kelvin</option><option value="two_wire">2-Wire Local</option></select>
           </div>
-          <div class="field"><label>NPLC</label><input id="cfgPNplc" type="number" step="any" value="1.0"></div>
+          <div class="field"><label>NPLC</label><input id="cfgPNplc" type="number" min="0.001" max="255" step="any" value="1.0"></div>
           <div class="field"><label>Settling (ms)</label><input id="cfgPSettle" type="number" min="0" value="5"></div>
         </div>
         <h3>Secondary Step / Bias Channel</h3>
@@ -269,7 +269,7 @@
           <div class="field"><label>Start</label><input id="cfgSStart" type="number" step="any" value="0.00001"></div>
           <div class="field"><label>Step</label><input id="cfgSStep" type="number" step="any" value="0.00001"></div>
           <div class="field"><label>Count</label><input id="cfgSCount" type="number" min="1" max="20" value="5"></div>
-          <div class="field"><label>Compliance</label><input id="cfgSComp" type="number" step="any" value="5.0"></div>
+          <div class="field"><label>Compliance</label><input id="cfgSComp" type="number" min="0.000001" max="200" step="any" value="5.0"></div>
         </div>
       </div>
     </div>
@@ -304,7 +304,7 @@
             </select>
           </div>
           <div class="field"><label>Detector Channel</label><input id="cfgDeltaCh" type="number" min="1" max="2" value="1"></div>
-          <div class="field"><label>Detector NPLC</label><input id="cfgDeltaNplc" type="number" step="any" value="1.0"></div>
+          <div class="field"><label>Detector NPLC</label><input id="cfgDeltaNplc" type="number" min="0.01" max="50" step="any" value="1.0"></div>
           <div class="field"><label>Alternating Cycles</label><input id="cfgDeltaCycles" type="number" min="1" max="20" value="3"></div>
           <div class="field"><label>Source Delay (ms)</label><input id="cfgDeltaDelay" type="number" min="0" value="10"></div>
         </div>
@@ -403,7 +403,7 @@
 <div id="authModal" class="modal-bg">
   <div class="modal">
     <h2 style="margin-top:0">Unlock Control PIN</h2>
-    <p class="muted" style="font-size:12px;">Enter the configured Pandora-PPA Web Control PIN to unlock live telemetry and sweep controls.</p>
+    <p class="muted" style="font-size:12px;">This instance has an optional Control PIN enabled. Enter the configured Pandora-PPA Web Control PIN to unlock state, telemetry, and sweep controls. Emergency Outputs Off remains available without a PIN.</p>
     <input id="pinInput" type="password" placeholder="PIN" style="width:100%; margin-bottom:10px;" onkeydown="if(event.key==='Enter')submitPin()">
     <div id="pinErr" class="issue-err" style="display:none; margin-bottom:8px;"></div>
     <div class="field-row" style="justify-content:flex-end;">
@@ -513,26 +513,28 @@ function syncFormFromState(s) {
   populateSelect('cfgSimDut', s.meta.sim_duts, c.sim_dut);
   populateSelect('docFamily', s.meta.families, document.getElementById('docFamily').value || c.family);
 
-  if (c.endpoint.Simulated) {
+  const ep = c.endpoint || {};
+  const epBackend = ep.backend || (ep.Simulated ? 'simulated' : ep.Visa ? 'visa' : ep.Vxi11Lan ? 'vxi11_lan' : ep.PrologixEthernet ? 'prologix_ethernet' : ep.PrologixUsb ? 'prologix_usb' : 'simulated');
+  if (epBackend === 'simulated') {
     document.getElementById('cfgEpKind').value = 'simulated';
-    document.getElementById('cfgGpibPad').value = c.endpoint.Simulated.pad || 26;
-  } else if (c.endpoint.Visa) {
+    document.getElementById('cfgGpibPad').value = (ep.pad ?? (ep.Simulated && ep.Simulated.pad) ?? 26);
+  } else if (epBackend === 'visa') {
     document.getElementById('cfgEpKind').value = 'visa';
-    document.getElementById('cfgVisa').value = c.endpoint.Visa.resource || '';
-  } else if (c.endpoint.Vxi11Lan) {
+    document.getElementById('cfgVisa').value = (ep.resource ?? (ep.Visa && ep.Visa.resource) ?? '');
+  } else if (epBackend === 'vxi11_lan') {
     document.getElementById('cfgEpKind').value = 'vxi11';
-    document.getElementById('cfgLanHost').value = c.endpoint.Vxi11Lan.host || '';
-    document.getElementById('cfgLanIntf').value = c.endpoint.Vxi11Lan.interface || 'gpib0';
-    document.getElementById('cfgGpibPad').value = c.endpoint.Vxi11Lan.pad || 26;
-  } else if (c.endpoint.PrologixEthernet) {
+    document.getElementById('cfgLanHost').value = (ep.host ?? (ep.Vxi11Lan && ep.Vxi11Lan.host) ?? '');
+    document.getElementById('cfgLanIntf').value = (ep.interface ?? (ep.Vxi11Lan && ep.Vxi11Lan.interface) ?? 'gpib0');
+    document.getElementById('cfgGpibPad').value = (ep.pad ?? (ep.Vxi11Lan && ep.Vxi11Lan.pad) ?? 26);
+  } else if (epBackend === 'prologix_ethernet') {
     document.getElementById('cfgEpKind').value = 'prologix_eth';
-    document.getElementById('cfgLanHost').value = c.endpoint.PrologixEthernet.host || '';
-    document.getElementById('cfgLanPort').value = c.endpoint.PrologixEthernet.port || 1234;
-    document.getElementById('cfgGpibPad').value = c.endpoint.PrologixEthernet.pad || 26;
-  } else if (c.endpoint.PrologixUsb) {
+    document.getElementById('cfgLanHost').value = (ep.host ?? (ep.PrologixEthernet && ep.PrologixEthernet.host) ?? '');
+    document.getElementById('cfgLanPort').value = (ep.port ?? (ep.PrologixEthernet && ep.PrologixEthernet.port) ?? 1234);
+    document.getElementById('cfgGpibPad').value = (ep.pad ?? (ep.PrologixEthernet && ep.PrologixEthernet.pad) ?? 26);
+  } else if (epBackend === 'prologix_usb') {
     document.getElementById('cfgEpKind').value = 'prologix_usb';
-    document.getElementById('cfgUsbPort').value = c.endpoint.PrologixUsb.port_name || 'COM4';
-    document.getElementById('cfgGpibPad').value = c.endpoint.PrologixUsb.pad || 26;
+    document.getElementById('cfgUsbPort').value = (ep.port_name ?? (ep.PrologixUsb && ep.PrologixUsb.port_name) ?? 'COM4');
+    document.getElementById('cfgGpibPad').value = (ep.pad ?? (ep.PrologixUsb && ep.PrologixUsb.pad) ?? 26);
   }
   updateEpVisibility();
 
@@ -577,11 +579,11 @@ function buildConfigFromForm() {
   c.sim_dut = document.getElementById('cfgSimDut').value;
   const k = document.getElementById('cfgEpKind').value;
   const pad = parseInt(document.getElementById('cfgGpibPad').value || '26', 10);
-  if (k === 'simulated') c.endpoint = { Simulated: { profile: c.family, pad } };
-  else if (k === 'visa') c.endpoint = { Visa: { resource: document.getElementById('cfgVisa').value } };
-  else if (k === 'vxi11') c.endpoint = { Vxi11Lan: { host: document.getElementById('cfgLanHost').value, interface: document.getElementById('cfgLanIntf').value || 'gpib0', pad } };
-  else if (k === 'prologix_eth') c.endpoint = { PrologixEthernet: { host: document.getElementById('cfgLanHost').value, port: parseInt(document.getElementById('cfgLanPort').value || '1234', 10), pad, sad: null } };
-  else if (k === 'prologix_usb') c.endpoint = { PrologixUsb: { port_name: document.getElementById('cfgUsbPort').value, baud_rate: 115200, pad, sad: null } };
+  if (k === 'simulated') c.endpoint = { backend: 'simulated', profile: c.family, pad };
+  else if (k === 'visa') c.endpoint = { backend: 'visa', resource: document.getElementById('cfgVisa').value };
+  else if (k === 'vxi11') c.endpoint = { backend: 'vxi11_lan', host: document.getElementById('cfgLanHost').value, interface: document.getElementById('cfgLanIntf').value || 'gpib0', pad, sad: null };
+  else if (k === 'prologix_eth') c.endpoint = { backend: 'prologix_ethernet', host: document.getElementById('cfgLanHost').value, port: parseInt(document.getElementById('cfgLanPort').value || '1234', 10), pad, sad: null };
+  else if (k === 'prologix_usb') c.endpoint = { backend: 'prologix_usb', port_name: document.getElementById('cfgUsbPort').value, baud_rate: 115200, pad, sad: null };
 
   c.allow_hv_above_100v = document.getElementById('cfgHvAck').checked;
   c.primary.channel_id = parseInt(document.getElementById('cfgPCh').value || '1', 10);
@@ -618,11 +620,22 @@ function buildConfigFromForm() {
   return c;
 }
 
+let clientErrorMsg = '';
+
 function showBannerError(msg) {
+  clientErrorMsg = msg || 'Request failed';
   const el = document.getElementById('statusBanner');
   if (el) {
-    el.textContent = 'ERROR: ' + msg;
-    el.style.borderColor = '#ef4444';
+    el.textContent = 'ERROR: ' + clientErrorMsg;
+    el.style.color = 'var(--err)';
+  }
+}
+
+function clearBannerError() {
+  clientErrorMsg = '';
+  const el = document.getElementById('statusBanner');
+  if (el) {
+    el.style.color = '';
   }
 }
 
@@ -642,6 +655,7 @@ async function apiPostChecked(url, payload) {
     }
     return false;
   }
+  clearBannerError();
   if (data && typeof data.control_seq === 'number' && appState) {
     appState.control_seq = data.control_seq;
   }
@@ -905,7 +919,17 @@ function renderState(s) {
   hwB.textContent = 'HW: ' + s.state_certainty;
   hwB.className = 'badge ' + (s.state_certainty === 'Verified' ? 'ok' : 'warn');
 
-  document.getElementById('statusBanner').textContent = s.last_error ? ('ERROR: ' + s.last_error) : s.status_banner;
+  const bannerEl = document.getElementById('statusBanner');
+  if (clientErrorMsg) {
+    bannerEl.textContent = 'ERROR: ' + clientErrorMsg;
+    bannerEl.style.color = 'var(--err)';
+  } else if (s.last_error) {
+    bannerEl.textContent = 'ERROR: ' + s.last_error;
+    bannerEl.style.color = 'var(--err)';
+  } else {
+    bannerEl.textContent = s.status_banner;
+    bannerEl.style.color = '';
+  }
   document.getElementById('instSummary').textContent = `${s.instrument_summary}  |  ${s.topology_label}  |  ${s.endpoint_summary}`;
   document.getElementById('plotTitle').textContent = `${s.instrument_summary} — ${s.topology_label}`;
   document.getElementById('idnText').textContent = s.last_idn || '--';

@@ -2259,14 +2259,6 @@ impl Cal5700App {
 
     pub fn sync_shared_web_security(&mut self) {
         self.sync_from_shared_web();
-        if let Some(bound) = self.web_running_bind() {
-            if let Err(err) =
-                crate::web_server::validate_lan_bind_security(&self.web_security, &bound)
-            {
-                self.stop_web_server();
-                self.web_last_error = Some(err);
-            }
-        }
         let snap = self.build_snapshot_for_store();
         self.profiles_store.last_session = Some(snap);
         let mut redacted_store = self.profiles_store.clone();
@@ -2478,19 +2470,7 @@ impl Cal5700App {
                         .collect();
                 }
             }
-            if snap.web_security.has_pin() {
-                self.web_security = snap.web_security.clone();
-            } else {
-                self.web_security.enabled = snap.web_security.enabled;
-                if snap
-                    .web_security
-                    .bind_addr
-                    .parse::<std::net::SocketAddr>()
-                    .is_ok_and(|sa| sa.ip().is_loopback())
-                {
-                    self.web_security.bind_addr = snap.web_security.bind_addr.clone();
-                }
-            }
+            self.web_security = snap.web_security.clone();
             self.web_server_user_opt_in = snap.web_server_user_opt_in;
             if self.web_security.enabled && !self.web_server_user_opt_in {
                 self.web_security.enabled = false;
@@ -7375,11 +7355,9 @@ mod tests {
         assert_eq!(app2.cal_ep_form.prologix_pad, 7);
         assert_eq!(app2.cal72_interval_minutes, 240);
         assert_eq!(app2.cal72_slots[0].label, "3458A Primary Lab Ref");
-        // Importing a portable bundle preserves local Web bind & Control PIN ("0901")!
+        // Importing a portable bundle preserves local Web bind & Control PIN posture!
         assert_eq!(app2.web_security.bind_addr, "127.0.0.1:6380");
-        assert!(app2.web_security.verify_pin("0901"));
-        assert!(!app2.web_security.verify_pin("8462"));
-        assert!(!app2.web_security.verify_pin("0000"));
+        assert!(!app2.web_security.has_pin());
 
         let _ = std::fs::remove_file(&tmp);
     }
@@ -10170,7 +10148,7 @@ mod tests {
     }
 
     #[test]
-    fn clearing_pin_on_running_lan_server_stops_server_and_records_error() {
+    fn clearing_pin_on_running_lan_server_keeps_server_running() {
         let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
         let mut app = Cal5700App::new_for_flavor(AppFlavor::Study3458a, channels, true);
         app.web_security.bind_addr = "0.0.0.0:0".to_string();
@@ -10183,18 +10161,15 @@ mod tests {
             app.web_last_error
         );
 
-        // Clearing the PIN while bound to 0.0.0.0 must immediately stop the LAN server
+        // Clearing the PIN while bound to 0.0.0.0 must keep the LAN server running
         app.web_security.clear_pin();
         app.sync_shared_web_security();
         assert!(
-            app.web_running_bind().is_none(),
-            "LAN server must stop when PIN is cleared"
+            app.web_running_bind().is_some(),
+            "LAN server must stay running when PIN is cleared"
         );
-        assert!(app
-            .web_last_error
-            .as_deref()
-            .unwrap_or("")
-            .contains("custom PIN"));
+        assert!(app.web_last_error.is_none());
+        app.stop_web_server();
     }
 
     #[test]
