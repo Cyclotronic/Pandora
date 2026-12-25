@@ -7585,6 +7585,60 @@ mod tests {
         }
     }
 
+    /// Regression test: concurrent file creation in `cal72_browser_dir` while the `config_bundle`
+    /// modal is open must not cause per-frame directory re-reads or vertical modal creep.
+    #[test]
+    fn config_bundle_modal_rect_stays_stable_when_browser_dir_changes_mid_render() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+        let ctx = egui::Context::default();
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pandora_config_bundle_modal_stable_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp browser dir");
+        app.cal72_browser_dir = temp_dir.clone();
+        app.ui_zoom = 1.15;
+        app.style_dirty = true;
+        app.config_bundle_modal_open = true;
+
+        let mut baseline = None;
+        for frame_idx in 0..32 {
+            if frame_idx == 10 {
+                // Simulate concurrent `.json` files appearing in the browsed directory.
+                std::fs::write(temp_dir.join("concurrent_a.json"), "{}").expect("write a.json");
+                std::fs::write(temp_dir.join("concurrent_b.json"), "{}").expect("write b.json");
+            }
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                app.update_ui(ctx);
+            });
+            if frame_idx == 3 {
+                baseline = app.last_modal_rects.get("config_bundle").copied();
+                assert!(baseline.is_some(), "config_bundle rect must be recorded");
+            } else if frame_idx >= 4 {
+                let base_r = baseline.unwrap();
+                let cur_r = *app
+                    .last_modal_rects
+                    .get("config_bundle")
+                    .expect("config_bundle rect must remain recorded");
+                assert!(
+                    (cur_r.min.x - base_r.min.x).abs() < 0.05
+                        && (cur_r.max.x - base_r.max.x).abs() < 0.05
+                        && (cur_r.min.y - base_r.min.y).abs() < 0.05
+                        && (cur_r.max.y - base_r.max.y).abs() < 0.05,
+                    "config_bundle modal drifted at frame {frame_idx}: baseline={base_r:?} vs current={cur_r:?}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
     /// Collects the visible text rectangles drawn by `shape` (clipped to `clip`), recursing into
     /// grouped shapes.
     fn stage_a_collect_text_rects(

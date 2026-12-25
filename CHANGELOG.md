@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.123] - 2026-12-25
+
+### Fixed
+- **Configuration Bundle Modal Layout Stability & Directory Caching (`pandora-gui`)**:
+  - Cached directory listings in the Export/Import Configuration Bundle modal (`show_export_import_bundle_modal`) per active directory (with an explicit `Refresh` button and automatic cache clear on modal close) instead of invoking `std::fs::read_dir` on every UI repaint.
+  - Fixed the modal's file-list `ScrollArea` height (`min_scrolled_height(190.0)`, `max_height(190.0)`, `auto_shrink([false, false])`) so concurrent file changes in the browsed directory cannot cause vertical modal creep or mid-render jitter.
+  - Added a regression test verifying `config_bundle` modal rectangle stability when `.json` files appear in the browsed directory mid-render.
+
 ## [0.6.122] - 2026-12-25
 
 ### Changed
