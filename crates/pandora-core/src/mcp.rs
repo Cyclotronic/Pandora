@@ -509,13 +509,12 @@ impl McpEngineSession {
                     .unwrap_or_else(|| json!({}));
                 match self.execute_tool(name, &args) {
                     Ok(payload) => {
-                        let pretty =
-                            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into());
+                        let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
                         Some(json!({
                             "jsonrpc": "2.0",
                             "id": req_id,
                             "result": {
-                                "content": [{ "type": "text", "text": pretty }],
+                                "content": [{ "type": "text", "text": text }],
                                 "structuredContent": payload,
                                 "isError": false
                             }
@@ -936,7 +935,12 @@ impl McpEngineSession {
                 if let Some(rpp) = args.get("readings_per_point").and_then(Value::as_u64) {
                     cfg.readings_per_point = (rpp as usize).clamp(1, 10_000);
                 }
+                let append = args.get("append").and_then(Value::as_bool).unwrap_or(false);
                 if let Ok(mut g) = self.state.lock() {
+                    if self.external_sync.is_none() && !append {
+                        g.completed_results.clear();
+                        g.resolved_plans.clear();
+                    }
                     g.run_config = cfg.clone();
                 }
                 self.channels
@@ -1536,6 +1540,17 @@ fn read_bounded_line<R: BufRead>(
 
 fn consume_remaining_headers<R: BufRead>(reader: &mut R) -> std::io::Result<()> {
     for _ in 0..MAX_MCP_HEADERS {
+        // Peek before consuming: if a malformed `Content-Length:` line was not followed by a
+        // blank separator line and the next bytes already start a JSON object, leave it intact.
+        let peek = reader.fill_buf()?;
+        if peek.is_empty() {
+            break;
+        }
+        if let Some(&first_non_ws) = peek.iter().find(|b| !matches!(b, b' ' | b'\t')) {
+            if first_non_ws == b'{' {
+                break;
+            }
+        }
         let Some((hdr, _)) = read_bounded_line(reader, MAX_MCP_HEADER_LINE_BYTES)? else {
             break;
         };
@@ -1653,10 +1668,17 @@ fn read_mcp_frame_checked<R: BufRead>(reader: &mut R) -> std::io::Result<McpFram
             Ok(val) => Ok(McpFrameRead::Frame(val, false)),
             Err(e) => {
                 // Also resynchronize if trailing unconsumed bytes from a prior bad frame were
-                // concatenated onto a subsequent newline-delimited JSON-RPC request.
-                if let Some(pos) = find_ascii_case_insensitive(trimmed, b"{\"jsonrpc\"") {
-                    if let Ok(val) = serde_json::from_slice::<Value>(&trimmed[pos..]) {
-                        return Ok(McpFrameRead::Frame(val, false));
+                // concatenated onto a subsequent newline-delimited JSON-RPC request (regardless
+                // of key order or whitespace inside the JSON object).
+                for (pos, &b) in trimmed.iter().enumerate().skip(1) {
+                    if b == b'{' {
+                        if let Ok(val) = serde_json::from_slice::<Value>(&trimmed[pos..]) {
+                            if val.is_object()
+                                && (val.get("jsonrpc").is_some() || val.get("method").is_some())
+                            {
+                                return Ok(McpFrameRead::Frame(val, false));
+                            }
+                        }
                     }
                 }
                 Ok(McpFrameRead::BadFrame {
@@ -1713,6 +1735,7 @@ where
     W: Write,
     F: FnMut(&Value) -> Option<Value>,
 {
+    let mut last_wrote_content_length = false;
     loop {
         match read_mcp_frame_checked(&mut reader)? {
             McpFrameRead::Eof => break,
@@ -1720,6 +1743,9 @@ where
                 use_content_length,
                 message,
             } => {
+                if last_wrote_content_length && !use_content_length {
+                    writeln!(writer)?;
+                }
                 let err_resp = json!({
                     "jsonrpc": "2.0",
                     "id": Value::Null,
@@ -1729,10 +1755,15 @@ where
                     }
                 });
                 write_mcp_frame(&mut writer, &err_resp, use_content_length)?;
+                last_wrote_content_length = use_content_length;
             }
             McpFrameRead::Frame(req, use_cl) => {
                 if let Some(resp) = handler(&req) {
+                    if last_wrote_content_length && !use_cl {
+                        writeln!(writer)?;
+                    }
                     write_mcp_frame(&mut writer, &resp, use_cl)?;
+                    last_wrote_content_length = use_cl;
                 }
             }
         }
@@ -2143,6 +2174,43 @@ mod tests {
             .filter_map(|r| r.get("id").and_then(|v| v.as_u64()))
             .collect();
         assert_eq!(ids, vec![101, 102, 103], "responses: {responses:?}");
+
+        let _ = sess.channels.cmd_tx.send(EngineCommand::Shutdown);
+    }
+
+    #[test]
+    fn mcp_stdio_ndjson_client_recovers_after_bad_content_length_frames() {
+        let sess = McpEngineSession::spawn_standalone(
+            "Pandora-57xx",
+            "0.6.125",
+            CalibratorFamily::Fluke5720A,
+            true,
+        );
+
+        let mut input = Vec::new();
+        // NDJSON client sends bad Content-Length frames with short bodies (no trailing newline),
+        // followed by NDJSON requests including non-"jsonrpc"-first key order.
+        input.extend_from_slice(b"Content-Length: 4294967296\r\n\r\n{\"short\":true}");
+        input.extend_from_slice(b"{\"id\":201,\"jsonrpc\":\"2.0\",\"method\":\"ping\"}\n");
+        input.extend_from_slice(b"Content-Length: 18446744073709551615\r\n\r\nshort");
+        input.extend_from_slice(b"{\"jsonrpc\": \"2.0\", \"id\": 202, \"method\": \"ping\"}\n");
+        input.extend_from_slice(b"Content-Length: -5\r\n\r\nshort_neg");
+        input.extend_from_slice(b"{\"method\":\"ping\",\"id\":203,\"jsonrpc\":\"2.0\"}\n");
+
+        let mut out_buf = Vec::new();
+        serve_mcp_stdio_with(Cursor::new(input), &mut out_buf, |req| {
+            sess.handle_jsonrpc_value(req)
+        })
+        .expect("serve_mcp_stdio_with must recover for NDJSON clients");
+
+        // Verify a strict line-based (`readline()`) NDJSON client parses every ping reply cleanly!
+        let out_str = String::from_utf8(out_buf).expect("valid utf-8 stdout");
+        let parsed_ids: Vec<u64> = out_str
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+            .filter_map(|v| v.get("id").and_then(|id| id.as_u64()))
+            .collect();
+        assert_eq!(parsed_ids, vec![201, 202, 203], "stdout:\n{out_str}");
 
         let _ = sess.channels.cmd_tx.send(EngineCommand::Shutdown);
     }

@@ -232,10 +232,11 @@ pub struct SelectionSummary {
     pub common_unit: Option<String>,
 }
 
-/// Formats a finite IEEE-754 float as strict ASCII without a leading `+` sign.
+/// Formats a finite IEEE-754 float as strict ASCII without a leading `+` sign or `-0`.
 pub fn format_raw_numeric(val: f64) -> String {
     if val.is_finite() {
-        val.to_string()
+        let clean = if val == 0.0 { 0.0 } else { val };
+        clean.to_string()
     } else {
         String::new()
     }
@@ -776,6 +777,7 @@ mod tests {
     fn test_format_raw_numeric() {
         assert_eq!(format_raw_numeric(42.0), "42");
         assert_eq!(format_raw_numeric(-0.00125), "-0.00125");
+        assert_eq!(format_raw_numeric(-0.0), "0");
         assert_eq!(format_raw_numeric(f64::NAN), "");
         assert_eq!(format_raw_numeric(f64::INFINITY), "");
         assert_eq!(format_raw_numeric(f64::NEG_INFINITY), "");

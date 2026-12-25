@@ -4484,6 +4484,11 @@ impl EngineWorker {
         let resolved_plan = crate::resolved_plan::resolve_test_plan(&config, &phases, &run_id);
         self.resolved_plans.retain(|p| p.run_id != run_id);
         self.resolved_plans.push(resolved_plan.clone());
+        const MAX_IN_MEMORY_RESOLVED_PLANS: usize = 32;
+        if self.resolved_plans.len() > MAX_IN_MEMORY_RESOLVED_PLANS {
+            let excess = self.resolved_plans.len() - MAX_IN_MEMORY_RESOLVED_PLANS;
+            self.resolved_plans.drain(..excess);
+        }
         let _ = self
             .ev_tx
             .send(EngineEvent::RunPlanResolved(resolved_plan.clone()));
@@ -14295,7 +14300,7 @@ impl Cal72MonitorWorker {
                     });
                     return;
                 }
-                self.reload_slot_histories(&config);
+                self.reload_slot_histories_if_needed(&config);
                 self.config = config;
                 self.execute_cycle();
             }
@@ -14367,6 +14372,26 @@ impl Cal72MonitorWorker {
         }
     }
 
+    /// Bounds in-memory 3458A sample history and compacts older samples' 253-constant maps
+    /// while preserving baseline index `0` and the newest `KEEP_FULL_253_IN_RAM` cycles
+    /// (full lossless history remains on disk in the per-slot CSV and `.dsv` logs).
+    fn compact_cal72_history(hist: &mut Vec<Cal72Sample>) {
+        const MAX_IN_MEMORY_CAL72_SAMPLES: usize = 4_096;
+        if hist.len() > MAX_IN_MEMORY_CAL72_SAMPLES {
+            let excess = hist.len() - MAX_IN_MEMORY_CAL72_SAMPLES;
+            hist.drain(1..=excess);
+        }
+        const KEEP_FULL_253_IN_RAM: usize = 4;
+        if hist.len() > KEEP_FULL_253_IN_RAM + 1 {
+            let compact_end = hist.len() - KEEP_FULL_253_IN_RAM;
+            for item in &mut hist[1..compact_end] {
+                if !item.extra_constants.is_empty() {
+                    item.extra_constants = std::collections::BTreeMap::new();
+                }
+            }
+        }
+    }
+
     fn reload_slot_histories(&mut self, config: &Cal72MonitorConfig) {
         for slot in &config.slots {
             let csv_path = slot.resolved_csv_path(&config.log_dir);
@@ -14380,6 +14405,7 @@ impl Cal72MonitorWorker {
                         &config.log_dir,
                         &slot.label,
                     );
+                    Self::compact_cal72_history(&mut samples);
                     self.histories.insert(slot.slot_id.clone(), samples);
                 }
                 Err(e) => {
@@ -14388,6 +14414,50 @@ impl Cal72MonitorWorker {
                         format!(
                             "Failed to load {} ({e}); preserving existing in-memory history",
                             csv_path.display()
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Loads only slots that are not yet cached in memory or whose backing CSV path changed.
+    /// Avoids re-reading and re-parsing the full CSV + 253-constant DSV on every poll cycle.
+    fn reload_slot_histories_if_needed(&mut self, config: &Cal72MonitorConfig) {
+        let log_dir_changed = self.config.log_dir != config.log_dir;
+        for slot in &config.slots {
+            let prev_csv = self
+                .config
+                .slots
+                .iter()
+                .find(|s| s.slot_id == slot.slot_id)
+                .map(|s| s.resolved_csv_path(&self.config.log_dir));
+            let new_csv = slot.resolved_csv_path(&config.log_dir);
+            if !log_dir_changed
+                && prev_csv.as_ref() == Some(&new_csv)
+                && self.histories.contains_key(&slot.slot_id)
+            {
+                continue;
+            }
+            match cal72_monitor::load_slot_csv_with_diagnostics(&new_csv, &slot.slot_id) {
+                Ok((mut samples, warnings)) => {
+                    for w in warnings {
+                        self.log(LogLevel::Warn, w);
+                    }
+                    cal72_monitor::merge_slot_253_constants_dsv(
+                        &mut samples,
+                        &config.log_dir,
+                        &slot.label,
+                    );
+                    Self::compact_cal72_history(&mut samples);
+                    self.histories.insert(slot.slot_id.clone(), samples);
+                }
+                Err(e) => {
+                    self.emit_error(
+                        &format!("{} CSV load", slot.label),
+                        format!(
+                            "Failed to load {} ({e}); preserving existing in-memory history",
+                            new_csv.display()
                         ),
                     );
                 }
@@ -14826,6 +14896,7 @@ impl Cal72MonitorWorker {
                 &effective_cfg.log_dir,
                 &slot.label,
             );
+            Self::compact_cal72_history(&mut samples);
             let analysis = cal72_monitor::analyze_slot_with_limit(
                 &slot.slot_id,
                 &samples,
@@ -16502,25 +16573,7 @@ impl Cal72MonitorWorker {
                 let csv_res =
                     cal72_monitor::append_sample_csv_noted(&csv_path, &sample, &mut csv_notes);
                 hist.push(sample);
-                // Keep in-memory history bounded for multi-day 3458A sessions while preserving
-                // index 0 (initial baseline) and all samples losslessly in the on-disk CSV.
-                const MAX_IN_MEMORY_CAL72_SAMPLES: usize = 4_096;
-                if hist.len() > MAX_IN_MEMORY_CAL72_SAMPLES {
-                    let excess = hist.len() - MAX_IN_MEMORY_CAL72_SAMPLES;
-                    hist.drain(1..=excess);
-                }
-                // Compact older samples' 253-constant maps in RAM beyond the newest 4 cycles
-                // while preserving baseline index 0 (full 253-constant snapshots remain on disk
-                // in the per-meter `.dsv` & CSV logs).
-                const KEEP_FULL_253_IN_RAM: usize = 4;
-                if hist.len() > KEEP_FULL_253_IN_RAM + 1 {
-                    let compact_end = hist.len() - KEEP_FULL_253_IN_RAM;
-                    for item in &mut hist[1..compact_end] {
-                        if !item.extra_constants.is_empty() {
-                            item.extra_constants = std::collections::BTreeMap::new();
-                        }
-                    }
-                }
+                Self::compact_cal72_history(hist);
                 let samples_snapshot = hist.clone();
                 if let Err(e) = csv_res {
                     self.emit_error(&format!("{} CSV append", slot.label), e.to_string());

@@ -4,6 +4,24 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.125] - 2026-12-25
+
+### Fixed
+- **MCP Stdio Framing Recovery After Malformed `Content-Length` Headers (`pandora-core`)**:
+  - Added a newline separator in `serve_mcp_stdio_with` when transitioning from a `Content-Length` error response to a newline-delimited JSON-RPC response so line-oriented MCP clients never receive two JSON objects concatenated on a single line.
+  - Generalized trailing-garbage resynchronization in `read_mcp_frame_checked` to scan every `{` offset for a valid JSON-RPC object regardless of key order or whitespace, and peeked ahead in `consume_remaining_headers` so a malformed header without a blank separator line cannot swallow a subsequent JSON request.
+- **3458A Session Memory Growth & Long-Session Cycle CPU Scaling (`pandora-core`)**:
+  - Changed `TriggerCal72PollNow` to reuse cached in-memory per-slot history (`reload_slot_histories_if_needed`) whenever the backing log directory and slot CSV path are unchanged, eliminating O(N) full CSV and 253-constant DSV disk re-reads and heap expansion on every stability poll.
+  - Applied uniform `compact_cal72_history` bounding (`MAX_IN_MEMORY_CAL72_SAMPLES` + 253-constant compaction outside baseline and the newest 4 cycles) on both session load/reload and poll completion, and bounded in-memory `resolved_plans` in `EngineWorker` (full plans remain persisted in on-disk record journals).
+  - Reset per-campaign `completed_results` and `resolved_plans` on standalone MCP `pandora_start_verification` runs by default (opt-in `append: true` retains prior campaigns) and switched MCP text payloads to compact JSON serialization so multi-hour verification sessions maintain constant CPU time per campaign and export.
+- **AC Flatness Non-Positive Gain Metric (`pandora-core`)**:
+  - Added `flatness_gain_ppm()` and updated `recompute_ac_flatness_relative_metrics()` to store `None` for `flatness_vs_ref_ppm` (matching `NaN` for `error_db`) whenever relative gain is non-positive or non-finite, preventing inverted/zero gains from reporting large negative ppm numbers.
+- **SI Prefix Boundary Rounding & Negative-Zero Formatting (`pandora-gui`, `pandora-instruments`, `pandora-datavisualization`)**:
+  - Promoted SI prefixes when rounding crosses a 1000x boundary in `format_frequency` (`999.995 Hz` -> `1 kHz`, `999,999.5 Hz` -> `1 MHz`) and `format_metrology_reading` (`999.99995 Ω` -> `1.000 000 kΩ`, `999,999.95 Ω` -> `1.000 000 MΩ`) while preserving the `1000 V` bench convention.
+  - Normalized `-0.0` to `0` in `format_trimmed_value` and `format_raw_numeric`.
+- **Pandora-PPA Flight Log Monotonic Sequence Numbers (`pandora-transport`)**:
+  - Assigned a process-wide monotonic flight-log sequence counter (reset on `BusMonitor::start_flight_log_session`) for all events written to the global session flight log across separate `TransportHub` / `BusMonitor` instances and direct `record_global_flight_event` calls, preventing sequence resets to `0` between console operations.
+
 ## [0.6.124] - 2026-12-25
 
 ### Changed

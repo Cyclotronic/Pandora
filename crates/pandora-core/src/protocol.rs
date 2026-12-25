@@ -3845,6 +3845,17 @@ pub fn flatness_gain_db(gain: f64) -> f64 {
     }
 }
 
+/// Converts a linear amplitude gain ratio to relative deviation in ppm (`(gain - 1) * 1e6`).
+/// Returns `None` when `gain` is non-positive or non-finite so invalid/inverted gains are not
+/// reported as misleading numeric deviations (e.g. `-1,999,980 ppm`).
+pub fn flatness_gain_ppm(gain: f64) -> Option<f64> {
+    if gain.is_finite() && gain > 0.0 {
+        Some((gain - 1.0) * 1e6)
+    } else {
+        None
+    }
+}
+
 /// Recomputes `flatness_vs_ref_ppm` and `error_db` relative to the explicit measured
 /// reference point (`is_reference_point == true`), or falls back per-`amp_index` to the point
 /// closest to `ref_freq_hz` for legacy datasets without a dedicated reference record.
@@ -3864,7 +3875,7 @@ pub fn recompute_ac_flatness_relative_metrics(
                 let denom = r.programmed_amplitude.abs().max(1e-12);
                 let pt_ratio = r.measured_mean / denom;
                 let rel_gain = pt_ratio / ref_ratio;
-                r.flatness_vs_ref_ppm = Some((rel_gain - 1.0) * 1e6);
+                r.flatness_vs_ref_ppm = flatness_gain_ppm(rel_gain);
                 r.error_db = flatness_gain_db(rel_gain);
             }
             return;
@@ -3891,7 +3902,7 @@ pub fn recompute_ac_flatness_relative_metrics(
                 for r in records.iter_mut().filter(|r| r.amp_index == a_idx) {
                     let pt_ratio = r.measured_mean / r.programmed_amplitude.abs().max(1e-12);
                     let rel_gain = pt_ratio / ref_ratio;
-                    r.flatness_vs_ref_ppm = Some((rel_gain - 1.0) * 1e6);
+                    r.flatness_vs_ref_ppm = flatness_gain_ppm(rel_gain);
                     r.error_db = flatness_gain_db(rel_gain);
                 }
             }
@@ -7077,7 +7088,19 @@ mod tests {
         ];
         recompute_ac_flatness_relative_metrics(&mut recs, 1000.0);
         assert!(recs[0].error_db.is_finite());
+        assert!(recs[0].flatness_vs_ref_ppm.is_some());
         assert!(recs[1].error_db.is_nan());
+        assert!(recs[1].flatness_vs_ref_ppm.is_none());
+
+        // Negative measured_mean (inverted gain) must also yield None ppm and NaN dB
+        recs[1].measured_mean = -0.99998;
+        recompute_ac_flatness_relative_metrics(&mut recs, 1000.0);
+        assert!(recs[1].error_db.is_nan());
+        assert!(recs[1].flatness_vs_ref_ppm.is_none());
+        assert!(flatness_gain_ppm(0.0).is_none());
+        assert!(flatness_gain_ppm(-0.99998).is_none());
+        assert!(flatness_gain_ppm(f64::NAN).is_none());
+        assert!((flatness_gain_ppm(1.0).unwrap() - 0.0).abs() < 1e-12);
 
         let tmp = std::env::temp_dir().join("pandora_flatness_nan_export_test.csv");
         export_ac_flatness_records(&recs, &tmp, false).unwrap();
