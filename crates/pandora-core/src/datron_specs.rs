@@ -1275,7 +1275,7 @@ pub fn generate_datron_verification_table_for_profile(
                             unit: "V",
                             frequency_hz: Some(f_hz),
                             remote_sense: rem_sense,
-                            requires_hv_unlock: r == 8 || volts > 100.0,
+                            requires_hv_unlock: r == 8 || volts > 75.0,
                             requires_external_standard: volts > 700.0 || volts < 5.0e-3,
                             output_request: DatronOutputRequest::acv(
                                 r, volts, f_hz, rem_sense, true,
@@ -1428,7 +1428,7 @@ pub fn generate_datron_verification_table_for_profile(
                             unit: "V",
                             frequency_hz: Some(f_hz),
                             remote_sense: rem_sense,
-                            requires_hv_unlock: r == 8 || volts > 100.0,
+                            requires_hv_unlock: r == 8 || volts > 75.0,
                             requires_external_standard: volts > 700.0 || volts < 5.0e-3,
                             output_request: DatronOutputRequest::acv(
                                 r, volts, f_hz, rem_sense, true,

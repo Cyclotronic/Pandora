@@ -6237,6 +6237,13 @@ impl EngineWorker {
                     |this: &mut Self, pc: &mut usize, reason: String, extra_note: Option<&str>| {
                         let idx = *pc;
                         *pc += 1;
+                        this.log(
+                            LogLevel::Warn,
+                            format!(
+                                "Verification: skipped {point_label} ({}) — {reason}",
+                                row.range_token
+                            ),
+                        );
                         let mut notes = format!("SKIPPED: {reason}");
                         if let Some(en) = extra_note {
                             notes.push_str(" | ");
@@ -6339,13 +6346,6 @@ impl EngineWorker {
                     if is_zero_pt || raw_5790_v < FLUKE_5790A_MIN_MEASURABLE_V {
                         let reason = "Below Fluke 5790A 600 µV minimum measurable input threshold"
                             .to_string();
-                        self.log(
-                            LogLevel::Info,
-                            format!(
-                                "Verification: skipped {} {} ({}) — {reason}",
-                                row.nominal, unit_str, row.range_token
-                            ),
-                        );
                         emit_skipped(self, point_counter, reason, None);
                         continue;
                     }
@@ -6451,13 +6451,6 @@ impl EngineWorker {
                 }
                 if is_hv && !hv_unlocked_in_run {
                     let reason = "HV >100 V safety lock is active".to_string();
-                    self.log(
-                        LogLevel::Warn,
-                        format!(
-                            "Verification: skipped HV row {} {} ({}) — unlock >100 V to include",
-                            row.nominal, unit_str, row.range_token
-                        ),
-                    );
                     emit_skipped(self, point_counter, reason, None);
                     continue;
                 }
@@ -7126,13 +7119,6 @@ impl EngineWorker {
                     row.freq_hz,
                 );
                 if let Err(reason) = exceeds_3458a_envelope {
-                    self.log(
-                        LogLevel::Warn,
-                        format!(
-                            "Verification: skipped {} {} @ {:.0} Hz ({}): {reason}",
-                            row.nominal, unit_str, row.freq_hz, row.range_token
-                        ),
-                    );
                     let ext_note = (is_extended
                         && func_code == "ACV"
                         && config.extended_standards.use_5790a_acv)
@@ -7147,13 +7133,6 @@ impl EngineWorker {
                     let reason =
                         "Exceeds HP 3458A 1.05 A direct input limit (no external shunt configured)"
                             .to_string();
-                    self.log(
-                        LogLevel::Warn,
-                        format!(
-                            "Verification: skipped {} A ({}) — exceeds HP 3458A 1.05 A direct limit",
-                            row.nominal, row.range_token
-                        ),
-                    );
                     emit_skipped(self, point_counter, reason, None);
                     continue;
                 }
@@ -12679,8 +12658,11 @@ impl EngineWorker {
                     unit: unit_st,
                     frequency_hz: freq_opt,
                     remote_sense,
-                    requires_hv_unlock: (range_code == 8 || cp.value.abs() > 100.0)
-                        && matches!(cal_function, CalFunction::DcVolts | CalFunction::AcVolts),
+                    requires_hv_unlock: match cal_function {
+                        CalFunction::DcVolts => range_code == 8 || cp.value.abs() > 100.0,
+                        CalFunction::AcVolts => range_code == 8 || cp.value.abs() > 75.0,
+                        _ => false,
+                    },
                     requires_external_standard: (cal_function == CalFunction::AcVolts
                         && (cp.value.abs() > 700.0 || cp.value.abs() < 5.0e-3))
                         || (cal_function == CalFunction::DcVolts && cp.value.abs() > 1005.0)
@@ -12940,7 +12922,7 @@ impl EngineWorker {
                     self.log(
                         LogLevel::Warn,
                         format!(
-                            "Skipping {} {fc} {point_label}: {reason}",
+                            "Verification: skipped {} {fc} {point_label} — {reason}",
                             target_model.display_name()
                         ),
                     );
@@ -13009,7 +12991,7 @@ impl EngineWorker {
                     self.log(
                         LogLevel::Warn,
                         format!(
-                            "Skipping {} {fc} {point_label}: lead setup {} skipped by operator",
+                            "Verification: skipped {} {fc} {point_label} — lead setup {} skipped by operator",
                             target_model.display_name(),
                             pt.lead_setup.code()
                         ),
@@ -13073,7 +13055,7 @@ impl EngineWorker {
                             self.log(
                                 LogLevel::Warn,
                                 format!(
-                                    "Skipping {} {fc} {point_label}: lead setup {} skipped by operator",
+                                    "Verification: skipped {} {fc} {point_label} — lead setup {} skipped by operator",
                                     target_model.display_name(),
                                     pt.lead_setup.code()
                                 ),
@@ -13212,7 +13194,7 @@ impl EngineWorker {
                         self.log(
                             LogLevel::Warn,
                             format!(
-                                "Skipping {} {fc} {point_label}: below Fluke 5790A minimum measurable voltage",
+                                "Verification: skipped {} {fc} {point_label} — below Fluke 5790A minimum measurable voltage",
                                 target_model.display_name()
                             ),
                         );
@@ -21641,7 +21623,7 @@ mod tests {
                     level: LogLevel::Warn,
                     message,
                     ..
-                }) if message.starts_with("Skipping ") => {
+                }) if message.starts_with("Verification: skipped ") => {
                     skipped_warns.push(message);
                 }
                 Ok(EngineEvent::PointCompleted(pt)) => {

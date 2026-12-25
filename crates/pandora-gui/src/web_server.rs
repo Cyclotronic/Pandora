@@ -3375,6 +3375,13 @@ fn handle_http_connection(
                     r#"{"error":"Invalid AC flatness config JSON"}"#,
                 );
             };
+            if sw.is_wideband() && sw.ref_meter != LinearityRefMeter::Fluke5790A {
+                return write_json(
+                    &mut stream,
+                    400,
+                    r#"{"error":"Wideband (WBV) sweep requires Fluke 5790A/B reference meter"}"#,
+                );
+            }
             let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
                 return Ok(());
             };
@@ -3382,7 +3389,6 @@ fn handle_http_connection(
                 let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
                 if sw.is_wideband() {
                     let mut wbv = sw;
-                    wbv.ref_meter = LinearityRefMeter::Fluke5790A;
                     wbv.meter_5790a_input = pandora_core::Meter5790AInputChoice::Wbnd;
                     g.wbv_config = wbv;
                     g.web_wbv_dirty = true;
@@ -3394,16 +3400,24 @@ fn handle_http_connection(
             write_ok_with_seq(&mut stream, seq)
         }
         ("POST", "/api/ac-flatness/start") => {
+            let sweep_opt =
+                serde_json::from_slice::<pandora_core::AcFlatnessSweepConfig>(body_bytes).ok();
+            if let Some(ref sw) = sweep_opt {
+                if sw.is_wideband() && sw.ref_meter != LinearityRefMeter::Fluke5790A {
+                    return write_json(
+                        &mut stream,
+                        400,
+                        r#"{"error":"Wideband (WBV) sweep requires Fluke 5790A/B reference meter"}"#,
+                    );
+                }
+            }
             let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
                 return Ok(());
             };
-            let sweep_opt =
-                serde_json::from_slice::<pandora_core::AcFlatnessSweepConfig>(body_bytes).ok();
             let (cfg, sweep) = {
                 let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
                 let mut sw = sweep_opt.unwrap_or_else(|| g.ac_flatness_config.clone());
                 if sw.is_wideband() {
-                    sw.ref_meter = LinearityRefMeter::Fluke5790A;
                     sw.meter_5790a_input = pandora_core::Meter5790AInputChoice::Wbnd;
                     g.wbv_config = sw.clone();
                     if sw.keep_data_on_reruns {

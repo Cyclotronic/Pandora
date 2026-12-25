@@ -157,7 +157,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         for &(func, ranges) in groups {
             self.write_single_r2d2("O0=")?;
             for &r in ranges {
-                let sel_cmd = format!("F{}R{r}=", func.code());
+                let sel_cmd = format!("O0F{}R{r}=", func.code());
                 self.write_single_r2d2(&sel_cmd)?;
                 let stb = self.serial_poll()?;
                 if stb.syntax_or_option_error || stb.error_mode {
@@ -704,9 +704,8 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             }
         }
 
-        // Probe `F0R8=` (`1000 V` HV range) strictly in `O0=` standby
-        self.write_single_r2d2("O0=")?;
-        self.write_single_r2d2("F0R8=")?;
+        // Probe `O0F0R8=` (`1000 V` HV range) strictly in `O0` standby
+        self.write_single_r2d2("O0F0R8=")?;
         let stb_hv = self.serial_poll()?;
         let v2_hv = self.query_status_v2()?;
         let hv_label = if is_4708 {

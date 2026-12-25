@@ -1102,7 +1102,7 @@ impl Service3458aPanel {
             });
             ui.label(
                 RichText::new(
-                    "Instrument footprint & condition diagnostics (AUXERR?, ERRSTR?, CAL? 2941 overloads, CALSTR?), full built-in Self-Test (TEST), service-manual processes, and U132 (DS1220Y) 2048-byte CalRAM backup & password-protected restore.",
+                    "Instrument footprint & condition diagnostics (AUXERR?, ERRSTR?, CALSTR?, CAL? 2,1 / 1,1 / 72), full built-in Self-Test (TEST), service-manual processes, and U132 (DS1220Y) 2048-byte CalRAM backup & password-protected restore.",
                 )
                 .size(12.2)
                 .color(pal.text_muted),
@@ -1156,7 +1156,7 @@ impl Service3458aPanel {
                                 egui::Button::new(RichText::new("Read Footprint & Condition").strong()),
                             )
                             .on_hover_text(
-                                "Queries ID?, REV?, OPT?, TEMP?, CALSTR?, CALNUM?, AUXERR?, ERRSTR?, CAL? 2941 (overloads), CAL? 2,1, CAL? 1,1, and CAL? 72",
+                                "Queries ID?, REV?, OPT?, TEMP?, CALSTR?, CALNUM?, AUXERR?, ERRSTR?, CAL? 2,1, CAL? 1,1, and CAL? 72",
                             )
                             .clicked()
                         {

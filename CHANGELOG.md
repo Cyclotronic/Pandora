@@ -4,6 +4,25 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.118] - 2026-12-25
+
+### Fixed
+- **Instrument Safety Boundaries & Command Guard Hardening (`pandora-transport`, `pandora-instruments`, `pandora-core`)**:
+  - **Datron 4708/4808 AC High-Voltage Interlock**: Lowered the Datron AC voltage high-voltage interlock threshold from `100 V` to `75 V RMS` per Datron 4708/4808 manual danger sheets and marked `100 V` R7 AC verification points as requiring explicit HV unlock.
+  - **Keithley 2400-LV Voltage Envelope**: Added dedicated `Keithley2400Model::K2400Lv` (`±21 V / ±1.05 A`, `22 W`) and matched `2400-LV` / `2400LV` before `2400` during `*IDN?` auto-detection so 2400-LV units are never permitted up to `210 V`.
+  - **Keithley Electrometer Emergency-Off Allowlist**: Added `:SOUR:VOLT:STAT OFF` / `0`, `:SYST:ZCH ON` / `1`, and `:SOUR:VOLT 0` to unconditional emergency safe-state commands across all write-gate modes.
+  - **Datron Standby Calibration Backup & Self-Diagnostics**: Changed standby range probing in NVM backup and self-diagnostics to explicit Output-OFF `O0F0R8=` / `O0F1R8=` and allowed standby-only `O0` range probes (with no `O1`, magnitude `M`, or cardinal `A1`/`A2`) through the command guard while keeping energized or magnitude-bearing `R8` commands locked behind HV unlock.
+  - **HP 4142B Plug-In Discovery & Delta-Mode Detector Guard**: Added `UNT?` and `:MEAS:VOLT:DC?` to the read-only/verification allowlists, added `:CONF:VOLT:DC` to safe meter configuration, and opened PPA Delta-Mode detector sessions in `VerificationOutput` (no HV unlock) so HP 3458A (`DCV AUTO`, `NPLC`, `TARM SGL`) and generic SCPI voltmeters (`:CONF:VOLT:DC AUTO`, `:MEAS:VOLT:DC?`) operate cleanly.
+- **HP 3458A Command Conformance (`pandora-instruments`, `pandora-gui`, `docs`)**:
+  - Replaced out-of-range `NDIG 9` with `NDIG 8` (maximum valid display/output digit count per HP 3458A Command Reference) across metrology setup, datalogger setup, burst acquisition, and reference docs.
+  - Forced `FIXEDZ OFF` on `OHM` and `OHMF` resistance functions in `configure_for_datalogger` so the 10 MΩ DCV input impedance network is never placed in parallel with resistance terminals.
+  - Sent `INBUF ON` prior to `TEST` with a `90 s` write timeout floor in `run_self_test_cancellable` so built-in self-test does not stall or time out at `10 s`.
+  - Removed out-of-range `CAL? 2941` from `read_service_footprint` (valid `CAL?` constants are `1..=253`).
+- **Reply Parsing, Skipped-Point Activity Logging & Web Wideband Reference Meter (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Hardened `parse_and_normalize_uncert` to reject non-finite nominals, overload sentinels, and overflowing scaled `ppm` / `abs_value` results.
+  - Ensured every skipped verification point across Fluke 57xx (including 5725A-required and gate-skipped rows) and Datron 4708/4808 campaigns emits a `Verification: skipped ...` warning log line.
+  - Restricted the Web UI Wideband (WBV) detector selector to `Fluke 5790A/B` (matching desktop) and rejected non-5790A WBV API requests with HTTP `400` instead of silently substituting a different reference meter.
+
 ## [0.6.117] - 2026-12-24
 
 ### Added

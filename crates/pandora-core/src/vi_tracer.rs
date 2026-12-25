@@ -2742,7 +2742,9 @@ fn execute_sweep(
                         let mut det_sess = match hub.open_session(
                             cfg.delta_mode.detector.short_label(),
                             cfg.delta_mode.detector_endpoint.clone(),
-                            WriteGateMode::ReadOnly,
+                            WriteGateMode::VerificationOutput {
+                                allow_hv_above_100v: false,
+                            },
                         ) {
                             Ok(s) => s,
                             Err(e) => {

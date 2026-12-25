@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 pub enum Keithley2400Model {
     #[default]
     K2400,
+    K2400Lv,
     K2401,
     K2410,
     K2420,
@@ -30,8 +31,9 @@ pub enum Keithley2400Model {
 }
 
 impl Keithley2400Model {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::K2400,
+        Self::K2400Lv,
         Self::K2401,
         Self::K2410,
         Self::K2420,
@@ -47,6 +49,7 @@ impl Keithley2400Model {
     pub const fn label(self) -> &'static str {
         match self {
             Self::K2400 => "2400 (±210 V / ±1.05 A, 22 W)",
+            Self::K2400Lv => "2400-LV (±21 V / ±1.05 A, 22 W)",
             Self::K2401 => "2401 LV (±21 V / ±1.05 A, 22 W)",
             Self::K2410 => "2410 HV (±1100 V / ±1.05 A, 22 W)",
             Self::K2420 => "2420 HC (±63 V / ±3.15 A, 66 W)",
@@ -63,6 +66,7 @@ impl Keithley2400Model {
     pub const fn short_code(self) -> &'static str {
         match self {
             Self::K2400 => "2400",
+            Self::K2400Lv => "2400-LV",
             Self::K2401 => "2401",
             Self::K2410 => "2410",
             Self::K2420 => "2420",
@@ -92,7 +96,7 @@ impl Keithley2400Model {
                 nplc_min: 0.01,
                 nplc_max: 10.0,
             },
-            Self::K2401 => SmuEnvelope {
+            Self::K2400Lv | Self::K2401 => SmuEnvelope {
                 max_voltage_v: 21.0,
                 max_current_a: 1.05,
                 max_power_w: 22.0,
@@ -249,6 +253,8 @@ impl Keithley2400Model {
             ("2420", Self::K2420),
             ("2410", Self::K2410),
             ("2401", Self::K2401),
+            ("2400-LV", Self::K2400Lv),
+            ("2400LV", Self::K2400Lv),
             ("2400", Self::K2400),
         ] {
             if u.contains(tok) {
@@ -1116,5 +1122,18 @@ mod tests {
         assert!(DeltaDetectorKind::parse_voltage_reply("inf").is_err());
         assert!(DeltaDetectorKind::parse_voltage_reply("-inf").is_err());
         assert!(DeltaDetectorKind::parse_voltage_reply("\x01\x02\x07").is_err());
+    }
+
+    #[test]
+    fn keithley_2400_lv_has_21v_limit_and_detects_before_2400() {
+        let detected = Keithley2400Model::detect_from_idn(
+            "KEITHLEY INSTRUMENTS INC.,MODEL 2400-LV,1234567,C32",
+        );
+        assert_eq!(detected, Some(Keithley2400Model::K2400Lv));
+        let env = Keithley2400Model::K2400Lv.envelope();
+        assert_eq!(env.max_voltage_v, 21.0);
+        assert!(env.validate_operating_point(20.0, 1.0).is_ok());
+        assert!(env.validate_operating_point(25.0, 0.1).is_err());
+        assert!(env.validate_operating_point(200.0, 0.01).is_err());
     }
 }

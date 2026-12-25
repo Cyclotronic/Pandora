@@ -2596,7 +2596,7 @@ function renderAcFlatnessTabHtml(st, isWbv) {
       <div class="card-title" id="${pfx}-card-title">${renderAcFlatnessTitleInner(st, isWbv)}</div>
       <div class="toolbar" style="font-size:12.5px">
         ${isWbv ? '' : `<label>Func: <select id="${pfx}-func"><option value="ACV" ${sw.function!=='ACI'?'selected':''}>ACV</option><option value="ACI" ${sw.function==='ACI'?'selected':''}>ACI</option></select></label>`}
-        <label>Detector: <select id="${pfx}-meter" onchange="saveWebAcFlatnessConfig(${isWbv})"><option value="hp3458_a" ${!is5790?'selected':''}>HP 3458A</option><option value="fluke5790_a" ${is5790?'selected':''}>Fluke 5790A/B</option></select></label>
+        <label>Detector: <select id="${pfx}-meter" onchange="saveWebAcFlatnessConfig(${isWbv})">${isWbv ? `<option value="fluke5790_a" selected>Fluke 5790A/B</option>` : `<option value="hp3458_a" ${!is5790?'selected':''}>HP 3458A</option><option value="fluke5790_a" ${is5790?'selected':''}>Fluke 5790A/B</option>`}</select></label>
         <label>Meter Range: <select id="${pfx}-dmmrng">${dmmRanges.map(([v,l])=>`<option value="${v}" ${String(sw.dmm_range_override ?? '')===v?'selected':''}>${esc(l)}</option>`).join('')}</select></label>
         ${is5790 ? `
           <label>5790A Input: <select id="${pfx}-5790in">

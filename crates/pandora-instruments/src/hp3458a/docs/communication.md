@@ -47,7 +47,7 @@ Power-on and `PRESET NORM` default to `END OFF` (no hardware `EOI` on `\r\n` rep
 | `OCOMP ON \| OFF` | Offset-compensated ohms (`OHMF <= 100 kΩ`) | Pair `OCOMP ON` with `DELAY 0.2`; restore `DELAY -1` when disabling `OCOMP` |
 | `DCI <range>` / `ACI <range>` | `100E-6`..`1` (A) | `1.05 A` direct ceiling (`1 A` fused `AMPS` terminal) |
 | `NPLC <val>` | `0.001`..`1000` power-line cycles | `100` for reference metrology; `1` vs `100` checks `U180` aperture linearity |
-| `NDIG 9` | `8.5`-digit display/output resolution | Full ASCII precision |
+| `NDIG 8` | `8.5`-digit display/output resolution (max `8` per Command Reference p. 204) | Full ASCII precision |
 | `AZERO ON \| OFF` | Auto-zero per measurement | Keep `ON` (`FIXEDZ OFF`) for drift/linearity work |
 | `TRIG AUTO` / `NRDGS 1,AUTO` | Single reading per `TARM SGL` | — |
 | `TARM SGL` | Triggers and outputs one reading | Read to `EOI` with timeout `>= NPLC * 50 ms + 25 s` |
