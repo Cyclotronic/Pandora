@@ -4,6 +4,12 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.138] - 2026-12-26
+
+### Added
+- **Keithley Model 2002 Low-Frequency Mode RMS AC Voltage Specifications (`pandora-instruments`)**:
+  - Added `Keithley2002AcvMode` (`NormalRms`, `LowFrequencyRms`), the complete 51-cell `KEITHLEY2002_ACV_LFRMS_SPECS` table (`1 Hz..2 MHz` across `200 mV`, `2 V`, `20 V`, `200 V`, and `750 V` ranges), and explicit mode-aware lookup helpers `keithley2002_acv_accuracy_term_for_mode` and `keithley2002_acv_uncertainty_for_mode` (enforcing range overrange and the `2 × 10^7 V·Hz` ceiling).
+
 ## [0.6.137] - 2026-12-26
 
 ### Added

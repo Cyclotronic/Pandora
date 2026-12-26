@@ -812,6 +812,102 @@ fn keithley2002_specs_cover_all_functions_and_compute_uncertainty() {
 }
 
 #[test]
+fn keithley2002_acv_low_frequency_rms_specs_match_printed_table() {
+    let approx = |a: f64, b: f64| (a - b).abs() <= 1e-6;
+
+    // 51 printed cells across 5 ranges (11 + 11 + 11 + 10 + 8 = 51)
+    assert_eq!(KEITHLEY2002_ACV_LFRMS_SPECS.len(), 5);
+    let total_cells: usize = KEITHLEY2002_ACV_LFRMS_SPECS
+        .iter()
+        .map(|s| s.bands.len())
+        .sum();
+    assert_eq!(total_cells, 51);
+
+    // 1-10 Hz & 10-50 Hz bands unavailable in NormalRms, present in LowFrequencyRms
+    assert!(keithley2002_acv_accuracy_term_for_mode(
+        Keithley2002AcvMode::NormalRms,
+        2.0,
+        5.0,
+        Keithley2002CalWindow::Year1
+    )
+    .is_none());
+
+    let lf_200mv_5hz = keithley2002_acv_uncertainty_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        0.2,
+        0.2,
+        5.0,
+        Keithley2002CalWindow::Year1,
+    )
+    .expect("200 mV @ 5 Hz LFRMS");
+    assert!(approx(lf_200mv_5hz.term.ppm_reading, 900.0));
+    assert!(approx(lf_200mv_5hz.term.ppm_range, 150.0));
+    assert!(approx(lf_200mv_5hz.ppm_uncertainty.unwrap(), 1050.0));
+
+    let lf_2v_20hz = keithley2002_acv_accuracy_term_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        2.0,
+        20.0,
+        Keithley2002CalWindow::Days90,
+    )
+    .expect("2 V @ 20 Hz LFRMS");
+    assert!(approx(lf_2v_20hz.ppm_reading, 400.0));
+    assert!(approx(lf_2v_20hz.ppm_range, 150.0));
+
+    let lf_200mv_1khz = keithley2002_acv_accuracy_term_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        0.2,
+        1_000.0,
+        Keithley2002CalWindow::Year1,
+    )
+    .expect("200 mV @ 1 kHz LFRMS");
+    assert!(approx(lf_200mv_1khz.ppm_reading, 300.0));
+    assert!(approx(lf_200mv_1khz.ppm_range, 100.0));
+
+    let lf_750v_5hz = keithley2002_acv_uncertainty_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        750.0,
+        700.0,
+        5.0,
+        Keithley2002CalWindow::Year1,
+    )
+    .expect("750 V @ 5 Hz LFRMS");
+    assert!(approx(lf_750v_5hz.term.ppm_reading, 1300.0));
+    assert!(approx(lf_750v_5hz.term.ppm_range, 150.0));
+
+    // Boundary rejections: < 1 Hz, > 1 MHz on 200 V, > 100 kHz on 750 V, and V*Hz > 2e7
+    assert!(keithley2002_acv_accuracy_term_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        2.0,
+        0.5,
+        Keithley2002CalWindow::Year1
+    )
+    .is_none());
+    assert!(keithley2002_acv_accuracy_term_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        200.0,
+        1_500_000.0,
+        Keithley2002CalWindow::Year1
+    )
+    .is_none());
+    assert!(keithley2002_acv_accuracy_term_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        750.0,
+        150_000.0,
+        Keithley2002CalWindow::Year1
+    )
+    .is_none());
+    assert!(keithley2002_acv_uncertainty_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        750.0,
+        700.0,
+        50_000.0,
+        Keithley2002CalWindow::Year1
+    )
+    .is_none());
+}
+
+#[test]
 fn simulator_end_to_end_identify_configure_read_and_cal_status_through_write_gate() {
     use pandora_transport::{EndpointConfig, TransportHub, WriteGateMode};
 
