@@ -2812,8 +2812,8 @@ where
                     ));
                 }
                 let (f_min, f_max) = match range_code {
-                    Some(1) => (10.0, 5_000.0),
-                    Some(2..=4) => (10.0, 20_000.0),
+                    Some(1 | 2) => (10.0, 5_000.0),
+                    Some(3 | 4) => (10.0, 20_000.0),
                     Some(5) => (10.0, 5_000.0),
                     Some(6) => (45.0, 5_000.0),
                     _ => (10.0, 20_000.0),
@@ -2846,7 +2846,7 @@ where
                         3 => Some(1.999999e-2),
                         4 => Some(0.1999999),
                         5 => Some(2.0),
-                        6 => Some(11.0),
+                        6 => Some(10.99999),
                         _ => None,
                     };
                     if let Some(rmax) = range_max {
@@ -3538,5 +3538,21 @@ mod tests {
         assert!(check_gate("smua.source.limitv = 150", smu_hv).is_ok());
         assert!(check_gate(":OUTP?", WriteGateMode::ReadOnly).is_ok());
         assert!(check_gate(":OUTP:ENAB:TRIP?", WriteGateMode::ReadOnly).is_ok());
+
+        // Datron ACI R2 (1 mA) capped at 5 kHz, and 4808 R6 (10 A) capped at 10.99999 A
+        // while allowing > 2 A up to 10.99999 A in ExtendedStandardOutput / CalibrationUnlocked.
+        let ext = WriteGateMode::ExtendedStandardOutput {
+            allow_hv_above_100v: true,
+        };
+        let cal = WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_100v: true,
+        };
+        assert!(check_gate("O0F3R2M+0.001H5000.0=", ext).is_ok());
+        assert!(check_gate("O0F3R2M+0.001H20000.0=", ext).is_err());
+        assert!(check_gate("O0F2R6M+10.0=", ext).is_ok());
+        assert!(check_gate("O0F2R6M+10.99999=", cal).is_ok());
+        assert!(check_gate("O0F2R6M+11.0=", ext).is_err());
+        assert!(check_gate("O0F3R6M+11.0H1000.0=", ext).is_err());
+        assert!(check_gate("O0F2R5M+3.0=", ext).is_err());
     }
 }

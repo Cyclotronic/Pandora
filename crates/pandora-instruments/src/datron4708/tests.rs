@@ -922,3 +922,72 @@ fn datron_enforces_manual_limits_resolution_readback_guards_and_all_34_missing_c
     drv.run_autocal_step(&DatronAutocalStepRequest::DisableCalMode)
         .unwrap();
 }
+
+#[test]
+fn datron_current_limits_reject_r2_aci_20khz_and_r6_11a() {
+    for model in [
+        Some(DatronModel::Datron4708),
+        Some(DatronModel::Datron4808),
+        None,
+    ] {
+        // R2 (1 mA) AC current is capped at 5 kHz, not 20 kHz
+        assert!(validate_datron_output_limits(
+            model,
+            DatronFunction::AcCurrent,
+            2,
+            Some(1.0e-3),
+            Some(5_000.0),
+        )
+        .is_ok());
+        assert!(validate_datron_output_limits(
+            model,
+            DatronFunction::AcCurrent,
+            2,
+            Some(1.0e-3),
+            Some(20_000.0),
+        )
+        .is_err());
+    }
+
+    // 4808 R6 (10 A range): 10.99999 A max overrange accepted; 11.0 A refused
+    assert!(validate_datron_output_limits(
+        Some(DatronModel::Datron4808),
+        DatronFunction::DcCurrent,
+        6,
+        Some(10.0),
+        None,
+    )
+    .is_ok());
+    assert!(validate_datron_output_limits(
+        Some(DatronModel::Datron4808),
+        DatronFunction::DcCurrent,
+        6,
+        Some(10.99999),
+        None,
+    )
+    .is_ok());
+    assert!(validate_datron_output_limits(
+        Some(DatronModel::Datron4808),
+        DatronFunction::DcCurrent,
+        6,
+        Some(11.0),
+        None,
+    )
+    .is_err());
+    assert!(validate_datron_output_limits(
+        Some(DatronModel::Datron4808),
+        DatronFunction::AcCurrent,
+        6,
+        Some(10.99999),
+        Some(1000.0),
+    )
+    .is_ok());
+    assert!(validate_datron_output_limits(
+        Some(DatronModel::Datron4808),
+        DatronFunction::AcCurrent,
+        6,
+        Some(11.0),
+        Some(1000.0),
+    )
+    .is_err());
+}

@@ -23,10 +23,10 @@ How the application uses the calibrator as a source. Command syntax is in the Co
 ## Returning the calibrator
 
 - Standby: `STBY; *WAI` is sent and the state register (`ISR?`) is read until it shows standby. If standby cannot be confirmed, the application marks the instrument state unknown rather than assuming it is safe.
-- Safe idle state: standby, then `RANGELCK OFF`, `RCOMP OFF`, `EXTSENSE OFF`, `EXTGUARD OFF`, `CUR_POST NORMAL` and `OUT 0 V, 0 HZ`, then the fault queue is drained.
-- Release to local control: the application runs the safe idle state first, then sends `STBY; *WAI`, `RCOMP OFF` and the bus Go-To-Local command. It then treats the front-panel state as unknown until it reads it again.
+- Safe idle state: standby, then `RANGELCK OFF`, `RCOMP OFF` (only when on a resistance range of `19 kΩ` or less), `EXTSENSE OFF`, `EXTGUARD OFF`, `CUR_POST NORMAL` and `OUT 0 V, 0 HZ`, then the fault queue is drained.
+- Release to local control: the application runs the safe idle state first, then sends `STBY; *WAI`, `RCOMP OFF` (only when on a resistance range of `19 kΩ` or less) and the bus Go-To-Local command. It then treats the front-panel state as unknown until it reads it again.
 - If the driver is dropped while the output is on or armed by the session, it sends standby.
-- After a fault the application sends `STBY; *WAI`, `*CLS`, `RANGELCK OFF`, `RCOMP OFF`, `EXTSENSE OFF`, `EXTGUARD OFF`, `CUR_POST NORMAL` and `OUT 0 V, 0 HZ`, drains the fault queue, and confirms standby again.
+- After a fault the application sends `STBY; *WAI`, `*CLS`, `RANGELCK OFF`, `RCOMP OFF` (only when on a resistance range of `19 kΩ` or less), `EXTSENSE OFF`, `EXTGUARD OFF`, `CUR_POST NORMAL` and `OUT 0 V, 0 HZ`, drains the fault queue, and confirms standby again.
 - Emergency reset sends standby, clears the interface, sends `*RST` and `*CLS`, then standby again.
 
 ## Faults

@@ -331,7 +331,7 @@ pub fn validate_datron_output_limits(
                 3 => 1.999999e-2,
                 4 => 0.1999999,
                 5 => 2.0,
-                6 => 11.0,
+                6 => 10.99999,
                 _ => {
                     return Err(DatronError::InvalidParameter(format!(
                         "Datron DCI range R{range_code} is invalid (expected R1..R6)"
@@ -366,11 +366,11 @@ pub fn validate_datron_output_limits(
             }
             let (max_i, f_min, f_max) = match range_code {
                 1 => (1.999999e-4, 10.0, 5_000.0),
-                2 => (1.999999e-3, 10.0, 20_000.0),
+                2 => (1.999999e-3, 10.0, 5_000.0),
                 3 => (1.999999e-2, 10.0, 20_000.0),
                 4 => (0.1999999, 10.0, 20_000.0),
                 5 => (2.0, 10.0, 5_000.0),
-                6 => (11.0, 45.0, 5_000.0),
+                6 => (10.99999, 45.0, 5_000.0),
                 _ => {
                     return Err(DatronError::InvalidParameter(format!(
                         "Datron ACI range R{range_code} is invalid (expected R1..R6)"

@@ -799,6 +799,57 @@ fn rcomp_clears_off_before_100kohm_preventing_fault_836_and_restores_idle() {
     bench.lock().calibrator.rcomp = true;
     drv.disconnect_local().unwrap();
     assert!(!bench.lock().calibrator.rcomp);
+
+    // 4. begin_range_cal_with_post sends RCOMP OFF ONLY when currently on a <= 19 kOhm resistance range.
+    let sess_cal = SimSession::with_monitor(
+        "fluke5720a",
+        ep.clone(),
+        WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_100v: false,
+        },
+        bench.clone(),
+        9,
+        monitor.clone(),
+    );
+    let mut drv_cal = Fluke5700Driver::new(Box::new(sess_cal));
+    drv_cal.identify().unwrap();
+    // On DCV (DC11V), begin_range_cal_with_post must NOT emit RCOMP OFF.
+    drv_cal
+        .program_and_verify_output(CalFunction::DcVolts, 10.0, 0.0, false, false, false)
+        .unwrap();
+    while rx.try_recv().is_ok() {}
+    drv_cal
+        .begin_range_cal_with_post("DC11V", 10.0, "V", false, false)
+        .unwrap();
+    let mut dc_cal_cmds = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if ev.direction == BusDirection::Tx {
+            dc_cal_cmds.push(ev.payload);
+        }
+    }
+    assert!(
+        !dc_cal_cmds.iter().any(|c| c.starts_with("RCOMP")),
+        "begin_range_cal_with_post must not send RCOMP OFF from DCV: {dc_cal_cmds:?}"
+    );
+
+    // When currently on 10 kOhm (<= 19 kOhm), begin_range_cal_with_post MUST emit RCOMP OFF; *WAI.
+    drv_cal
+        .program_and_verify_output(CalFunction::Resistance2W, 10e3, 0.0, false, false, false)
+        .unwrap();
+    while rx.try_recv().is_ok() {}
+    drv_cal
+        .begin_range_cal_with_post("OHM10K", 10_000.0, "OHM", false, false)
+        .unwrap();
+    let mut ohm_cal_cmds = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if ev.direction == BusDirection::Tx {
+            ohm_cal_cmds.push(ev.payload);
+        }
+    }
+    assert!(
+        ohm_cal_cmds.iter().any(|c| c.starts_with("RCOMP OFF")),
+        "begin_range_cal_with_post must send RCOMP OFF when on <= 19 kOhm range: {ohm_cal_cmds:?}"
+    );
 }
 
 #[test]

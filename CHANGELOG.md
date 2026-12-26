@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.132] - 2026-12-26
+
+### Fixed
+- **Datron 4708 / 4808 24-Hour Specification Tables (`pandora-core`)**:
+  - Tightened all Datron 4708 24-hour stability specification cells (`DCV`, `DCI`, `Resistance`, `ACV`, and `ACI`) in `datron_specs.rs` to match the printed Datron 4708 Operator Manual Section 6 24-hour stability tables (including all 8 DC voltage ranges `100 µV`..`1000 V`, `ACV` `10 V` @ `300 Hz`..`10 kHz`, and `ACI` `100 µA` @ `10 Hz`..`1 kHz`).
+- **Datron 4708 / 4808 Current & Frequency Envelope Conformance (`pandora-instruments`, `pandora-transport`)**:
+  - Capped Datron 4708/4808 `R2` (`1 mA`) AC current frequency at `5 kHz` (`10 Hz`..`5 kHz`) in both `validate_datron_output_limits` and the transport write gate (`enforce_datron_hv_and_3458a_limits`).
+  - Enforced the `10.99999 A` 6.5-digit overrange ceiling on the Datron 4808 `R6` (`10 A`) DC and AC current range in both the driver and write gate (refusing `11.0 A` while permitting `> 2 A` up to `10.99999 A` in `ExtendedStandardOutput` and `CalibrationUnlocked` modes).
+- **Fluke 5700A / 5720A / 5730A `RCOMP OFF` Scoping (`pandora-instruments`, `pandora-core`)**:
+  - Updated `Fluke5700Driver::begin_range_cal_with_post` to call `disable_rcomp_if_applicable()` so `RCOMP OFF; *WAI` is only emitted when currently on a `<= 19 kΩ` resistance range.
+  - Updated `crates/pandora-core/src/protocol.rs` command previews and `crates/pandora-instruments/src/fluke5700/docs/operation.md` to document and apply the `<= 19 kΩ` resistance range condition consistently across safe-idle, fault-recovery, release-to-local, and range-calibration sequences.
+
 ## [0.6.131] - 2026-12-26
 
 ### Fixed

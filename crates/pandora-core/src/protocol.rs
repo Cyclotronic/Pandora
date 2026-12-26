@@ -6034,10 +6034,17 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
             format!("OUT {}{}; *WAI", pt.cal_value, pt.unit)
         }];
         if pt.function == "OHM" {
-            cal_cmds.push(format!(
-                "RCOMP OFF; EXTSENSE {}; *WAI",
-                if pt.requires_ext_sense { "ON" } else { "OFF" }
-            ));
+            if pt.cal_value.abs() <= 19_000.0 {
+                cal_cmds.push(format!(
+                    "RCOMP OFF; EXTSENSE {}; *WAI",
+                    if pt.requires_ext_sense { "ON" } else { "OFF" }
+                ));
+            } else {
+                cal_cmds.push(format!(
+                    "EXTSENSE {}; *WAI",
+                    if pt.requires_ext_sense { "ON" } else { "OFF" }
+                ));
+            }
         }
         cal_cmds.push("OPER; *WAI".to_string());
         if config.perform_adjustment && !hv_skip {
