@@ -144,6 +144,10 @@ fn readback_source_3458a(config: &RunConfiguration) -> ReadbackSource {
         (crate::PrimaryReferenceDmm::Keithley182, false) => ReadbackSource::Keithley182,
         (crate::PrimaryReferenceDmm::Keithley2182, true) => ReadbackSource::SimulatedKeithley2182,
         (crate::PrimaryReferenceDmm::Keithley2182, false) => ReadbackSource::Keithley2182,
+        (crate::PrimaryReferenceDmm::SiglentSdm3065x, true) => {
+            ReadbackSource::SimulatedSiglentSdm3065x
+        }
+        (crate::PrimaryReferenceDmm::SiglentSdm3065x, false) => ReadbackSource::SiglentSdm3065x,
         (crate::PrimaryReferenceDmm::Hp3458A, true) => ReadbackSource::SimulatedHp3458A,
         (crate::PrimaryReferenceDmm::Hp3458A, false) => ReadbackSource::Hp3458A,
     }
@@ -2111,6 +2115,65 @@ impl EngineWorker {
                             self.emit_error(
                                 &format!(
                                     "Keithley 2182/2182A connect ({})",
+                                    config.meter_endpoint.bus_summary()
+                                ),
+                                e.to_string(),
+                            );
+                        }
+                    }
+                } else if config.meter_3458a_enabled
+                    && config.primary_dmm == crate::PrimaryReferenceDmm::SiglentSdm3065x
+                {
+                    let sdm_tgt = config
+                        .meter_endpoint
+                        .format_bus_target("Siglent SDM3065X", true);
+                    match self.hub.open_session_with_timeout(
+                        &sdm_tgt,
+                        config.meter_endpoint.clone(),
+                        WriteGateMode::VerificationOutput {
+                            allow_hv_above_100v: false,
+                        },
+                        tmo,
+                    ) {
+                        Ok(mut sess) => {
+                            let _ = sess.clear();
+                            let mut sdm = pandora_instruments::SiglentSdm3065xDriver::new(sess)
+                                .with_io_timeout(tmo);
+                            match sdm.identify() {
+                                Ok(st) => {
+                                    meter_desc = Some(format!(
+                                        "{} {} (SN {}, FW {})",
+                                        st.identity.manufacturer,
+                                        st.identity.model,
+                                        st.identity.serial,
+                                        st.identity.firmware
+                                    ));
+                                    let _ = self.ev_tx.send(EngineEvent::SiglentSdm3065xState(st));
+                                }
+                                Err(e) => {
+                                    sdm.mark_state_unknown(e.to_string());
+                                    let _ = self.ev_tx.send(EngineEvent::SiglentSdm3065xState(
+                                        sdm.live_state().clone(),
+                                    ));
+                                    self.emit_error(
+                                        &format!(
+                                            "Siglent SDM3065X identify ({})",
+                                            config.meter_endpoint.bus_summary()
+                                        ),
+                                        e.to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = self.ev_tx.send(EngineEvent::SiglentSdm3065xState(
+                                pandora_instruments::SiglentSdm3065xLiveState::unknown(
+                                    e.to_string(),
+                                ),
+                            ));
+                            self.emit_error(
+                                &format!(
+                                    "Siglent SDM3065X connect ({})",
                                     config.meter_endpoint.bus_summary()
                                 ),
                                 e.to_string(),

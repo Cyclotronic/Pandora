@@ -46,6 +46,11 @@ use pandora_instruments::{
         Keithley2182Driver, Keithley2182Error, Keithley2182FilterMode, Keithley2182Function,
         Keithley2182MeasureConfig,
     },
+    siglent_sdm3065x::{
+        covering_sdm3065x_range, sdm3065x_uncertainty_for_value, snap_sdm3065x_nplc,
+        SiglentSdm3065xAutozero, SiglentSdm3065xCalWindow, SiglentSdm3065xDriver,
+        SiglentSdm3065xError, SiglentSdm3065xFunction, SiglentSdm3065xMeasureConfig,
+    },
     CalFunction, Hp3458ADisplayState, Meter3458ALiveState,
 };
 use pandora_transport::{EndpointConfig, GpibSession};
@@ -117,6 +122,7 @@ pub enum PrimaryDmmDriver {
     Hp34420a(Hp34420aDriver),
     Keithley182(Keithley182Driver),
     Keithley2182(Keithley2182Driver),
+    SiglentSdm3065x(SiglentSdm3065xDriver),
 }
 
 /// Active Reference DMM session paired with the bench [`RunConfiguration`] preferences.
@@ -166,6 +172,9 @@ impl PrimaryDmmSession {
             PrimaryReferenceDmm::Keithley2182 => {
                 PrimaryDmmDriver::Keithley2182(Keithley2182Driver::new(sess).with_timeout(tmo))
             }
+            PrimaryReferenceDmm::SiglentSdm3065x => PrimaryDmmDriver::SiglentSdm3065x(
+                SiglentSdm3065xDriver::new(sess).with_io_timeout(tmo),
+            ),
         };
         Self {
             driver,
@@ -187,6 +196,7 @@ impl PrimaryDmmSession {
             PrimaryDmmDriver::Hp34420a(_) => PrimaryReferenceDmm::Hp34420a,
             PrimaryDmmDriver::Keithley182(_) => PrimaryReferenceDmm::Keithley182,
             PrimaryDmmDriver::Keithley2182(_) => PrimaryReferenceDmm::Keithley2182,
+            PrimaryDmmDriver::SiglentSdm3065x(_) => PrimaryReferenceDmm::SiglentSdm3065x,
         }
     }
 
@@ -231,6 +241,7 @@ impl PrimaryDmmSession {
             PrimaryDmmDriver::Keithley2002(d) => Some(d.live_state().meter_range),
             PrimaryDmmDriver::Keithley2001(d) => Some(d.live_state().meter_range),
             PrimaryDmmDriver::Keithley182(d) => Some(d.live_state().meter_range_v),
+            PrimaryDmmDriver::SiglentSdm3065x(d) => Some(d.live_state().meter_range),
             _ => None,
         };
         live.filter(|r| r.is_finite() && *r > 0.0)
@@ -263,6 +274,7 @@ impl PrimaryDmmSession {
             PrimaryDmmDriver::Datron1281(d) => d.mark_state_unknown(reason),
             PrimaryDmmDriver::Datron1271(d) => d.mark_state_unknown(reason),
             PrimaryDmmDriver::Datron4950(d) => d.mark_state_unknown(reason),
+            PrimaryDmmDriver::SiglentSdm3065x(d) => d.mark_state_unknown(reason),
             _ => {}
         }
     }
@@ -322,6 +334,9 @@ impl PrimaryDmmSession {
             }
             PrimaryDmmDriver::Keithley2182(d) => {
                 d.initialize().map(|_| ()).map_err(|e| e.to_string())
+            }
+            PrimaryDmmDriver::SiglentSdm3065x(d) => {
+                d.identify().map(|_| ()).map_err(|e| e.to_string())
             }
         }
     }
@@ -460,6 +475,10 @@ impl PrimaryDmmSession {
                 let id = d.initialize().map_err(|e| e.to_string())?;
                 Ok((id.model, id.firmware))
             }
+            PrimaryDmmDriver::SiglentSdm3065x(d) => {
+                let st = d.identify().map_err(|e| e.to_string())?;
+                Ok((st.identity.model, st.identity.firmware))
+            }
         }
     }
 
@@ -470,6 +489,7 @@ impl PrimaryDmmSession {
             PrimaryDmmDriver::Keithley2001(d) => d.drain_errors().map_err(|e| e.to_string()),
             PrimaryDmmDriver::Hp34420a(d) => d.drain_errors().map_err(|e| e.to_string()),
             PrimaryDmmDriver::Keithley2182(d) => d.drain_errors().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::SiglentSdm3065x(d) => d.drain_errors().map_err(|e| e.to_string()),
             PrimaryDmmDriver::Keithley182(d) => d
                 .check_errors()
                 .map(|v| v.into_iter().map(|s| (1, s)).collect())
@@ -839,6 +859,35 @@ impl PrimaryDmmSession {
                 self.last_configured_range_si = Some(eff_range);
                 Ok(())
             }
+            PrimaryDmmDriver::SiglentSdm3065x(d) => {
+                let sfunc = match func {
+                    CalFunction::DcVolts => SiglentSdm3065xFunction::DcVolts,
+                    CalFunction::AcVolts | CalFunction::WidebandAc => {
+                        SiglentSdm3065xFunction::AcVolts
+                    }
+                    CalFunction::DcCurrent => SiglentSdm3065xFunction::DcCurrent,
+                    CalFunction::AcCurrent => SiglentSdm3065xFunction::AcCurrent,
+                    CalFunction::Resistance2W => SiglentSdm3065xFunction::Resistance2W,
+                    CalFunction::Resistance4W => SiglentSdm3065xFunction::Resistance4W,
+                };
+                let eff_range = covering_sdm3065x_range(sfunc, target_mag.max(1e-9));
+                let eff_nplc =
+                    snap_sdm3065x_nplc(nplc_override.unwrap_or(self.config.siglent_sdm3065x_nplc));
+                let cfg = SiglentSdm3065xMeasureConfig {
+                    function: sfunc,
+                    range: Some(eff_range),
+                    nplc: eff_nplc,
+                    autozero: if self.config.siglent_sdm3065x_autozero {
+                        SiglentSdm3065xAutozero::On
+                    } else {
+                        SiglentSdm3065xAutozero::Off
+                    },
+                    high_z_10g: self.config.siglent_sdm3065x_high_z_10g,
+                };
+                d.configure_measurement(&cfg).map_err(|e| e.to_string())?;
+                self.last_configured_range_si = Some(d.live_state().meter_range);
+                Ok(())
+            }
         }
     }
 
@@ -957,6 +1006,13 @@ impl PrimaryDmmSession {
                     other => PrimaryDmmReadError::Other(other.to_string()),
                 })
             }
+            PrimaryDmmDriver::SiglentSdm3065x(d) => {
+                d.read_single().map(|r| r.value).map_err(|e| match e {
+                    SiglentSdm3065xError::Overload => PrimaryDmmReadError::Overload,
+                    SiglentSdm3065xError::Cancelled => PrimaryDmmReadError::Cancelled,
+                    other => PrimaryDmmReadError::Other(other.to_string()),
+                })
+            }
         }
     }
 
@@ -982,6 +1038,11 @@ impl PrimaryDmmSession {
                 Ok(!blank_display)
             }
             PrimaryDmmDriver::Keithley2001(d) => {
+                d.set_display_enabled(!blank_display)
+                    .map_err(|e| e.to_string())?;
+                Ok(!blank_display)
+            }
+            PrimaryDmmDriver::SiglentSdm3065x(d) => {
                 d.set_display_enabled(!blank_display)
                     .map_err(|e| e.to_string())?;
                 Ok(!blank_display)
@@ -1047,6 +1108,9 @@ impl PrimaryDmmSession {
             PrimaryDmmDriver::Keithley2182(d) => {
                 let _ = d.safe_park();
             }
+            PrimaryDmmDriver::SiglentSdm3065x(d) => {
+                let _ = d.release_to_local();
+            }
         }
     }
 
@@ -1091,6 +1155,10 @@ impl PrimaryDmmSession {
             PrimaryDmmDriver::Keithley2182(d) => {
                 let _ = d.safe_park();
             }
+            PrimaryDmmDriver::SiglentSdm3065x(d) => {
+                let _ = d.abort_and_clear();
+                let _ = d.release_to_local();
+            }
         }
     }
 
@@ -1127,6 +1195,9 @@ impl PrimaryDmmSession {
             }
             PrimaryDmmDriver::Keithley2182(d) => {
                 let _ = ev_tx.send(EngineEvent::Keithley2182State(d.live_state().clone()));
+            }
+            PrimaryDmmDriver::SiglentSdm3065x(d) => {
+                let _ = ev_tx.send(EngineEvent::SiglentSdm3065xState(d.live_state().clone()));
             }
         }
     }
@@ -1456,6 +1527,42 @@ impl PrimaryDmmSession {
                     .map_err(|e| format!("Write {}: {e}", json_path.display()))?;
                 Ok(DmmBackupOutcome::Generic { json_path, backup })
             }
+            PrimaryDmmDriver::SiglentSdm3065x(d) => {
+                let st = d.identify().map_err(|e| e.to_string())?;
+                let tst = if run_self_test {
+                    d.run_self_test().ok()
+                } else {
+                    None
+                };
+                let backup = GenericDmmBackup {
+                    dmm_model: st.identity.model.clone(),
+                    serial: st.identity.serial.clone(),
+                    firmware: st.identity.firmware.clone(),
+                    captured_at_utc,
+                    self_test_passed: tst.as_ref().map(|r| r.passed),
+                    self_test_code: tst.as_ref().map(|r| r.code),
+                    self_test_faults: tst
+                        .map(|r| {
+                            r.errors
+                                .into_iter()
+                                .map(|(c, m)| format!("{c}: {m}"))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    cal_unlocked: None,
+                    cal_date: None,
+                    cal_due_date: None,
+                    cal_count: None,
+                    cal_data_raw: None,
+                    notes: "Siglent SDM3065X identity & self-test snapshot".to_string(),
+                };
+                let json_path = backup_dir.join(format!("siglent_sdm3065x_snapshot_{ts}.json"));
+                let text = serde_json::to_string_pretty(&backup)
+                    .map_err(|e| format!("Serialize Siglent SDM3065X snapshot: {e}"))?;
+                std::fs::write(&json_path, text)
+                    .map_err(|e| format!("Write {}: {e}", json_path.display()))?;
+                Ok(DmmBackupOutcome::Generic { json_path, backup })
+            }
         }
     }
 }
@@ -1469,6 +1576,7 @@ pub const fn dmm_nplc_bounds(dmm: PrimaryReferenceDmm) -> Option<(f64, f64, f64)
         PrimaryReferenceDmm::Keithley2001 => Some((0.01, 10.0, 10.0)),
         PrimaryReferenceDmm::Hp34420a => Some((0.02, 200.0, 10.0)),
         PrimaryReferenceDmm::Keithley2182 => Some((0.01, 50.0, 5.0)),
+        PrimaryReferenceDmm::SiglentSdm3065x => Some((0.005, 100.0, 10.0)),
         PrimaryReferenceDmm::Fluke8508a
         | PrimaryReferenceDmm::Datron1281
         | PrimaryReferenceDmm::Datron1271
@@ -1483,6 +1591,7 @@ pub const fn dmm_max_direct_amps(dmm: PrimaryReferenceDmm, datron4950_shunt_4953
         PrimaryReferenceDmm::Hp3458A => 1.05,
         PrimaryReferenceDmm::Keithley2002 | PrimaryReferenceDmm::Keithley2001 => 2.1,
         PrimaryReferenceDmm::Fluke8508a => 20.0,
+        PrimaryReferenceDmm::SiglentSdm3065x => 10.0,
         PrimaryReferenceDmm::Datron1281 | PrimaryReferenceDmm::Datron1271 => 1.05,
         PrimaryReferenceDmm::Datron4950 => {
             if datron4950_shunt_4953 {
@@ -1715,6 +1824,44 @@ pub fn dmm_ranges_for_function(dmm: PrimaryReferenceDmm, func: CalFunction) -> V
             (10.0, "10 V"),
             (100.0, "100 V"),
         ],
+        (PrimaryReferenceDmm::SiglentSdm3065x, CalFunction::DcVolts) => &[
+            (0.2, "200 mV"),
+            (2.0, "2 V"),
+            (20.0, "20 V"),
+            (200.0, "200 V"),
+            (1000.0, "1000 V"),
+        ],
+        (PrimaryReferenceDmm::SiglentSdm3065x, CalFunction::AcVolts | CalFunction::WidebandAc) => {
+            &[
+                (0.2, "200 mV"),
+                (2.0, "2 V"),
+                (20.0, "20 V"),
+                (200.0, "200 V"),
+                (750.0, "750 V"),
+            ]
+        }
+        (
+            PrimaryReferenceDmm::SiglentSdm3065x,
+            CalFunction::Resistance2W | CalFunction::Resistance4W,
+        ) => &[
+            (200.0, "200 Ω"),
+            (2e3, "2 kΩ"),
+            (20e3, "20 kΩ"),
+            (200e3, "200 kΩ"),
+            (2e6, "2 MΩ"),
+            (10e6, "10 MΩ"),
+            (100e6, "100 MΩ"),
+        ],
+        (PrimaryReferenceDmm::SiglentSdm3065x, CalFunction::DcCurrent | CalFunction::AcCurrent) => {
+            &[
+                (2e-4, "200 µA"),
+                (2e-3, "2 mA"),
+                (2e-2, "20 mA"),
+                (2e-1, "200 mA"),
+                (2.0, "2 A"),
+                (10.0, "10 A"),
+            ]
+        }
         _ => &[],
     };
     raw.iter().map(|&(v, lbl)| (v, lbl.to_string())).collect()
@@ -1789,6 +1936,18 @@ pub fn optimal_dmm_range_for_point(
             }
             PrimaryReferenceDmm::Hp34420a | PrimaryReferenceDmm::Keithley2182 => 1.19,
             PrimaryReferenceDmm::Keithley182 => 1.0,
+            PrimaryReferenceDmm::SiglentSdm3065x => {
+                if (matches!(eff_func, CalFunction::DcVolts) && r >= 1000.0)
+                    || (matches!(eff_func, CalFunction::AcVolts | CalFunction::WidebandAc)
+                        && r >= 750.0)
+                    || (matches!(eff_func, CalFunction::DcCurrent | CalFunction::AcCurrent)
+                        && r >= 10.0)
+                {
+                    1.0
+                } else {
+                    1.1
+                }
+            }
         }
     };
 
@@ -1845,6 +2004,27 @@ pub fn optimal_dmm_range_for_point(
                     false,
                 )
                 .map(|s| s.abs_uncertainty)
+                .unwrap_or(r)
+            }
+            PrimaryReferenceDmm::SiglentSdm3065x => {
+                let sf = match eff_func {
+                    CalFunction::DcVolts => SiglentSdm3065xFunction::DcVolts,
+                    CalFunction::AcVolts | CalFunction::WidebandAc => {
+                        SiglentSdm3065xFunction::AcVolts
+                    }
+                    CalFunction::DcCurrent => SiglentSdm3065xFunction::DcCurrent,
+                    CalFunction::AcCurrent => SiglentSdm3065xFunction::AcCurrent,
+                    CalFunction::Resistance2W => SiglentSdm3065xFunction::Resistance2W,
+                    CalFunction::Resistance4W => SiglentSdm3065xFunction::Resistance4W,
+                };
+                sdm3065x_uncertainty_for_value(
+                    sf,
+                    mag,
+                    freq_hz,
+                    SiglentSdm3065xCalWindow::Year1,
+                    Some(r),
+                )
+                .map(|s| s.uncertainty_abs)
                 .unwrap_or(r)
             }
             _ => r,

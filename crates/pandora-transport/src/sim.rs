@@ -346,6 +346,7 @@ pub struct SimBench {
     pub hp34420a: SimHp34420aState,
     pub keithley182: SimKeithley182State,
     pub keithley2182: SimKeithley2182State,
+    pub siglent_sdm3065x: SimSiglentSdm3065xState,
 }
 
 impl Default for SimBench {
@@ -381,6 +382,7 @@ impl SimBench {
             hp34420a: SimHp34420aState::new(seed ^ 0x3442_0A0A_7777_0043),
             keithley182: SimKeithley182State::new(seed ^ 0x0182_BBBB_6666_0051),
             keithley2182: SimKeithley2182State::new(seed ^ 0x2182_AAAA_5555_0063),
+            siglent_sdm3065x: SimSiglentSdm3065xState::new(seed ^ 0x3065_CCCC_1111_0077),
         }
     }
 
@@ -4552,6 +4554,17 @@ impl SimSession {
         self.target_name.to_ascii_uppercase().contains("2182")
     }
 
+    fn is_siglent_sdm3065x(&self) -> bool {
+        if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
+            let p = profile.to_ascii_uppercase();
+            if p.contains("SDM3065") || p.contains("3065X") {
+                return true;
+            }
+        }
+        let t = self.target_name.to_ascii_uppercase();
+        t.contains("SDM3065") || t.contains("3065X")
+    }
+
     fn is_datron(&self) -> bool {
         if self.is_datron1271()
             || self.is_datron1281()
@@ -4562,6 +4575,7 @@ impl SimSession {
             || self.is_hp34420a()
             || self.is_keithley182()
             || self.is_keithley2182()
+            || self.is_siglent_sdm3065x()
         {
             return false;
         }
@@ -4599,6 +4613,7 @@ impl SimSession {
             || self.is_hp34420a()
             || self.is_keithley182()
             || self.is_keithley2182()
+            || self.is_siglent_sdm3065x()
             || self.is_5790a()
         {
             return false;
@@ -4819,6 +4834,15 @@ impl GpibSession for SimSession {
                     .terminal_output()
                     .or_else(|| b.datron.terminal_output());
                 b.keithley2182.process_commands(cmd, src_val);
+            } else if self.is_siglent_sdm3065x() {
+                let (src_val, src_freq) = if let Some(cv) = b.calibrator.terminal_output() {
+                    (Some(cv), b.calibrator.freq_hz)
+                } else if let Some(dv) = b.datron.terminal_output() {
+                    (Some(dv), b.datron.freq_hz)
+                } else {
+                    (None, 0.0)
+                };
+                b.siglent_sdm3065x.process_commands(cmd, src_val, src_freq);
             } else if self.is_datron() {
                 b.datron.handle_command_chain(cmd);
             } else if self.is_5790a() {
@@ -4892,6 +4916,8 @@ impl GpibSession for SimSession {
                 b.keithley182.tx_queue.pop_front()
             } else if self.is_keithley2182() {
                 b.keithley2182.tx_queue.pop_front()
+            } else if self.is_siglent_sdm3065x() {
+                b.siglent_sdm3065x.tx_queue.pop_front()
             } else if self.is_datron() {
                 b.datron.tx_queue.pop_front()
             } else if self.is_5790a() {
@@ -4996,6 +5022,12 @@ impl GpibSession for SimSession {
                 } else {
                     0x90
                 }
+            } else if self.is_siglent_sdm3065x() {
+                if b.siglent_sdm3065x.tx_queue.is_empty() {
+                    0x80
+                } else {
+                    0x90
+                }
             } else if self.is_datron() {
                 b.datron.stb_byte()
             } else if self.is_5790a() {
@@ -5049,6 +5081,8 @@ impl GpibSession for SimSession {
                 b.keithley182.tx_queue.clear();
             } else if self.is_keithley2182() {
                 b.keithley2182.tx_queue.clear();
+            } else if self.is_siglent_sdm3065x() {
+                b.siglent_sdm3065x.tx_queue.clear();
             } else if self.is_datron() {
                 b.datron.clear_io();
             } else if self.is_5790a() {
@@ -5419,6 +5453,113 @@ impl SimHp34420aState {
                 };
                 self.tx_queue
                     .push_back(SimReply::Message(fmt_sci_c(val, 8, true)));
+            }
+        }
+    }
+}
+
+pub struct SimSiglentSdm3065xState {
+    pub active_function: String,
+    pub range_val: f64,
+    pub nplc: f64,
+    pub autozero: String,
+    pub display_enabled: bool,
+    pub errors: VecDeque<(i32, String)>,
+    pub rng: SimRng,
+    pub(crate) tx_queue: VecDeque<SimReply>,
+}
+
+impl SimSiglentSdm3065xState {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            active_function: "VOLT:DC".to_string(),
+            range_val: 20.0,
+            nplc: 10.0,
+            autozero: "ON".to_string(),
+            display_enabled: true,
+            errors: VecDeque::new(),
+            rng: SimRng::new(seed),
+            tx_queue: VecDeque::new(),
+        }
+    }
+
+    pub fn process_commands(&mut self, cmd: &str, source_val: Option<f64>, source_freq_hz: f64) {
+        for raw_sub in cmd.split(';') {
+            let sub = raw_sub.trim();
+            if sub.is_empty() {
+                continue;
+            }
+            let up = sub.to_ascii_uppercase();
+            if up == "*IDN?" {
+                self.tx_queue.push_back(SimReply::Message(
+                    "Siglent Technologies,SDM3065X,SDM36SIM000001,3.01.01.12R1".to_string(),
+                ));
+            } else if up == "*TST?" {
+                self.tx_queue.push_back(SimReply::Message("0".to_string()));
+            } else if up == "*OPC?" {
+                self.tx_queue.push_back(SimReply::Message("1".to_string()));
+            } else if up == "*CLS" {
+                self.errors.clear();
+            } else if up == "*RST" {
+                self.active_function = "VOLT:DC".to_string();
+                self.range_val = 20.0;
+                self.nplc = 10.0;
+                self.autozero = "ON".to_string();
+                self.display_enabled = true;
+            } else if up == "SYST:ERR?" || up == ":SYST:ERR?" {
+                if let Some((code, msg)) = self.errors.pop_front() {
+                    self.tx_queue
+                        .push_back(SimReply::Message(format!("{code},\"{msg}\"")));
+                } else {
+                    self.tx_queue
+                        .push_back(SimReply::Message("+0,\"No error\"".to_string()));
+                }
+            } else if up.starts_with("CONF:") {
+                let rest = up.trim_start_matches("CONF:").trim();
+                let mut parts = rest.split_whitespace();
+                if let Some(func) = parts.next() {
+                    self.active_function = func.to_string();
+                }
+                if let Some(r_tok) = parts.next() {
+                    if let Ok(r) = r_tok.parse::<f64>() {
+                        if r.is_finite() && r > 0.0 {
+                            self.range_val = r;
+                        }
+                    }
+                }
+            } else if up.contains(":NPLC ") {
+                if let Some(v) = up
+                    .split_whitespace()
+                    .last()
+                    .and_then(|s| s.parse::<f64>().ok())
+                {
+                    self.nplc = v;
+                }
+            } else if up.starts_with("ZERO:AUTO ") {
+                if let Some(tok) = up.split_whitespace().last() {
+                    self.autozero = tok.to_string();
+                }
+            } else if up == "DISP OFF" || up == "DISP 0" {
+                self.display_enabled = false;
+            } else if up == "DISP ON" || up == "DISP 1" {
+                self.display_enabled = true;
+            } else if up == "READ?" || up == "FETC?" || up == "FETCH?" {
+                let base = source_val.unwrap_or(0.0);
+                let val = if self.active_function.starts_with("VOLT:AC")
+                    || self.active_function.starts_with("CURR:AC")
+                {
+                    let mag = if source_freq_hz > 0.0 {
+                        base.abs()
+                    } else {
+                        0.0
+                    };
+                    mag * (1.0 + self.rng.gauss(0.0, 5e-5))
+                } else {
+                    let sigma = (self.range_val * 2e-6).max(base.abs() * 3e-6).max(1e-7);
+                    base + self.rng.gauss(0.0, sigma)
+                };
+                self.tx_queue
+                    .push_back(SimReply::Message(format!("{val:+.8E}")));
             }
         }
     }

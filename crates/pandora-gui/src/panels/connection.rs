@@ -909,6 +909,8 @@ impl ConnectionPanel {
                             == pandora_core::PrimaryReferenceDmm::Keithley182;
                         let is_2182 = app.config.primary_dmm
                             == pandora_core::PrimaryReferenceDmm::Keithley2182;
+                        let is_sdm3065x = app.config.primary_dmm
+                            == pandora_core::PrimaryReferenceDmm::SiglentSdm3065x;
                         let dmm_probe_kind = match app.config.primary_dmm {
                             pandora_core::PrimaryReferenceDmm::Datron1271 => {
                                 pandora_instruments::InstrumentProbeKind::Datron1271
@@ -936,6 +938,9 @@ impl ConnectionPanel {
                             }
                             pandora_core::PrimaryReferenceDmm::Keithley2182 => {
                                 pandora_instruments::InstrumentProbeKind::Keithley2182
+                            }
+                            pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => {
+                                pandora_instruments::InstrumentProbeKind::SiglentSdm3065x
                             }
                             pandora_core::PrimaryReferenceDmm::Hp3458A => {
                                 pandora_instruments::InstrumentProbeKind::Hp3458A
@@ -1016,6 +1021,12 @@ impl ConnectionPanel {
                                         app.config.uncertainty_budget.reference_instrument =
                                             pandora_core::uncertainty_budget::ReferenceInstrumentKind::Keithley2182A;
                                     }
+                                    pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => {
+                                        app.meter_ep_form.sim_profile =
+                                            "siglent_sdm3065x".to_string();
+                                        app.config.uncertainty_budget.reference_instrument =
+                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::SiglentSdm3065x;
+                                    }
                                     pandora_core::PrimaryReferenceDmm::Hp3458A => {
                                         app.meter_ep_form.sim_profile = "hp3458a".to_string();
                                         app.config.uncertainty_budget.reference_instrument =
@@ -1047,11 +1058,15 @@ impl ConnectionPanel {
                                 "Keithley Model 182 / 182-M (6½-Digit DDC Nanovoltmeter, ±40 V Max)"
                             } else if is_2182 {
                                 "Keithley Model 2182 / 2182A (7½-Digit Dual-Channel Nanovoltmeter)"
+                            } else if is_sdm3065x {
+                                "Siglent SDM3065X / SDM3065X-SC (6½-Digit SCPI • LAN/VXI-11/USBTMC)"
                             } else {
                                 "HP / Agilent / Keysight 3458A (HPL Protocol)"
                             },
                             if is_1271 || is_1281 || is_4950 || is_2001 || is_2002 {
                                 "e.g. GPIB0::16::INSTR"
+                            } else if is_sdm3065x {
+                                "e.g. TCPIP0::192.0.2.50::inst0::INSTR or LXI :5025"
                             } else if is_34420a {
                                 "e.g. GPIB0::23::INSTR"
                             } else if is_182 {
@@ -1082,6 +1097,8 @@ impl ConnectionPanel {
                                     "Enable Keithley 182 Nanovoltmeter"
                                 } else if is_2182 {
                                     "Enable Keithley 2182 / 2182A Nanovoltmeter"
+                                } else if is_sdm3065x {
+                                    "Enable Siglent SDM3065X Reference Meter"
                                 } else {
                                     "Enable HP 3458A Reference Meter"
                                 },
@@ -2115,6 +2132,64 @@ impl ConnectionPanel {
                                     });
                                 });
                         }
+                        if app.config.meter_3458a_enabled && is_sdm3065x {
+                            ui.add_space(4.0);
+                            egui::Frame::group(ui.style())
+                                .fill(pal.card_bg)
+                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("Siglent SDM3065X SCPI Controls")
+                                            .strong()
+                                            .size(12.0),
+                                    );
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("NPLC:");
+                                        egui::ComboBox::from_id_salt("sdm3065x_nplc")
+                                            .selected_text(format!(
+                                                "{} PLC",
+                                                pandora_instruments::snap_sdm3065x_nplc(
+                                                    app.config.siglent_sdm3065x_nplc
+                                                )
+                                            ))
+                                            .width(95.0)
+                                            .show_ui(ui, |ui| {
+                                                for &nplc in
+                                                    &pandora_instruments::SDM3065X_VALID_NPLC
+                                                {
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut app.config.siglent_sdm3065x_nplc,
+                                                            nplc,
+                                                            format!("{nplc} PLC"),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        meta_changed = true;
+                                                    }
+                                                }
+                                            });
+                                        if ui
+                                            .checkbox(
+                                                &mut app.config.siglent_sdm3065x_autozero,
+                                                "Auto-Zero (ZERO:AUTO ON)",
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                        if ui
+                                            .checkbox(
+                                                &mut app.config.siglent_sdm3065x_high_z_10g,
+                                                "High-Z >10 GΩ (200 mV / 2 V)",
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                    });
+                                });
+                        }
                         if app.config.meter_3458a_enabled
                             && (is_34420a
                                 || is_182
@@ -2373,6 +2448,9 @@ impl ConnectionPanel {
                         }
                         pandora_core::PrimaryReferenceDmm::Keithley2182 => {
                             pandora_instruments::InstrumentProbeKind::Keithley2182
+                        }
+                        pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => {
+                            pandora_instruments::InstrumentProbeKind::SiglentSdm3065x
                         }
                         pandora_core::PrimaryReferenceDmm::Hp3458A => {
                             pandora_instruments::InstrumentProbeKind::Hp3458A

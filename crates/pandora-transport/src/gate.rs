@@ -495,6 +495,7 @@ fn check_single_subcommand(
                 || is_safe_keithley_dmm_config(&uc, base)
                 || is_safe_hp34420a_readonly(&uc)
                 || is_safe_hp34420a_config(&uc, base)
+                || is_safe_siglent_sdm3065x_config(&uc, base)
                 || is_safe_keithley182_readonly(&uc)
                 || is_safe_keithley182_config(&uc)
                 || is_safe_keithley2182_readonly(&uc)
@@ -724,6 +725,7 @@ fn check_single_subcommand(
                 || is_safe_keithley_dmm_config(&uc, base)
                 || is_safe_hp34420a_readonly(&uc)
                 || is_safe_hp34420a_config(&uc, base)
+                || is_safe_siglent_sdm3065x_config(&uc, base)
                 || is_safe_keithley182_readonly(&uc)
                 || is_safe_keithley182_config(&uc)
                 || is_safe_keithley2182_readonly(&uc)
@@ -983,6 +985,7 @@ fn check_single_subcommand(
                 || is_keithley_dmm_cal_unlocked(&uc, base)
                 || is_safe_hp34420a_readonly(&uc)
                 || is_safe_hp34420a_config(&uc, base)
+                || is_safe_siglent_sdm3065x_config(&uc, base)
                 || is_hp34420a_cal_unlocked(&uc, base)
                 || is_safe_keithley182_readonly(&uc)
                 || is_safe_keithley182_config(&uc)
@@ -1187,6 +1190,36 @@ fn is_safe_hp34420a_config(uc: &str, base: &str) -> bool {
             | "DISP"
             | "DISP:TEXT"
             | "DISP:TEXT:CLE"
+    ) && !uc.contains("CAL:")
+}
+
+/// Returns `true` for non-destructive Siglent SDM3065X SCPI measurement configuration commands.
+fn is_safe_siglent_sdm3065x_config(uc: &str, base: &str) -> bool {
+    matches!(
+        base,
+        "CONF:VOLT:DC"
+            | "CONF:VOLT:AC"
+            | "CONF:CURR:DC"
+            | "CONF:CURR:AC"
+            | "CONF:RES"
+            | "CONF:FRES"
+            | "CONF:CAP"
+            | "CONF:FREQ"
+            | "CONF:PER"
+            | "CONF:CONT"
+            | "CONF:DIOD"
+            | "CONF:TEMP"
+            | "VOLT:DC:NPLC"
+            | "CURR:DC:NPLC"
+            | "RES:NPLC"
+            | "FRES:NPLC"
+            | "ZERO:AUTO"
+            | "VOLT:DC:IMP"
+            | "TRIG:SOUR"
+            | "SAMP:COUN"
+            | "ABOR"
+            | "DISP"
+            | "SYST:LOC"
     ) && !uc.contains("CAL:")
 }
 

@@ -1844,6 +1844,7 @@ impl HeaderPanel {
                                 pandora_core::PrimaryReferenceDmm::Hp34420a => app.meter_34420a_state.is_some(),
                                 pandora_core::PrimaryReferenceDmm::Keithley182 => app.meter_182_state.is_some(),
                                 pandora_core::PrimaryReferenceDmm::Keithley2182 => app.meter_2182_state.is_some(),
+                                pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => app.meter_sdm3065x_state.is_some(),
                             };
                             let both_meters_available = app.config.meter_3458a_enabled
                                 && primary_dmm_has_state
@@ -2090,6 +2091,42 @@ impl HeaderPanel {
                                                 s.resolution.short_label().to_string(),
                                                 s.input_terminal.command_arg().to_string(),
                                                 "READY".to_string(),
+                                            )
+                                        }
+                                        pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => {
+                                            let s = app.meter_sdm3065x_state.as_ref().unwrap();
+                                            let unk = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::Unknown { .. });
+                                            let loc = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::LocalControlUnknown);
+                                            let reason = match &s.state_certainty {
+                                                pandora_instruments::HardwareStateCertainty::Unknown { reason } => reason.clone(),
+                                                _ => String::new(),
+                                            };
+                                            let title = if s.identity.serial.is_empty() {
+                                                format!("Siglent {} ({})", s.identity.model, s.identity.firmware)
+                                            } else {
+                                                format!("Siglent {} (SN {}, {})", s.identity.model, s.identity.serial, s.identity.firmware)
+                                            };
+                                            let rng_txt = if s.autorange {
+                                                "AUTO".to_string()
+                                            } else if s.meter_range > 0.0 {
+                                                pandora_instruments::format_sdm3065x_range_label(s.active_function, s.meter_range)
+                                            } else {
+                                                "—".to_string()
+                                            };
+                                            (
+                                                title, unk, loc, reason,
+                                                if s.high_z_10g { "10 GΩ HI-Z" } else { "6.5-DIGIT SCPI" }.to_string(),
+                                                s.latest_reading.or_else(|| app.live_pre_samples.last().map(|p| p.raw_reading)),
+                                                s.active_function.unit_label(),
+                                                s.active_function.scpi_conf_token().to_string(),
+                                                rng_txt,
+                                                format!("{} NPLC", s.nplc),
+                                                "FRONT".to_string(),
+                                                if s.autozero == pandora_instruments::SiglentSdm3065xAutozero::On {
+                                                    "AZERO ON".to_string()
+                                                } else {
+                                                    "READY".to_string()
+                                                },
                                             )
                                         }
                                         _ => {
@@ -2680,6 +2717,9 @@ impl HeaderPanel {
                                                     }
                                                     pandora_core::PrimaryReferenceDmm::Keithley2182 => {
                                                         "SCPI-1996.0 (:SENS:VOLT:DC, CH1/CH2, 7.5-digit NanoVolt)"
+                                                    }
+                                                    pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => {
+                                                        "SCPI (CONF:VOLT:DC/AC/CURR/RES/FRES, 6.5-digit LAN/USB)"
                                                     }
                                                 };
                                                 ui.label(

@@ -1905,6 +1905,9 @@ impl SequencerPanel {
                                                 PrimaryReferenceDmm::Hp34420a => {
                                                     &mut app.config.hp34420a_nplc
                                                 }
+                                                PrimaryReferenceDmm::SiglentSdm3065x => {
+                                                    &mut app.config.siglent_sdm3065x_nplc
+                                                }
                                                 _ => &mut app.config.nplc,
                                             };
                                             *nplc_ref = nplc_ref.clamp(nplc_min, nplc_max);
@@ -1928,6 +1931,13 @@ impl SequencerPanel {
                                                     (1.0, "1"),
                                                     (5.0, "5"),
                                                     (10.0, "10"),
+                                                ],
+                                                PrimaryReferenceDmm::SiglentSdm3065x => &[
+                                                    (0.05, "0.05"),
+                                                    (0.5, "0.5"),
+                                                    (1.0, "1"),
+                                                    (10.0, "10"),
+                                                    (100.0, "100"),
                                                 ],
                                                 PrimaryReferenceDmm::Hp34420a => &[
                                                     (1.0, "1"),

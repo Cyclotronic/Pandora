@@ -210,10 +210,12 @@ pub enum PrimaryReferenceDmm {
     Keithley182,
     /// Keithley Model 2182 / 2182A 7½-Digit Dual-Channel Nanovoltmeter.
     Keithley2182,
+    /// Siglent SDM3065X / SDM3065X-SC 6½-Digit Digital Multimeter.
+    SiglentSdm3065x,
 }
 
 impl PrimaryReferenceDmm {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Hp3458A,
         Self::Datron1271,
         Self::Datron1281,
@@ -224,6 +226,7 @@ impl PrimaryReferenceDmm {
         Self::Hp34420a,
         Self::Keithley182,
         Self::Keithley2182,
+        Self::SiglentSdm3065x,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -238,6 +241,7 @@ impl PrimaryReferenceDmm {
             Self::Hp34420a => "HP 34420A",
             Self::Keithley182 => "Keithley 182",
             Self::Keithley2182 => "Keithley 2182 / 2182A",
+            Self::SiglentSdm3065x => "Siglent SDM3065X",
         }
     }
 
@@ -253,6 +257,7 @@ impl PrimaryReferenceDmm {
             Self::Hp34420a => "34420A",
             Self::Keithley182 => "K182",
             Self::Keithley2182 => "2182/A",
+            Self::SiglentSdm3065x => "SDM3065X",
         }
     }
 }
@@ -1729,6 +1734,15 @@ pub struct RunConfiguration {
     /// Keithley 2182 / 2182A thermal EMF polarity reversal (`(+V - (-V)) / 2`).
     #[serde(default = "default_true")]
     pub keithley2182_polarity_reversal: bool,
+    /// Siglent SDM3065X integration period in Power Line Cycles (`0.005|0.05|0.5|1|10|100`).
+    #[serde(default = "default_k2001_nplc")]
+    pub siglent_sdm3065x_nplc: f64,
+    /// Siglent SDM3065X auto-zero (`ZERO:AUTO ON|OFF`).
+    #[serde(default = "default_true")]
+    pub siglent_sdm3065x_autozero: bool,
+    /// Siglent SDM3065X >10 GΩ input impedance on 200 mV and 2 V DCV ranges.
+    #[serde(default)]
+    pub siglent_sdm3065x_high_z_10g: bool,
     /// External Precision Low-Voltage Divider profile (Keithley Model 262 or Custom/DIY, < 100 mV Extended Calibration Mode).
     #[serde(default)]
     pub precision_divider: crate::divider::PrecisionDividerProfile,
@@ -1756,6 +1770,7 @@ impl RunConfiguration {
                 PrimaryReferenceDmm::Hp34420a => "Reference Meter (HP 34420A)",
                 PrimaryReferenceDmm::Keithley182 => "Reference Meter (Keithley 182)",
                 PrimaryReferenceDmm::Keithley2182 => "Reference Meter (Keithley 2182/2182A)",
+                PrimaryReferenceDmm::SiglentSdm3065x => "Reference Meter (Siglent SDM3065X)",
             };
             active.push((role, &self.meter_endpoint));
         }
@@ -1913,6 +1928,9 @@ impl Default for RunConfiguration {
             keithley2182_digital_filter: true,
             keithley2182_rel_enabled: false,
             keithley2182_polarity_reversal: true,
+            siglent_sdm3065x_nplc: 10.0,
+            siglent_sdm3065x_autozero: true,
+            siglent_sdm3065x_high_z_10g: false,
             precision_divider: crate::divider::PrecisionDividerProfile::keithley_262_preset(),
         }
     }
@@ -2327,6 +2345,12 @@ pub enum ReadbackSource {
     /// The built-in simulator standing in for the Keithley Model 2182 / 2182A.
     #[serde(rename = "simulated_keithley2182")]
     SimulatedKeithley2182,
+    /// Siglent SDM3065X 6½-digit multimeter on a real bus connection.
+    #[serde(rename = "siglent_sdm3065x")]
+    SiglentSdm3065x,
+    /// The built-in simulator standing in for the Siglent SDM3065X.
+    #[serde(rename = "simulated_siglent_sdm3065x")]
+    SimulatedSiglentSdm3065x,
 }
 
 /// Which instrument model or family played which role in one campaign run, as configured when the
@@ -3372,10 +3396,11 @@ pub enum LinearityRefMeter {
     Hp34420a,
     Keithley182,
     Keithley2182,
+    SiglentSdm3065x,
 }
 
 impl LinearityRefMeter {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Hp3458A,
         Self::Fluke5790A,
         Self::Datron1271,
@@ -3387,6 +3412,7 @@ impl LinearityRefMeter {
         Self::Hp34420a,
         Self::Keithley182,
         Self::Keithley2182,
+        Self::SiglentSdm3065x,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -3402,6 +3428,7 @@ impl LinearityRefMeter {
             Self::Hp34420a => "HP 34420A",
             Self::Keithley182 => "Keithley 182",
             Self::Keithley2182 => "Keithley 2182/A",
+            Self::SiglentSdm3065x => "Siglent SDM3065X",
         }
     }
 }
@@ -4667,6 +4694,7 @@ pub enum EngineEvent {
     Hp34420aState(pandora_instruments::Hp34420aLiveState),
     Keithley182State(pandora_instruments::Keithley182LiveState),
     Keithley2182State(pandora_instruments::Keithley2182LiveState),
+    SiglentSdm3065xState(pandora_instruments::SiglentSdm3065xLiveState),
     CampaignAborted {
         reason: String,
         auto_bundle_path: Option<PathBuf>,

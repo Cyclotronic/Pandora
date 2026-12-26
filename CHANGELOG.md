@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.4] - 2026-12-26
+
+### Added
+- **Siglent SDM3065X / SDM3065X-SC 6½-Digit Reference DMM Support (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added standalone IEEE-488.2 / SCPI driver (`siglent_sdm3065x`) supporting DCV (`200 mV–1000 V`), ACV True-RMS (`200 mV–750 V`, `3 Hz–300 kHz`), DCI/ACI (`200 µA–10 A`), and 2-wire / 4-wire Resistance (`200 Ω–100 MΩ`) with discrete NPLC snapping (`0.005`, `0.05`, `0.5`, `1`, `10`, `100`), `ZERO:AUTO` auto-zero control, `VOLT:DC:IMP 10G|10M` high-Z input impedance on `200 mV`/`2 V`, front-panel display control (`DISP ON|OFF`), `*TST?` self-test, `SYST:ERR?` error-queue draining, `+9.9E+37` overload detection, and hardware input ceiling enforcement.
+  - Added published `24 Hours`, `90 Days`, and `1 Year` Siglent SDM3065X accuracy specification tables and uncertainty lookup (`sdm3065x_uncertainty_for_value`), integrated into the uncertainty budget engine and optimal Reference DMM range selector.
+  - Added built-in `SimSiglentSdm3065xState` simulator support, SCPI write-gate allowlist entries, instrument probe/scanner recognition, embedded offline reference documentation, and full `Pandora-Calibration` GUI controls (Bench Connection, Top Status Monitor bezel, NPLC presets, Linearity/AC Flatness selector, and Vault self-test snapshot).
+
 ## [0.7.3] - 2026-12-26
 
 ### Fixed

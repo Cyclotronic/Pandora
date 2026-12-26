@@ -20,6 +20,7 @@ pub mod keithley2002;
 pub mod keithley2182;
 pub mod probe;
 pub mod scanner;
+pub mod siglent_sdm3065x;
 pub mod smu;
 pub mod thermal;
 pub mod thp_sensor;
@@ -144,6 +145,16 @@ pub use probe::{
     InstrumentValidationResult,
 };
 pub use scanner::{scan_gpib_bus, GpibScanHit, GpibScannedKind};
+pub use siglent_sdm3065x::{
+    covering_sdm3065x_range, format_sdm3065x_range_label, sdm3065x_uncertainty_for_value,
+    snap_sdm3065x_nplc, SiglentSdm3065xAccuracyTerm, SiglentSdm3065xAutozero,
+    SiglentSdm3065xCalWindow, SiglentSdm3065xDriver, SiglentSdm3065xError, SiglentSdm3065xFunction,
+    SiglentSdm3065xIdentity, SiglentSdm3065xLiveState, SiglentSdm3065xMeasureConfig,
+    SiglentSdm3065xReading, SiglentSdm3065xSelfTestResult, SiglentSdm3065xTriggerSource,
+    SiglentSdm3065xUncertainty, SDM3065X_ACI_RANGES_A, SDM3065X_ACV_RANGES_V,
+    SDM3065X_DCI_RANGES_A, SDM3065X_DCV_RANGES_V, SDM3065X_MAX_NPLC, SDM3065X_MIN_NPLC,
+    SDM3065X_OHM2W_RANGES, SDM3065X_OHM4W_RANGES, SDM3065X_VALID_NPLC,
+};
 pub use thermal::{
     Arroyo5300Config, Arroyo5300Driver, Arroyo5300SensorType, Fluke1529Driver, Fluke1529Reading,
     Keithley2510Config, Keithley2510Driver, Keithley2510Transducer, SimThermalChamber,
@@ -166,8 +177,8 @@ pub struct InstrumentReferenceDocs {
 /// Embedded reference text for the meter and calibrator families, in a fixed order:
 /// HP 3458A, Fluke 5700A series, Datron 4708 / 4808, Fluke 5790A, Keithley 2002, Datron 1281,
 /// Datron 1271, Datron 4950, Fluke 8508A, Keithley 2001, HP / Agilent 34420A,
-/// Keithley 182 / 182-M, Keithley 2182 / 2182A.
-pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 13] {
+/// Keithley 182 / 182-M, Keithley 2182 / 2182A, Siglent SDM3065X.
+pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 14] {
     static HP3458A: InstrumentReferenceDocs = hp3458a::REFERENCE_DOCS;
     static FLUKE5700: InstrumentReferenceDocs = fluke5700::REFERENCE_DOCS;
     static DATRON4708: InstrumentReferenceDocs = datron4708::REFERENCE_DOCS;
@@ -181,6 +192,7 @@ pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 13] {
     static HP34420A: InstrumentReferenceDocs = hp34420a::REFERENCE_DOCS;
     static KEITHLEY182: InstrumentReferenceDocs = keithley182::REFERENCE_DOCS;
     static KEITHLEY2182: InstrumentReferenceDocs = keithley2182::REFERENCE_DOCS;
+    static SIGLENT_SDM3065X: InstrumentReferenceDocs = siglent_sdm3065x::REFERENCE_DOCS;
     [
         &HP3458A,
         &FLUKE5700,
@@ -195,6 +207,7 @@ pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 13] {
         &HP34420A,
         &KEITHLEY182,
         &KEITHLEY2182,
+        &SIGLENT_SDM3065X,
     ]
 }
 
@@ -409,7 +422,7 @@ mod reference_docs_tests {
     #[test]
     fn every_embedded_reference_text_is_non_empty_and_starts_with_a_title() {
         let all = all_reference_docs();
-        assert_eq!(all.len(), 13);
+        assert_eq!(all.len(), 14);
         for docs in all {
             assert!(!docs.family.trim().is_empty());
             for (name, text) in [

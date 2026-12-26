@@ -649,6 +649,14 @@ impl AcFlatnessPanel {
                     (LinearityRefMeter::Keithley2182, Some(v)) => {
                         pandora_instruments::format_2182_range_label(v)
                     }
+                    (LinearityRefMeter::SiglentSdm3065x, Some(v)) => {
+                        let sfn = if self.sweep.function == "ACI" {
+                            pandora_instruments::SiglentSdm3065xFunction::AcCurrent
+                        } else {
+                            pandora_instruments::SiglentSdm3065xFunction::AcVolts
+                        };
+                        pandora_instruments::format_sdm3065x_range_label(sfn, v)
+                    }
                 };
                 egui::ComboBox::from_id_salt("ac_flat_mtr_range")
                     .selected_text(sel_mtr_rng)
@@ -789,6 +797,28 @@ impl AcFlatnessPanel {
                             LinearityRefMeter::Keithley2182 => {
                                 for &rv in pandora_instruments::KEITHLEY2182_CH1_DCV_RANGES_V {
                                     let rlbl = pandora_instruments::format_2182_range_label(rv);
+                                    ui.selectable_value(
+                                        &mut self.sweep.dmm_range_override,
+                                        Some(rv),
+                                        rlbl,
+                                    );
+                                }
+                            }
+                            LinearityRefMeter::SiglentSdm3065x => {
+                                let (sfn, tbl): (_, &[f64]) = if self.sweep.function == "ACI" {
+                                    (
+                                        pandora_instruments::SiglentSdm3065xFunction::AcCurrent,
+                                        &pandora_instruments::SDM3065X_ACI_RANGES_A,
+                                    )
+                                } else {
+                                    (
+                                        pandora_instruments::SiglentSdm3065xFunction::AcVolts,
+                                        &pandora_instruments::SDM3065X_ACV_RANGES_V,
+                                    )
+                                };
+                                for &rv in tbl {
+                                    let rlbl =
+                                        pandora_instruments::format_sdm3065x_range_label(sfn, rv);
                                     ui.selectable_value(
                                         &mut self.sweep.dmm_range_override,
                                         Some(rv),
@@ -1403,6 +1433,7 @@ impl AcFlatnessPanel {
                         LinearityRefMeter::Hp34420a => "HP 34420A".to_string(),
                         LinearityRefMeter::Keithley182 => "Keithley 182".to_string(),
                         LinearityRefMeter::Keithley2182 => "Keithley 2182/A".to_string(),
+                        LinearityRefMeter::SiglentSdm3065x => "Siglent SDM3065X".to_string(),
                     };
                     let mtr_tag = match self.sweep.ref_meter {
                         LinearityRefMeter::Fluke5790A => config.user_tags.meter_5790a.trim(),
@@ -1415,7 +1446,8 @@ impl AcFlatnessPanel {
                         | LinearityRefMeter::Keithley2002
                         | LinearityRefMeter::Hp34420a
                         | LinearityRefMeter::Keithley182
-                        | LinearityRefMeter::Keithley2182 => config.user_tags.meter_3458a.trim(),
+                        | LinearityRefMeter::Keithley2182
+                        | LinearityRefMeter::SiglentSdm3065x => config.user_tags.meter_3458a.trim(),
                     };
                     if !mtr_tag.is_empty() {
                         mtr_id.push_str(&format!(" [{mtr_tag}]"));

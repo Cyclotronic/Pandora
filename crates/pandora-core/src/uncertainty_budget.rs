@@ -37,6 +37,9 @@ use pandora_instruments::keithley2182::{
     keithley2182_uncertainty_for_value, Keithley2182CalWindow, Keithley2182Function,
     Keithley2182Variant,
 };
+use pandora_instruments::siglent_sdm3065x::{
+    sdm3065x_uncertainty_for_value, SiglentSdm3065xCalWindow, SiglentSdm3065xFunction,
+};
 use pandora_instruments::CalFunction;
 use printpdf::*;
 use serde::{Deserialize, Serialize};
@@ -76,10 +79,12 @@ pub enum ReferenceInstrumentKind {
     Keithley2182,
     /// Keithley Model 2182A 7.5-digit Dual-Channel Nanovoltmeter (printed specs).
     Keithley2182A,
+    /// Siglent SDM3065X 6.5-digit Digital Multimeter (published datasheet specs).
+    SiglentSdm3065x,
 }
 
 impl ReferenceInstrumentKind {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Hp3458A,
         Self::Fluke5790A,
         Self::Keithley2001,
@@ -92,6 +97,7 @@ impl ReferenceInstrumentKind {
         Self::Keithley182,
         Self::Keithley2182,
         Self::Keithley2182A,
+        Self::SiglentSdm3065x,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -108,6 +114,7 @@ impl ReferenceInstrumentKind {
             Self::Keithley182 => "Keithley 182",
             Self::Keithley2182 => "Keithley 2182",
             Self::Keithley2182A => "Keithley 2182A",
+            Self::SiglentSdm3065x => "Siglent SDM3065X",
         }
     }
 }
@@ -409,6 +416,26 @@ fn map_k2001_window(interval: CalInterval) -> Keithley2001CalWindow {
     }
 }
 
+fn map_sdm3065x_function(func: &str) -> Option<SiglentSdm3065xFunction> {
+    match func.trim().to_ascii_uppercase().as_str() {
+        "DCV" => Some(SiglentSdm3065xFunction::DcVolts),
+        "ACV" | "WBV" | "WB" => Some(SiglentSdm3065xFunction::AcVolts),
+        "DCI" => Some(SiglentSdm3065xFunction::DcCurrent),
+        "ACI" => Some(SiglentSdm3065xFunction::AcCurrent),
+        "OHM" | "OHMF" | "RES4W" => Some(SiglentSdm3065xFunction::Resistance4W),
+        "OHM2W" | "RES2W" => Some(SiglentSdm3065xFunction::Resistance2W),
+        _ => None,
+    }
+}
+
+fn map_sdm3065x_window(interval: CalInterval) -> SiglentSdm3065xCalWindow {
+    match interval {
+        CalInterval::Hours24 => SiglentSdm3065xCalWindow::Hours24,
+        CalInterval::Days90 => SiglentSdm3065xCalWindow::Days90,
+        CalInterval::Year1 | CalInterval::Years2 => SiglentSdm3065xCalWindow::Year1,
+    }
+}
+
 fn map_hp34420a_function(func: &str) -> Option<Hp34420aFunction> {
     match func.trim().to_ascii_uppercase().as_str() {
         "DCV" => Some(Hp34420aFunction::DcVoltsCh1),
@@ -702,6 +729,25 @@ pub fn evaluate_point_uncertainty(
                     use_1801,
                 )
                 .and_then(|u| u.ppm_uncertainty)
+            });
+            (lbl, ppm)
+        } else if budget.reference_instrument == ReferenceInstrumentKind::SiglentSdm3065x {
+            let lbl = "Siglent SDM3065X".to_string();
+            let ppm = map_sdm3065x_function(&fc).and_then(|sfn| {
+                let freq_opt = if matches!(fc.as_str(), "ACV" | "ACI" | "WBV" | "WB") {
+                    Some(pt.freq_hz.max(1.0))
+                } else {
+                    None
+                };
+                sdm3065x_uncertainty_for_value(
+                    sfn,
+                    pt.value,
+                    freq_opt,
+                    map_sdm3065x_window(interval),
+                    pt.dmm_range_override,
+                )
+                .ok()
+                .and_then(|u| u.uncertainty_ppm)
             });
             (lbl, ppm)
         } else if budget.reference_instrument == ReferenceInstrumentKind::Hp34420a {
