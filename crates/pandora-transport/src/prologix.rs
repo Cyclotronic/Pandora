@@ -107,6 +107,79 @@ impl LinkHandle {
             }
         }
     }
+
+    /// Discards any stale/late bytes already buffered on the adapter link without blocking.
+    /// Safe because the Prologix adapter is configured with `++auto 0`, so unsolicited bytes
+    /// arriving before `write`, `++read eoi`, or `++spoll` can only be stale output from an
+    /// earlier transaction.
+    fn drain_pending_input(&mut self) -> Result<usize, TransportError> {
+        const MAX_DRAIN_BYTES: usize = 65_536;
+        match self {
+            LinkHandle::Tcp(s) => {
+                if s.set_nonblocking(true).is_err() {
+                    return Ok(0);
+                }
+                let mut buf = [0u8; 4096];
+                let mut total = 0usize;
+                let mut err_out: Option<TransportError> = None;
+                loop {
+                    match s.read(&mut buf) {
+                        Ok(0) => {
+                            err_out = Some(TransportError::Io(
+                                "Prologix gateway closed connection during pre-command drain"
+                                    .into(),
+                            ));
+                            break;
+                        }
+                        Ok(n) => {
+                            total += n;
+                            if total >= MAX_DRAIN_BYTES {
+                                break;
+                            }
+                        }
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                        Err(e) => {
+                            err_out = Some(TransportError::Io(format!(
+                                "Prologix pre-command drain error: {e}"
+                            )));
+                            break;
+                        }
+                    }
+                }
+                let _ = s.set_nonblocking(false);
+                if let Some(err) = err_out {
+                    return Err(err);
+                }
+                Ok(total)
+            }
+            LinkHandle::Usb(s) => {
+                let _ = s.clear(serialport::ClearBuffer::Input);
+                Ok(0)
+            }
+        }
+    }
+}
+
+/// Validates Prologix GPIB primary (`0..=30`) and optional secondary (`96..=126`) addresses
+/// per the Prologix GPIB-ETHERNET / GPIB-USB user manual (`++addr` rejects SAD outside `96..=126`
+/// and silently retains the previous address).
+pub fn validate_prologix_address(
+    pad: u8,
+    sad: Option<u8>,
+) -> Result<(u8, Option<u8>), TransportError> {
+    if pad > 30 {
+        return Err(TransportError::Io(format!(
+            "Invalid Prologix GPIB primary address {pad}: must be in 0..=30"
+        )));
+    }
+    if let Some(s) = sad {
+        if !(96..=126).contains(&s) {
+            return Err(TransportError::Io(format!(
+                "Invalid Prologix GPIB secondary address {s}: controller accepts 96..=126 only"
+            )));
+        }
+    }
+    Ok((pad, sad))
 }
 
 pub struct PrologixLinkState {
@@ -256,6 +329,7 @@ impl PrologixSession {
                 ))
             }
         };
+        let (pad, sad) = validate_prologix_address(pad, sad)?;
         Ok(Self {
             target_name,
             endpoint,
@@ -269,11 +343,12 @@ impl PrologixSession {
     }
 
     fn ensure_addr(&self, link: &mut PrologixLinkState) -> Result<(), TransportError> {
-        let target_addr = (self.pad, self.sad);
+        let (pad, sad) = validate_prologix_address(self.pad, self.sad)?;
+        let target_addr = (pad, sad);
         if link.active_addr != Some(target_addr) {
-            let cmd = match self.sad {
-                Some(s) => format!("++addr {} {}\n", self.pad, s),
-                None => format!("++addr {}\n", self.pad),
+            let cmd = match sad {
+                Some(s) => format!("++addr {} {}\n", pad, s),
+                None => format!("++addr {}\n", pad),
             };
             let start = Instant::now();
             link.handle
@@ -554,6 +629,14 @@ impl GpibSession for PrologixSession {
 
         let start = Instant::now();
         let mut link = self.link.lock();
+        if let Err(e) = link.handle.drain_pending_input() {
+            self.desync_suspected = true;
+            self.emit_error(
+                format!("write `{}` pre-drain failed: {e}", cmd.trim()),
+                start.elapsed(),
+            );
+            return Err(e);
+        }
         if let Err(e) = self.ensure_addr(&mut link) {
             self.emit_error(
                 format!("write `{}` failed: {e}", cmd.trim()),
@@ -626,6 +709,9 @@ impl GpibSession for PrologixSession {
 
             let step_res = {
                 let mut link = self.link.lock();
+                if out.is_empty() {
+                    link.handle.drain_pending_input()?;
+                }
                 self.ensure_addr(&mut link)?;
 
                 if link.current_tmo_ms != Some(tmo_ms) {
@@ -701,6 +787,10 @@ impl GpibSession for PrologixSession {
     fn read_stb(&mut self) -> Result<u8, TransportError> {
         let start = Instant::now();
         let mut link = self.link.lock();
+        if let Err(e) = link.handle.drain_pending_input() {
+            self.emit_error(format!("read_stb pre-drain failed: {e}"), start.elapsed());
+            return Err(e);
+        }
         if let Err(e) = self.ensure_addr(&mut link) {
             self.emit_error(format!("read_stb failed: {e}"), start.elapsed());
             return Err(e);
@@ -1041,5 +1131,105 @@ mod tests {
             dirs.contains(&BusDirection::Error),
             "expected BusDirection::Error in bus log on disconnect, got {dirs:?}"
         );
+    }
+
+    #[test]
+    fn prologix_validates_secondary_address_range_96_to_126() {
+        assert!(validate_prologix_address(9, None).is_ok());
+        assert!(validate_prologix_address(9, Some(96)).is_ok());
+        assert!(validate_prologix_address(9, Some(126)).is_ok());
+        assert!(validate_prologix_address(9, Some(1)).is_err());
+        assert!(validate_prologix_address(9, Some(0)).is_err());
+        assert!(validate_prologix_address(9, Some(95)).is_err());
+        assert!(validate_prologix_address(9, Some(127)).is_err());
+        assert!(validate_prologix_address(31, None).is_err());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_millis(200));
+        });
+
+        let pool = SharedPrologixPool::new();
+        let bad_cfg = EndpointConfig::PrologixEthernet {
+            host: "127.0.0.1".into(),
+            port,
+            pad: 9,
+            sad: Some(1),
+        };
+        let link = pool.get_or_connect(&bad_cfg).unwrap();
+        let err = PrologixSession::new(
+            "BAD_SAD".into(),
+            bad_cfg,
+            WriteGateMode::ReadOnly,
+            link,
+            BusMonitor::new(),
+        );
+        assert!(
+            err.is_err(),
+            "PrologixSession::new must reject SAD outside 96..=126"
+        );
+    }
+
+    #[test]
+    fn prologix_drains_late_reply_before_next_query() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let srv = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            for _ in 0..7 {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+            }
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if line.starts_with("++clr") {
+                    // Simulate a late reply arriving after clear()'s 50 ms quiet window.
+                    thread::sleep(Duration::from_millis(90));
+                    let _ = stream.write_all(b"LATE_STALE_REPLY\r\n\x04");
+                    let _ = stream.flush();
+                } else if line.starts_with("++read eoi") {
+                    let _ = stream.write_all(b"FRESH_REPLY\r\n\x04");
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let pool = SharedPrologixPool::new();
+        let cfg = EndpointConfig::PrologixEthernet {
+            host: "127.0.0.1".into(),
+            port,
+            pad: 9,
+            sad: None,
+        };
+        let link = pool.get_or_connect(&cfg).unwrap();
+        let mut sess = PrologixSession::new(
+            "5720A".into(),
+            cfg,
+            WriteGateMode::ReadOnly,
+            link,
+            BusMonitor::new(),
+        )
+        .unwrap();
+
+        sess.clear().unwrap();
+        // Wait until the late reply has landed in the TCP receive buffer.
+        thread::sleep(Duration::from_millis(140));
+        let reply = sess.query("*IDN?", Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            reply, "FRESH_REPLY",
+            "Late reply sitting on TCP link must be drained before next query"
+        );
+
+        drop(sess);
+        drop(pool);
+        let _ = srv.join();
     }
 }

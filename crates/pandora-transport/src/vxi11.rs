@@ -1289,6 +1289,7 @@ struct Vxi11LinkCore {
     abort_port: u16,
     abort_capability: Vxi11AbortCapability,
     lid: u32,
+    has_active_link: bool,
     max_recv_size: u32,
     raw_max_recv_size: u32,
     max_recv_warning: Option<String>,
@@ -1328,6 +1329,7 @@ impl Vxi11LinkCore {
             abort_port: 0,
             abort_capability: Vxi11AbortCapability::Unavailable,
             lid: 0,
+            has_active_link: false,
             max_recv_size: 1024,
             raw_max_recv_size: 1024,
             max_recv_warning: None,
@@ -1360,6 +1362,7 @@ impl Vxi11LinkCore {
             });
         }
         self.lid = u32::from_be_bytes(reply[4..8].try_into().unwrap());
+        self.has_active_link = true;
         self.abort_port = u32::from_be_bytes(reply[8..12].try_into().unwrap()) as u16;
         self.abort_capability = if self.abort_port == 0 {
             Vxi11AbortCapability::Unavailable
@@ -1423,6 +1426,12 @@ impl Vxi11LinkCore {
     }
 
     fn reconnect_link(&mut self, connect_timeout: Duration) -> Result<(), TransportError> {
+        let old_lid = if self.has_active_link {
+            Some(self.lid)
+        } else {
+            None
+        };
+
         // Release our reference count on the old connection cleanly.
         {
             let mut st = self.conn.state.lock();
@@ -1443,6 +1452,30 @@ impl Vxi11LinkCore {
         self.conn = new_conn;
         self.conn_generation = self.conn.generation;
         self.io_broken = false;
+
+        // Best-effort cleanup of the previous server-side link ID on the fresh TCP connection so
+        // gateways with fixed link tables do not leak links across timeout-triggered reconnects.
+        if let Some(prev_lid) = old_lid {
+            let destroy_args = prev_lid.to_be_bytes();
+            let _ = self.rpc_call(
+                DESTROY_LINK,
+                &destroy_args,
+                connect_timeout.min(Duration::from_millis(1500)),
+            );
+            self.has_active_link = false;
+            if self.io_broken {
+                let retry_conn = self.pool.acquire_connection(
+                    self.conn_key.clone(),
+                    self.core_addr,
+                    connect_timeout,
+                    false,
+                )?;
+                self.conn = retry_conn;
+                self.conn_generation = self.conn.generation;
+                self.io_broken = false;
+            }
+        }
+
         self.send_create_link(connect_timeout)
     }
 
@@ -1808,7 +1841,8 @@ impl Drop for Vxi11LinkCore {
                 }
             }
             st.active_links = st.active_links.saturating_sub(1);
-            !self.io_broken
+            self.has_active_link
+                && !self.io_broken
                 && !st.broken
                 && st.stream.is_some()
                 && self.conn.generation == self.conn_generation
@@ -1816,6 +1850,7 @@ impl Drop for Vxi11LinkCore {
         if should_destroy {
             let args = self.lid.to_be_bytes();
             let _ = self.rpc_call(DESTROY_LINK, &args, Duration::from_millis(1500));
+            self.has_active_link = false;
         }
     }
 }
@@ -2868,14 +2903,6 @@ impl GpibSession for Vxi11Session {
             .rpc_call(DEVICE_LOCAL, &args, Duration::from_secs(4))
         {
             Ok(r) => r,
-            Err(TransportError::RpcProcUnavailable(_)) => {
-                self.emit(
-                    BusDirection::Local,
-                    "GTL (unsupported by gateway)",
-                    start.elapsed(),
-                );
-                return Ok(());
-            }
             Err(e) => {
                 self.emit(
                     BusDirection::Error,
@@ -2885,16 +2912,17 @@ impl GpibSession for Vxi11Session {
                 return Err(e);
             }
         };
-        if reply.len() >= 4 {
-            let code =
-                Vxi11ErrorCode::from_i32(i32::from_be_bytes(reply[0..4].try_into().unwrap()));
-            if !code.is_ok() && code != Vxi11ErrorCode::OperationNotSupported {
-                self.emit(BusDirection::Error, "go_local", start.elapsed());
-                return Err(TransportError::Vxi11 {
-                    op: "device_local".into(),
-                    code,
-                });
-            }
+        if reply.len() < 4 {
+            self.emit(BusDirection::Error, "go_local", start.elapsed());
+            return Err(TransportError::Io("device_local reply too short".into()));
+        }
+        let code = Vxi11ErrorCode::from_i32(i32::from_be_bytes(reply[0..4].try_into().unwrap()));
+        if !code.is_ok() {
+            self.emit(BusDirection::Error, "go_local", start.elapsed());
+            return Err(TransportError::Vxi11 {
+                op: "device_local".into(),
+                code,
+            });
         }
         self.emit(BusDirection::Local, "GTL", start.elapsed());
         Ok(())
@@ -4646,5 +4674,148 @@ mod tests {
                 && *no
                 && *ds == 4
                 && d == &[0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn vxi11_timeout_reconnect_destroys_old_link_and_local_error_8_surfaces() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let created_lids = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let destroyed_lids = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let created_srv = created_lids.clone();
+        let destroyed_srv = destroyed_lids.clone();
+
+        let srv_handle = thread::spawn(move || {
+            let mut next_lid = 100u32;
+            // Connection 1: create_link(100), device_local -> Error 8, device_write -> drop socket on read timeout.
+            if let Ok((mut s1, _)) = listener.accept() {
+                let mut reader = std::io::BufReader::new(s1.try_clone().unwrap());
+                loop {
+                    let mut hdr = [0u8; 4];
+                    if reader.read_exact(&mut hdr).is_err() {
+                        break;
+                    }
+                    let len = (u32::from_be_bytes(hdr) & 0x7FFF_FFFF) as usize;
+                    let mut frag = vec![0u8; len];
+                    if reader.read_exact(&mut frag).is_err() {
+                        break;
+                    }
+                    let xid = u32::from_be_bytes(frag[0..4].try_into().unwrap());
+                    let proc = u32::from_be_bytes(frag[20..24].try_into().unwrap());
+                    match proc {
+                        CREATE_LINK => {
+                            let lid = next_lid;
+                            next_lid += 1;
+                            created_srv.lock().push(lid);
+                            let mut p = Vec::new();
+                            p.extend_from_slice(&0u32.to_be_bytes());
+                            p.extend_from_slice(&lid.to_be_bytes());
+                            p.extend_from_slice(&0u32.to_be_bytes());
+                            p.extend_from_slice(&1024u32.to_be_bytes());
+                            let _ = s1.write_all(&make_rpc_reply(xid, &p));
+                        }
+                        DEVICE_LOCAL => {
+                            // Return VXI-11 Error 8 (operation not supported).
+                            let _ = s1.write_all(&make_rpc_reply(xid, &8u32.to_be_bytes()));
+                        }
+                        DEVICE_WRITE => {
+                            let (data, _) = read_xdr_string(&frag, 56).unwrap();
+                            let mut p = Vec::new();
+                            p.extend_from_slice(&0u32.to_be_bytes());
+                            p.extend_from_slice(&(data.len() as u32).to_be_bytes());
+                            let _ = s1.write_all(&make_rpc_reply(xid, &p));
+                        }
+                        DEVICE_READ => {
+                            // Stay silent past client RPC timeout so the connection breaks.
+                            thread::sleep(Duration::from_millis(600));
+                            break;
+                        }
+                        _ => {
+                            let _ = s1.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                        }
+                    }
+                }
+            }
+
+            // Connection 2: clear() reconnect must destroy old lid (100), create new lid (101), clear, and later destroy 101.
+            if let Ok((mut s2, _)) = listener.accept() {
+                let mut reader = std::io::BufReader::new(s2.try_clone().unwrap());
+                loop {
+                    let mut hdr = [0u8; 4];
+                    if reader.read_exact(&mut hdr).is_err() {
+                        break;
+                    }
+                    let len = (u32::from_be_bytes(hdr) & 0x7FFF_FFFF) as usize;
+                    let mut frag = vec![0u8; len];
+                    if reader.read_exact(&mut frag).is_err() {
+                        break;
+                    }
+                    let xid = u32::from_be_bytes(frag[0..4].try_into().unwrap());
+                    let proc = u32::from_be_bytes(frag[20..24].try_into().unwrap());
+                    match proc {
+                        DESTROY_LINK => {
+                            let lid = u32::from_be_bytes(frag[40..44].try_into().unwrap());
+                            destroyed_srv.lock().push(lid);
+                            let _ = s2.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                            if lid == 101 {
+                                break;
+                            }
+                        }
+                        CREATE_LINK => {
+                            let lid = next_lid;
+                            next_lid += 1;
+                            created_srv.lock().push(lid);
+                            let mut p = Vec::new();
+                            p.extend_from_slice(&0u32.to_be_bytes());
+                            p.extend_from_slice(&lid.to_be_bytes());
+                            p.extend_from_slice(&0u32.to_be_bytes());
+                            p.extend_from_slice(&1024u32.to_be_bytes());
+                            let _ = s2.write_all(&make_rpc_reply(xid, &p));
+                        }
+                        DEVICE_CLEAR => {
+                            let _ = s2.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                        }
+                        _ => {
+                            let _ = s2.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                        }
+                    }
+                }
+            }
+        });
+
+        let host_port = format!("127.0.0.1:{port}");
+        let mut sess = Vxi11Session::new_direct_lxi_with_timeout(
+            "TEST_LXI",
+            &host_port,
+            "inst0",
+            Duration::from_secs(2),
+            BusMonitor::new(),
+        )
+        .unwrap();
+
+        // Error 8 (operation not supported) from device_local must NOT be treated as success.
+        let local_err = sess.go_local().unwrap_err();
+        assert!(matches!(
+            local_err,
+            TransportError::Vxi11 {
+                code: Vxi11ErrorCode::OperationNotSupported,
+                ..
+            }
+        ));
+
+        // Force a socket-level timeout on device_read so the link breaks.
+        sess.write("*IDN?", Duration::from_millis(200)).unwrap();
+        let read_err = sess.read_to_eoi(Duration::from_millis(100)).unwrap_err();
+        assert!(matches!(read_err, TransportError::Timeout(_)));
+        assert!(sess.is_link_stale());
+
+        // clear() reconnects, destroys old lid 100, creates new lid 101, and issues device_clear.
+        sess.clear().unwrap();
+        assert_eq!(sess.lid(), 101);
+        drop(sess);
+        srv_handle.join().unwrap();
+
+        assert_eq!(*created_lids.lock(), vec![100, 101]);
+        assert_eq!(*destroyed_lids.lock(), vec![100, 101]);
     }
 }

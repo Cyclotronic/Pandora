@@ -4,6 +4,21 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.130] - 2026-12-26
+
+### Fixed
+- **VXI-11 & LXI VXI-11 Transport Conformance (`pandora-transport`)**:
+  - Destroyed the previous server-side link ID (`DESTROY_LINK`) on the fresh TCP connection inside `Vxi11LinkCore::reconnect_link` before creating a replacement link so timeout-triggered reconnects do not leak links on gateways with fixed link tables.
+  - Surfaced `Vxi11ErrorCode::OperationNotSupported` (Error 8) and RPC procedure-unavailable errors from `Vxi11Session::go_local` instead of silently returning `Ok(())` when the instrument was not returned to local control.
+- **Prologix GPIB-ETHERNET / GPIB-USB Transport Conformance (`pandora-transport`)**:
+  - Added strict primary (`0..=30`) and secondary (`96..=126`) address validation (`validate_prologix_address`) in `PrologixSession::new` and `ensure_addr` so invalid secondary addresses loaded from configuration files are rejected instead of being transmitted as out-of-range `++addr` commands.
+  - Added non-blocking pre-command input draining on `LinkHandle` before `write`, `++read eoi`, and `++spoll` (safe under `++auto 0`) so late replies arriving after a device clear cannot be returned to a subsequent query.
+- **LXI Raw TCP Socket Transport Conformance (`pandora-transport`)**:
+  - Returned explicit unsupported errors from `LxiRawSession::read_stb` and `LxiRawSession::go_local` instead of fabricating a zero status byte or reporting success without sending any command.
+  - Drained leftover buffered and socket RX bytes before `LxiRawSession::write` so multi-line replies cannot shift subsequent queries by one response.
+  - Added a bounded quiet-drain on `LxiRawSession::reconnect` to discard late replies flushed immediately upon reconnect by instruments with a shared cross-connection reply queue.
+  - Accepted bare `\n` response terminators in addition to `\r\n` on `LxiRawSession` when configured for `CR+LF` transmit termination (matching IEEE 488.2 response framing).
+
 ## [0.6.129] - 2026-12-26
 
 ### Fixed
