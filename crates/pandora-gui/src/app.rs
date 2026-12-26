@@ -3425,10 +3425,13 @@ impl Cal5700App {
                     "Calibrator Target : {}",
                     self.config.calibrator_endpoint.bus_summary()
                 );
+                let dmm_kind = self.config.primary_dmm;
+                let dmm_lbl = dmm_kind.label();
                 let _ = writeln!(
                     buf,
-                    "Reference Target  : {} (3458A Enabled={})",
+                    "Reference Target  : {} ({} Enabled={})",
                     self.config.meter_endpoint.bus_summary(),
+                    dmm_lbl,
                     self.config.meter_3458a_enabled
                 );
                 let _ = writeln!(
@@ -3458,8 +3461,9 @@ impl Cal5700App {
                 if !self.config.user_tags.meter_3458a.trim().is_empty() {
                     let _ = writeln!(
                         buf,
-                        "HP 3458A Tag      : {}",
-                        self.config.user_tags.meter_3458a.trim()
+                        "Reference DMM Tag : {} ({})",
+                        self.config.user_tags.meter_3458a.trim(),
+                        dmm_lbl
                     );
                 }
                 if !self.config.user_tags.meter_5790a.trim().is_empty() {
@@ -3478,15 +3482,13 @@ impl Cal5700App {
                 }
                 let _ = writeln!(
                     buf,
-                    "3458A NPLC / Reads: {} NPLC x {} reads (reject first {}, Ambient {:.1} C, Spec {:?}, Tier={}, OCOMP={}, DELAY={:.2}s)",
+                    "Ref DMM Settings  : {} • {} NPLC x {} reads (reject first {}, Ambient {:.1} C, Spec {:?})",
+                    dmm_lbl,
                     self.config.nplc,
                     self.config.readings_per_point,
                     self.config.discard_first_readings,
                     self.config.ambient_temp_c,
                     self.config.ref_spec_interval,
-                    self.config.effective_meter_ref_tier().short_label(),
-                    self.config.meter_ocomp_mode.label(),
-                    self.config.meter_ocomp_delay_secs
                 );
                 let _ = writeln!(
                     buf,
@@ -3512,19 +3514,76 @@ impl Cal5700App {
                 } else {
                     let _ = writeln!(buf, "Live Calibrator   : <not polled>");
                 }
-                if let Some(ref m) = self.meter_state {
-                    let _ = writeln!(
-                        buf,
-                        "Live 3458A        : ID=\"{}\" FUNC={} RANGE={} NPLC={} TEMP={:?} ACAL_TEMP={:?}",
-                        m.id_string,
-                        m.active_function,
-                        m.meter_range,
-                        m.nplc,
-                        m.internal_temp_c,
-                        m.last_acal_temp_c
-                    );
-                } else {
-                    let _ = writeln!(buf, "Live 3458A        : <not polled>");
+                match dmm_kind {
+                    pandora_core::PrimaryReferenceDmm::Hp3458A => {
+                        if let Some(ref m) = self.meter_state {
+                            let _ = writeln!(
+                                buf,
+                                "Live Ref DMM      : ID=\"{}\" FUNC={} RANGE={} NPLC={} TEMP={:?} ACAL_TEMP={:?}",
+                                m.id_string,
+                                m.active_function,
+                                m.meter_range,
+                                m.nplc,
+                                m.internal_temp_c,
+                                m.last_acal_temp_c
+                            );
+                        } else {
+                            let _ = writeln!(buf, "Live Ref DMM      : <not polled>");
+                        }
+                    }
+                    pandora_core::PrimaryReferenceDmm::Keithley2002 => {
+                        if let Some(ref m) = self.meter_2002_state {
+                            let _ = writeln!(
+                                buf,
+                                "Live Ref DMM      : Keithley {} SN={} FW={} FUNC={} RANGE={} NPLC={} OCOMP={}",
+                                m.identity.model,
+                                m.identity.serial,
+                                m.identity.firmware_display_str(),
+                                m.active_function.scpi_func_name(),
+                                m.meter_range,
+                                m.nplc,
+                                m.ocomp_on
+                            );
+                        } else {
+                            let _ = writeln!(buf, "Live Ref DMM      : <not polled>");
+                        }
+                    }
+                    pandora_core::PrimaryReferenceDmm::Keithley2001 => {
+                        if let Some(ref m) = self.meter_2001_state {
+                            let _ = writeln!(
+                                buf,
+                                "Live Ref DMM      : Keithley {} SN={} FW={} FUNC={} RANGE={} NPLC={} OCOMP={}",
+                                m.identity.model,
+                                m.identity.serial,
+                                m.identity.firmware_display_str(),
+                                m.active_function.scpi_func_name(),
+                                m.meter_range,
+                                m.nplc,
+                                m.ocomp_on
+                            );
+                        } else {
+                            let _ = writeln!(buf, "Live Ref DMM      : <not polled>");
+                        }
+                    }
+                    pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => {
+                        if let Some(ref m) = self.meter_sdm3065x_state {
+                            let _ = writeln!(
+                                buf,
+                                "Live Ref DMM      : Siglent {} SN={} FW={} FUNC={} RANGE={} NPLC={}",
+                                m.identity.model,
+                                m.identity.serial,
+                                m.identity.firmware,
+                                m.active_function.scpi_conf_token(),
+                                m.meter_range,
+                                m.nplc
+                            );
+                        } else {
+                            let _ = writeln!(buf, "Live Ref DMM      : <not polled>");
+                        }
+                    }
+                    _ => {
+                        let _ = writeln!(buf, "Live Ref DMM      : {}", dmm_lbl);
+                    }
                 }
             }
             AppFlavor::Study3458a => {

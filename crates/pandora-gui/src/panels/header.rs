@@ -2201,17 +2201,195 @@ impl HeaderPanel {
                                                     ui.label(RichText::new("Released to front-panel local control").size(12.0).color(vfd.label_muted));
                                                 });
                                             } else {
-                                                let val_str = match reading_opt {
-                                                    Some(v) if v.is_finite() => format!("{v:+.8} {unit_s}"),
-                                                    _ => "READY — AWAITING SAMPLE".to_string(),
+                                                let unit_hint = match unit_s {
+                                                    "Ω" | "OHM" => "OHM",
+                                                    "A" => "A",
+                                                    _ => "V",
                                                 };
-                                                ui.vertical(|ui| {
-                                                    ui.label(
-                                                        RichText::new(val_str)
-                                                            .monospace()
-                                                            .size(primary_digit_sz * 0.92)
-                                                            .strong()
-                                                            .color(vfd.tile_active_fg),
+                                                let kept_vals: Vec<f64> = app
+                                                    .live_pre_samples
+                                                    .iter()
+                                                    .filter(|s| {
+                                                        s.stage != pandora_core::SampleStage::Settling
+                                                            && s.raw_reading.is_finite()
+                                                    })
+                                                    .map(|s| s.raw_reading)
+                                                    .collect();
+                                                let stats_vals: &[f64] = if !kept_vals.is_empty() {
+                                                    &kept_vals
+                                                } else {
+                                                    &[]
+                                                };
+                                                let rolling_mean = if !stats_vals.is_empty() {
+                                                    Some(
+                                                        stats_vals.iter().sum::<f64>()
+                                                            / (stats_vals.len() as f64),
+                                                    )
+                                                } else {
+                                                    None
+                                                };
+                                                let spread_ppm = if stats_vals.len() >= 2 {
+                                                    let mean = rolling_mean.unwrap_or(0.0);
+                                                    let var = stats_vals
+                                                        .iter()
+                                                        .map(|v| (v - mean).powi(2))
+                                                        .sum::<f64>()
+                                                        / ((stats_vals.len() - 1) as f64);
+                                                    let sd = var.sqrt();
+                                                    let denom = ref_nom_opt
+                                                        .map(f64::abs)
+                                                        .filter(|&n| n > 1e-12)
+                                                        .unwrap_or_else(|| mean.abs().max(1e-12));
+                                                    Some((sd / denom) * 1e6)
+                                                } else {
+                                                    None
+                                                };
+                                                let rdg_txt = match reading_opt {
+                                                    Some(v) if v.is_finite() => format_metrology_reading(
+                                                        v,
+                                                        unit_hint,
+                                                        9,
+                                                        true,
+                                                        app.raw_scientific_readout,
+                                                    ),
+                                                    _ => "ARMED  •  READY".to_string(),
+                                                };
+                                                let left_pane_w = (gw * 0.58).floor();
+                                                let right_pane_w =
+                                                    (gw - left_pane_w - 14.0).max(90.0);
+
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::vec2(left_pane_w, gh),
+                                                        egui::Layout::top_down(egui::Align::LEFT),
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(rdg_txt)
+                                                                        .monospace()
+                                                                        .size(primary_digit_sz)
+                                                                        .strong()
+                                                                        .color(vfd.meter_primary),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                            let sub_s = if let Some(last_s) =
+                                                                app.live_pre_samples.last()
+                                                            {
+                                                                format!(
+                                                                    "Sample {}/{}  •  {}",
+                                                                    last_s.sample_index,
+                                                                    last_s.target_samples,
+                                                                    aper_s
+                                                                )
+                                                            } else {
+                                                                format!("{func_s}  •  {aper_s}")
+                                                            };
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(sub_s)
+                                                                        .monospace()
+                                                                        .size(12.6)
+                                                                        .color(vfd.secondary),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                        },
+                                                    );
+
+                                                    let (div_rect, _) = ui.allocate_exact_size(
+                                                        egui::vec2(2.0, gh),
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    ui.painter().line_segment(
+                                                        [
+                                                            div_rect.center_top(),
+                                                            div_rect.center_bottom(),
+                                                        ],
+                                                        Stroke::new(1.0_f32, vfd.divider),
+                                                    );
+
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::vec2(right_pane_w, gh),
+                                                        egui::Layout::top_down(egui::Align::LEFT),
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.y = 3.5;
+                                                            if let Some(mean_v) = rolling_mean {
+                                                                let dev_s = Self::format_relative_stat(
+                                                                    mean_v,
+                                                                    ref_nom_opt,
+                                                                );
+                                                                let clean_dev = dev_s
+                                                                    .trim()
+                                                                    .trim_start_matches('(')
+                                                                    .trim_end_matches(')');
+                                                                Self::draw_vfd_aux_kv(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "DEV",
+                                                                    if clean_dev.is_empty() {
+                                                                        "—"
+                                                                    } else {
+                                                                        clean_dev
+                                                                    },
+                                                                    vfd.secondary,
+                                                                );
+                                                                let mean_txt =
+                                                                    format_metrology_reading(
+                                                                        mean_v,
+                                                                        unit_hint,
+                                                                        8,
+                                                                        true,
+                                                                        app.raw_scientific_readout,
+                                                                    );
+                                                                Self::draw_vfd_aux_kv(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "MEAN",
+                                                                    &mean_txt,
+                                                                    vfd.title_fg,
+                                                                );
+                                                                let sp_txt = match spread_ppm {
+                                                                    Some(sp) if sp.is_finite() => {
+                                                                        format!("±{sp:.2} ppm")
+                                                                    }
+                                                                    _ => "—".into(),
+                                                                };
+                                                                Self::draw_vfd_aux_kv(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "SPREAD",
+                                                                    &sp_txt,
+                                                                    vfd.tile_active_fg,
+                                                                );
+                                                            } else {
+                                                                Self::draw_vfd_aux_kv(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "RANGE",
+                                                                    &range_s,
+                                                                    vfd.secondary,
+                                                                );
+                                                                Self::draw_vfd_aux_kv(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "INTEG",
+                                                                    &aper_s,
+                                                                    vfd.title_fg,
+                                                                );
+                                                                Self::draw_vfd_aux_kv(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "SPEC",
+                                                                    app.config
+                                                                        .ref_spec_interval
+                                                                        .as_str(),
+                                                                    vfd.tile_active_fg,
+                                                                );
+                                                            }
+                                                        },
                                                     );
                                                 });
                                             }

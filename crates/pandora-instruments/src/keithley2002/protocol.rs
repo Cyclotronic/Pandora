@@ -148,10 +148,25 @@ pub fn build_range_cmd(
                     "Range must be finite and > 0, got {r}"
                 )));
             }
+            let r_str = format_scpi_range_value(r);
             Ok(format!(
-                ":SENS:{prefix}:RANG:AUTO OFF; :SENS:{prefix}:RANG {r:E}"
+                ":SENS:{prefix}:RANG:AUTO OFF; :SENS:{prefix}:RANG {r_str}"
             ))
         }
+    }
+}
+
+/// Formats a Keithley 2002 manual range value in clean plain decimal (e.g. `0.2`, `2`, `20`,
+/// `200`, `1000`, `0.0002`) so SCPI-1991.0 parsers never receive signless exponents like `2E0`.
+fn format_scpi_range_value(r: f64) -> String {
+    if r >= 1.0 && (r - r.round()).abs() <= r * 1e-12 {
+        format!("{}", r.round() as u64)
+    } else if (1e-4..1e9).contains(&r) {
+        let s = format!("{r:.6}");
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        trimmed.to_string()
+    } else {
+        format!("{r:E}")
     }
 }
 

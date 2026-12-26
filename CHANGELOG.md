@@ -4,6 +4,27 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.5] - 2026-12-26
+
+### Fixed
+- **Keithley 2002 SCPI Configuration, Range Selection, & Burst Reliability (`pandora-instruments`, `pandora-core`)**:
+  - Split `Keithley2002Driver::configure_measurement` into short individual SCPI subsystem writes (< 100 bytes each) instead of a single >300-byte compound string so older GPIB input buffers never overrun.
+  - Formatted Keithley 2002 manual `:RANGe` values in clean plain decimal (`0.2`, `2`, `20`, `200`, `1000`, `0.0002`, etc.) instead of signless scientific exponents (`2E0`, `2E1`).
+  - Refined `optimal_dmm_range_for_point` to keep low-level points on the lowest covering hardware range unless the next range up provides at least a 2% lower total uncertainty, preventing microvolt points (e.g. `10 µV`) from stepping up from `200 mV` to `2 V`.
+  - Added a single settle retry on the initial sample after range/relay switching and SCPI error-queue draining on persistent overload in `PrimaryDmmSession::read_burst_streaming_cancellable`.
+- **Dynamic Reference DMM Specification Limits & Uncertainty Dispatch (`pandora-core`, `pandora-gui`)**:
+  - Renamed `"Specification & 3458A:"` in **Reference Measurement & Bus Timing** to **"Specification Limits:"**, showing the active Reference DMM's published tolerance window (`24 Hours`, `90 Days`, `1 Year`, `2 Years`) and gating the 3458A stability tier selector (`Opt 002` / `Standard` / `HFL`) strictly to when HP 3458A is selected.
+  - Added `primary_dmm_uncertainty_ppm` and `primary_dmm_zero_uncertainty_ppm_fs` and wired them across verification, linearity, and AC flatness engines so TUR calculations load published tolerances from the selected Reference DMM (e.g. Keithley 2002, Keithley 2001, Siglent SDM3065X, HP 3458A).
+- **Top Status Monitor Live Statistics & Calibrator Feedback (`pandora-gui`, `pandora-core`)**:
+  - Restored full two-pane live burst analytics (`DEV`, `MEAN`, `SPREAD`, and `Sample X/Y`) inside the Top Status Monitor VFD bezel for all non-3458A Reference DMMs, matching the HP 3458A and Fluke 5790A bezels.
+  - Emitted live `CalibratorState` standby updates whenever Datron calibrators enter `O0=` standby (after points, on error, or on abort) and live Reference DMM state updates after configuration and bursts so the Top Status deck always reflects actual hardware feedback.
+- **Deep Cal Analyzer Datron 4708 / 4808 Support (`pandora-core`, `pandora-gui`)**:
+  - Added `datron_manifest_to_history_rows` and `import_datron_cal_backups_to_sn_store` to extract per-range `X0..X6` calibration constants from SHA-256 Datron `X0..X8` backup archives into isolated per-S/N stores automatically on backup and on demand via **"Import Datron X0..X8 Backups -> S/N Store"**.
+  - Adapted Deep Cal Analyzer controls and labels when Datron 4708/4808 is active to analyze Datron `X0..X6` constant trends and changes rather than Fluke `CalCheck` / `CalReport` datasets.
+- **Reference Measurement & Bus Timing Spacing & Dynamic DMM Target Labels (`pandora-gui`, `pandora-core`)**:
+  - Tightened `Reference Measurement & Bus Timing` grid spacing and replaced nested vertical `add_enabled_ui` wrappers on OCOMP / True-Ohms rows with uniform single-line horizontal controls so rows around `K2002 Ohms OCOMP` have consistent margins.
+  - Removed hardcoded `"3458A"` prefixes from `format_bus_target` calls for non-3458A Reference DMMs (eliminating `"3458A 2002"` / `"3458A Keithley 2002"` in the I/O Stream log) and updated diagnostic log headers to dynamically report the active Reference DMM's model, tag, settings, and live state.
+
 ## [0.7.4] - 2026-12-26
 
 ### Added

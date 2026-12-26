@@ -250,13 +250,24 @@ impl CalDeepAnalyzerPanel {
         active_model: &str,
         active_serial: &str,
     ) {
+        let is_datron = active_model.to_ascii_uppercase().contains("DATRON")
+            || active_model.contains("4708")
+            || active_model.contains("4808");
         if !self.initial_scan_done {
+            if is_datron {
+                let _ =
+                    pandora_core::import_datron_cal_backups_to_sn_store(output_dir, active_serial);
+            }
             self.refresh_stores(output_dir);
             if self.active_rows.is_empty() && !live_calcheck_rows.is_empty() {
                 self.load_rows_for_analysis(
                     active_model,
                     active_serial,
-                    "Active Session CalCheck",
+                    if is_datron {
+                        "Datron X0..X6 Constants"
+                    } else {
+                        "Active Session CalCheck"
+                    },
                     live_calcheck_rows.to_vec(),
                 );
             }
@@ -307,16 +318,51 @@ impl CalDeepAnalyzerPanel {
                         }
 
                         let prev_shifts = self.use_cal_shifts;
-                        ui.selectable_value(&mut self.use_cal_shifts, false, "CalCheck");
-                        ui.selectable_value(&mut self.use_cal_shifts, true, "CalReport Shifts");
+                        if is_datron {
+                            ui.selectable_value(
+                                &mut self.use_cal_shifts,
+                                false,
+                                "Datron X0..X6 Constants",
+                            );
+                        } else {
+                            ui.selectable_value(&mut self.use_cal_shifts, false, "CalCheck");
+                            ui.selectable_value(&mut self.use_cal_shifts, true, "CalReport Shifts");
+                        }
                         if self.use_cal_shifts != prev_shifts {
                             self.reload_active_store();
                         }
 
                         if ui.button("Refresh S/N Stores").clicked() {
+                            if is_datron {
+                                let _ = pandora_core::import_datron_cal_backups_to_sn_store(
+                                    output_dir,
+                                    active_serial,
+                                );
+                            }
                             self.refresh_stores(output_dir);
                         }
-                        if ui
+                        if is_datron {
+                            if ui
+                                .button("Import Datron X0..X8 Backups -> S/N Store")
+                                .on_hover_text("Scan output/vault folders for SHA-256 Datron X0..X8 JSON backups and extract per-range X0..X6 calibration constants into isolated S/N history")
+                                .clicked()
+                            {
+                                match pandora_core::import_datron_cal_backups_to_sn_store(
+                                    output_dir,
+                                    active_serial,
+                                ) {
+                                    Ok(n) => {
+                                        self.refresh_stores(output_dir);
+                                        self.status_banner = Some((
+                                            true,
+                                            format!("Imported {n} Datron X0..X6 constant rows from JSON backups into isolated S/N store."),
+                                            Some(output_dir.join("calibrators")),
+                                        ));
+                                    }
+                                    Err(e) => self.status_banner = Some((false, e, None)),
+                                }
+                            }
+                        } else if ui
                             .button("Load Live Session")
                             .on_hover_text("Load currently captured CalCheck/CalReport history from the Service panel")
                             .clicked()

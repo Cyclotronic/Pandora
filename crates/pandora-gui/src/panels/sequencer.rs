@@ -1875,7 +1875,7 @@ impl SequencerPanel {
 
                         egui::Grid::new("seq_metrology_grid")
                             .num_columns(2)
-                            .spacing([14.0, 9.0])
+                            .spacing([12.0, 6.0])
                             .show(ui, |ui| {
                                 let dmm_kind = app.config.primary_dmm;
                                 let dmm_lbl = dmm_kind.short_label();
@@ -2101,37 +2101,43 @@ impl SequencerPanel {
                                 }
 
                                 ui.label("Samples per Point:");
-                                ui.horizontal_wrapped(|ui| {
-                                    let samples_resp = ui.add(
-                                        egui::DragValue::new(&mut app.config.readings_per_point)
-                                            .range(
-                                                crate::limits::READINGS_PER_POINT_MIN
-                                                    ..=crate::limits::READINGS_PER_POINT_MAX,
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                    ui.horizontal_wrapped(|ui| {
+                                        let samples_resp = ui.add(
+                                            egui::DragValue::new(&mut app.config.readings_per_point)
+                                                .range(
+                                                    crate::limits::READINGS_PER_POINT_MIN
+                                                        ..=crate::limits::READINGS_PER_POINT_MAX,
+                                                )
+                                                .suffix(" reads"),
+                                        );
+                                        let max_rej =
+                                            app.config.readings_per_point.saturating_sub(1);
+                                        if !samples_resp.has_focus()
+                                            && app.config.discard_first_readings > max_rej
+                                        {
+                                            app.config.discard_first_readings = max_rej;
+                                        }
+                                        ui.label("Reject First:");
+                                        let rej_bound =
+                                            max_rej.max(app.config.discard_first_readings);
+                                        ui.add(
+                                            egui::DragValue::new(
+                                                &mut app.config.discard_first_readings,
                                             )
-                                            .suffix(" reads"),
-                                    );
-                                    let max_rej = app.config.readings_per_point.saturating_sub(1);
-                                    if !samples_resp.has_focus()
-                                        && app.config.discard_first_readings > max_rej
-                                    {
-                                        app.config.discard_first_readings = max_rej;
-                                    }
-                                    ui.label("Reject First:");
-                                    let rej_bound =
-                                        max_rej.max(app.config.discard_first_readings);
-                                    ui.add(
-                                        egui::DragValue::new(&mut app.config.discard_first_readings)
                                             .range(0..=rej_bound),
-                                    )
-                                    .on_hover_text(
-                                        "Discard initial settling samples (up to 999,999; bursts > 4096 compute exact GUM stats over all kept samples and decimate plotted points to 4096)",
-                                    );
-                                    ui.separator();
-                                    crate::theme::show_samples_to_settle_controls(
-                                        ui,
-                                        &mut app.config.samples_to_settle,
-                                        !app.phase_status.3,
-                                    );
+                                        )
+                                        .on_hover_text(
+                                            "Discard initial settling samples (up to 999,999; bursts > 4096 compute exact GUM stats over all kept samples and decimate plotted points to 4096)",
+                                        );
+                                        ui.separator();
+                                        crate::theme::show_samples_to_settle_controls(
+                                            ui,
+                                            &mut app.config.samples_to_settle,
+                                            !app.phase_status.3,
+                                        );
+                                    });
                                     let ap_ms = app.config.nplc * 1000.0 / 60.0;
                                     let rate = if ap_ms > 0.0 { 1000.0 / ap_ms } else { 0.0 };
                                     let nmrr = if app.config.nplc >= 1.0 { ">= 60 dB" } else { "0 dB" };
@@ -2140,7 +2146,7 @@ impl SequencerPanel {
                                             "Aperture: {:.2} ms (@60 Hz) • Rate: {:.2} Sa/s • NMRR: {}",
                                             ap_ms, rate, nmrr
                                         ))
-                                        .size(12.0)
+                                        .size(11.5)
                                         .color(pal.text_muted),
                                     );
                                 });
@@ -2149,8 +2155,8 @@ impl SequencerPanel {
                                 match dmm_kind {
                                     PrimaryReferenceDmm::Hp3458A => {
                                         ui.label("3458A Ohms OCOMP:");
-                                        ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
-                                            ui.horizontal(|ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
                                                 for m in MeterOcompMode::ALL {
                                                     ui.selectable_value(
                                                         &mut app.config.meter_ocomp_mode,
@@ -2178,60 +2184,78 @@ impl SequencerPanel {
                                     }
                                     PrimaryReferenceDmm::Keithley2002 => {
                                         ui.label("K2002 Ohms OCOMP:");
-                                        ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
-                                            ui.checkbox(
-                                                &mut app.config.keithley2002_ocomp,
-                                                "Enable :OCOMpensated Ohms (ranges ≤ 200 kΩ)",
+                                        ui.horizontal(|ui| {
+                                            ui.add_enabled(
+                                                app.config.meter_3458a_enabled,
+                                                egui::Checkbox::new(
+                                                    &mut app.config.keithley2002_ocomp,
+                                                    "Enable :OCOMpensated Ohms (ranges ≤ 200 kΩ)",
+                                                ),
                                             );
                                         });
                                         ui.end_row();
                                     }
                                     PrimaryReferenceDmm::Keithley2001 => {
                                         ui.label("K2001 Ohms OCOMP:");
-                                        ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
-                                            ui.checkbox(
-                                                &mut app.config.keithley2001_ocomp,
-                                                "Enable :OCOMpensated Ohms (ranges ≤ 20 kΩ)",
+                                        ui.horizontal(|ui| {
+                                            ui.add_enabled(
+                                                app.config.meter_3458a_enabled,
+                                                egui::Checkbox::new(
+                                                    &mut app.config.keithley2001_ocomp,
+                                                    "Enable :OCOMpensated Ohms (ranges ≤ 20 kΩ)",
+                                                ),
                                             );
                                         });
                                         ui.end_row();
                                     }
                                     PrimaryReferenceDmm::Fluke8508a => {
                                         ui.label("8508A True-Ohms:");
-                                        ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
-                                            ui.checkbox(
-                                                &mut app.config.fluke8508a_true_ohms,
-                                                "Use True-Ohms (switched current reversal ≤ 20 kΩ)",
+                                        ui.horizontal(|ui| {
+                                            ui.add_enabled(
+                                                app.config.meter_3458a_enabled,
+                                                egui::Checkbox::new(
+                                                    &mut app.config.fluke8508a_true_ohms,
+                                                    "Use True-Ohms (switched current reversal ≤ 20 kΩ)",
+                                                ),
                                             );
                                         });
                                         ui.end_row();
                                     }
                                     PrimaryReferenceDmm::Datron1281 => {
                                         ui.label("1281 True-Ohms:");
-                                        ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
-                                            ui.checkbox(
-                                                &mut app.config.datron1281_true_ohms,
-                                                "Use True-Ohms (≤ 10 kΩ)",
+                                        ui.horizontal(|ui| {
+                                            ui.add_enabled(
+                                                app.config.meter_3458a_enabled,
+                                                egui::Checkbox::new(
+                                                    &mut app.config.datron1281_true_ohms,
+                                                    "Use True-Ohms (≤ 10 kΩ)",
+                                                ),
                                             );
                                         });
                                         ui.end_row();
                                     }
                                     PrimaryReferenceDmm::Datron1271 => {
                                         ui.label("1271 True-Ohms:");
-                                        ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
-                                            ui.checkbox(
-                                                &mut app.config.datron1271_true_ohms,
-                                                "Use True-Ohms (≤ 10 kΩ)",
+                                        ui.horizontal(|ui| {
+                                            ui.add_enabled(
+                                                app.config.meter_3458a_enabled,
+                                                egui::Checkbox::new(
+                                                    &mut app.config.datron1271_true_ohms,
+                                                    "Use True-Ohms (≤ 10 kΩ)",
+                                                ),
                                             );
                                         });
                                         ui.end_row();
                                     }
                                     PrimaryReferenceDmm::Datron4950 => {
                                         ui.label("4950 True-Ohms:");
-                                        ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
-                                            ui.checkbox(
-                                                &mut app.config.datron4950_true_ohms,
-                                                "Use True-Ohms (≤ 10 kΩ)",
+                                        ui.horizontal(|ui| {
+                                            ui.add_enabled(
+                                                app.config.meter_3458a_enabled,
+                                                egui::Checkbox::new(
+                                                    &mut app.config.datron4950_true_ohms,
+                                                    "Use True-Ohms (≤ 10 kΩ)",
+                                                ),
                                             );
                                         });
                                         ui.end_row();
@@ -2295,11 +2319,11 @@ impl SequencerPanel {
                                 });
                                 ui.end_row();
 
-                                ui.label("Specification & 3458A:");
+                                ui.label("Specification Limits:");
                                 ui.horizontal(|ui| {
                                     egui::ComboBox::from_id_salt("seq_tur_intv")
                                         .selected_text(app.config.ref_spec_interval.as_str())
-                                        .width(92.0)
+                                        .width(96.0)
                                         .show_ui(ui, |ui| {
                                             ui.selectable_value(
                                                 &mut app.config.ref_spec_interval,
@@ -2316,38 +2340,52 @@ impl SequencerPanel {
                                                 CalInterval::Year1,
                                                 "1 Year",
                                             );
-                                            ui.selectable_value(
-                                                &mut app.config.ref_spec_interval,
-                                                CalInterval::Years2,
-                                                "2 Years",
-                                            );
+                                            if dmm_kind != PrimaryReferenceDmm::SiglentSdm3065x {
+                                                ui.selectable_value(
+                                                    &mut app.config.ref_spec_interval,
+                                                    CalInterval::Years2,
+                                                    "2 Years",
+                                                );
+                                            }
                                         });
-                                    egui::ComboBox::from_id_salt("seq_3458a_tier")
-                                        .selected_text(app.config.meter_ref_tier.short_label())
-                                        .width(185.0)
-                                        .show_ui(ui, |ui| {
-                                            ui.selectable_value(
-                                                &mut app.config.meter_ref_tier,
-                                                Meter3458ARefTier::Opt002,
-                                                "3458A Opt 002 (4 ppm/yr)",
+                                    if dmm_kind == PrimaryReferenceDmm::Hp3458A {
+                                        egui::ComboBox::from_id_salt("seq_3458a_tier")
+                                            .selected_text(app.config.meter_ref_tier.short_label())
+                                            .width(185.0)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    &mut app.config.meter_ref_tier,
+                                                    Meter3458ARefTier::Opt002,
+                                                    "3458A Opt 002 (4 ppm/yr)",
+                                                );
+                                                ui.selectable_value(
+                                                    &mut app.config.meter_ref_tier,
+                                                    Meter3458ARefTier::Standard,
+                                                    "3458A Standard (8 ppm/yr)",
+                                                );
+                                                ui.selectable_value(
+                                                    &mut app.config.meter_ref_tier,
+                                                    Meter3458ARefTier::Hfl,
+                                                    "3458A HFL (2 ppm/yr)",
+                                                );
+                                            })
+                                            .response
+                                            .on_hover_text(
+                                                "HP / Agilent / Keysight 3458A stability tier: Standard (8 ppm/yr), Opt 002 (4 ppm/yr), or HFL (2 ppm/yr)",
                                             );
-                                            ui.selectable_value(
-                                                &mut app.config.meter_ref_tier,
-                                                Meter3458ARefTier::Standard,
-                                                "3458A Standard (8 ppm/yr)",
-                                            );
-                                            ui.selectable_value(
-                                                &mut app.config.meter_ref_tier,
-                                                Meter3458ARefTier::Hfl,
-                                                "3458A HFL (2 ppm/yr)",
-                                            );
-                                        })
-                                        .response
-                                        .on_hover_text(
-                                            "HP / Agilent / Keysight 3458A stability tier: Standard (8 ppm/yr), Opt 002 (4 ppm/yr), or HFL (2 ppm/yr)",
+                                        app.config.meter_has_opt002 =
+                                            app.config.meter_ref_tier != Meter3458ARefTier::Standard;
+                                    } else {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} published tolerances ({})",
+                                                dmm_kind.label(),
+                                                app.config.ref_spec_interval.as_str()
+                                            ))
+                                            .size(12.0)
+                                            .color(pal.text_muted),
                                         );
-                                    app.config.meter_has_opt002 =
-                                        app.config.meter_ref_tier != Meter3458ARefTier::Standard;
+                                    }
                                 });
                                 ui.end_row();
 
@@ -2458,12 +2496,13 @@ impl SequencerPanel {
                                                 .suffix(" ppm"),
                                         );
                                     } else {
+                                        let auto_tbl_lbl = if show_5790a_params {
+                                            format!("Auto from {} / 5790A table", dmm_kind.short_label())
+                                        } else {
+                                            format!("Auto from {} table", dmm_kind.short_label())
+                                        };
                                         ui.label(
-                                            RichText::new(if show_5790a_params {
-                                                "Auto from 3458A / 5790A table"
-                                            } else {
-                                                "Auto from 3458A table"
-                                            })
+                                            RichText::new(auto_tbl_lbl)
                                                 .size(12.0)
                                                 .color(pal.text_muted),
                                         );

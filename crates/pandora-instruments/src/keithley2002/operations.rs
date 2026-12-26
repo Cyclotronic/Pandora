@@ -104,7 +104,7 @@ impl Keithley2002Driver {
         let fmt_cmd = build_format_elements_cmd(&[Keithley2002DataElement::Reading])?;
         let lsync_state = if cfg.line_sync { "ON" } else { "OFF" };
 
-        let mut parts = vec![
+        let mut cmds = vec![
             az_cmd,
             format!(":SYST:LSYN:STAT {lsync_state}"),
             func_cmd,
@@ -113,11 +113,11 @@ impl Keithley2002Driver {
         ];
 
         if cfg.function.supports_manual_range() {
-            parts.push(build_range_cmd(cfg.function, resolved_range)?);
+            cmds.push(build_range_cmd(cfg.function, resolved_range)?);
         }
         if cfg.function.supports_nplc_and_filter() {
-            parts.push(build_nplc_cmd(cfg.function, cfg.nplc)?);
-            parts.push(build_filter_cmd(
+            cmds.push(build_nplc_cmd(cfg.function, cfg.nplc)?);
+            cmds.push(build_filter_cmd(
                 cfg.function,
                 cfg.filter_enabled,
                 cfg.filter_type,
@@ -125,15 +125,18 @@ impl Keithley2002Driver {
             )?);
         }
         if cfg.function.supports_ocomp() {
-            parts.push(build_ocomp_cmd(cfg.function, cfg.ocomp)?);
+            cmds.push(build_ocomp_cmd(cfg.function, cfg.ocomp)?);
         }
         if let Some(ac_det_cmd) = build_ac_detector_cmd(cfg.function, cfg.expected_freq_hz) {
-            parts.push(ac_det_cmd);
+            cmds.push(ac_det_cmd);
         }
 
-        let compound = parts.join("; ");
+        // Send each subsystem configuration as a short SCPI write (< 100 bytes) rather than a
+        // single >300-byte compound line so older A10/A02 GPIB input buffers never overrun.
         let t = self.io_timeout.max(Duration::from_secs(10));
-        self.link.write(&compound, t)?;
+        for cmd in &cmds {
+            self.link.write(cmd, t)?;
+        }
 
         self.live_state.active_function = cfg.function;
         self.live_state.autorange = resolved_range.is_none();

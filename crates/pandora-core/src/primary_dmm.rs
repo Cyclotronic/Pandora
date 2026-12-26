@@ -930,7 +930,25 @@ impl PrimaryDmmSession {
                     if is_cancelled() {
                         return Err(PrimaryDmmReadError::Cancelled);
                     }
-                    let val = self.read_one_non_3458a()?;
+                    let val = match self.read_one_non_3458a() {
+                        Ok(v) => v,
+                        Err(PrimaryDmmReadError::Overload) if idx == 0 => {
+                            // One brief settle retry on the first reading after a range/output
+                            // relay transition; if still overloaded, drain any SCPI error queue.
+                            std::thread::sleep(Duration::from_millis(250));
+                            if is_cancelled() {
+                                return Err(PrimaryDmmReadError::Cancelled);
+                            }
+                            match self.read_one_non_3458a() {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    let _ = self.drain_errors();
+                                    return Err(e);
+                                }
+                            }
+                        }
+                        Err(e) => return Err(e),
+                    };
                     out.push(val);
                     if matches!(on_sample(idx, val, None), ControlFlow::Break(())) {
                         break;
@@ -1960,12 +1978,12 @@ pub fn optimal_dmm_range_for_point(
         return ranges.last().map(|(r, _)| *r);
     }
 
-    // Evaluate tightest covering range vs next range up using published DMM uncertainty where available
-    // (lowest covering range is almost always optimal because floor term scales with range, except
-    // near range crossover boundaries where overrange specs may degrade).
+    // Evaluate tightest covering range vs next range up using published DMM uncertainty where available.
+    // Prefer the lowest covering range unless the next range up is meaningfully better (>= 2% lower
+    // total uncertainty) so low-level points (e.g. 10 uV on a 200 mV range) never jump up a decade.
     let mut best_range = covering[0];
     let mut best_uncert = f64::INFINITY;
-    for &r in covering.iter().take(2) {
+    for (idx, &r) in covering.iter().take(2).enumerate() {
         let u = match dmm {
             PrimaryReferenceDmm::Keithley2002 => {
                 let kf = match eff_func {
@@ -2029,10 +2047,244 @@ pub fn optimal_dmm_range_for_point(
             }
             _ => r,
         };
-        if u < best_uncert {
+        if idx == 0 || u < best_uncert * 0.98 {
             best_uncert = u;
             best_range = r;
         }
     }
     Some(best_range)
+}
+
+/// Computes the published Reference DMM relative uncertainty (ppm of reading) for the active
+/// `PrimaryReferenceDmm` using its own OEM specification table and calibration interval.
+pub fn primary_dmm_uncertainty_ppm(
+    dmm: PrimaryReferenceDmm,
+    func_code: &str,
+    value: f64,
+    freq_hz: f64,
+    interval: crate::manual_specs::CalInterval,
+    tier_3458a: crate::manual_specs::Meter3458ARefTier,
+    fixed_range: Option<f64>,
+) -> Option<f64> {
+    let fc = func_code.trim().to_ascii_uppercase();
+    let freq_opt = (freq_hz > 0.0).then_some(freq_hz);
+    match dmm {
+        PrimaryReferenceDmm::Hp3458A => crate::manual_specs::meter_3458a_uncertainty_for_tier(
+            &fc,
+            value,
+            freq_hz,
+            interval,
+            tier_3458a,
+            fixed_range,
+        ),
+        PrimaryReferenceDmm::Keithley2002 => {
+            let kf = match fc.as_str() {
+                "DCV" => Keithley2002Function::DcVolts,
+                "ACV" | "WB" => Keithley2002Function::AcVolts,
+                "DCI" => Keithley2002Function::DcCurrent,
+                "ACI" => Keithley2002Function::AcCurrent,
+                "OHM2W" => Keithley2002Function::Resistance2W,
+                "OHM" | "OHMF" | "RES" => {
+                    if value.abs() > 2.0e6 {
+                        Keithley2002Function::Resistance2W
+                    } else {
+                        Keithley2002Function::Resistance4W
+                    }
+                }
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::Keithley2002CalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::Keithley2002CalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Year1 => {
+                    pandora_instruments::Keithley2002CalWindow::Year1
+                }
+                crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::Keithley2002CalWindow::Year2
+                }
+            };
+            pandora_instruments::keithley2002_uncertainty_for_value(
+                kf,
+                value,
+                freq_opt,
+                win,
+                fixed_range,
+            )
+            .and_then(|u| u.ppm_uncertainty)
+        }
+        PrimaryReferenceDmm::Keithley2001 => {
+            let kf = match fc.as_str() {
+                "DCV" => Keithley2001Function::DcVolts,
+                "ACV" | "WB" => Keithley2001Function::AcVolts,
+                "DCI" => Keithley2001Function::DcCurrent,
+                "ACI" => Keithley2001Function::AcCurrent,
+                "OHM2W" => Keithley2001Function::Resistance2W,
+                "OHM" | "OHMF" | "RES" => {
+                    if value.abs() > 2.0e6 {
+                        Keithley2001Function::Resistance2W
+                    } else {
+                        Keithley2001Function::Resistance4W
+                    }
+                }
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::Keithley2001CalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::Keithley2001CalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::Keithley2001CalWindow::Year1
+                }
+            };
+            pandora_instruments::keithley2001_uncertainty_for_value(
+                kf,
+                value,
+                freq_opt,
+                win,
+                fixed_range,
+                false,
+            )
+            .and_then(|u| u.ppm_uncertainty)
+        }
+        PrimaryReferenceDmm::SiglentSdm3065x => {
+            let sf = match fc.as_str() {
+                "DCV" => SiglentSdm3065xFunction::DcVolts,
+                "ACV" | "WB" => SiglentSdm3065xFunction::AcVolts,
+                "DCI" => SiglentSdm3065xFunction::DcCurrent,
+                "ACI" => SiglentSdm3065xFunction::AcCurrent,
+                "OHM2W" => SiglentSdm3065xFunction::Resistance2W,
+                "OHM" | "OHMF" | "RES" => SiglentSdm3065xFunction::Resistance4W,
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => SiglentSdm3065xCalWindow::Hours24,
+                crate::manual_specs::CalInterval::Days90 => SiglentSdm3065xCalWindow::Days90,
+                crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => SiglentSdm3065xCalWindow::Year1,
+            };
+            sdm3065x_uncertainty_for_value(sf, value, freq_opt, win, fixed_range)
+                .ok()
+                .and_then(|u| u.uncertainty_ppm)
+        }
+        _ => None,
+    }
+}
+
+/// Computes the published Reference DMM zero-point uncertainty (expressed in ppm of `zero_ref_scale`)
+/// for the active `PrimaryReferenceDmm`.
+pub fn primary_dmm_zero_uncertainty_ppm_fs(
+    dmm: PrimaryReferenceDmm,
+    func_code: &str,
+    dmm_range_si: f64,
+    zero_ref_scale: f64,
+    interval: crate::manual_specs::CalInterval,
+    tier_3458a: crate::manual_specs::Meter3458ARefTier,
+) -> Option<f64> {
+    if !zero_ref_scale.is_finite() || zero_ref_scale.abs() <= 1e-18 {
+        return None;
+    }
+    let fc = func_code.trim().to_ascii_uppercase();
+    match dmm {
+        PrimaryReferenceDmm::Hp3458A => crate::manual_specs::meter_3458a_zero_uncertainty_ppm_fs(
+            &fc,
+            dmm_range_si,
+            zero_ref_scale,
+            interval,
+            tier_3458a,
+        ),
+        PrimaryReferenceDmm::Keithley2002 => {
+            let kf = match fc.as_str() {
+                "DCV" => Keithley2002Function::DcVolts,
+                "DCI" => Keithley2002Function::DcCurrent,
+                "OHM2W" => Keithley2002Function::Resistance2W,
+                "OHM" | "OHMF" | "RES" => Keithley2002Function::Resistance4W,
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::Keithley2002CalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::Keithley2002CalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Year1 => {
+                    pandora_instruments::Keithley2002CalWindow::Year1
+                }
+                crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::Keithley2002CalWindow::Year2
+                }
+            };
+            let u = pandora_instruments::keithley2002_uncertainty_for_value(
+                kf,
+                0.0,
+                None,
+                win,
+                Some(dmm_range_si.abs().max(1e-9)),
+            )?;
+            Some((u.abs_uncertainty / zero_ref_scale.abs()) * 1e6)
+        }
+        PrimaryReferenceDmm::Keithley2001 => {
+            let kf = match fc.as_str() {
+                "DCV" => Keithley2001Function::DcVolts,
+                "DCI" => Keithley2001Function::DcCurrent,
+                "OHM2W" => Keithley2001Function::Resistance2W,
+                "OHM" | "OHMF" | "RES" => Keithley2001Function::Resistance4W,
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::Keithley2001CalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::Keithley2001CalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::Keithley2001CalWindow::Year1
+                }
+            };
+            let u = pandora_instruments::keithley2001_uncertainty_for_value(
+                kf,
+                0.0,
+                None,
+                win,
+                Some(dmm_range_si.abs().max(1e-9)),
+                false,
+            )?;
+            Some((u.abs_uncertainty / zero_ref_scale.abs()) * 1e6)
+        }
+        PrimaryReferenceDmm::SiglentSdm3065x => {
+            let sf = match fc.as_str() {
+                "DCV" => SiglentSdm3065xFunction::DcVolts,
+                "DCI" => SiglentSdm3065xFunction::DcCurrent,
+                "OHM2W" => SiglentSdm3065xFunction::Resistance2W,
+                "OHM" | "OHMF" | "RES" => SiglentSdm3065xFunction::Resistance4W,
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => SiglentSdm3065xCalWindow::Hours24,
+                crate::manual_specs::CalInterval::Days90 => SiglentSdm3065xCalWindow::Days90,
+                crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => SiglentSdm3065xCalWindow::Year1,
+            };
+            let u = sdm3065x_uncertainty_for_value(
+                sf,
+                0.0,
+                None,
+                win,
+                Some(dmm_range_si.abs().max(1e-9)),
+            )
+            .ok()?;
+            Some((u.uncertainty_abs / zero_ref_scale.abs()) * 1e6)
+        }
+        _ => None,
+    }
 }

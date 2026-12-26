@@ -177,6 +177,153 @@ pub fn append_rows_to_isolated_sn_store(
     Ok(csv_path)
 }
 
+/// Extracts a finite floating-point constant from a raw Datron `X0..X6` calibration store reply.
+fn parse_datron_store_numeric(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let start = trimmed.find(|c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '.'))?;
+    let tail = &trimmed[start..];
+    let len = tail
+        .bytes()
+        .take_while(|&b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E'))
+        .count();
+    if len == 0 {
+        return None;
+    }
+    let v = tail[..len].parse::<f64>().ok()?;
+    v.is_finite().then_some(v)
+}
+
+/// Converts a Datron 4708/4808 `X0..X8` calibration store backup manifest into canonical
+/// `CalCheckHistoryRow` entries for the Deep Cal Analyzer (per-range `X0..X6` constants).
+pub fn datron_manifest_to_history_rows(
+    manifest: &pandora_instruments::datron4708::DatronCalBackupManifest,
+    serial_override: Option<&str>,
+) -> Vec<CalCheckHistoryRow> {
+    let model = manifest.model.display_name().to_string();
+    let serial = serial_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            let stamp = manifest.cal_message_x8.trim();
+            if stamp.is_empty() {
+                "DATRON".to_string()
+            } else {
+                sanitize_sn_component(stamp)
+            }
+        });
+    let captured_at_utc = manifest.captured_at.to_rfc3339();
+    let mut rows = Vec::with_capacity(manifest.entries.len() * 7);
+    for entry in &manifest.entries {
+        let fn_lbl = match entry.function {
+            pandora_instruments::datron4708::DatronFunction::DcVolts => "DCV",
+            pandora_instruments::datron4708::DatronFunction::AcVolts => "ACV",
+            pandora_instruments::datron4708::DatronFunction::DcCurrent => "DCI",
+            pandora_instruments::datron4708::DatronFunction::AcCurrent => "ACI",
+            pandora_instruments::datron4708::DatronFunction::Resistance => "OHM",
+        };
+        let range_lbl = entry
+            .function
+            .format_range_human(entry.range_code, false, manifest.resistance_base)
+            .split('(')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let stores = [
+            ("X0_ZERO", entry.x0_zero_cal.as_str()),
+            ("X1_GAIN", entry.x1_gain_cal.as_str()),
+            ("X2_STD", entry.x2_std_factor.as_str()),
+            ("X3_ZOFF", entry.x3_zero_off.as_str()),
+            ("X4_GOFF", entry.x4_gain_off.as_str()),
+            ("X5_LIN", entry.x5_linearity.as_str()),
+            ("X6_REFDIV", entry.x6_ref_div.as_str()),
+        ];
+        for (tag, raw) in stores {
+            if let Some(val) = parse_datron_store_numeric(raw) {
+                rows.push(CalCheckHistoryRow {
+                    captured_at_utc: captured_at_utc.clone(),
+                    model: model.clone(),
+                    serial: serial.clone(),
+                    firmware: manifest.firmware_v3.trim().to_string(),
+                    cal_date: manifest.cal_message_x8.trim().to_string(),
+                    zero_date: String::new(),
+                    cal_days: 0,
+                    cal_temp_c: 23.0,
+                    constant_or_range: format!(
+                        "{fn_lbl} R{} ({range_lbl}) {tag}",
+                        entry.range_code
+                    ),
+                    shift_ppm_or_val: val,
+                    fault_count: 0,
+                });
+            }
+        }
+    }
+    rows
+}
+
+/// Scans `output_dir` (and `output_dir/vault`) for `datron_*_cal_stores_*.json` backups and
+/// imports their `X0..X6` constants into isolated per-S/N stores (deduplicated by timestamp+constant).
+pub fn import_datron_cal_backups_to_sn_store(
+    output_dir: &Path,
+    fallback_serial: &str,
+) -> Result<usize, String> {
+    let mut json_files = Vec::new();
+    for dir in [output_dir.to_path_buf(), output_dir.join("vault")] {
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                    if name.starts_with("datron_") && name.ends_with(".json") {
+                        json_files.push(p);
+                    }
+                }
+            }
+        }
+    }
+    json_files.sort();
+    let mut imported_rows = 0usize;
+    for path in json_files {
+        let Ok(txt) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(manifest) =
+            serde_json::from_str::<pandora_instruments::datron4708::DatronCalBackupManifest>(&txt)
+        else {
+            continue;
+        };
+        let serial_opt = (!fallback_serial.trim().is_empty()).then_some(fallback_serial.trim());
+        let rows = datron_manifest_to_history_rows(&manifest, serial_opt);
+        if rows.is_empty() {
+            continue;
+        }
+        let model = rows[0].model.clone();
+        let serial = rows[0].serial.clone();
+        let target_csv =
+            calibrator_sn_dir(output_dir, &model, &serial).join("calcheck_history.csv");
+        let existing: std::collections::HashSet<(String, String)> = load_calcheck_csv(&target_csv)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.captured_at_utc, r.constant_or_range))
+            .collect();
+        let fresh: Vec<CalCheckHistoryRow> = rows
+            .into_iter()
+            .filter(|r| {
+                !existing.contains(&(r.captured_at_utc.clone(), r.constant_or_range.clone()))
+            })
+            .collect();
+        if !fresh.is_empty() {
+            imported_rows += fresh.len();
+            append_rows_to_isolated_sn_store(output_dir, &model, &serial, false, &fresh)?;
+        }
+    }
+    Ok(imported_rows)
+}
+
 fn update_sn_manifest(dir: &Path, model: &str, serial: &str) -> Result<(), String> {
     let calcheck_rows = load_calcheck_csv(&dir.join("calcheck_history.csv")).unwrap_or_default();
     let cal_shift_rows = load_calcheck_csv(&dir.join("cal_shifts_history.csv")).unwrap_or_default();

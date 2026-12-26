@@ -764,7 +764,10 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                                 if let Some((ep3458, dmm_kind)) = opt_meter_ep {
                                     let lock3458 = hub_stby.bus_lock_for(&ep3458);
                                     let _g3458 = lock3458.try_lock_for(Duration::from_secs(2));
-                                    let tgt3458 = ep3458.format_bus_target(dmm_kind.short_label(), true);
+                                    let tgt3458 = ep3458.format_bus_target(
+                                        dmm_kind.short_label(),
+                                        dmm_kind == crate::PrimaryReferenceDmm::Hp3458A,
+                                    );
                                     if let Ok(sess3458) = hub_stby.open_session_with_timeout(
                                         &tgt3458,
                                         ep3458,
@@ -1587,7 +1590,9 @@ impl EngineWorker {
                 if config.meter_3458a_enabled
                     && config.primary_dmm == crate::PrimaryReferenceDmm::Datron1271
                 {
-                    let d1271_tgt = config.meter_endpoint.format_bus_target("Datron 1271", true);
+                    let d1271_tgt = config
+                        .meter_endpoint
+                        .format_bus_target("Datron 1271", false);
                     match self.hub.open_session_with_timeout(
                         &d1271_tgt,
                         config.meter_endpoint.clone(),
@@ -1646,7 +1651,9 @@ impl EngineWorker {
                 } else if config.meter_3458a_enabled
                     && config.primary_dmm == crate::PrimaryReferenceDmm::Datron4950
                 {
-                    let d4950_tgt = config.meter_endpoint.format_bus_target("Datron 4950", true);
+                    let d4950_tgt = config
+                        .meter_endpoint
+                        .format_bus_target("Datron 4950", false);
                     match self.hub.open_session_with_timeout(
                         &d4950_tgt,
                         config.meter_endpoint.clone(),
@@ -1706,7 +1713,9 @@ impl EngineWorker {
                 } else if config.meter_3458a_enabled
                     && config.primary_dmm == crate::PrimaryReferenceDmm::Fluke8508a
                 {
-                    let f8508_tgt = config.meter_endpoint.format_bus_target("Fluke 8508A", true);
+                    let f8508_tgt = config
+                        .meter_endpoint
+                        .format_bus_target("Fluke 8508A", false);
                     match self.hub.open_session_with_timeout(
                         &f8508_tgt,
                         config.meter_endpoint.clone(),
@@ -1764,7 +1773,9 @@ impl EngineWorker {
                 } else if config.meter_3458a_enabled
                     && config.primary_dmm == crate::PrimaryReferenceDmm::Datron1281
                 {
-                    let d1281_tgt = config.meter_endpoint.format_bus_target("Datron 1281", true);
+                    let d1281_tgt = config
+                        .meter_endpoint
+                        .format_bus_target("Datron 1281", false);
                     match self.hub.open_session_with_timeout(
                         &d1281_tgt,
                         config.meter_endpoint.clone(),
@@ -1825,7 +1836,7 @@ impl EngineWorker {
                 {
                     let k2001_tgt = config
                         .meter_endpoint
-                        .format_bus_target("Keithley 2001", true);
+                        .format_bus_target("Keithley 2001", false);
                     match self.hub.open_session_with_timeout(
                         &k2001_tgt,
                         config.meter_endpoint.clone(),
@@ -1900,7 +1911,7 @@ impl EngineWorker {
                 {
                     let k2002_tgt = config
                         .meter_endpoint
-                        .format_bus_target("Keithley 2002", true);
+                        .format_bus_target("Keithley 2002", false);
                     match self.hub.open_session_with_timeout(
                         &k2002_tgt,
                         config.meter_endpoint.clone(),
@@ -1955,7 +1966,7 @@ impl EngineWorker {
                 } else if config.meter_3458a_enabled
                     && config.primary_dmm == crate::PrimaryReferenceDmm::Hp34420a
                 {
-                    let nvm_tgt = config.meter_endpoint.format_bus_target("HP 34420A", true);
+                    let nvm_tgt = config.meter_endpoint.format_bus_target("HP 34420A", false);
                     match self.hub.open_session_with_timeout(
                         &nvm_tgt,
                         config.meter_endpoint.clone(),
@@ -2012,7 +2023,7 @@ impl EngineWorker {
                 {
                     let k182_tgt = config
                         .meter_endpoint
-                        .format_bus_target("Keithley 182", true);
+                        .format_bus_target("Keithley 182", false);
                     match self.hub.open_session_with_timeout(
                         &k182_tgt,
                         config.meter_endpoint.clone(),
@@ -2069,7 +2080,7 @@ impl EngineWorker {
                 {
                     let k2182_tgt = config
                         .meter_endpoint
-                        .format_bus_target("Keithley 2182A", true);
+                        .format_bus_target("Keithley 2182A", false);
                     match self.hub.open_session_with_timeout(
                         &k2182_tgt,
                         config.meter_endpoint.clone(),
@@ -2126,7 +2137,7 @@ impl EngineWorker {
                 {
                     let sdm_tgt = config
                         .meter_endpoint
-                        .format_bus_target("Siglent SDM3065X", true);
+                        .format_bus_target("Siglent SDM3065X", false);
                     match self.hub.open_session_with_timeout(
                         &sdm_tgt,
                         config.meter_endpoint.clone(),
@@ -2349,7 +2360,10 @@ impl EngineWorker {
                     .store(blank_display, Ordering::SeqCst);
                 let dmm_kind = self.last_config.primary_dmm;
                 let dmm_lbl = dmm_kind.label();
-                let dmm_tgt = endpoint.format_bus_target(dmm_kind.short_label(), true);
+                let dmm_tgt = endpoint.format_bus_target(
+                    dmm_kind.short_label(),
+                    dmm_kind == crate::PrimaryReferenceDmm::Hp3458A,
+                );
                 let quick_tmo = Duration::from_secs(4);
                 let bus_lock = self.hub.bus_lock_for(&endpoint);
                 let Some(_guard) = bus_lock.try_lock_for(Duration::from_millis(500)) else {
@@ -2439,9 +2453,10 @@ impl EngineWorker {
                     }
                 }
                 if config.meter_3458a_enabled {
-                    let dmm_tgt = config
-                        .meter_endpoint
-                        .format_bus_target(config.primary_dmm.short_label(), true);
+                    let dmm_tgt = config.meter_endpoint.format_bus_target(
+                        config.primary_dmm.short_label(),
+                        config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A,
+                    );
                     if let Ok(sess) = self.hub.open_session_with_timeout(
                         &dmm_tgt,
                         config.meter_endpoint.clone(),
@@ -2580,16 +2595,32 @@ impl EngineWorker {
                                         .and_then(|s| {
                                             std::fs::write(&path, s).map_err(|e| e.to_string())
                                         }) {
-                                        Ok(()) => self.log(
-                                            LogLevel::Success,
-                                            format!(
-                                                "Saved SHA-256 verified {} X0..X8 backup ({} range stores, F4 base {:?}) -> {}",
-                                                manifest.model.display_name(),
-                                                manifest.entries.len(),
-                                                manifest.resistance_base,
-                                                path.display()
-                                            ),
-                                        ),
+                                        Ok(()) => {
+                                            let d_rows = crate::datron_manifest_to_history_rows(
+                                                &manifest,
+                                                (!config.user_tags.calibrator.trim().is_empty())
+                                                    .then_some(config.user_tags.calibrator.trim()),
+                                            );
+                                            if !d_rows.is_empty() {
+                                                let _ = crate::append_rows_to_isolated_sn_store(
+                                                    &config.output_dir,
+                                                    &d_rows[0].model,
+                                                    &d_rows[0].serial,
+                                                    false,
+                                                    &d_rows,
+                                                );
+                                            }
+                                            self.log(
+                                                LogLevel::Success,
+                                                format!(
+                                                    "Saved SHA-256 verified {} X0..X8 backup ({} range stores, F4 base {:?}) -> {}",
+                                                    manifest.model.display_name(),
+                                                    manifest.entries.len(),
+                                                    manifest.resistance_base,
+                                                    path.display()
+                                                ),
+                                            );
+                                        }
                                         Err(e) => self.emit_error("Datron backup write", e),
                                     }
                                 }
@@ -3812,9 +3843,10 @@ impl EngineWorker {
 
                 if config.meter_3458a_enabled {
                     let dmm_lbl = config.primary_dmm.label();
-                    let dmm_tgt = config
-                        .meter_endpoint
-                        .format_bus_target(config.primary_dmm.short_label(), true);
+                    let dmm_tgt = config.meter_endpoint.format_bus_target(
+                        config.primary_dmm.short_label(),
+                        config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A,
+                    );
                     let t1 = Instant::now();
                     match self.hub.open_session_with_timeout(
                         &dmm_tgt,
@@ -5536,7 +5568,8 @@ impl EngineWorker {
             let ref_uncert_ppm = if let Some(r_shunt) = active_shunt_ohms {
                 let v_drop = (ref_nominal.abs() * r_shunt).max(1e-6);
                 let v_func_str = if pt.function == "DCI" { "DCV" } else { "ACV" };
-                let u_dmm = manual_specs::meter_3458a_uncertainty_for_tier(
+                let u_dmm = crate::primary_dmm::primary_dmm_uncertainty_ppm(
+                    config.primary_dmm,
                     v_func_str,
                     v_drop,
                     pt.freq_hz,
@@ -5552,7 +5585,8 @@ impl EngineWorker {
                 } else {
                     pt.function
                 };
-                manual_specs::meter_3458a_uncertainty_for_tier(
+                crate::primary_dmm::primary_dmm_uncertainty_ppm(
+                    config.primary_dmm,
                     eff_func,
                     ref_nominal,
                     pt.freq_hz,
@@ -7682,7 +7716,8 @@ impl EngineWorker {
                     } else {
                         func_code
                     };
-                    manual_specs::meter_3458a_zero_uncertainty_ppm_fs(
+                    crate::primary_dmm::primary_dmm_zero_uncertainty_ppm_fs(
+                        config.primary_dmm,
                         eff_func,
                         active_zero_dmm_rng,
                         z_scale,
@@ -7717,7 +7752,8 @@ impl EngineWorker {
                     let u_shunt = config.extended_standards.current_shunt_uncert_ppm.max(1.0);
                     let v_drop = (ref_nominal.abs() * r_shunt).max(1e-6);
                     let v_func_str = if func_code == "ACI" { "ACV" } else { "DCV" };
-                    let u_3458_v = manual_specs::meter_3458a_uncertainty_for_tier(
+                    let u_3458_v = crate::primary_dmm::primary_dmm_uncertainty_ppm(
+                        config.primary_dmm,
                         v_func_str,
                         v_drop,
                         row.freq_hz,
@@ -7733,7 +7769,8 @@ impl EngineWorker {
                     } else {
                         func_code
                     };
-                    manual_specs::meter_3458a_uncertainty_for_tier(
+                    crate::primary_dmm::primary_dmm_uncertainty_ppm(
+                        config.primary_dmm,
                         eff_func,
                         ref_nominal,
                         row.freq_hz,
@@ -11468,7 +11505,8 @@ impl EngineWorker {
                             };
                             let _ = dmm.query_temp_c();
                             meter_tc = dmm.internal_temp_c();
-                            ref_u_ppm = manual_specs::meter_3458a_uncertainty_for_tier(
+                            ref_u_ppm = crate::primary_dmm::primary_dmm_uncertainty_ppm(
+                                config.primary_dmm,
                                 &func_up,
                                 amp_abs,
                                 freq_hz,
@@ -12072,7 +12110,8 @@ impl EngineWorker {
                             };
                             let _ = dmm.query_temp_c();
                             meter_tc = dmm.internal_temp_c();
-                            ref_u_ppm = manual_specs::meter_3458a_uncertainty_for_tier(
+                            ref_u_ppm = crate::primary_dmm::primary_dmm_uncertainty_ppm(
+                                config.primary_dmm,
                                 &func_up,
                                 amp_abs,
                                 freq_hz,
@@ -13426,7 +13465,14 @@ impl EngineWorker {
                                                cp_cnt: &mut usize,
                                                err_msg: String|
                  -> Result<(), CampaignAbort> {
-                    let _ = datron_drv.standby();
+                    if datron_drv.standby().is_ok() {
+                        let _ =
+                            this.ev_tx
+                                .send(EngineEvent::CalibratorState(datron_standby_state(
+                                    target_model,
+                                    &id.firmware_v3,
+                                )));
+                    }
                     if config.dont_stop_on_faults {
                         this.log(
                             LogLevel::Warn,
@@ -13611,6 +13657,7 @@ impl EngineWorker {
                         }
                         continue;
                     }
+                    dmm.emit_live_state(&self.ev_tx);
                 }
 
                 let use_live_datron = matches!(
@@ -13838,7 +13885,11 @@ impl EngineWorker {
                         let _ = datron.keep_alive_1mv_1khz_same_range();
                         prev_datron_kept_live = true;
                     } else {
-                        let _ = datron.standby();
+                        if datron.standby().is_ok() {
+                            let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                                datron_standby_state(target_model, &id.firmware_v3),
+                            ));
+                        }
                         prev_datron_kept_live = false;
                     }
                     ref_uncert_ppm = row_ovr
@@ -13867,7 +13918,8 @@ impl EngineWorker {
                         .or(config.custom_ref_uncert_ppm)
                         .or_else(|| {
                             if let Some(z_scale) = pt.zero_ref_scale.filter(|_| is_zero) {
-                                manual_specs::meter_3458a_zero_uncertainty_ppm_fs(
+                                crate::primary_dmm::primary_dmm_zero_uncertainty_ppm_fs(
+                                    config.primary_dmm,
                                     fc,
                                     zero_dmm_rng.abs(),
                                     z_scale,
@@ -13875,7 +13927,8 @@ impl EngineWorker {
                                     config.effective_meter_ref_tier(),
                                 )
                             } else {
-                                manual_specs::meter_3458a_uncertainty_for_tier(
+                                crate::primary_dmm::primary_dmm_uncertainty_ppm(
+                                    config.primary_dmm,
                                     fc,
                                     ref_nominal,
                                     freq_hz,
@@ -13937,7 +13990,11 @@ impl EngineWorker {
                         },
                     );
                     if let Err(e) = rd_res {
-                        let _ = datron.standby();
+                        if datron.standby().is_ok() {
+                            let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                                datron_standby_state(target_model, &id.firmware_v3),
+                            ));
+                        }
                         prev_datron_kept_live = false;
                         match e {
                             PrimaryDmmReadError::Cancelled => {
@@ -13972,6 +14029,7 @@ impl EngineWorker {
                             }
                         }
                     }
+                    dmm.emit_live_state(&self.ev_tx);
                     if cur_next_is_freq_only {
                         prev_datron_kept_live = true;
                     } else if has_more_datron_pts
@@ -13981,7 +14039,11 @@ impl EngineWorker {
                         let _ = datron.keep_alive_1mv_1khz_same_range();
                         prev_datron_kept_live = true;
                     } else {
-                        let _ = datron.standby();
+                        if datron.standby().is_ok() {
+                            let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                                datron_standby_state(target_model, &id.firmware_v3),
+                            ));
+                        }
                         prev_datron_kept_live = false;
                     }
                 }
