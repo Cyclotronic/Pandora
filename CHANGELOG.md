@@ -4,6 +4,27 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.128] - 2026-12-26
+
+### Added
+- **Datron 4708 / 4808 Documented R2D2 Command-Set Completeness (`pandora-instruments`, `pandora-transport`)**:
+  - Added typed command builders and driver helpers (`datron4708/commands.rs`) covering all remaining documented Datron 4708/4808 Table 5.4 IEEE-488 R2D2 codes: boost/beeper control (`B0`, `B1`), calibration triggers (`C6`, `C7`, `C8`, guarded by `CalibrationUnlocked`), HV safety delay (`D0`, `D1`), Wideband AC function (`F5`), guard mode (`G1`), output terminators (`K1`..`K7`), numeric notation (`L1`..`L3`), SRQ masks (`Q0`, `Q1`), spot frequencies (`T0`..`T5` and `V4`..`V8`), and calibration store queries (`X7`, `X9`).
+
+### Fixed
+- **Datron 4708 / 4808 Output Limits, Resolution, Readback Validation, Simulator, & Dialog Text (`pandora-instruments`, `pandora-transport`, `pandora-gui`)**:
+  - Enforced documented Datron 4708/4808 per-range amplitude ceilings, AC frequency bounds (`45 Hz..100 kHz` on 1000 V `R8`, `10 Hz..200 kHz` on 100 V `R7`, `10 Hz..5 kHz` / `20 kHz` on AC current), and `2.0e7 V*Hz` volt-hertz ceiling across `Datron4708Driver`, `WriteGate` (all output modes), and `SimDatronState`.
+  - Corrected AC voltage `R2` (1 mV, 4.5-digit) and `R3` (10 mV, 5.5-digit) `M` command quantization to 100 nV LSB (`1e-7 V`) so excess mantissa digits are never transmitted.
+  - Rejected overload sentinels (`1e+38`) and physically impossible numeric replies (`>= 1e12`) in `parse_datron_value_and_legend`, and added range validation on `V1=` frequency and `P0..P2`/`U0..U5` uncertainty/limit readbacks.
+  - Updated the Datron connection dialog read-only pre-check description to accurately list the individual R2D2 setup and query commands (`K0=`, `L0=`, `Q2=`, `V3=`, `V2=`, `X8=`).
+- **Fluke 5700A / 5720A / 5730A `RCOMP OFF` Function Scoping (`pandora-instruments`)**:
+  - Restricted `RCOMP OFF; *WAI` transmission in `Fluke5700Driver` (`program_output`, `restore_safe_idle_state`, `reset_safe_after_fault`, and `disconnect_local`) strictly to resistance ranges `<= 19 kΩ` (`OHM0`..`OHM19K`) where the Operators Manual defines `RCOMP`.
+- **HP 3458A `ACAL` Security Code Support & Refusal Reporting (`pandora-instruments`, `pandora-transport`)**:
+  - Added optional `ACAL` security-code support (`ACAL <type>[,<code>]`) via `build_acal_command`, `Hp3458ADriver::set_acal_security_code`, and `*_with_code` methods, and surfaced immediate `ACAL` refusals (STB bit 5 `0x20` error set) via `ERRSTR?` error draining.
+- **Keithley 2002 Parameter Bounds & Valid SCPI Keywords (`pandora-instruments`)**:
+  - Enforced Calibration Manual `2002-905-01` Table 3-2 acceptance windows on all 13 DC calibration-step command builders (`V2`, `V20`, `OHM20`..`OHM1M`, `A200U`..`A2`).
+  - Restricted `:SENS:FREQ:DIG` to `4..=5`, `:SENS:TEMP:DIG` to `4..=7`, and `:TRAC:POIN` to memory-option bounds (`2..=404` STD, `2..=1381` MEM1, `2..=5980` MEM2).
+  - Restricted `:SENS:CURR:AC:DET:FUNC` to documented `RMS` and `AVER` keywords (rejecting `PEAK` and `LFRMS` on AC current), and removed undocumented `TST` and `LIM` variants from `Keithley2002DataElement` (`:FORM:ELEM`).
+
 ## [0.6.127] - 2026-12-25
 
 ### Added

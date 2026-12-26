@@ -278,12 +278,15 @@ impl Keithley2002Driver {
         Ok(())
     }
 
-    /// Configures trace buffer size and feed control (`:TRAC:POIN <n>; :TRAC:FEED:CONT NEXT`).
+    /// Configures trace buffer size and feed control (`:TRAC:POIN <n>; :TRAC:FEED:CONT NEXT`),
+    /// enforcing the manual's memory-option limits (`2..=404` STD, `2..=1381` MEM1, `2..=5980` MEM2).
     pub fn trace_configure_points(&mut self, points: usize) -> Result<(), Keithley2002Error> {
-        if points == 0 {
-            return Err(Keithley2002Error::InvalidParameter(
-                "Trace buffer points must be >= 1".to_string(),
-            ));
+        let max_points = self.live_state.options.memory.max_trace_points();
+        if !(2..=max_points).contains(&points) {
+            return Err(Keithley2002Error::InvalidParameter(format!(
+                "Trace buffer points {points} out of range 2..={max_points} for {}",
+                self.live_state.options.memory.label()
+            )));
         }
         let t = self.io_timeout.max(Duration::from_secs(5));
         self.link.write(

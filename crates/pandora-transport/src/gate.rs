@@ -2092,6 +2092,8 @@ fn check_3458a_input_envelope(
 /// Parsed single command code from a Datron 4708 / 4808 IEEE-488 program string.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DatronR2d2Token {
+    /// `B0` / `B1`: External boost / beeper control.
+    B(u8),
     /// `K0..K7`: Output terminator format.
     K(u8),
     /// `L0..L3`: Scientific/engineering notation & legend format.
@@ -2108,7 +2110,7 @@ pub enum DatronR2d2Token {
     G(u8),
     /// `D0` (3s HV delay active) / `D1` (HV delay override).
     D(u8),
-    /// `F0..F4`: Function (`0`=DCV, `1`=ACV, `2`=DCI, `3`=ACI, `4`=Resistance).
+    /// `F0..F5`: Function (`0`=DCV, `1`=ACV, `2`=DCI, `3`=ACI, `4`=Resistance, `5`=Wideband AC).
     F(u8),
     /// `R0..R9`: Range (`0`=Autorange, `1..9`=fixed decade ranges).
     R(u8),
@@ -2122,7 +2124,7 @@ pub enum DatronR2d2Token {
     H(f64),
     /// `T0..T5`: Spot frequency cancel (`0`) or recall (`1..5`).
     T(u8),
-    /// `C0..C5`: Autocalibration NVM / RAM computation triggers (`CAL`, `SET`, `STD`, `±0`, Lin).
+    /// `C0..C8`: Autocalibration NVM / RAM computation triggers (`CAL`, `SET`, `STD`, `±0`, Lin, AC/Freq cal).
     C(u8),
     /// `P0..P2`: Relative specification query (`24h`, `90d`, `1y`).
     P(u8),
@@ -2130,7 +2132,7 @@ pub enum DatronR2d2Token {
     U(u8),
     /// `V0..V8`: State/output/frequency/status/firmware recall query.
     V(u8),
-    /// `X0..X8`: Calibration constant store / Aide-Memoire recall query.
+    /// `X0..X9`: Calibration constant store / Aide-Memoire / store-selection recall query.
     X(u8),
 }
 
@@ -2209,6 +2211,7 @@ pub fn parse_datron_r2d2_tokens(raw: &str) -> Result<Vec<DatronR2d2Token>, Strin
             };
 
         match code {
+            'B' => out.push(DatronR2d2Token::B(parse_bounded_digit(&mut idx, 1, 'B')?)),
             'K' => out.push(DatronR2d2Token::K(parse_bounded_digit(&mut idx, 7, 'K')?)),
             'L' => out.push(DatronR2d2Token::L(parse_bounded_digit(&mut idx, 3, 'L')?)),
             'Q' => out.push(DatronR2d2Token::Q(parse_bounded_digit(&mut idx, 2, 'Q')?)),
@@ -2216,16 +2219,16 @@ pub fn parse_datron_r2d2_tokens(raw: &str) -> Result<Vec<DatronR2d2Token>, Strin
             'O' => out.push(DatronR2d2Token::O(parse_bounded_digit(&mut idx, 1, 'O')?)),
             'G' => out.push(DatronR2d2Token::G(parse_bounded_digit(&mut idx, 1, 'G')?)),
             'D' => out.push(DatronR2d2Token::D(parse_bounded_digit(&mut idx, 1, 'D')?)),
-            'F' => out.push(DatronR2d2Token::F(parse_bounded_digit(&mut idx, 4, 'F')?)),
+            'F' => out.push(DatronR2d2Token::F(parse_bounded_digit(&mut idx, 5, 'F')?)),
             'R' => out.push(DatronR2d2Token::R(parse_bounded_digit(&mut idx, 9, 'R')?)),
             'A' => out.push(DatronR2d2Token::A(parse_bounded_digit(&mut idx, 2, 'A')?)),
             'S' => out.push(DatronR2d2Token::S(parse_bounded_digit(&mut idx, 1, 'S')?)),
             'T' => out.push(DatronR2d2Token::T(parse_bounded_digit(&mut idx, 5, 'T')?)),
-            'C' => out.push(DatronR2d2Token::C(parse_bounded_digit(&mut idx, 5, 'C')?)),
+            'C' => out.push(DatronR2d2Token::C(parse_bounded_digit(&mut idx, 8, 'C')?)),
             'P' => out.push(DatronR2d2Token::P(parse_bounded_digit(&mut idx, 2, 'P')?)),
             'U' => out.push(DatronR2d2Token::U(parse_bounded_digit(&mut idx, 5, 'U')?)),
             'V' => out.push(DatronR2d2Token::V(parse_bounded_digit(&mut idx, 8, 'V')?)),
-            'X' => out.push(DatronR2d2Token::X(parse_bounded_digit(&mut idx, 8, 'X')?)),
+            'X' => out.push(DatronR2d2Token::X(parse_bounded_digit(&mut idx, 9, 'X')?)),
             'M' => {
                 let val = parse_datron_float(body, &mut idx, 'M')?;
                 out.push(DatronR2d2Token::M(val));
@@ -2348,7 +2351,7 @@ impl DatronSessionGateState {
             if d_ch.is_ascii_digit() {
                 let d = d_ch - b'0';
                 match c {
-                    'F' if d <= 4 => self.function = Some(d),
+                    'F' if d <= 5 => self.function = Some(d),
                     'R' if d <= 9 => self.range = Some(d),
                     _ => {}
                 }
@@ -2622,9 +2625,25 @@ where
     // self-diagnostics and cannot energize HV.
     let is_standby_range_probe_only = has_o0 && !has_o1 && !has_m && !has_cardinal_fs;
     let is_verification_3458a = matches!(mode, WriteGateMode::VerificationOutput { .. });
+    let range_code = tokens.iter().rev().find_map(|t| match *t {
+        DatronR2d2Token::R(r) if r > 0 => Some(r),
+        _ => None,
+    });
+    let freq_opt = tokens.iter().rev().find_map(|t| match *t {
+        DatronR2d2Token::H(f) => Some(f),
+        _ => None,
+    });
+
+    const DATRON_MAX_VOLT_HZ: f64 = 2.0e7;
+    const RANGE_TOL: f64 = 1.0 + 1e-9;
 
     // Note: in `F4` Resistance, `R7`/`R8`/`R9` and `M` up to `100 MΩ` represent Ohms, NOT Volts.
     if has_f0 || has_f1 {
+        if has_f1 && range_code == Some(1) {
+            return refuse(
+                "Datron ACV (`F1`) has no `R1` range (valid ranges are `R2`..`R8`)".into(),
+            );
+        }
         if !allow_hv_above_100v && has_r8 && !is_standby_range_probe_only {
             return refuse(
                 "Datron 1000 V range (`R8` on `F0`/`F1`) requires explicit high-voltage unlock"
@@ -2634,6 +2653,29 @@ where
         // Per Datron 4708/4808 manual danger sheets, hazardous AC voltage starts at > 75 V RMS
         // (DC high-voltage interlock remains > 100 V).
         let hv_threshold_v = if has_f1 { 75.0 } else { 100.0 };
+
+        // Enforce Datron 4708/4808 per-range ACV frequency bounds in all modes.
+        if has_f1 {
+            if let Some(freq) = freq_opt {
+                if freq <= 0.0 || !freq.is_finite() {
+                    return refuse(format!(
+                        "Datron ACV frequency `{freq} Hz` must be finite and > 0"
+                    ));
+                }
+                let (f_min, f_max) = match range_code {
+                    Some(7) => (10.0, 200_000.0),
+                    Some(8) => (45.0, 100_000.0),
+                    _ => (10.0, 1_000_000.0),
+                };
+                if freq < f_min || freq > f_max {
+                    return refuse(format!(
+                        "Datron ACV frequency `{freq} Hz` out of range [{f_min}, {f_max}] Hz for range {:?}",
+                        range_code
+                    ));
+                }
+            }
+        }
+
         for tok in tokens {
             if let DatronR2d2Token::M(v_ref) = tok {
                 let v = *v_ref;
@@ -2654,24 +2696,71 @@ where
                             "Datron DCV `{v} V` exceeds {max_dcv} V safety ceiling"
                         ));
                     }
+                    if let Some(r) = range_code {
+                        let range_max = match r {
+                            1 => Some(1.9999e-4),
+                            2 => Some(1.99999e-3),
+                            3 => Some(1.999999e-2),
+                            4 => Some(0.19999999),
+                            5 => Some(1.9999999),
+                            6 => Some(19.999999),
+                            7 => Some(199.99999),
+                            8 => Some(1100.0),
+                            _ => None,
+                        };
+                        if let Some(rmax) = range_max {
+                            if v_abs > rmax * RANGE_TOL {
+                                return refuse(format!(
+                                    "Datron DCV `{v} V` exceeds R{r} maximum ({rmax} V)"
+                                ));
+                            }
+                        }
+                    }
                 }
                 if has_f1 {
-                    let max_acv = if is_verification_3458a { 750.0 } else { 1200.0 };
+                    if v < 0.0 {
+                        return refuse(format!("Datron ACV amplitude `{v} V` cannot be negative"));
+                    }
+                    let max_acv = if is_verification_3458a { 750.0 } else { 1100.0 };
                     if v_abs > max_acv {
                         return refuse(format!(
                             "Datron ACV `{v} V` exceeds {max_acv} V RMS safety ceiling"
                         ));
                     }
-                    if is_verification_3458a {
-                        for h_tok in tokens {
-                            if let DatronR2d2Token::H(freq_ref) = h_tok {
-                                let freq = *freq_ref;
-                                if v_abs * freq > HP3458A_MAX_VOLT_HZ {
-                                    return refuse(format!(
-                                        "Datron ACV `{v} V @ {freq} Hz` exceeds {HP3458A_MAX_VOLT_HZ:.1e} V*Hz limit"
-                                    ));
-                                }
+                    if let Some(r) = range_code {
+                        let range_max = match r {
+                            2 => Some(1.9999e-3),
+                            3 => Some(1.99999e-2),
+                            4 => Some(0.1999999),
+                            5 => Some(1.999999),
+                            6 => Some(19.99999),
+                            7 => Some(199.9999),
+                            8 => Some(1100.0),
+                            _ => None,
+                        };
+                        if let Some(rmax) = range_max {
+                            if v_abs > rmax * RANGE_TOL {
+                                return refuse(format!(
+                                    "Datron ACV `{v} V` exceeds R{r} maximum ({rmax} V)"
+                                ));
                             }
+                        }
+                    }
+                    if let Some(freq) = freq_opt {
+                        if v_abs > 200.0 && freq < 45.0 {
+                            return refuse(format!(
+                                "Datron ACV `{v} V @ {freq} Hz` requires frequency >= 45 Hz above 200 V"
+                            ));
+                        }
+                        let vhz_limit = if is_verification_3458a {
+                            DATRON_MAX_VOLT_HZ.min(HP3458A_MAX_VOLT_HZ)
+                        } else {
+                            DATRON_MAX_VOLT_HZ
+                        };
+                        if v_abs * freq > vhz_limit * RANGE_TOL {
+                            return refuse(format!(
+                                "Datron ACV `{v} V @ {freq} Hz` exceeds {vhz_limit:.1e} V*Hz limit"
+                            ));
                         }
                     }
                 }
@@ -2688,7 +2777,7 @@ where
         let max_i = if is_verification_3458a {
             HP3458A_MAX_DIRECT_AMPS
         } else {
-            20.0
+            11.0
         };
         if is_verification_3458a && has_r6 && has_cardinal_fs {
             return refuse(
@@ -2696,13 +2785,58 @@ where
                     .into(),
             );
         }
+        if has_f3 {
+            if let Some(freq) = freq_opt {
+                if freq <= 0.0 || !freq.is_finite() {
+                    return refuse(format!(
+                        "Datron ACI frequency `{freq} Hz` must be finite and > 0"
+                    ));
+                }
+                let (f_min, f_max) = match range_code {
+                    Some(1) => (10.0, 5_000.0),
+                    Some(2..=4) => (10.0, 20_000.0),
+                    Some(5) => (10.0, 5_000.0),
+                    Some(6) => (45.0, 5_000.0),
+                    _ => (10.0, 20_000.0),
+                };
+                if freq < f_min || freq > f_max {
+                    return refuse(format!(
+                        "Datron ACI frequency `{freq} Hz` out of range [{f_min}, {f_max}] Hz for range {:?}",
+                        range_code
+                    ));
+                }
+            }
+        }
         for tok in tokens {
             if let DatronR2d2Token::M(amps_ref) = tok {
                 let amps = *amps_ref;
+                if has_f3 && amps < 0.0 {
+                    return refuse(format!(
+                        "Datron ACI amplitude `{amps} A` cannot be negative"
+                    ));
+                }
                 if amps.abs() > max_i {
                     return refuse(format!(
                         "Datron current `{amps} A` exceeds {max_i} A safety limit"
                     ));
+                }
+                if let Some(r) = range_code {
+                    let range_max = match r {
+                        1 => Some(1.999999e-4),
+                        2 => Some(1.999999e-3),
+                        3 => Some(1.999999e-2),
+                        4 => Some(0.1999999),
+                        5 => Some(2.0),
+                        6 => Some(11.0),
+                        _ => None,
+                    };
+                    if let Some(rmax) = range_max {
+                        if amps.abs() > rmax * RANGE_TOL {
+                            return refuse(format!(
+                                "Datron current `{amps} A` exceeds R{r} maximum ({rmax} A)"
+                            ));
+                        }
+                    }
                 }
             }
         }

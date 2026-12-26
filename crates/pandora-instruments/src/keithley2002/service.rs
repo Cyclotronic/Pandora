@@ -66,31 +66,69 @@ pub enum Keithley2002CalStep {
 }
 
 impl Keithley2002CalStep {
-    /// Returns the exact SCPI calibration command from `2002-905-01` Table 2-1.
+    /// Returns the exact SCPI calibration command from `2002-905-01` Table 2-1, enforcing the
+    /// Calibration Manual Table 3-2 (p. 3-6) and p. 3-11 acceptance windows on every step.
     pub fn scpi_command(self) -> Result<String, Keithley2002Error> {
-        let fmt_val = |v: f64, label: &str| -> Result<String, Keithley2002Error> {
-            if !v.is_finite() || v <= 0.0 {
+        let fmt_val = |v: f64,
+                       min_v: f64,
+                       max_v: f64,
+                       label: &str|
+         -> Result<String, Keithley2002Error> {
+            if !v.is_finite() || !(min_v..=max_v).contains(&v) {
                 return Err(Keithley2002Error::InvalidParameter(format!(
-                    "Calibration value for {label} must be finite and > 0, got {v}"
+                    "Calibration value for {label} ({v:E}) out of documented window [{min_v:E}, {max_v:E}]"
                 )));
             }
             Ok(format!("{v:.9E}"))
         };
         match self {
             Self::Zero => Ok(":CAL:PROT:DC:ZERO".to_string()),
-            Self::V2(v) => Ok(format!(":CAL:PROT:DC:V2 {}", fmt_val(v, "V2")?)),
-            Self::V20(v) => Ok(format!(":CAL:PROT:DC:V20 {}", fmt_val(v, "V20")?)),
-            Self::Ohm1M(v) => Ok(format!(":CAL:PROT:DC:OHM1M {}", fmt_val(v, "OHM1M")?)),
-            Self::Ohm200k(v) => Ok(format!(":CAL:PROT:DC:OHM200K {}", fmt_val(v, "OHM200K")?)),
-            Self::Ohm20k(v) => Ok(format!(":CAL:PROT:DC:OHM20K {}", fmt_val(v, "OHM20K")?)),
-            Self::Ohm2k(v) => Ok(format!(":CAL:PROT:DC:OHM2K {}", fmt_val(v, "OHM2K")?)),
-            Self::Ohm200(v) => Ok(format!(":CAL:PROT:DC:OHM200 {}", fmt_val(v, "OHM200")?)),
-            Self::Ohm20(v) => Ok(format!(":CAL:PROT:DC:OHM20 {}", fmt_val(v, "OHM20")?)),
-            Self::A200u(v) => Ok(format!(":CAL:PROT:DC:A200U {}", fmt_val(v, "A200U")?)),
-            Self::A2m(v) => Ok(format!(":CAL:PROT:DC:A2M {}", fmt_val(v, "A2M")?)),
-            Self::A20m(v) => Ok(format!(":CAL:PROT:DC:A20M {}", fmt_val(v, "A20M")?)),
-            Self::A200m(v) => Ok(format!(":CAL:PROT:DC:A200M {}", fmt_val(v, "A200M")?)),
-            Self::A2(v) => Ok(format!(":CAL:PROT:DC:A2 {}", fmt_val(v, "A2")?)),
+            Self::V2(v) => Ok(format!(":CAL:PROT:DC:V2 {}", fmt_val(v, 0.95, 2.05, "V2")?)),
+            Self::V20(v) => Ok(format!(
+                ":CAL:PROT:DC:V20 {}",
+                fmt_val(v, 9.5, 20.5, "V20")?
+            )),
+            Self::Ohm1M(v) => Ok(format!(
+                ":CAL:PROT:DC:OHM1M {}",
+                fmt_val(v, 0.95e6, 1.05e6, "OHM1M")?
+            )),
+            Self::Ohm200k(v) => Ok(format!(
+                ":CAL:PROT:DC:OHM200K {}",
+                fmt_val(v, 95.0e3, 205.0e3, "OHM200K")?
+            )),
+            Self::Ohm20k(v) => Ok(format!(
+                ":CAL:PROT:DC:OHM20K {}",
+                fmt_val(v, 9.5e3, 20.5e3, "OHM20K")?
+            )),
+            Self::Ohm2k(v) => Ok(format!(
+                ":CAL:PROT:DC:OHM2K {}",
+                fmt_val(v, 950.0, 2050.0, "OHM2K")?
+            )),
+            Self::Ohm200(v) => Ok(format!(
+                ":CAL:PROT:DC:OHM200 {}",
+                fmt_val(v, 95.0, 205.0, "OHM200")?
+            )),
+            Self::Ohm20(v) => Ok(format!(
+                ":CAL:PROT:DC:OHM20 {}",
+                fmt_val(v, 9.5, 20.5, "OHM20")?
+            )),
+            Self::A200u(v) => Ok(format!(
+                ":CAL:PROT:DC:A200U {}",
+                fmt_val(v, 95.0e-6, 205.0e-6, "A200U")?
+            )),
+            Self::A2m(v) => Ok(format!(
+                ":CAL:PROT:DC:A2M {}",
+                fmt_val(v, 0.95e-3, 2.05e-3, "A2M")?
+            )),
+            Self::A20m(v) => Ok(format!(
+                ":CAL:PROT:DC:A20M {}",
+                fmt_val(v, 9.5e-3, 20.5e-3, "A20M")?
+            )),
+            Self::A200m(v) => Ok(format!(
+                ":CAL:PROT:DC:A200M {}",
+                fmt_val(v, 95.0e-3, 205.0e-3, "A200M")?
+            )),
+            Self::A2(v) => Ok(format!(":CAL:PROT:DC:A2 {}", fmt_val(v, 0.95, 2.05, "A2")?)),
             Self::Open => Ok(":CAL:PROT:DC:OPEN".to_string()),
             Self::AcSelfCal => Ok(":CAL:UNPR:ACC".to_string()),
         }

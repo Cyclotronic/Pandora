@@ -78,6 +78,7 @@ fn program_extsense_clears_off_before_100mohm_and_enables_on_after_1ohm_out() {
     //    never trips V1.4 Fault 835 (`Can't Use Ext Sense On Selected Range`), and stays OFF after!
     let (mock, cmds) = MockSession::new(vec![
         "0",                    // ISR? inside standby()
+        "OHM19M",               // RANGE? inside disable_rcomp_if_applicable() (live_state is None)
         "OHM100M",              // RANGE? immediately after OUT
         "0",                    // FAULT?
         "+1.0000120E+08,OHM,0", // OUT?
@@ -111,6 +112,7 @@ fn program_extsense_clears_off_before_100mohm_and_enables_on_after_1ohm_out() {
     //    `100 MOhm` into 4W Ohms switches function/range BEFORE enabling external sense!
     let (mock_1r, cmds_1r) = MockSession::new(vec![
         "0",                    // ISR? inside standby()
+        "DC220MV",              // RANGE? inside disable_rcomp_if_applicable() (live_state is None)
         "OHM1",                 // RANGE? immediately after OUT
         "0",                    // FAULT?
         "+1.0000150E+00,OHM,0", // OUT?
@@ -769,11 +771,31 @@ fn rcomp_clears_off_before_100kohm_preventing_fault_836_and_restores_idle() {
         "RCOMP OFF must precede EXTSENSE OFF and OUT: {tx_cmds:?}"
     );
 
-    // 3. Safe-idle restore & disconnect_local also clear RCOMP OFF
+    // 3. Safe-idle restore & disconnect_local clear RCOMP OFF when on a <= 19 kOhm resistance range,
+    //    and do NOT send RCOMP OFF when on non-resistance or >= 100 kOhm ranges.
+    drv.program_and_verify_output(CalFunction::Resistance2W, 10e3, 0.0, false, false, false)
+        .unwrap();
     bench.lock().calibrator.rcomp = true;
     drv.restore_safe_idle_state().unwrap();
     assert!(!bench.lock().calibrator.rcomp);
 
+    // After restore_safe_idle_state(), active range is DCV (0 V), so disconnect_local must NOT emit RCOMP OFF.
+    while rx.try_recv().is_ok() {}
+    drv.disconnect_local().unwrap();
+    let mut dc_disconnect_cmds = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if ev.direction == BusDirection::Tx {
+            dc_disconnect_cmds.push(ev.payload);
+        }
+    }
+    assert!(
+        !dc_disconnect_cmds.iter().any(|c| c.starts_with("RCOMP")),
+        "RCOMP OFF must not be sent in DCV function: {dc_disconnect_cmds:?}"
+    );
+
+    // Re-enter 10 kOhm resistance with RCOMP ON and verify disconnect_local clears it.
+    drv.program_and_verify_output(CalFunction::Resistance2W, 10e3, 0.0, false, false, false)
+        .unwrap();
     bench.lock().calibrator.rcomp = true;
     drv.disconnect_local().unwrap();
     assert!(!bench.lock().calibrator.rcomp);
@@ -915,13 +937,14 @@ fn wideband_output_uses_wband_on_and_checks_fault_queue() {
     // 1. Happy path: sends documented `WBAND ON; *WAI` and checks `FAULT?` immediately after.
     let (mock, cmds) = MockSession::new(vec![
         "0",                      // ISR? inside standby()
-        "0",                      // FAULT? immediately after WBAND ON; *WAI
-        "WB1_1V",                 // RANGE? immediately after OUT
-        "0",                      // FAULT? after full program
+        "DC11V",  // RANGE? inside disable_rcomp_if_applicable() (live_state is None)
+        "0",      // FAULT? immediately after WBAND ON; *WAI
+        "WB1_1V", // RANGE? immediately after OUT
+        "0",      // FAULT? after full program
         "+1.000000E+00,V,100000", // OUT?
-        "WB1_1V",                 // RANGE?
-        "0",                      // ISR? (extsense = 0, stby)
-        "400.0,PPM,99",           // UNCERT?
+        "WB1_1V", // RANGE?
+        "0",      // ISR? (extsense = 0, stby)
+        "400.0,PPM,99", // UNCERT?
     ]);
     let mut drv = Fluke5700Driver::new(Box::new(mock));
     let st = drv
@@ -952,6 +975,7 @@ fn wideband_output_uses_wband_on_and_checks_fault_queue() {
     // 2. Fault path: if `WBAND ON` fails (e.g. option not fitted), abort before `OUT`.
     let (mock_err, cmds_err) = MockSession::new(vec![
         "0",                   // ISR? inside standby()
+        "DC11V",               // RANGE? inside disable_rcomp_if_applicable() (live_state is None)
         "2203",                // FAULT? after WBAND ON
         "\"Invalid command\"", // EXPLAIN? 2203
         "0",                   // FAULT? drain end

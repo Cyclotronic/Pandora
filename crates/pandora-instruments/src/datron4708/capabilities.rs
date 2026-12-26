@@ -206,8 +206,8 @@ pub(super) const fn datron_range_lsb_exp10(func: DatronFunction, range_code: u8)
             _ => None,
         },
         DatronFunction::AcVolts => match range_code {
-            2 => Some(-9),
-            3 => Some(-8),
+            2 => Some(-7),
+            3 => Some(-7),
             4 => Some(-7),
             5 => Some(-6),
             6 => Some(-5),
@@ -226,4 +226,184 @@ pub(super) const fn datron_range_lsb_exp10(func: DatronFunction, range_code: u8)
         },
         DatronFunction::Resistance => None,
     }
+}
+
+/// Validates a Datron 4708 / 4808 output request against the documented per-range amplitude,
+/// frequency, and Volt-Hertz (`<= 2.0e7 V*Hz`) envelopes from the 4708/4808 Operator Manuals.
+pub fn validate_datron_output_limits(
+    model: Option<super::DatronModel>,
+    func: DatronFunction,
+    range_code: u8,
+    amplitude: Option<f64>,
+    freq_hz: Option<f64>,
+) -> Result<(), DatronError> {
+    const RANGE_TOL: f64 = 1.0 + 1e-9;
+    const MAX_VOLT_HZ: f64 = 2.0e7;
+
+    match func {
+        DatronFunction::DcVolts => {
+            let max_v = match range_code {
+                1 => 1.9999e-4,
+                2 => 1.99999e-3,
+                3 => 1.999999e-2,
+                4 => 0.19999999,
+                5 => 1.9999999,
+                6 => 19.999999,
+                7 => 199.99999,
+                8 => 1100.0,
+                _ => {
+                    return Err(DatronError::InvalidParameter(format!(
+                        "Datron DCV range R{range_code} is invalid (expected R1..R8)"
+                    )));
+                }
+            };
+            if let Some(v) = amplitude {
+                if !v.is_finite() {
+                    return Err(DatronError::InvalidParameter(
+                        "non-finite Datron DCV amplitude".into(),
+                    ));
+                }
+                if v.abs() > max_v * RANGE_TOL {
+                    return Err(DatronError::InvalidParameter(format!(
+                        "Datron DCV amplitude {v} V exceeds R{range_code} maximum ({max_v} V)"
+                    )));
+                }
+            }
+            if let Some(f) = freq_hz {
+                if !f.is_finite() || f != 0.0 {
+                    return Err(DatronError::InvalidParameter(format!(
+                        "Datron DCV does not accept non-zero frequency ({f} Hz)"
+                    )));
+                }
+            }
+        }
+        DatronFunction::AcVolts => {
+            let (max_v, f_min, f_max) = match range_code {
+                2 => (1.9999e-3, 10.0, 1_000_000.0),
+                3 => (1.99999e-2, 10.0, 1_000_000.0),
+                4 => (0.1999999, 10.0, 1_000_000.0),
+                5 => (1.999999, 10.0, 1_000_000.0),
+                6 => (19.99999, 10.0, 1_000_000.0),
+                7 => (199.9999, 10.0, 200_000.0),
+                8 => (1100.0, 45.0, 100_000.0),
+                _ => {
+                    return Err(DatronError::InvalidParameter(format!(
+                        "Datron ACV range R{range_code} is invalid (expected R2..R8)"
+                    )));
+                }
+            };
+            if let Some(v) = amplitude {
+                if !v.is_finite() || v < 0.0 {
+                    return Err(DatronError::InvalidParameter(format!(
+                        "Datron ACV amplitude `{v} V` must be finite and >= 0"
+                    )));
+                }
+                if v > max_v * RANGE_TOL {
+                    return Err(DatronError::InvalidParameter(format!(
+                        "Datron ACV amplitude {v} V exceeds R{range_code} maximum ({max_v} V)"
+                    )));
+                }
+            }
+            if let Some(f) = freq_hz {
+                if !f.is_finite() || f < f_min || f > f_max {
+                    return Err(DatronError::InvalidParameter(format!(
+                        "Datron ACV frequency {f} Hz out of R{range_code} bounds [{f_min}, {f_max}] Hz"
+                    )));
+                }
+                if let Some(v) = amplitude {
+                    if v * f > MAX_VOLT_HZ * RANGE_TOL {
+                        return Err(DatronError::InvalidParameter(format!(
+                            "Datron ACV {v} V @ {f} Hz exceeds {MAX_VOLT_HZ:.1e} V*Hz limit"
+                        )));
+                    }
+                }
+            }
+        }
+        DatronFunction::DcCurrent => {
+            if matches!(model, Some(super::DatronModel::Datron4708)) && range_code == 6 {
+                return Err(DatronError::InvalidParameter(
+                    "Datron 4708 does not support R6 (10 A) current range".into(),
+                ));
+            }
+            let max_i = match range_code {
+                1 => 1.999999e-4,
+                2 => 1.999999e-3,
+                3 => 1.999999e-2,
+                4 => 0.1999999,
+                5 => 2.0,
+                6 => 11.0,
+                _ => {
+                    return Err(DatronError::InvalidParameter(format!(
+                        "Datron DCI range R{range_code} is invalid (expected R1..R6)"
+                    )));
+                }
+            };
+            if let Some(i) = amplitude {
+                if !i.is_finite() {
+                    return Err(DatronError::InvalidParameter(
+                        "non-finite Datron DCI amplitude".into(),
+                    ));
+                }
+                if i.abs() > max_i * RANGE_TOL {
+                    return Err(DatronError::InvalidParameter(format!(
+                        "Datron DCI amplitude {i} A exceeds R{range_code} maximum ({max_i} A)"
+                    )));
+                }
+            }
+            if let Some(f) = freq_hz {
+                if !f.is_finite() || f != 0.0 {
+                    return Err(DatronError::InvalidParameter(format!(
+                        "Datron DCI does not accept non-zero frequency ({f} Hz)"
+                    )));
+                }
+            }
+        }
+        DatronFunction::AcCurrent => {
+            if matches!(model, Some(super::DatronModel::Datron4708)) && range_code == 6 {
+                return Err(DatronError::InvalidParameter(
+                    "Datron 4708 does not support R6 (10 A) current range".into(),
+                ));
+            }
+            let (max_i, f_min, f_max) = match range_code {
+                1 => (1.999999e-4, 10.0, 5_000.0),
+                2 => (1.999999e-3, 10.0, 20_000.0),
+                3 => (1.999999e-2, 10.0, 20_000.0),
+                4 => (0.1999999, 10.0, 20_000.0),
+                5 => (2.0, 10.0, 5_000.0),
+                6 => (11.0, 45.0, 5_000.0),
+                _ => {
+                    return Err(DatronError::InvalidParameter(format!(
+                        "Datron ACI range R{range_code} is invalid (expected R1..R6)"
+                    )));
+                }
+            };
+            if let Some(i) = amplitude {
+                if !i.is_finite() || i < 0.0 {
+                    return Err(DatronError::InvalidParameter(format!(
+                        "Datron ACI amplitude `{i} A` must be finite and >= 0"
+                    )));
+                }
+                if i > max_i * RANGE_TOL {
+                    return Err(DatronError::InvalidParameter(format!(
+                        "Datron ACI amplitude {i} A exceeds R{range_code} maximum ({max_i} A)"
+                    )));
+                }
+            }
+            if let Some(f) = freq_hz {
+                if !f.is_finite() || f < f_min || f > f_max {
+                    return Err(DatronError::InvalidParameter(format!(
+                        "Datron ACI frequency {f} Hz out of R{range_code} bounds [{f_min}, {f_max}] Hz"
+                    )));
+                }
+            }
+        }
+        DatronFunction::Resistance => {
+            if !(1..=9).contains(&range_code) {
+                return Err(DatronError::InvalidParameter(format!(
+                    "Datron Resistance range R{range_code} is invalid (expected R1..R9)"
+                )));
+            }
+        }
+    }
+    Ok(())
 }

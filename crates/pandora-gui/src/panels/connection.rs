@@ -2909,7 +2909,7 @@ impl ConnectionPanel {
                             }
                             ui.label(
                                 RichText::new(if is_datron {
-                                    "Read-only check (K0L0Q2=, V3=, V2=, X8=, ID?, FUNC?, TEMP?)."
+                                    "Read-only check (Datron: K0=, L0=, Q2=, V3=, V2=, X8=; Reference DMM identity & status)."
                                 } else {
                                     "Read-only check (*IDN?, *OPT?, ISR?, ID?, FUNC?, TEMP?)."
                                 })

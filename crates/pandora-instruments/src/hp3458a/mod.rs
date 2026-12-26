@@ -59,6 +59,7 @@ pub struct Hp3458ADriver {
     ocomp_delay_secs: f64,
     ocomp_active_now: bool,
     ac_aperture_secs: f64,
+    acal_security_code: Option<String>,
 }
 
 impl Hp3458ADriver {
@@ -133,7 +134,18 @@ impl Hp3458ADriver {
             ocomp_delay_secs: 0.2,
             ocomp_active_now: false,
             ac_aperture_secs: 0.01,
+            acal_security_code: None,
         }
+    }
+
+    /// Configures an optional security code sent with `ACAL <type>,<code>` when the 3458A's
+    /// autocal security is enabled (`03458-90014` `ACAL` / `SECURE`).
+    pub fn set_acal_security_code(&mut self, code: Option<String>) {
+        self.acal_security_code = code.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
+
+    pub fn acal_security_code(&self) -> Option<&str> {
+        self.acal_security_code.as_deref()
     }
 
     /// Configures the HP 3458A ACV/ACI aperture integration time in seconds (`5e-7 ..= 1.0` s,

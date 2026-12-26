@@ -767,3 +767,158 @@ fn datron_acv_r2_1mv_keep_alive_and_freq_only_stay_live_without_o0() {
     assert_eq!(v_50k.status.range_code, 5);
     assert!((v_50k.readback_value - 1.0).abs() < 1e-4);
 }
+
+#[test]
+fn datron_enforces_manual_limits_resolution_readback_guards_and_all_34_missing_codes() {
+    // 1. ACV R2 (4.5d, 100 nV LSB) and R3 (5.5d, 100 nV LSB) never emit 6.5 digits
+    assert_eq!(
+        format_datron_m_for_range(DatronFunction::AcVolts, 2, 1.234567e-3),
+        "+0.0012346"
+    );
+    assert_eq!(
+        format_datron_m_for_range(DatronFunction::AcVolts, 3, 12.345678e-3),
+        "+0.0123457"
+    );
+
+    // 2. Impossible numeric replies (`7e+300`) and overload markers (`1e+38`) are rejected
+    assert!(parse_datron_value_and_legend(" +7.0000000E+300V \r\n").is_err());
+    assert!(parse_datron_value_and_legend(" +1.0000000E+38V \r\n").is_err());
+    assert!(parse_datron_value_and_legend(" -1.0000000E+38H \r\n").is_err());
+    assert!(parse_datron_value_and_legend(" +1.0000000E+01V \r\n").is_ok());
+
+    // 3. Per-range frequency, amplitude, and V*Hz limits rejected before touching the bus
+    assert!(validate_datron_output_limits(
+        Some(DatronModel::Datron4708),
+        DatronFunction::AcVolts,
+        7,
+        Some(100.0),
+        Some(1_000_000.0), // 1 MHz on 100 V range
+    )
+    .is_err());
+    assert!(validate_datron_output_limits(
+        Some(DatronModel::Datron4708),
+        DatronFunction::AcVolts,
+        7,
+        Some(101.0),
+        Some(200_000.0), // 2.02e7 V*Hz > 2.0e7 V*Hz
+    )
+    .is_err());
+    assert!(validate_datron_output_limits(
+        Some(DatronModel::Datron4708),
+        DatronFunction::AcVolts,
+        8,
+        Some(500.0),
+        Some(10.0), // < 45 Hz on 1000 V range
+    )
+    .is_err());
+    assert!(validate_datron_output_limits(
+        Some(DatronModel::Datron4708),
+        DatronFunction::AcVolts,
+        8,
+        Some(500.0),
+        Some(200_000.0), // > 100 kHz on 1000 V range
+    )
+    .is_err());
+    assert!(validate_datron_output_limits(
+        Some(DatronModel::Datron4708),
+        DatronFunction::AcVolts,
+        7,
+        Some(100.0),
+        Some(200_000.0), // 2.0e7 V*Hz exactly allowed
+    )
+    .is_ok());
+
+    // 4. WriteGate enforces the same Datron limits outside VerificationOutput (ExtendedStandardOutput)
+    let ext_hv = WriteGateMode::ExtendedStandardOutput {
+        allow_hv_above_100v: true,
+    };
+    assert!(pandora_transport::gate::check_gate("O0F1R7M100.0H1000000.0=", ext_hv).is_err());
+    assert!(pandora_transport::gate::check_gate("O0F1R7M101.0H200000.0=", ext_hv).is_err());
+    assert!(pandora_transport::gate::check_gate("O0F1R8M500.0H10.0=", ext_hv).is_err());
+    assert!(pandora_transport::gate::check_gate("O0F1R8M500.0H200000.0=", ext_hv).is_err());
+    assert!(pandora_transport::gate::check_gate("O0F1R8M500.0H1000.0=", ext_hv).is_ok());
+
+    // 5. All 34 newly added documented R2D2 codes build and execute cleanly against SimDatronState
+    let bench = Arc::new(Mutex::new(SimBench::new()));
+    let monitor = BusMonitor::new();
+    let mut sess = SimSession::with_monitor(
+        "datron4808",
+        EndpointConfig::Simulated {
+            profile: "4808".into(),
+            pad: 16,
+        },
+        WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_100v: true,
+        },
+        bench,
+        16,
+        monitor,
+    );
+    let mut drv = Datron4708Driver::new(&mut sess);
+    drv.identify().unwrap();
+    drv.set_boost_control(DatronBoostControl::Off).unwrap();
+    drv.set_boost_control(DatronBoostControl::On).unwrap();
+    drv.set_hv_delay_mode(DatronHvDelayMode::DelayActive)
+        .unwrap();
+    drv.set_hv_delay_mode(DatronHvDelayMode::DelayOverride)
+        .unwrap();
+    drv.set_guard_mode(DatronGuardMode::Remote).unwrap();
+    drv.set_guard_mode(DatronGuardMode::Local).unwrap();
+    for term in [
+        DatronTerminator::CrLf,
+        DatronTerminator::CrEoi,
+        DatronTerminator::Cr,
+        DatronTerminator::LfEoi,
+        DatronTerminator::Lf,
+        DatronTerminator::EoiOnly,
+        DatronTerminator::None,
+        DatronTerminator::CrLfEoi,
+    ] {
+        drv.set_terminator(term).unwrap();
+    }
+    for notation in [
+        DatronNotation::SciNoLegend,
+        DatronNotation::EngWithLegend,
+        DatronNotation::EngNoLegend,
+        DatronNotation::SciWithLegend,
+    ] {
+        drv.set_notation(notation).unwrap();
+    }
+    for mask in [
+        DatronSrqMask::AllStates,
+        DatronSrqMask::OverloadOrFailOnly,
+        DatronSrqMask::Disabled,
+    ] {
+        drv.set_srq_mask(mask).unwrap();
+    }
+    for spot in [
+        DatronSpotFrequency::Spot1,
+        DatronSpotFrequency::Spot2,
+        DatronSpotFrequency::Spot3,
+        DatronSpotFrequency::Spot4,
+        DatronSpotFrequency::Spot5,
+        DatronSpotFrequency::Cancel,
+    ] {
+        drv.select_spot_frequency(spot).unwrap();
+    }
+    for slot in 1..=5 {
+        let hz = drv.query_spot_frequency(slot).unwrap();
+        assert!(hz > 0.0);
+    }
+    let _ = drv.query_cal_store(7).unwrap();
+    let _ = drv.query_cal_store(9).unwrap();
+    drv.select_wideband_ac().unwrap();
+
+    // Calibration triggers C6, C7, C8 work under W1 + CalibrationUnlocked
+    drv.run_autocal_step(&DatronAutocalStepRequest::EnableCalMode)
+        .unwrap();
+    for trig in [
+        DatronCalTrigger::Cal6,
+        DatronCalTrigger::Cal7,
+        DatronCalTrigger::Cal8,
+    ] {
+        drv.send_cal_trigger(trig).unwrap();
+    }
+    drv.run_autocal_step(&DatronAutocalStepRequest::DisableCalMode)
+        .unwrap();
+}

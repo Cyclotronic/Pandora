@@ -138,6 +138,16 @@ impl Keithley2002MemoryOption {
         }
     }
 
+    /// Maximum number of readings configurable via `:TRACe:POINts` (`2002-900-01` p. 3-148:
+    /// 2..=404 standard 8 kB, 2..=1381 MEM1 32 kB, 2..=5980 MEM2 128 kB).
+    pub const fn max_trace_points(self) -> usize {
+        match self {
+            Self::Standard8k => 404,
+            Self::Mem1_32k => 1381,
+            Self::Mem2_128k => 5980,
+        }
+    }
+
     /// Whether the reading buffer is battery-backed non-volatile RAM.
     pub const fn is_nonvolatile(self) -> bool {
         !matches!(self, Self::Standard8k)
@@ -433,6 +443,17 @@ impl Keithley2002AcDetector {
             Self::Lfrms => "LFRMS",
         }
     }
+
+    /// Returns `true` when this detector keyword is documented for `func` (`2002-900-01` §3.18.8).
+    /// `:SENS:VOLT:AC:DET:FUNC` accepts `RMS`, `AVER`, `PEAK`, and `LFRMS`, whereas
+    /// `:SENS:CURR:AC:DET:FUNC` accepts only `RMS` and `AVER`.
+    pub const fn is_valid_for_function(self, func: Keithley2002Function) -> bool {
+        match func {
+            Keithley2002Function::AcVolts => true,
+            Keithley2002Function::AcCurrent => matches!(self, Self::Rms | Self::Average),
+            _ => false,
+        }
+    }
 }
 
 /// RTD sensor type (`:SENSe:TEMPerature:RTD:TYPE`).
@@ -491,16 +512,14 @@ impl Keithley2002ThermocoupleType {
     }
 }
 
-/// Data elements selectable in `:FORMat:ELEMents`.
+/// Data elements selectable in `:FORMat:ELEMents` (`2002-900-01` §3.15).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Keithley2002DataElement {
     Reading,
     Units,
     ReadingNumber,
-    Timestamp,
     Channel,
-    Limits,
 }
 
 impl Keithley2002DataElement {
@@ -509,9 +528,7 @@ impl Keithley2002DataElement {
             Self::Reading => "READ",
             Self::Units => "UNIT",
             Self::ReadingNumber => "RNUM",
-            Self::Timestamp => "TST",
             Self::Channel => "CHAN",
-            Self::Limits => "LIM",
         }
     }
 }

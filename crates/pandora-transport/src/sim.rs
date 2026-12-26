@@ -2603,6 +2603,7 @@ impl SimDatronState {
         // Hardware internal execution order:
         // K -> L -> Q -> W -> I -> O0 -> G -> D -> F -> R -> M -> A -> S -> H -> T -> O1 -> C -> P -> U -> V -> X
         match tok {
+            DatronR2d2Token::B(_) => 1,
             DatronR2d2Token::K(_) => 1,
             DatronR2d2Token::L(_) => 2,
             DatronR2d2Token::Q(_) => 3,
@@ -2736,8 +2737,8 @@ impl SimDatronState {
                     _ => None,
                 },
                 1 => match self.range_code {
-                    2 => Some(-9),
-                    3 => Some(-8),
+                    2 => Some(-7),
+                    3 => Some(-7),
                     4 => Some(-7),
                     5 => Some(-6),
                     6 => Some(-5),
@@ -2799,6 +2800,7 @@ impl SimDatronState {
 
         for tok in tokens {
             match tok {
+                DatronR2d2Token::B(_) => {}
                 DatronR2d2Token::K(k) => self.terminator_k = k,
                 DatronR2d2Token::L(l) => self.notation_l = l,
                 DatronR2d2Token::Q(q) => self.srq_mask_q = q,
@@ -2833,7 +2835,7 @@ impl SimDatronState {
                 DatronR2d2Token::F(f) => {
                     let opt_ok = match f {
                         0 => true,
-                        1 => self.opt_acv_installed,
+                        1 | 5 => self.opt_acv_installed,
                         2 | 3 => self.opt_current_installed,
                         4 => self.opt_ohms_installed,
                         _ => false,
@@ -3011,8 +3013,32 @@ impl SimDatronState {
                     }
                 }
                 DatronR2d2Token::H(freq) => {
-                    if !(10.0..=1_000_000.0).contains(&freq) && freq != 0.0 {
+                    let (f_min, f_max) = match self.func {
+                        1 => match self.range_code {
+                            7 => (10.0, 200_000.0),
+                            8 => (45.0, 100_000.0),
+                            _ => (10.0, 1_000_000.0),
+                        },
+                        3 => match self.range_code {
+                            1 => (10.0, 5_000.0),
+                            2..=4 => (10.0, 20_000.0),
+                            5 => (10.0, 5_000.0),
+                            6 => (45.0, 5_000.0),
+                            _ => (10.0, 20_000.0),
+                        },
+                        _ => (10.0, 1_000_000.0),
+                    };
+                    if freq != 0.0 && (!(f_min..=f_max).contains(&freq) || !freq.is_finite()) {
                         abort_error = true;
+                        abort_fail_code = Some(7);
+                        break;
+                    }
+                    if self.func == 1
+                        && freq > 0.0
+                        && self.programmed_value.abs() * freq > 2.0e7 * (1.0 + 1e-9)
+                    {
+                        abort_error = true;
+                        abort_fail_code = Some(7);
                         break;
                     }
                     self.spot_t = 0;
@@ -3847,9 +3873,17 @@ impl Sim3458AState {
                 }
             }
             "ACAL" => {
-                let up = arg_raw.to_uppercase();
+                let mut parts = arg_raw.splitn(2, ',');
+                let kind_up = parts.next().unwrap_or("").trim().to_uppercase();
+                let sec_opt = parts.next().map(str::trim).filter(|s| !s.is_empty());
+                if let Some(code) = sec_opt {
+                    if !code.chars().all(|c| c.is_ascii_alphanumeric()) {
+                        self.push_error(106, "INVALID SECURITY CODE");
+                        return;
+                    }
+                }
                 if matches!(
-                    up.as_str(),
+                    kind_up.as_str(),
                     "" | "ALL" | "DCV" | "OHMS" | "AC" | "1" | "2" | "3" | "0" | "4"
                 ) {
                     if self.sim_hours_per_acal > 0.0 {
@@ -3857,7 +3891,7 @@ impl Sim3458AState {
                     }
                     let acal_temp = self.current_simulated_temp_c(ambient_temp_c);
                     self.last_acal_temp_c = Some(acal_temp);
-                    match up.as_str() {
+                    match kind_up.as_str() {
                         "" | "ALL" | "0" => {
                             self.last_acal_dcv_temp_c = Some(acal_temp);
                             self.last_acal_ohms_temp_c = Some(acal_temp);
@@ -3876,7 +3910,7 @@ impl Sim3458AState {
                     }
                     // On real 3458A hardware, `CAL? 72` updates in CalRAM only when `ACAL DCV`
                     // (`1`) or `ACAL ALL` (`0` / bare `ACAL`) executes.
-                    if matches!(up.as_str(), "" | "ALL" | "DCV" | "0" | "1") {
+                    if matches!(kind_up.as_str(), "" | "ALL" | "DCV" | "0" | "1") {
                         let days = self.sim_elapsed_hours / 24.0;
                         let dt_c = acal_temp - self.internal_temp_base_c;
                         let acal_noise_ppm = self.rng.gauss(0.0, 0.025);

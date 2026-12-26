@@ -865,3 +865,70 @@ fn simulator_end_to_end_identify_configure_read_and_cal_status_through_write_gat
 
     drv.park_safe_1000v().expect("park simulated K2002 safely");
 }
+
+#[test]
+fn keithley2002_enforces_manual_cal_windows_digits_trace_points_and_ac_detectors() {
+    // 1. Calibration step windows (2002-905-01 Table 3-2 p. 3-6 & p. 3-11)
+    assert!(Keithley2002CalStep::V2(2.0).scpi_command().is_ok());
+    assert!(Keithley2002CalStep::V2(0.5).scpi_command().is_err());
+    assert!(Keithley2002CalStep::V2(2.5).scpi_command().is_err());
+
+    assert!(Keithley2002CalStep::V20(20.0).scpi_command().is_ok());
+    assert!(Keithley2002CalStep::V20(5.0).scpi_command().is_err());
+
+    assert!(Keithley2002CalStep::Ohm1M(1.0e6).scpi_command().is_ok());
+    assert!(Keithley2002CalStep::Ohm1M(1.5e6).scpi_command().is_err());
+    assert!(Keithley2002CalStep::Ohm20(10.0).scpi_command().is_ok());
+    assert!(Keithley2002CalStep::Ohm20(50.0).scpi_command().is_err());
+
+    assert!(Keithley2002CalStep::A200u(200e-6).scpi_command().is_ok());
+    assert!(Keithley2002CalStep::A200u(500e-6).scpi_command().is_err());
+    assert!(Keithley2002CalStep::A2(1.0).scpi_command().is_ok());
+    assert!(Keithley2002CalStep::A2(0.5).scpi_command().is_err());
+    assert!(Keithley2002CalStep::A2(2.5).scpi_command().is_err());
+
+    // 2. Per-function DIGits limits: FREQ 4..=5, TEMP 4..=7, DCV 4..=9
+    assert!(build_digits_cmd(Keithley2002Function::Frequency, 5).is_ok());
+    assert!(build_digits_cmd(Keithley2002Function::Frequency, 6).is_err());
+    assert!(build_digits_cmd(Keithley2002Function::Temperature, 7).is_ok());
+    assert!(build_digits_cmd(Keithley2002Function::Temperature, 8).is_err());
+    assert!(build_digits_cmd(Keithley2002Function::DcVolts, 9).is_ok());
+
+    // 3. AC detector keywords: PEAK and LFRMS valid for VOLT:AC, rejected for CURR:AC
+    assert!(
+        build_ac_detector_cmd(Keithley2002Function::AcVolts, Keithley2002AcDetector::Peak).is_ok()
+    );
+    assert!(
+        build_ac_detector_cmd(Keithley2002Function::AcVolts, Keithley2002AcDetector::Lfrms).is_ok()
+    );
+    assert!(
+        build_ac_detector_cmd(Keithley2002Function::AcCurrent, Keithley2002AcDetector::Rms).is_ok()
+    );
+    assert!(build_ac_detector_cmd(
+        Keithley2002Function::AcCurrent,
+        Keithley2002AcDetector::Average
+    )
+    .is_ok());
+    assert!(build_ac_detector_cmd(
+        Keithley2002Function::AcCurrent,
+        Keithley2002AcDetector::Peak
+    )
+    .is_err());
+    assert!(build_ac_detector_cmd(
+        Keithley2002Function::AcCurrent,
+        Keithley2002AcDetector::Lfrms
+    )
+    .is_err());
+
+    // 4. Trace buffer point limits by memory option (2..=404 / 2..=1381 / 2..=5980)
+    assert_eq!(Keithley2002MemoryOption::Standard8k.max_trace_points(), 404);
+    assert_eq!(Keithley2002MemoryOption::Mem1_32k.max_trace_points(), 1381);
+    assert_eq!(Keithley2002MemoryOption::Mem2_128k.max_trace_points(), 5980);
+
+    let mock = MockGpibSession::new(&[]);
+    let mut drv = Keithley2002Driver::new(Box::new(mock));
+    assert!(drv.trace_configure_points(1).is_err());
+    assert!(drv.trace_configure_points(405).is_err());
+    assert!(drv.trace_configure_points(2).is_ok());
+    assert!(drv.trace_configure_points(404).is_ok());
+}

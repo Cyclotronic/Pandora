@@ -367,12 +367,11 @@ impl Fluke5700Driver {
             self.sess_mut()?.write("RANGELCK OFF; *WAI", t)?;
         }
 
-        // Always clear `RCOMP OFF` and `EXTSENSE OFF` BEFORE changing function/range so stepping
-        // from a `<= 19 kOhm` 2W-compensated range into `>= 100 kOhm` never triggers Fault 836
-        // (`Can't Use 2 Wire Comp On Selected Range`), and stepping from a 4W range into `100 MOhm`
-        // or `DC220MV` never triggers Fault 835 (`Can't Use Ext Sense On Selected Range`),
-        // then assert `EXTSENSE ON` AFTER `OUT` once the target range is active (`#4673`).
-        self.sess_mut()?.write("RCOMP OFF; *WAI", t)?;
+        // Clear `RCOMP OFF` (only when currently on a `<= 19 kOhm` resistance range where
+        // the manual defines `RCOMP`) and `EXTSENSE OFF` BEFORE changing function/range so
+        // stepping out of `<= 19 kOhm` 2W-compensated resistance or 4W ranges never triggers
+        // Fault 836/835, then assert `EXTSENSE ON` AFTER `OUT` once the target range is active.
+        self.disable_rcomp_if_applicable(t)?;
         self.sess_mut()?.write("EXTSENSE OFF; *WAI", t)?;
 
         let out_cmd = format_out(value, unit, freq_hz);

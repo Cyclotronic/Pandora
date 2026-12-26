@@ -2,11 +2,11 @@
 //! and error-queue handling.
 
 use super::{
-    Keithley2002AutozeroType, Keithley2002DataElement, Keithley2002Driver, Keithley2002Error,
-    Keithley2002FilterType, Keithley2002Function, Keithley2002LiveState, Keithley2002Options,
-    KEITHLEY2002_MAX_DIGITS, KEITHLEY2002_MAX_FILTER_COUNT, KEITHLEY2002_MAX_NPLC,
-    KEITHLEY2002_MIN_DIGITS, KEITHLEY2002_MIN_FILTER_COUNT, KEITHLEY2002_MIN_NPLC,
-    KEITHLEY2002_OVERLOAD_THRESHOLD,
+    Keithley2002AcDetector, Keithley2002AutozeroType, Keithley2002DataElement, Keithley2002Driver,
+    Keithley2002Error, Keithley2002FilterType, Keithley2002Function, Keithley2002LiveState,
+    Keithley2002Options, KEITHLEY2002_MAX_DIGITS, KEITHLEY2002_MAX_FILTER_COUNT,
+    KEITHLEY2002_MAX_NPLC, KEITHLEY2002_MIN_DIGITS, KEITHLEY2002_MIN_FILTER_COUNT,
+    KEITHLEY2002_MIN_NPLC, KEITHLEY2002_OVERLOAD_THRESHOLD,
 };
 use crate::HardwareStateCertainty;
 use chrono::Utc;
@@ -175,14 +175,21 @@ pub fn build_nplc_cmd(func: Keithley2002Function, nplc: f64) -> Result<String, K
     ))
 }
 
-/// Builds `:SENSe:<func>:DIGits <n>` with manual-verified `4..=9` (3½ to 8½ digits) bounds.
+/// Builds `:SENSe:<func>:DIGits <n>` with per-function manual-verified bounds:
+/// `4..=5` for Frequency, `4..=7` for Temperature, and `4..=9` for all other functions.
 pub fn build_digits_cmd(
     func: Keithley2002Function,
     digits: u8,
 ) -> Result<String, Keithley2002Error> {
-    if !(KEITHLEY2002_MIN_DIGITS..=KEITHLEY2002_MAX_DIGITS).contains(&digits) {
+    let max_digits = match func {
+        Keithley2002Function::Frequency => 5,
+        Keithley2002Function::Temperature => 7,
+        _ => KEITHLEY2002_MAX_DIGITS,
+    };
+    if !(KEITHLEY2002_MIN_DIGITS..=max_digits).contains(&digits) {
         return Err(Keithley2002Error::InvalidParameter(format!(
-            "Digits {digits} out of Keithley 2002 range [{KEITHLEY2002_MIN_DIGITS}, {KEITHLEY2002_MAX_DIGITS}]"
+            "Digits {digits} out of Keithley 2002 {:?} range [{KEITHLEY2002_MIN_DIGITS}, {max_digits}]",
+            func
         )));
     }
     let prefix = func.scpi_sense_prefix();
@@ -193,6 +200,27 @@ pub fn build_digits_cmd(
             ":SENS:{prefix}:DIG:AUTO OFF; :SENS:{prefix}:DIG {digits}"
         ))
     }
+}
+
+/// Builds `:SENSe:<VOLT:AC|CURR:AC>:DETector:FUNCtion <tok>`, enforcing that `PEAK` and `LFRMS`
+/// are accepted only for AC Voltage (`:SENS:CURR:AC:DET:FUNC` accepts only `RMS` and `AVER`).
+pub fn build_ac_detector_cmd(
+    func: Keithley2002Function,
+    detector: Keithley2002AcDetector,
+) -> Result<String, Keithley2002Error> {
+    if !detector.is_valid_for_function(func) {
+        return Err(Keithley2002Error::InvalidParameter(format!(
+            "AC detector {:?} ({}) is not valid for Keithley 2002 {:?}",
+            detector,
+            detector.scpi_token(),
+            func
+        )));
+    }
+    Ok(format!(
+        ":SENS:{}:DET:FUNC {}",
+        func.scpi_sense_prefix(),
+        detector.scpi_token()
+    ))
 }
 
 /// Builds `:SENSe:<func>:AVERage` filter configuration commands.
