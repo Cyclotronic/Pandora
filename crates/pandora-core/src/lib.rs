@@ -48,6 +48,8 @@ pub use resolved_plan::*;
 pub use settling::*;
 pub use time_axis::*;
 
+pub use engine::MAX_IN_MEMORY_CAL72_SAMPLES;
+
 /// Spawns the background calibration/GPIB engine worker thread and returns its UI channel handle.
 pub fn spawn_engine() -> EngineChannels {
     engine::spawn_engine()

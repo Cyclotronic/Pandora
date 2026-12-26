@@ -4659,6 +4659,7 @@ impl Cal5700App {
                     slot_id: s.slot_id.clone(),
                     label: s.label.clone(),
                     enabled: s.enabled,
+                    csv_path: s.csv_path.clone(),
                     samples: s.samples.clone(),
                     samples_epoch: 1,
                     analysis: s.analysis.clone(),

@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.134] - 2026-12-26
+
+### Fixed
+- **HP 3458A Long-Session Flat Memory Footprint (`pandora-core`, `pandora-gui`)**:
+  - Reduced the per-slot in-memory `Cal72Sample` cap (`MAX_IN_MEMORY_CAL72_SAMPLES`) from `4,096` to `128` samples and replaced naive front-draining with time-span-preserving two-tier compaction (`compact_cal72_history_to`): Day-1 baseline (`index 0`), the newest `64` polls at full 1:1 resolution, and `63` evenly spaced historical samples across the full session span are retained in RAM while pre-push compaction and capacity shrinking keep memory strictly flat over multi-month continuous logging.
+  - Preserved monotonic lossless total sample counts (`total_sample_counts` in `Cal72MonitorWorker`, propagated through `Cal72SlotAnalysis.sample_count`, `McpTrackedState`, and `WebMcpSync`) so MCP `pandora_cal72_poll_now` completion detection and UI total-sample readouts continue advancing accurately past the in-memory cap.
+  - Updated sample annotation persistence and CSV import merging in `Cal72MonitorWorker` to read and write the full lossless on-disk CSV whenever a slot is compacted, preventing any truncation of on-disk history.
+  - Updated web CSV downloads (`GET /api/csv/<idx>`), web deep analysis (`POST /api/deep`), and desktop deep analysis (`compute_deep_for_slot`) to read the full lossless on-disk slot CSV on demand when the session exceeds the in-memory window, releasing the temporary buffer immediately afterward.
+
 ## [0.6.133] - 2026-12-26
 
 ### Fixed

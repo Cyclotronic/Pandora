@@ -4454,6 +4454,24 @@ impl Cal72AnalyzerPanel {
 
 pub fn compute_deep_for_slot(app: &Cal5700App, slot_idx: usize) -> DeepSlotAnalysis {
     let slot = &app.cal72_slots[slot_idx];
+    if slot.analysis.sample_count > slot.samples.len() {
+        if let Some(full) = slot
+            .csv_path
+            .as_deref()
+            .filter(|p| p.exists())
+            .and_then(|p| pandora_core::load_slot_csv(p, &slot.slot_id).ok())
+            .filter(|rows| !rows.is_empty())
+        {
+            let eff = if let Some(t_epoch) = slot.epoch_origin_utc {
+                pandora_core::reanchor_samples_at_epoch_utc(&full, Some(t_epoch))
+            } else if let Some(idx) = slot.epoch_origin_idx.filter(|&i| i > 0) {
+                pandora_core::reanchor_samples_at_epoch(&full, Some(idx))
+            } else {
+                full
+            };
+            return analyze_slot_deep(&slot.slot_id, &eff, &app.cal72_analyzer_spec);
+        }
+    }
     let eff = slot.epoch_samples();
     analyze_slot_deep(&slot.slot_id, eff, &app.cal72_analyzer_spec)
 }

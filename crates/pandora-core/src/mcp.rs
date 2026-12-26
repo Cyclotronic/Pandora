@@ -288,7 +288,7 @@ impl McpTrackedState {
                 ..
             } => {
                 if let Some(slot) = self.cal72_slots.iter_mut().find(|s| s.slot_id == slot_id) {
-                    slot.sample_count = samples.len();
+                    slot.sample_count = analysis.sample_count.max(samples.len());
                     slot.latest_sample = samples.last().cloned();
                     slot.analysis = analysis;
                 }

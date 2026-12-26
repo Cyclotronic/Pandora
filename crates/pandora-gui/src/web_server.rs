@@ -82,6 +82,8 @@ pub struct WebSlotView {
     pub slot_id: String,
     pub label: String,
     pub enabled: bool,
+    #[serde(skip)]
+    pub csv_path: Option<PathBuf>,
     pub samples: Vec<Cal72Sample>,
     pub samples_epoch: u64,
     pub analysis: Cal72SlotAnalysis,
@@ -274,6 +276,7 @@ impl SharedWebSnapshot {
                 slot_id: s.slot_id.clone(),
                 label: s.label.clone(),
                 enabled: s.enabled,
+                csv_path: None,
                 samples: Vec::new(),
                 samples_epoch: 1,
                 analysis: analyze_slot_with_limit(&s.slot_id, &[], lim),
@@ -668,6 +671,7 @@ impl SharedWebSnapshot {
                                 slot_id: s.slot_id.clone(),
                                 label: s.label.clone(),
                                 enabled: s.enabled,
+                                csv_path: None,
                                 samples: Vec::new(),
                                 samples_epoch: next_epoch,
                                 analysis: analyze_slot_with_limit(&s.slot_id, &[], lim),
@@ -675,11 +679,12 @@ impl SharedWebSnapshot {
                         })
                         .collect();
                 }
-                for (sid, _, samples, analysis) in slot_data {
+                for (sid, csv_path, samples, analysis) in slot_data {
                     if let Some(slot) = self.cal72_slots.iter_mut().find(|x| &x.slot_id == sid) {
                         if !samples_prefix_unchanged(&slot.samples, samples) {
                             slot.samples_epoch = slot.samples_epoch.wrapping_add(1).max(1);
                         }
+                        slot.csv_path = Some(csv_path.clone());
                         slot.samples = samples.clone();
                         slot.analysis = analysis.clone();
                     }
@@ -689,14 +694,15 @@ impl SharedWebSnapshot {
             }
             EngineEvent::Cal72SlotUpdated {
                 slot_id,
+                csv_path,
                 samples,
                 analysis,
-                ..
             } => {
                 if let Some(slot) = self.cal72_slots.iter_mut().find(|x| &x.slot_id == slot_id) {
                     if !samples_prefix_unchanged(&slot.samples, samples) {
                         slot.samples_epoch = slot.samples_epoch.wrapping_add(1).max(1);
                     }
+                    slot.csv_path = Some(csv_path.clone());
                     slot.samples = samples.clone();
                     slot.analysis = analysis.clone();
                 }
@@ -830,7 +836,7 @@ impl pandora_core::mcp::McpStateSync for WebMcpSync {
                 label: v.label.clone(),
                 enabled: v.enabled,
                 endpoint: cfg_s.endpoint.clone(),
-                sample_count: v.samples.len(),
+                sample_count: v.analysis.sample_count.max(v.samples.len()),
                 latest_sample: v.samples.last().cloned(),
                 analysis: v.analysis.clone(),
             })
@@ -1987,41 +1993,60 @@ fn handle_http_connection(
             let Ok(req) = serde_json::from_slice::<DeepReq>(body_bytes) else {
                 return write_json(&mut stream, 400, r#"{"error":"Invalid deep request JSON"}"#);
             };
-            let g = shared.read().unwrap_or_else(|e| e.into_inner());
-            let Some(slot) = g.cal72_slots.get(req.slot_idx) else {
-                return write_json(&mut stream, 404, r#"{"error":"Slot not found"}"#);
+            let (slot_id, csv_path, in_mem_samples, total_count, spec) = {
+                let g = shared.read().unwrap_or_else(|e| e.into_inner());
+                let Some(slot) = g.cal72_slots.get(req.slot_idx) else {
+                    return write_json(&mut stream, 404, r#"{"error":"Slot not found"}"#);
+                };
+                let win_mode = match req.mode.as_str() {
+                    "skip_h" => AnalysisWindowMode::SkipInitialHours(req.param_a),
+                    "trail_h" => AnalysisWindowMode::TrailingHours(req.param_a),
+                    "custom_d" => AnalysisWindowMode::ElapsedHoursRange {
+                        start_h: req.param_a * 24.0,
+                        end_h: req.param_b * 24.0,
+                    },
+                    _ => AnalysisWindowMode::FullSession,
+                };
+                let spec = AnalysisWindowSpec {
+                    mode: win_mode,
+                    rezero_to_window_start: req.rezero,
+                    reference_temp_c: req.ref_temp_c,
+                    iso_target_temp_c: req.iso_target_c,
+                    iso_tolerance_c: req.iso_tol_c.clamp(0.01, 2.0),
+                    lab_temp_guard_plus_minus_c: 1.0,
+                    constant_key: req.constant_key,
+                    compensate_ltz_steps: req.compensate_ltz_steps,
+                    drift_limit_ppm_per_day: g.cal72_config.drift_limit_ppm_per_day,
+                    ..AnalysisWindowSpec::default()
+                };
+                (
+                    slot.slot_id.clone(),
+                    slot.csv_path.clone(),
+                    slot.samples.clone(),
+                    slot.analysis.sample_count,
+                    spec,
+                )
             };
-            let win_mode = match req.mode.as_str() {
-                "skip_h" => AnalysisWindowMode::SkipInitialHours(req.param_a),
-                "trail_h" => AnalysisWindowMode::TrailingHours(req.param_a),
-                "custom_d" => AnalysisWindowMode::ElapsedHoursRange {
-                    start_h: req.param_a * 24.0,
-                    end_h: req.param_b * 24.0,
-                },
-                _ => AnalysisWindowMode::FullSession,
-            };
-            let spec = AnalysisWindowSpec {
-                mode: win_mode,
-                rezero_to_window_start: req.rezero,
-                reference_temp_c: req.ref_temp_c,
-                iso_target_temp_c: req.iso_target_c,
-                iso_tolerance_c: req.iso_tol_c.clamp(0.01, 2.0),
-                lab_temp_guard_plus_minus_c: 1.0,
-                constant_key: req.constant_key,
-                compensate_ltz_steps: req.compensate_ltz_steps,
-                drift_limit_ppm_per_day: g.cal72_config.drift_limit_ppm_per_day,
-                ..AnalysisWindowSpec::default()
+            let full_samples = if total_count > in_mem_samples.len() {
+                csv_path
+                    .as_deref()
+                    .filter(|p| p.exists())
+                    .and_then(|p| pandora_core::load_slot_csv(p, &slot_id).ok())
+                    .filter(|rows| !rows.is_empty())
+                    .unwrap_or(in_mem_samples)
+            } else {
+                in_mem_samples
             };
             let eff_samples = if let Some(parsed_utc) = req
                 .epoch_origin_utc
                 .as_deref()
                 .and_then(pandora_core::parse_epoch_utc_input)
             {
-                pandora_core::reanchor_samples_at_epoch_utc(&slot.samples, Some(parsed_utc))
+                pandora_core::reanchor_samples_at_epoch_utc(&full_samples, Some(parsed_utc))
             } else {
-                pandora_core::reanchor_samples_at_epoch(&slot.samples, req.epoch_origin_idx)
+                pandora_core::reanchor_samples_at_epoch(&full_samples, req.epoch_origin_idx)
             };
-            let deep = analyze_slot_deep(&slot.slot_id, &eff_samples, &spec);
+            let deep = analyze_slot_deep(&slot_id, &eff_samples, &spec);
             let js = serde_json::to_string(&deep).unwrap_or_else(|_| "{}".into());
             write_json(&mut stream, 200, &js)
         }
@@ -2030,14 +2055,28 @@ fn handle_http_connection(
             let Ok(idx) = idx_str.parse::<usize>() else {
                 return write_json(&mut stream, 400, r#"{"error":"Invalid slot index"}"#);
             };
-            let (slot_id, samples) = {
+            let (slot_id, csv_path, samples) = {
                 let g = shared.read().unwrap_or_else(|e| e.into_inner());
                 let Some(s) = g.cal72_slots.get(idx) else {
                     return write_json(&mut stream, 404, r#"{"error":"Slot not found"}"#);
                 };
-                (s.slot_id.clone(), s.samples.clone())
+                (s.slot_id.clone(), s.csv_path.clone(), s.samples.clone())
             };
             let safe_slot_id = sanitize_slot_id(&slot_id);
+            let filename = format!("{safe_slot_id}_cal72.csv");
+            if let Some(bytes) = csv_path
+                .as_deref()
+                .filter(|p| p.exists())
+                .and_then(|p| std::fs::read(p).ok())
+                .filter(|b| !b.is_empty())
+            {
+                return write_download_response(
+                    &mut stream,
+                    "text/csv; charset=utf-8",
+                    &filename,
+                    &bytes,
+                );
+            }
             let mut csv = String::with_capacity(CAL72_CSV_HEADER.len() + samples.len() * 120 + 2);
             csv.push_str(CAL72_CSV_HEADER);
             csv.push('\n');
@@ -2045,7 +2084,6 @@ fn handle_http_connection(
                 csv.push_str(&s.to_csv_line());
                 csv.push('\n');
             }
-            let filename = format!("{safe_slot_id}_cal72.csv");
             write_download_response(
                 &mut stream,
                 "text/csv; charset=utf-8",
@@ -7430,5 +7468,112 @@ mod tests {
         assert!(validate_ac_flatness_config(&bad_soak, false).is_err());
 
         srv.stop();
+    }
+
+    #[test]
+    fn cal72_web_csv_and_deep_use_full_lossless_disk_history_when_ram_is_compacted() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pandora_web_cal72_lossless_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let csv_path = tmp_dir.join("slot_1_cal72.csv");
+
+        let base_ts = chrono::Utc::now() - chrono::Duration::hours(200);
+        let all_samples: Vec<Cal72Sample> = (0..200usize)
+            .map(|i| Cal72Sample {
+                timestamp_utc: base_ts + chrono::Duration::hours(i as i64),
+                elapsed_hours: i as f64,
+                slot_id: "slot_1".into(),
+                meter_id: "HP3458A".into(),
+                event_kind: "PASSIVE".into(),
+                temp_c: 35.0 + (i % 5) as f64 * 0.2,
+                temp_imputed: false,
+                cal72: 0.9977 + (i as f64) * 1e-9,
+                cal72_ppm: (i as f64) * 0.001,
+                cal73: None,
+                cal_40k_ohm: None,
+                cal_7v_ref: None,
+                calnum: Some(42),
+                dcv_mean_v: None,
+                rms_noise_ppm: None,
+                allan_dev_ppm: None,
+                nplc1_vs_100_ppm: None,
+                err_codes: String::new(),
+                extra_constants: std::collections::BTreeMap::new(),
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
+                calstr: String::new(),
+                annotation: None,
+            })
+            .collect();
+        pandora_core::write_all_samples_csv(&csv_path, &all_samples).unwrap();
+
+        let compacted: Vec<Cal72Sample> =
+            all_samples[..pandora_core::MAX_IN_MEMORY_CAL72_SAMPLES].to_vec();
+        let mut analysis = analyze_slot_with_limit("slot_1", &compacted, 0.43);
+        analysis.sample_count = all_samples.len();
+
+        let (mut srv, shared, _cmd_rx) = spawn_unlocked_test_server();
+        let addr = srv.bound_addr.clone();
+        {
+            let mut g = shared.write().unwrap();
+            let slot_id = g.cal72_slots[0].slot_id.clone();
+            g.apply_engine_event(&EngineEvent::Cal72SlotUpdated {
+                slot_id,
+                csv_path: csv_path.clone(),
+                samples: compacted.clone(),
+                analysis,
+            });
+        }
+
+        // WebMcpSync must report the full monotonic sample_count (200), not the 128 RAM cap
+        use pandora_core::mcp::McpStateSync;
+        let mut mcp_state = pandora_core::mcp::McpTrackedState::new(
+            pandora_core::CalibratorFamily::Fluke5700A,
+            true,
+        );
+        WebMcpSync(Arc::clone(&shared)).pull_into(&mut mcp_state);
+        assert_eq!(mcp_state.cal72_slots[0].sample_count, 200);
+        assert_eq!(
+            shared.read().unwrap().cal72_slots[0].samples.len(),
+            pandora_core::MAX_IN_MEMORY_CAL72_SAMPLES
+        );
+
+        // GET /api/csv/0 serves all 200 lossless rows from disk
+        let (status, csv_body) = raw_http_call(&addr, "GET", "/api/csv/0", None, "");
+        assert_eq!(status, 200);
+        let data_lines = csv_body
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                !t.is_empty() && !t.starts_with('#') && !t.starts_with("timestamp_utc")
+            })
+            .count();
+        assert_eq!(data_lines, 200);
+
+        // POST /api/deep analyzes all 200 lossless rows from disk
+        let deep_req = serde_json::json!({
+            "slot_idx": 0,
+            "mode": "full",
+            "param_a": 0.0,
+            "param_b": 0.0,
+            "rezero": false,
+            "ref_temp_c": 35.0,
+            "iso_target_c": 35.0,
+            "iso_tol_c": 0.5,
+            "constant_key": "CAL72",
+            "compensate_ltz_steps": false
+        })
+        .to_string();
+        let (status, deep_body) = raw_http_call(&addr, "POST", "/api/deep", None, &deep_req);
+        assert_eq!(status, 200, "deep body: {deep_body}");
+        let deep_json: serde_json::Value = serde_json::from_str(&deep_body).unwrap();
+        assert_eq!(deep_json["total_session_samples"].as_u64(), Some(200));
+
+        srv.stop();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
