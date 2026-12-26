@@ -4602,6 +4602,10 @@ pub enum EngineEvent {
         nvram_bin_path: Option<PathBuf>,
         backup: Meter3458ABackup,
     },
+    GenericDmmBackupSaved {
+        json_path: PathBuf,
+        backup: crate::GenericDmmBackup,
+    },
     VaultDiffReady(VaultComparison),
     ReportGenerated {
         path: PathBuf,
@@ -4864,6 +4868,41 @@ pub fn default_editable_points_for_datron_profile(
             })
             .collect(),
     )
+}
+
+/// Applies the optimal fixed Reference DMM range (minimizing combined total uncertainty while
+/// keeping every point's calibrator source scale intact) and clamps per-point NPLC overrides
+/// to the valid bounds of `dmm`.
+pub fn apply_optimal_dmm_ranges_to_points(
+    points: &mut [EditableTestPoint],
+    dmm: PrimaryReferenceDmm,
+) {
+    let nplc_bounds = crate::primary_dmm::dmm_nplc_bounds(dmm);
+    for pt in points.iter_mut() {
+        if pt.is_gate_row() {
+            continue;
+        }
+        let fn_up = pt.function.trim().to_ascii_uppercase();
+        let cal_func = match fn_up.as_str() {
+            "ACV" => pandora_instruments::CalFunction::AcVolts,
+            "WBV" => pandora_instruments::CalFunction::WidebandAc,
+            "DCI" => pandora_instruments::CalFunction::DcCurrent,
+            "ACI" => pandora_instruments::CalFunction::AcCurrent,
+            "OHM2W" | "RES2W" => pandora_instruments::CalFunction::Resistance2W,
+            "OHM" | "OHM4W" | "RES" => pandora_instruments::CalFunction::Resistance4W,
+            _ => pandora_instruments::CalFunction::DcVolts,
+        };
+        let freq_opt = (pt.freq_hz.is_finite() && pt.freq_hz > 0.0).then_some(pt.freq_hz);
+        pt.dmm_range_override =
+            crate::primary_dmm::optimal_dmm_range_for_point(dmm, cal_func, pt.value, freq_opt);
+        if let Some(ref mut n) = pt.nplc_override {
+            if let Some((lo, hi, _)) = nplc_bounds {
+                *n = n.clamp(lo, hi);
+            } else {
+                pt.nplc_override = None;
+            }
+        }
+    }
 }
 
 pub fn default_editable_points_for_datron(

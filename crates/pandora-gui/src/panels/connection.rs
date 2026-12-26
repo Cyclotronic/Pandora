@@ -958,6 +958,18 @@ impl ConnectionPanel {
                                 });
                             if app.config.primary_dmm != prev_dmm {
                                 meta_changed = true;
+                                pandora_core::apply_optimal_dmm_ranges_to_points(
+                                    &mut app.config.custom_points,
+                                    app.config.primary_dmm,
+                                );
+                                if let Some((lo, hi, def)) =
+                                    pandora_core::dmm_nplc_bounds(app.config.primary_dmm)
+                                {
+                                    app.config.nplc = app.config.nplc.clamp(lo, hi);
+                                    if !app.config.nplc.is_finite() {
+                                        app.config.nplc = def;
+                                    }
+                                }
                                 match app.config.primary_dmm {
                                     pandora_core::PrimaryReferenceDmm::Datron1271 => {
                                         app.meter_ep_form.sim_profile = "datron1271".to_string();
@@ -2654,8 +2666,9 @@ impl ConnectionPanel {
 
                         card_frame(pal).show(ui, |ui| {
                             ui.set_width(ui.available_width());
+                            let dmm_kind = app.config.primary_dmm;
                             ui.label(
-                                RichText::new("HP 3458A Metrology Settings")
+                                RichText::new(format!("{} Metrology Settings", dmm_kind.label()))
                                     .size(15.0)
                                     .strong(),
                             );
@@ -2664,99 +2677,249 @@ impl ConnectionPanel {
                                 egui::Grid::new("conn_3458a_settings_grid")
                                     .num_columns(2)
                                     .spacing([12.0, 7.0])
-                                    .show(ui, |ui| {
-                                        ui.label("Reference Spec Tier:");
-                                        egui::ComboBox::from_id_salt("conn_3458a_ref_tier")
-                                            .selected_text(app.config.meter_ref_tier.label())
-                                            .width(235.0)
-                                            .show_ui(ui, |ui| {
-                                                for tier in [
-                                                    Meter3458ARefTier::Standard,
-                                                    Meter3458ARefTier::Opt002,
-                                                    Meter3458ARefTier::Hfl,
-                                                ] {
+                                    .show(ui, |ui| match dmm_kind {
+                                        pandora_core::PrimaryReferenceDmm::Hp3458A => {
+                                            ui.label("Reference Spec Tier:");
+                                            egui::ComboBox::from_id_salt("conn_3458a_ref_tier")
+                                                .selected_text(app.config.meter_ref_tier.label())
+                                                .width(235.0)
+                                                .show_ui(ui, |ui| {
+                                                    for tier in [
+                                                        Meter3458ARefTier::Standard,
+                                                        Meter3458ARefTier::Opt002,
+                                                        Meter3458ARefTier::Hfl,
+                                                    ] {
+                                                        if ui
+                                                            .selectable_value(
+                                                                &mut app.config.meter_ref_tier,
+                                                                tier,
+                                                                tier.label(),
+                                                            )
+                                                            .changed()
+                                                        {
+                                                            meta_changed = true;
+                                                        }
+                                                    }
+                                                });
+                                            ui.end_row();
+
+                                            ui.label("4W Ohms OCOMP & DELAY:");
+                                            ui.horizontal(|ui| {
+                                                for m in MeterOcompMode::ALL {
                                                     if ui
                                                         .selectable_value(
-                                                            &mut app.config.meter_ref_tier,
-                                                            tier,
-                                                            tier.label(),
+                                                            &mut app.config.meter_ocomp_mode,
+                                                            m,
+                                                            m.label(),
                                                         )
                                                         .changed()
                                                     {
                                                         meta_changed = true;
                                                     }
                                                 }
-                                            });
-                                        ui.end_row();
-
-                                        ui.label("4W Ohms OCOMP & DELAY:");
-                                        ui.horizontal(|ui| {
-                                            for m in MeterOcompMode::ALL {
                                                 if ui
-                                                    .selectable_value(
-                                                        &mut app.config.meter_ocomp_mode,
-                                                        m,
-                                                        m.label(),
+                                                    .add_enabled(
+                                                        app.config.meter_ocomp_mode
+                                                            != MeterOcompMode::Off,
+                                                        egui::DragValue::new(
+                                                            &mut app.config.meter_ocomp_delay_secs,
+                                                        )
+                                                        .speed(0.05)
+                                                        .range(
+                                                            crate::limits::OCOMP_DELAY_MIN_SECS
+                                                                ..=crate::limits::OCOMP_DELAY_MAX_SECS,
+                                                        )
+                                                        .fixed_decimals(2)
+                                                        .prefix("DELAY ")
+                                                        .suffix(" s"),
                                                     )
                                                     .changed()
                                                 {
                                                     meta_changed = true;
                                                 }
-                                            }
-                                            if ui
-                                                .add_enabled(
-                                                    app.config.meter_ocomp_mode
-                                                        != MeterOcompMode::Off,
-                                                    egui::DragValue::new(
-                                                        &mut app.config.meter_ocomp_delay_secs,
-                                                    )
-                                                    .speed(0.05)
-                                                    .range(
-                                                        crate::limits::OCOMP_DELAY_MIN_SECS
-                                                            ..=crate::limits::OCOMP_DELAY_MAX_SECS,
-                                                    )
-                                                    .fixed_decimals(2)
-                                                    .prefix("DELAY ")
-                                                    .suffix(" s"),
-                                                )
-                                                .changed()
-                                            {
-                                                meta_changed = true;
-                                            }
-                                        });
-                                        ui.end_row();
+                                            });
+                                            ui.end_row();
 
-                                        ui.label("Front Panel VFD:");
-                                        let hw_vfd = app
-                                            .meter_vfd_state
-                                            .or_else(|| {
+                                            ui.label("Front Panel VFD:");
+                                            let hw_vfd = app.meter_vfd_state.or_else(|| {
                                                 app.meter_state
                                                     .as_ref()
                                                     .and_then(|m| m.display_state)
                                             });
-                                        if crate::theme::draw_vfd_toggle(
-                                            ui,
-                                            pal,
-                                            &mut app.config.meter_3458a_blank_display,
-                                            hw_vfd,
-                                            app.meter_vfd_pending,
-                                            app.phase_status.3,
-                                            "Toggle the HP 3458A front-panel VFD between ON (`DISP ON`) and OFF (`DISP OFF,' '`). Verified live via `DISP?`; automatically restores `DISP ON` on Stop, Abort, Disconnect, and Release to Local.",
-                                        )
-                                        .is_some()
-                                        {
-                                            meta_changed = true;
-                                            app.meter_vfd_pending = true;
-                                            let _ = app.channels.cmd_tx.send(
-                                                EngineCommand::SetMeter3458ADisplayBlank {
-                                                    endpoint: app.meter_ep_form.to_endpoint(),
-                                                    blank_display: app
-                                                        .config
-                                                        .meter_3458a_blank_display,
-                                                },
-                                            );
+                                            if crate::theme::draw_vfd_toggle(
+                                                ui,
+                                                pal,
+                                                &mut app.config.meter_3458a_blank_display,
+                                                hw_vfd,
+                                                app.meter_vfd_pending,
+                                                app.phase_status.3,
+                                                "Toggle the HP 3458A front-panel VFD between ON (`DISP ON`) and OFF (`DISP OFF,' '`). Verified live via `DISP?`; automatically restores `DISP ON` on Stop, Abort, Disconnect, and Release to Local.",
+                                            )
+                                            .is_some()
+                                            {
+                                                meta_changed = true;
+                                                app.meter_vfd_pending = true;
+                                                let _ = app.channels.cmd_tx.send(
+                                                    EngineCommand::SetMeter3458ADisplayBlank {
+                                                        endpoint: app.meter_ep_form.to_endpoint(),
+                                                        blank_display: app
+                                                            .config
+                                                            .meter_3458a_blank_display,
+                                                    },
+                                                );
+                                            }
+                                            ui.end_row();
                                         }
-                                        ui.end_row();
+                                        pandora_core::PrimaryReferenceDmm::Keithley2002 => {
+                                            ui.label("Integration (NPLC):");
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(
+                                                        &mut app.config.keithley2002_nplc,
+                                                    )
+                                                    .speed(0.5)
+                                                    .range(0.01..=50.0)
+                                                    .fixed_decimals(2)
+                                                    .suffix(" NPLC (0.01..50)"),
+                                                )
+                                                .changed()
+                                            {
+                                                app.config.nplc = app.config.keithley2002_nplc;
+                                                meta_changed = true;
+                                            }
+                                            ui.end_row();
+
+                                            ui.label("AutoZero & Line Sync:");
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut app.config.keithley2002_autozero_type,
+                                                        pandora_instruments::Keithley2002AutozeroType::Synchronous,
+                                                        "SYNC",
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut app.config.keithley2002_autozero_type,
+                                                        pandora_instruments::Keithley2002AutozeroType::Normal,
+                                                        "NORM",
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                                if ui
+                                                    .checkbox(
+                                                        &mut app.config.keithley2002_line_sync,
+                                                        "LSYN",
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                                if ui
+                                                    .checkbox(
+                                                        &mut app.config.keithley2002_ocomp,
+                                                        "OCOMP (≤200kΩ)",
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                            });
+                                            ui.end_row();
+
+                                            ui.label("Front Panel VFD:");
+                                            let hw_vfd = app.meter_vfd_state.or_else(|| {
+                                                app.meter_2002_state.as_ref().map(|s| {
+                                                    if s.display_enabled {
+                                                        pandora_instruments::Hp3458ADisplayState::On
+                                                    } else {
+                                                        pandora_instruments::Hp3458ADisplayState::Off
+                                                    }
+                                                })
+                                            });
+                                            if crate::theme::draw_vfd_toggle(
+                                                ui,
+                                                pal,
+                                                &mut app.config.meter_3458a_blank_display,
+                                                hw_vfd,
+                                                app.meter_vfd_pending,
+                                                app.phase_status.3,
+                                                "Toggle Keithley 2002 VFD via `:DISP:ENAB ON` / `:DISP:ENAB OFF`.",
+                                            )
+                                            .is_some()
+                                            {
+                                                meta_changed = true;
+                                                app.meter_vfd_pending = true;
+                                                let _ = app.channels.cmd_tx.send(
+                                                    EngineCommand::SetMeter3458ADisplayBlank {
+                                                        endpoint: app.meter_ep_form.to_endpoint(),
+                                                        blank_display: app
+                                                            .config
+                                                            .meter_3458a_blank_display,
+                                                    },
+                                                );
+                                            }
+                                            ui.end_row();
+                                        }
+                                        pandora_core::PrimaryReferenceDmm::Keithley2001 => {
+                                            ui.label("Integration (NPLC):");
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(
+                                                        &mut app.config.keithley2001_nplc,
+                                                    )
+                                                    .speed(0.5)
+                                                    .range(0.01..=10.0)
+                                                    .fixed_decimals(2)
+                                                    .suffix(" NPLC (0.01..10)"),
+                                                )
+                                                .changed()
+                                            {
+                                                app.config.nplc = app.config.keithley2001_nplc;
+                                                meta_changed = true;
+                                            }
+                                            ui.end_row();
+
+                                            ui.label("Ohms & 1801 Preamp:");
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .checkbox(
+                                                        &mut app.config.keithley2001_ocomp,
+                                                        "OCOMP (≤20kΩ)",
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                                if ui
+                                                    .checkbox(
+                                                        &mut app.config.keithley2001_preamp_1801,
+                                                        "1801 Preamp (B-fw)",
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                            });
+                                            ui.end_row();
+                                        }
+                                        _ => {
+                                            ui.label("Active Profile:");
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} native protocol active (see Reference Measurement & Bus Timing in 2. Calibration Settings)",
+                                                    dmm_kind.label()
+                                                ))
+                                                .size(12.0)
+                                                .color(pal.text_muted),
+                                            );
+                                            ui.end_row();
+                                        }
                                     });
                             });
                         });

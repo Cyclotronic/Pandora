@@ -7,6 +7,7 @@ use crate::{
         DatronLeadSetup, DatronSpecInterval,
     },
     manual_specs::{self, ManualVerificationRow, VerificationPointProfile},
+    primary_dmm::{DmmBackupOutcome, PrimaryDmmReadError, PrimaryDmmSession},
     protocol::{
         backfill_missing_custom_point_functions, compute_best_fit_inl_ppm_fs,
         default_soak_delay_secs_for_point, export_ac_flatness_records, export_linearity_records,
@@ -605,8 +606,9 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
     let active_5790a_ep: Arc<
         std::sync::Mutex<Option<(EndpointConfig, crate::protocol::Meter5790AInputChoice)>>,
     > = Arc::new(std::sync::Mutex::new(None));
-    let active_meter_ep: Arc<std::sync::Mutex<Option<EndpointConfig>>> =
-        Arc::new(std::sync::Mutex::new(None));
+    let active_meter_ep: Arc<
+        std::sync::Mutex<Option<(EndpointConfig, crate::PrimaryReferenceDmm)>>,
+    > = Arc::new(std::sync::Mutex::new(None));
 
     let cal72_stop_router = cal72_stop_flag.clone();
     let cal72_emergency_router = cal72_emergency_flag.clone();
@@ -755,28 +757,42 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                                         reset_notes.push("5790A Clear+*RST+1000V park".into());
                                     }
                                 }
-                                if let Some(ep3458) = opt_meter_ep {
+                                if let Some((ep3458, dmm_kind)) = opt_meter_ep {
                                     let lock3458 = hub_stby.bus_lock_for(&ep3458);
                                     let _g3458 = lock3458.try_lock_for(Duration::from_secs(2));
-                                    let tgt3458 = ep3458.format_bus_target("HP 3458A", true);
+                                    let tgt3458 = ep3458.format_bus_target(dmm_kind.short_label(), true);
                                     if let Ok(sess3458) = hub_stby.open_session_with_timeout(
                                         &tgt3458,
                                         ep3458,
                                         WriteGateMode::ReadOnly,
                                         Duration::from_secs(2),
                                     ) {
-                                        let mut drv3458 =
-                                            Hp3458ADriver::new(sess3458).with_io_timeout(Duration::from_secs(2));
-                                        if let Err(e) = drv3458.emergency_reset_all() {
-                                            let _ = ev_stby.send(EngineEvent::Log {
-                                                timestamp: Utc::now(),
-                                                level: LogLevel::Error,
-                                                message: format!(
-                                                    "Reset All 3458A Clear+RESET failed: {e}"
-                                                ),
-                                            });
+                                        if dmm_kind == crate::PrimaryReferenceDmm::Hp3458A {
+                                            let mut drv3458 =
+                                                Hp3458ADriver::new(sess3458).with_io_timeout(Duration::from_secs(2));
+                                            if let Err(e) = drv3458.emergency_reset_all() {
+                                                let _ = ev_stby.send(EngineEvent::Log {
+                                                    timestamp: Utc::now(),
+                                                    level: LogLevel::Error,
+                                                    message: format!(
+                                                        "Reset All 3458A Clear+RESET failed: {e}"
+                                                    ),
+                                                });
+                                            } else {
+                                                reset_notes.push("3458A Clear+RESET".into());
+                                            }
                                         } else {
-                                            reset_notes.push("3458A Clear+RESET".into());
+                                            let cfg = RunConfiguration {
+                                                primary_dmm: dmm_kind,
+                                                ..RunConfiguration::default()
+                                            };
+                                            let mut dmm = PrimaryDmmSession::new(
+                                                sess3458,
+                                                &cfg,
+                                                Duration::from_secs(2),
+                                            );
+                                            dmm.emergency_reset();
+                                            reset_notes.push(format!("{} reset/park", dmm_kind.short_label()));
                                         }
                                     }
                                 }
@@ -835,7 +851,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                         if let Ok(mut gm) = active_meter_ep_router.lock() {
                             *gm = config
                                 .meter_3458a_enabled
-                                .then(|| config.meter_endpoint.clone());
+                                .then(|| (config.meter_endpoint.clone(), config.primary_dmm));
                         }
                         let _ = cal_cmd_tx.send(cmd);
                     }
@@ -1295,19 +1311,23 @@ fn describe_wiring_group_for_function(
 }
 
 impl EngineWorker {
-    fn sync_3458a_display_blank(&self, meter: &mut Hp3458ADriver) {
+    fn sync_3458a_display_blank(&self, meter: &mut PrimaryDmmSession) {
         let want_blank = self.meter_blank_display_flag.load(Ordering::SeqCst);
-        let desired = if want_blank {
-            pandora_instruments::Hp3458ADisplayState::Off
-        } else {
-            pandora_instruments::Hp3458ADisplayState::On
-        };
-        if meter.live_state().display_state != Some(desired)
-            && meter.set_display_blank(want_blank).is_ok()
-        {
-            let _ = self
-                .ev_tx
-                .send(EngineEvent::MeterState(meter.live_state().clone()));
+        if let Some(m3458) = meter.as_3458a_mut() {
+            let desired = if want_blank {
+                pandora_instruments::Hp3458ADisplayState::Off
+            } else {
+                pandora_instruments::Hp3458ADisplayState::On
+            };
+            if m3458.live_state().display_state != Some(desired)
+                && m3458.set_display_blank(want_blank).is_ok()
+            {
+                let _ = self
+                    .ev_tx
+                    .send(EngineEvent::MeterState(m3458.live_state().clone()));
+            }
+        } else if meter.set_display_blank(want_blank).is_ok() {
+            meter.emit_live_state(&self.ev_tx);
         }
     }
 
@@ -2264,99 +2284,67 @@ impl EngineWorker {
             } => {
                 self.meter_blank_display_flag
                     .store(blank_display, Ordering::SeqCst);
-                let dmm_tgt = endpoint.format_bus_target("HP 3458A", true);
+                let dmm_kind = self.last_config.primary_dmm;
+                let dmm_lbl = dmm_kind.label();
+                let dmm_tgt = endpoint.format_bus_target(dmm_kind.short_label(), true);
                 let quick_tmo = Duration::from_secs(4);
                 let bus_lock = self.hub.bus_lock_for(&endpoint);
                 let Some(_guard) = bus_lock.try_lock_for(Duration::from_millis(500)) else {
                     self.log(
                         LogLevel::Warn,
-                        "HP 3458A front-panel VFD toggle skipped: bus busy (lock timeout); hardware state UNKNOWN".into(),
+                        format!("{dmm_lbl} front-panel display toggle skipped: bus busy (lock timeout); hardware state UNKNOWN"),
                     );
                     let _ = self.ev_tx.send(EngineEvent::MeterDisplayState(None));
                     return;
                 };
-                let sess = match self.hub.open_session_with_timeout(
-                    &dmm_tgt,
-                    endpoint,
-                    WriteGateMode::ReadOnly,
-                    quick_tmo,
-                ) {
+                let gate = if dmm_kind == crate::PrimaryReferenceDmm::Hp3458A {
+                    WriteGateMode::ReadOnly
+                } else {
+                    WriteGateMode::VerificationOutput {
+                        allow_hv_above_100v: false,
+                    }
+                };
+                let sess = match self
+                    .hub
+                    .open_session_with_timeout(&dmm_tgt, endpoint, gate, quick_tmo)
+                {
                     Ok(s) => s,
                     Err(e) => {
                         self.log(
                             LogLevel::Warn,
                             format!(
-                                "HP 3458A front-panel VFD toggle failed to connect: {e}; hardware state UNKNOWN"
+                                "{dmm_lbl} front-panel display toggle failed to connect: {e}; hardware state UNKNOWN"
                             ),
                         );
                         let _ = self.ev_tx.send(EngineEvent::MeterDisplayState(None));
                         return;
                     }
                 };
-                let mut meter = Hp3458ADriver::new(sess).with_io_timeout(quick_tmo);
-                if let Err(e) = meter.prepare_for_queries() {
-                    self.log(
-                        LogLevel::Warn,
-                        format!(
-                            "HP 3458A front-panel VFD toggle failed to prepare bus: {e}; hardware state UNKNOWN"
-                        ),
-                    );
-                    let _ = self.ev_tx.send(EngineEvent::MeterDisplayState(None));
-                    return;
-                }
-                if let Err(e) = meter.set_display_blank(blank_display) {
-                    meter.release_to_free_run_keeping_display();
-                    self.log(
-                        LogLevel::Warn,
-                        format!(
-                            "HP 3458A front-panel VFD write failed: {e}; hardware state UNKNOWN"
-                        ),
-                    );
-                    let _ = self.ev_tx.send(EngineEvent::MeterDisplayState(None));
-                    return;
-                }
-                match meter.query_display_state() {
-                    Ok(verified) => {
-                        if verified == pandora_instruments::Hp3458ADisplayState::Off
-                            || blank_display
-                        {
-                            meter.release_to_free_run_keeping_display();
+                let mut meter = PrimaryDmmSession::new(sess, &self.last_config, quick_tmo);
+                match meter.set_display_blank(blank_display) {
+                    Ok(is_on) => {
+                        let verified = if is_on {
+                            pandora_instruments::Hp3458ADisplayState::On
                         } else {
-                            meter.release_to_free_run();
-                        }
+                            pandora_instruments::Hp3458ADisplayState::Off
+                        };
+                        meter.emit_live_state(&self.ev_tx);
                         let _ = self
                             .ev_tx
                             .send(EngineEvent::MeterDisplayState(Some(verified)));
-                        let expected = if blank_display {
-                            pandora_instruments::Hp3458ADisplayState::Off
-                        } else {
-                            pandora_instruments::Hp3458ADisplayState::On
-                        };
-                        if verified == expected {
-                            self.log(
-                                LogLevel::Info,
-                                format!(
-                                    "HP 3458A front-panel VFD verified {}",
-                                    verified.short_label()
-                                ),
-                            );
-                        } else {
-                            self.log(
-                                LogLevel::Warn,
-                                format!(
-                                    "HP 3458A front-panel VFD requested {} but hardware DISP? reported {}",
-                                    expected.short_label(),
-                                    verified.short_label()
-                                ),
-                            );
-                        }
+                        self.log(
+                            LogLevel::Info,
+                            format!(
+                                "{dmm_lbl} front-panel display verified {}",
+                                verified.short_label()
+                            ),
+                        );
                     }
                     Err(e) => {
-                        meter.release_to_free_run_keeping_display();
                         self.log(
                             LogLevel::Warn,
                             format!(
-                                "HP 3458A front-panel VFD verification (DISP?) failed: {e}; hardware state UNKNOWN"
+                                "{dmm_lbl} front-panel display write failed: {e}; hardware state UNKNOWN"
                             ),
                         );
                         let _ = self.ev_tx.send(EngineEvent::MeterDisplayState(None));
@@ -2368,7 +2356,6 @@ impl EngineWorker {
                 let cal_tgt = config
                     .calibrator_endpoint
                     .format_bus_target(config.calibrator_family.short_label(), false);
-                let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
                 if let Ok(mut sess) = self.hub.open_session_with_timeout(
                     &cal_tgt,
                     config.calibrator_endpoint.clone(),
@@ -2389,17 +2376,18 @@ impl EngineWorker {
                     }
                 }
                 if config.meter_3458a_enabled {
+                    let dmm_tgt = config
+                        .meter_endpoint
+                        .format_bus_target(config.primary_dmm.short_label(), true);
                     if let Ok(sess) = self.hub.open_session_with_timeout(
                         &dmm_tgt,
                         config.meter_endpoint.clone(),
                         WriteGateMode::ReadOnly,
                         tmo,
                     ) {
-                        let mut meter = Hp3458ADriver::new(sess).with_io_timeout(tmo);
-                        let _ = meter.disconnect_local();
-                        let _ = self
-                            .ev_tx
-                            .send(EngineEvent::MeterState(meter.live_state().clone()));
+                        let mut meter = PrimaryDmmSession::new(sess, &config, tmo);
+                        meter.disconnect_local();
+                        meter.emit_live_state(&self.ev_tx);
                     }
                 }
                 if let Some(ref ep5790) = config.meter_5790a_endpoint {
@@ -2592,23 +2580,33 @@ impl EngineWorker {
             } => {
                 self.last_config = config.clone();
                 let tmo = config.io_timeout();
-                let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
+                let dmm_lbl = config.primary_dmm.label();
+                let dmm_tgt = config
+                    .meter_endpoint
+                    .format_bus_target(config.primary_dmm.short_label(), true);
                 if let Ok(mut lease) = self.leased_campaign_meter.lock() {
                     *lease = Some(config.meter_endpoint.clone());
                 }
                 let bus_lock = self.hub.bus_lock_for(&config.meter_endpoint);
                 let _bus_guard = bus_lock.lock();
+                let gate = if config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A {
+                    WriteGateMode::ReadOnly
+                } else {
+                    WriteGateMode::VerificationOutput {
+                        allow_hv_above_100v: false,
+                    }
+                };
                 match self.hub.open_session_with_timeout(
                     &dmm_tgt,
                     config.meter_endpoint.clone(),
-                    WriteGateMode::ReadOnly,
+                    gate,
                     tmo,
                 ) {
                     Ok(mut sess) => {
                         if sess.is_desync_suspected() {
                             let _ = sess.clear();
                         }
-                        let mut meter = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                        let mut meter = PrimaryDmmSession::new(sess, &config, tmo);
                         let ev_tx = self.ev_tx.clone();
                         let on_progress = move |current: usize, total: usize| {
                             if current % 64 == 0 || current == total {
@@ -2622,13 +2620,19 @@ impl EngineWorker {
                                 });
                             }
                         };
-                        match vault::capture_meter_3458a_backup(
-                            &mut meter,
+                        let run_self_test = include_u132_nvram;
+                        match meter.capture_dmm_backup(
                             &config.output_dir,
                             include_u132_nvram,
+                            run_self_test,
+                            &self.emergency_stop,
                             on_progress,
                         ) {
-                            Ok((json_path, nvram_bin_path, backup)) => {
+                            Ok(DmmBackupOutcome::Hp3458A {
+                                json_path,
+                                nvram_bin_path,
+                                backup,
+                            }) => {
                                 self.log(
                                     LogLevel::Success,
                                     format!(
@@ -2643,11 +2647,31 @@ impl EngineWorker {
                                     backup,
                                 });
                             }
-                            Err(e) => self.emit_error("HP 3458A backup", e.to_string()),
+                            Ok(DmmBackupOutcome::Generic { json_path, backup }) => {
+                                let tst_note = match backup.self_test_passed {
+                                    Some(true) => "self-test PASS",
+                                    Some(false) => "self-test FAIL",
+                                    None => "self-test skipped",
+                                };
+                                self.log(
+                                    LogLevel::Success,
+                                    format!(
+                                        "Saved {} backup ({tst_note}, cal_date={}) -> {}",
+                                        dmm_lbl,
+                                        backup.cal_date.as_deref().unwrap_or("n/a"),
+                                        json_path.display()
+                                    ),
+                                );
+                                meter.emit_live_state(&self.ev_tx);
+                                let _ = self
+                                    .ev_tx
+                                    .send(EngineEvent::GenericDmmBackupSaved { json_path, backup });
+                            }
+                            Err(e) => self.emit_error(&format!("{dmm_lbl} backup"), e),
                         }
                         meter.release_to_free_run();
                     }
-                    Err(e) => self.emit_error("HP 3458A open", e.to_string()),
+                    Err(e) => self.emit_error(&format!("{dmm_lbl} open"), e.to_string()),
                 }
                 if let Ok(mut lease) = self.leased_campaign_meter.lock() {
                     *lease = None;
@@ -3724,7 +3748,10 @@ impl EngineWorker {
                 }
 
                 if config.meter_3458a_enabled {
-                    let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
+                    let dmm_lbl = config.primary_dmm.label();
+                    let dmm_tgt = config
+                        .meter_endpoint
+                        .format_bus_target(config.primary_dmm.short_label(), true);
                     let t1 = Instant::now();
                     match self.hub.open_session_with_timeout(
                         &dmm_tgt,
@@ -3734,39 +3761,43 @@ impl EngineWorker {
                     ) {
                         Ok(mut sess) => {
                             let _ = sess.clear();
-                            let mut meter = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                            let mut meter = PrimaryDmmSession::new(sess, &config, tmo);
                             match meter.identify_with_timeout(tmo) {
                                 Ok((id, rev)) => {
                                     let _ = meter.drain_errors();
-                                    let _ = meter.snapshot_live_state();
-                                    let temp = meter.live_state().internal_temp_c;
-                                    let front = meter.query_terminals_front().unwrap_or(true);
-                                    let _ = self
-                                        .ev_tx
-                                        .send(EngineEvent::MeterState(meter.live_state().clone()));
+                                    let temp = if let Some(m3458) = meter.as_3458a_mut() {
+                                        let _ = m3458.snapshot_live_state();
+                                        m3458.live_state().internal_temp_c
+                                    } else {
+                                        None
+                                    };
+                                    let front = meter
+                                        .query_terminals_front()
+                                        .unwrap_or(Some(true))
+                                        .unwrap_or(true);
+                                    meter.emit_live_state(&self.ev_tx);
+                                    let temp_suffix = temp
+                                        .map(|tc| format!(", TEMP={tc:.1}°C"))
+                                        .unwrap_or_default();
                                     lines.push(format!(
-                                        "[OK] {} (REV {rev}, TEMP={:.1}°C, TERM={}) on {} — {:.1} ms",
+                                        "[OK] {} (REV {rev}{temp_suffix}, TERM={}) on {} — {:.1} ms",
                                         id,
-                                        temp.unwrap_or(0.0),
                                         if front { "FRONT" } else { "REAR!" },
                                         config.meter_endpoint.bus_summary(),
                                         t1.elapsed().as_secs_f64() * 1000.0
                                     ));
                                     if !front {
                                         ok = false;
-                                        lines.push(
-                                            "[WARN] HP 3458A Front/Rear switch is set to REAR!"
-                                                .into(),
-                                        );
+                                        lines.push(format!(
+                                            "[WARN] {dmm_lbl} Front/Rear switch is set to REAR!"
+                                        ));
                                     }
                                     meter.release_to_free_run();
                                 }
                                 Err(e) => {
                                     ok = false;
-                                    meter.mark_state_unknown(e.to_string());
-                                    let _ = self
-                                        .ev_tx
-                                        .send(EngineEvent::MeterState(meter.live_state().clone()));
+                                    meter.mark_state_unknown(e.clone());
+                                    meter.emit_live_state(&self.ev_tx);
                                     lines.push(format!(
                                         "[FAIL] HP 3458A on {}: {e}",
                                         config.meter_endpoint.bus_summary()
@@ -4683,28 +4714,29 @@ impl EngineWorker {
                 || (!is_5790a_acv_profile && !eff_enabled_fns.is_empty()));
 
         let mut meter = if needs_3458a {
-            let mut m = Hp3458ADriver::new(
-                self.hub
-                    .open_session_with_timeout(
-                        &dmm_tgt,
-                        config.meter_endpoint.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: config.allow_hv_above_100v,
-                        },
-                        tmo,
-                    )
-                    .map_err(|e| {
-                        let _ = fluke.reset_safe_after_fault();
-                        self.emergency_reset_and_park_5790a(&config, meter_5790a.as_mut());
-                        CampaignAbort::Error(format!(
-                            "HP 3458A connect failed on {}: {e}",
-                            config.meter_endpoint.bus_summary()
-                        ))
-                    })?,
-            )
-            .with_io_timeout(tmo);
-            m.set_ocomp_policy(config.meter_ocomp_mode, config.meter_ocomp_delay_secs);
-            Some(m)
+            let dmm_lbl = config.primary_dmm.label();
+            let dmm_tgt = config
+                .meter_endpoint
+                .format_bus_target(config.primary_dmm.short_label(), true);
+            let sess = self
+                .hub
+                .open_session_with_timeout(
+                    &dmm_tgt,
+                    config.meter_endpoint.clone(),
+                    WriteGateMode::VerificationOutput {
+                        allow_hv_above_100v: config.allow_hv_above_100v,
+                    },
+                    tmo,
+                )
+                .map_err(|e| {
+                    let _ = fluke.reset_safe_after_fault();
+                    self.emergency_reset_and_park_5790a(&config, meter_5790a.as_mut());
+                    CampaignAbort::Error(format!(
+                        "{dmm_lbl} connect failed on {}: {e}",
+                        config.meter_endpoint.bus_summary()
+                    ))
+                })?;
+            Some(PrimaryDmmSession::new(sess, &config, tmo))
         } else {
             None
         };
@@ -4777,7 +4809,7 @@ impl EngineWorker {
     fn execute_phases(
         &mut self,
         fluke: &mut Fluke5700Driver,
-        meter: &mut Option<Hp3458ADriver>,
+        meter: &mut Option<PrimaryDmmSession>,
         meter_5790a: &mut Option<pandora_instruments::Fluke5790ADriver>,
         config: &RunConfiguration,
         phases: &[CalibrationPhase],
@@ -4801,31 +4833,29 @@ impl EngineWorker {
         self.meter_blank_display_flag
             .store(config.meter_3458a_blank_display, Ordering::SeqCst);
         if let Some(ref mut m) = meter {
-            m.identify()
-                .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+            let dmm_lbl = m.kind().label();
+            m.identify_with_timeout(config.io_timeout())
+                .map_err(CampaignAbort::Error)?;
             m.initialize_for_metrology(config.nplc)
-                .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                .map_err(CampaignAbort::Error)?;
             m.set_ac_aperture_secs(config.ac_aperture_secs);
             if self.meter_blank_display_flag.load(Ordering::SeqCst) {
                 let _ = m.set_display_blank(true);
-            } else {
-                let _ = m.query_display_state();
+            } else if let Some(m3458) = m.as_3458a_mut() {
+                let _ = m3458.query_display_state();
             }
-            let is_front = m
-                .query_terminals_front()
-                .map_err(|e| CampaignAbort::Error(format!("HP 3458A TERM? check failed: {e}")))?;
-            if !is_front {
-                let _ = fluke.standby();
-                return Err(CampaignAbort::Error(
-                    "HP 3458A Front/Rear terminal switch is set to REAR (TERM? = 2); switch to FRONT before energizing calibrator"
-                        .to_string(),
-                ));
+            if let Some(is_front) = m.query_terminals_front().map_err(|e| {
+                CampaignAbort::Error(format!("{dmm_lbl} terminal check failed: {e}"))
+            })? {
+                if !is_front {
+                    let _ = fluke.standby();
+                    return Err(CampaignAbort::Error(format!(
+                        "{dmm_lbl} Front/Rear terminal switch is set to REAR; switch to FRONT before energizing calibrator"
+                    )));
+                }
             }
-            m.query_temp_c()
-                .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-            let _ = self
-                .ev_tx
-                .send(EngineEvent::MeterState(m.live_state().clone()));
+            let _ = m.query_temp_c();
+            m.emit_live_state(&self.ev_tx);
         }
 
         // Enforce hardware-level calibrator output limits (`LIMIT`) matching active HV & boost posture.
@@ -4872,18 +4902,17 @@ impl EngineWorker {
                 })?;
         }
         if let Some(ref mut m) = meter {
+            let dmm_lbl = m.kind().label();
             for line in config
                 .pre_run_meter_cmds
                 .lines()
                 .map(str::trim)
                 .filter(|l| !l.is_empty() && !l.starts_with('#'))
             {
-                m.session_mut()
-                    .write(line, config.io_timeout())
-                    .map_err(|e| {
-                        let _ = fluke.standby();
-                        CampaignAbort::Error(format!("Pre-run 3458A command `{line}` failed: {e}"))
-                    })?;
+                m.write_raw(line, config.io_timeout()).map_err(|e| {
+                    let _ = fluke.standby();
+                    CampaignAbort::Error(format!("Pre-run {dmm_lbl} command `{line}` failed: {e}"))
+                })?;
             }
         }
 
@@ -4951,9 +4980,17 @@ impl EngineWorker {
                         active_vs_prev_diff,
                     });
                     if let Some(ref mut m) = meter {
-                        if m.live_state().acal_recommended() {
-                            let cur = m.live_state().internal_temp_c.unwrap_or(0.0);
-                            let last = m.live_state().last_acal_temp_c;
+                        let acal_info = m.as_3458a().and_then(|m3458| {
+                            if m3458.live_state().acal_recommended() {
+                                Some((
+                                    m3458.live_state().internal_temp_c.unwrap_or(0.0),
+                                    m3458.live_state().last_acal_temp_c,
+                                ))
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some((cur, last)) = acal_info {
                             match self.await_operator_gate(
                                 fluke,
                                 OperatorGate::AcalRecommended {
@@ -4978,20 +5015,19 @@ impl EngineWorker {
                                             true,
                                         );
                                         let stop_ref = &self.emergency_stop;
-                                        m.run_acal_cancellable(AcalKind::All, || {
-                                            stop_ref.load(Ordering::SeqCst)
-                                        })
-                                        .map_err(|e| {
-                                            match e {
-                                            pandora_instruments::hp3458a::MeterError::Cancelled => {
-                                                CampaignAbort::EmergencyStop
-                                            }
-                                            other => CampaignAbort::Error(other.to_string()),
+                                        if let Some(m3458) = m.as_3458a_mut() {
+                                            m3458
+                                                .run_acal_cancellable(AcalKind::All, || {
+                                                    stop_ref.load(Ordering::SeqCst)
+                                                })
+                                                .map_err(|e| match e {
+                                                    pandora_instruments::hp3458a::MeterError::Cancelled => {
+                                                        CampaignAbort::EmergencyStop
+                                                    }
+                                                    other => CampaignAbort::Error(other.to_string()),
+                                                })?;
                                         }
-                                        })?;
-                                        let _ = self
-                                            .ev_tx
-                                            .send(EngineEvent::MeterState(m.live_state().clone()));
+                                        m.emit_live_state(&self.ev_tx);
                                     }
                                 }
                                 GateDecision::AbortToStandby => {
@@ -5198,12 +5234,15 @@ impl EngineWorker {
                             "Refused 3458A Artifact Adjustment: failed to confirm calibrator STBY ({e})"
                         ))
                     })?;
-                    let m = meter.as_mut().ok_or_else(|| {
-                        CampaignAbort::Error(
+                    let m = meter
+                        .as_mut()
+                        .and_then(|d| d.as_3458a_mut())
+                        .ok_or_else(|| {
+                            CampaignAbort::Error(
                             "HP 3458A reference meter is required for 3458A Artifact Adjustment"
                                 .into(),
                         )
-                    })?;
+                        })?;
                     let prev_gate = m.session_mut().gate_mode();
                     m.session_mut()
                         .set_gate_mode(WriteGateMode::Meter3458AArtifactCalUnlocked);
@@ -5223,7 +5262,7 @@ impl EngineWorker {
     fn run_range_adjustment_points(
         &mut self,
         fluke: &mut Fluke5700Driver,
-        meter: &mut Hp3458ADriver,
+        meter: &mut PrimaryDmmSession,
         config: &RunConfiguration,
         is_both_sim: bool,
         auto_gate: bool,
@@ -5733,7 +5772,7 @@ impl EngineWorker {
     fn run_performance_verification_points(
         &mut self,
         fluke: &mut Fluke5700Driver,
-        meter: &mut Option<Hp3458ADriver>,
+        meter: &mut Option<PrimaryDmmSession>,
         meter_5790a: &mut Option<pandora_instruments::Fluke5790ADriver>,
         config: &RunConfiguration,
         has_5725a: bool,
@@ -6494,9 +6533,7 @@ impl EngineWorker {
                                 upgrade_gate_mode_allow_hv(fluke.session_mut().gate_mode());
                             fluke.session_mut().set_gate_mode(new_gm);
                             if let Some(ref mut dmm_s) = meter {
-                                let dgm =
-                                    upgrade_gate_mode_allow_hv(dmm_s.session_mut().gate_mode());
-                                dmm_s.session_mut().set_gate_mode(dgm);
+                                dmm_s.set_gate_mode_allow_hv();
                             }
                             // Re-issue hardware `LIMIT` on the calibrator so it is no longer clamped at ±105 V.
                             let (v_lim, a_lim) = compute_fluke_limits(config, true);
@@ -7255,15 +7292,18 @@ impl EngineWorker {
                     if self.active_wiring != Some(req_group) && self.active_wiring != Some(eff_req)
                     {
                         if let Some(m) = meter.as_mut() {
-                            let is_front = m.query_terminals_front().map_err(|e| {
-                                CampaignAbort::Error(format!("HP 3458A TERM? check failed: {e}"))
-                            })?;
-                            if !is_front {
-                                let _ = fluke.standby();
-                                return Err(CampaignAbort::Error(
-                                    "HP 3458A Front/Rear switch is set to REAR (TERM? = 2); switch to FRONT before proceeding"
-                                        .to_string(),
-                                ));
+                            let dmm_lbl = m.kind().label();
+                            if let Some(is_front) = m.query_terminals_front().map_err(|e| {
+                                CampaignAbort::Error(format!(
+                                    "{dmm_lbl} terminal check failed: {e}"
+                                ))
+                            })? {
+                                if !is_front {
+                                    let _ = fluke.standby();
+                                    return Err(CampaignAbort::Error(format!(
+                                        "{dmm_lbl} Front/Rear switch is set to REAR; switch to FRONT before proceeding"
+                                    )));
+                                }
                             }
                         }
                         self.hv_continuity_verified_for_wiring = false;
@@ -7804,12 +7844,18 @@ impl EngineWorker {
                     env_pressure_samples_hpa: env_f.env_pressure_samples_hpa,
                     measured_freq_hz: row_freq,
                     annotation: None,
-                    dmm_range_label: fixed_meter_range.map(|rng| {
-                        format!(
+                    dmm_range_label: Some(match fixed_meter_range {
+                        Some(rng) => format!(
                             "{} {} {unit_str}",
                             config.primary_dmm.short_label(),
                             pandora_instruments::units::format_trimmed_value(rng, 4)
-                        )
+                        ),
+                        None => meter
+                            .as_ref()
+                            .map(|d| d.active_range_label(cal_func))
+                            .unwrap_or_else(|| {
+                                format!("{} Auto", config.primary_dmm.short_label())
+                            }),
                     }),
                     run_id: None,
                     attempt: Some(1),
@@ -7835,7 +7881,7 @@ impl EngineWorker {
     fn acquire_streaming_burst(
         &mut self,
         fluke: &mut Fluke5700Driver,
-        meter: &mut Hp3458ADriver,
+        meter: &mut PrimaryDmmSession,
         nreads: usize,
         discard_first: usize,
         nplc: f64,
@@ -7869,7 +7915,7 @@ impl EngineWorker {
     fn acquire_streaming_burst_scaled(
         &mut self,
         fluke: &mut Fluke5700Driver,
-        meter: &mut Hp3458ADriver,
+        meter: &mut PrimaryDmmSession,
         nreads: usize,
         discard_first: usize,
         nplc: f64,
@@ -7890,7 +7936,7 @@ impl EngineWorker {
         let mut burst_env = BurstEnvCollector::default();
         let mut abort_seen = false;
         let is_sim_env = matches!(fluke.session().endpoint(), EndpointConfig::Simulated { .. })
-            && matches!(meter.session().endpoint(), EndpointConfig::Simulated { .. });
+            && meter.is_simulated();
         let eff_denom = if ref_nominal.abs() > 1e-15 {
             Some(ref_nominal.abs())
         } else {
@@ -7965,13 +8011,15 @@ impl EngineWorker {
                     error_ppm: err_ppm,
                     spec_ppm,
                     tur,
-                    meter_temp_c: st.internal_temp_c,
+                    meter_temp_c: st.and_then(|s| s.internal_temp_c),
                     env_temp_c,
                     env_rh_pct,
                     env_pressure_hpa,
                     measured_freq_hz,
                 }));
-                let _ = ev_tx_ref.send(EngineEvent::MeterState(st.clone()));
+                if let Some(st) = st {
+                    let _ = ev_tx_ref.send(EngineEvent::MeterState(st.clone()));
+                }
                 if i >= eff_discard && settler.push_sample(scaled_val).settled {
                     settled_early = true;
                     return std::ops::ControlFlow::Break(());
@@ -7995,11 +8043,7 @@ impl EngineWorker {
         }
 
         if abort_seen
-            || (!settled_early
-                && matches!(
-                    res,
-                    Err(pandora_instruments::hp3458a::MeterError::Cancelled)
-                ))
+            || (!settled_early && matches!(res, Err(PrimaryDmmReadError::Cancelled)))
             || self.check_abort_no_stby().is_err()
         {
             if let Err(e) = fluke.standby() {
@@ -8018,14 +8062,16 @@ impl EngineWorker {
                         format!("STBY verification error after burst failure: {se}"),
                     );
                 }
-                if matches!(
-                    &e,
-                    pandora_instruments::hp3458a::MeterError::Transport(t)
-                        if !matches!(t, pandora_transport::TransportError::GateRefused { .. })
+                if !matches!(
+                    e,
+                    PrimaryDmmReadError::Overload | PrimaryDmmReadError::Cancelled
                 ) {
                     self.failed_link_target = Some("meter_3458a");
                 }
-                return Err(CampaignAbort::Error(format!("HP 3458A burst error: {e}")));
+                return Err(CampaignAbort::Error(format!(
+                    "{} burst error: {e}",
+                    meter.kind().label()
+                )));
             }
         }
         Ok((scaled_readings, burst_env))
@@ -8905,7 +8951,7 @@ impl EngineWorker {
     fn require_wiring(
         &mut self,
         fluke: &mut Fluke5700Driver,
-        meter: Option<&mut Hp3458ADriver>,
+        meter: Option<&mut PrimaryDmmSession>,
         group: WiringGroup,
         is_both_sim: bool,
         auto_confirm: bool,
@@ -8916,7 +8962,7 @@ impl EngineWorker {
     fn require_wiring_with_func_hint(
         &mut self,
         fluke: &mut Fluke5700Driver,
-        mut meter: Option<&mut Hp3458ADriver>,
+        mut meter: Option<&mut PrimaryDmmSession>,
         group: WiringGroup,
         func_hint: Option<&str>,
         is_both_sim: bool,
@@ -8998,15 +9044,16 @@ impl EngineWorker {
                     | WiringGroup::Extended5790AAcv { .. }
             ) {
                 if let Some(m) = meter.as_deref_mut() {
-                    let is_front = m.query_terminals_front().map_err(|e| {
-                        CampaignAbort::Error(format!("HP 3458A TERM? check failed: {e}"))
-                    })?;
-                    if !is_front {
-                        let _ = fluke.standby();
-                        return Err(CampaignAbort::Error(
-                            "HP 3458A Front/Rear switch is set to REAR (TERM? = 2); switch to FRONT before proceeding"
-                                .to_string(),
-                        ));
+                    let dmm_lbl = m.kind().label();
+                    if let Some(is_front) = m.query_terminals_front().map_err(|e| {
+                        CampaignAbort::Error(format!("{dmm_lbl} terminal check failed: {e}"))
+                    })? {
+                        if !is_front {
+                            let _ = fluke.standby();
+                            return Err(CampaignAbort::Error(format!(
+                                "{dmm_lbl} Front/Rear switch is set to REAR; switch to FRONT before proceeding"
+                            )));
+                        }
                     }
                 }
             }
@@ -9035,7 +9082,7 @@ impl EngineWorker {
     fn verify_hv_2w_sense_leads_open(
         &mut self,
         fluke: &mut Fluke5700Driver,
-        meter: &mut Hp3458ADriver,
+        meter: &mut PrimaryDmmSession,
         fast_sim: bool,
     ) -> Result<(), CampaignAbort> {
         fluke
@@ -9078,7 +9125,7 @@ impl EngineWorker {
         );
         let r2w_val = match r2w {
             Ok(v) if !v.is_empty() => v[0],
-            Err(pandora_instruments::hp3458a::MeterError::Cancelled) => {
+            Err(PrimaryDmmReadError::Cancelled) => {
                 let _ = fluke.standby();
                 return Err(CampaignAbort::EmergencyStop);
             }
@@ -9113,7 +9160,7 @@ impl EngineWorker {
         let _ = fluke.standby();
 
         match r4w {
-            Err(pandora_instruments::hp3458a::MeterError::Overload) => {
+            Err(PrimaryDmmReadError::Overload) => {
                 self.log(
                     LogLevel::Success,
                     format!(
@@ -9131,7 +9178,7 @@ impl EngineWorker {
                 );
                 Ok(())
             }
-            Err(pandora_instruments::hp3458a::MeterError::Cancelled) => {
+            Err(PrimaryDmmReadError::Cancelled) => {
                 Err(CampaignAbort::EmergencyStop)
             }
             Ok(v) if !v.is_empty() => Err(CampaignAbort::Error(format!(
@@ -9148,7 +9195,7 @@ impl EngineWorker {
     fn verify_low_voltage_hv_continuity(
         &mut self,
         fluke: &mut Fluke5700Driver,
-        meter: &mut Hp3458ADriver,
+        meter: &mut PrimaryDmmSession,
         expected_divider_ratio: f64,
         fast_sim: bool,
     ) -> Result<(), CampaignAbort> {
@@ -9180,7 +9227,7 @@ impl EngineWorker {
 
         let v_meas = match rd {
             Ok(v) if !v.is_empty() => v[0],
-            Err(pandora_instruments::hp3458a::MeterError::Cancelled) => {
+            Err(PrimaryDmmReadError::Cancelled) => {
                 return Err(CampaignAbort::EmergencyStop);
             }
             other => {
@@ -9202,7 +9249,7 @@ impl EngineWorker {
     fn verify_external_shunt_continuity(
         &mut self,
         fluke: &mut Fluke5700Driver,
-        meter: &mut Hp3458ADriver,
+        meter: &mut PrimaryDmmSession,
         r_shunt: f64,
         cur_post_aux: bool,
         fast_sim: bool,
@@ -9243,7 +9290,7 @@ impl EngineWorker {
 
         let v_meas = match rd {
             Ok(v) if !v.is_empty() => v[0],
-            Err(pandora_instruments::hp3458a::MeterError::Cancelled) => {
+            Err(PrimaryDmmReadError::Cancelled) => {
                 return Err(CampaignAbort::EmergencyStop);
             }
             other => {
@@ -9498,7 +9545,7 @@ impl EngineWorker {
             .max(100.0);
         let max_sweep_setpoint = (max_pct_abs / 100.0) * sweep.full_scale_value.abs();
 
-        let mut meter_3458: Option<Hp3458ADriver> = None;
+        let mut meter_3458: Option<PrimaryDmmSession> = None;
         let mut meter_5790: Option<pandora_instruments::Fluke5790ADriver> = None;
         let a40b_r = if use_5790a && (func_up == "ACI" || func_up == "DCI") {
             Some(
@@ -9571,53 +9618,64 @@ impl EngineWorker {
                         .to_string(),
                 ));
             }
-            let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
-            let mut meter = Hp3458ADriver::new(
-                self.hub
-                    .open_session_with_timeout(&dmm_tgt, config.meter_endpoint.clone(), gate, tmo)
-                    .map_err(|e| (Vec::new(), format!("HP 3458A open failed: {e}")))?,
-            )
-            .with_io_timeout(tmo);
+            let dmm_lbl = config.primary_dmm.label();
+            let dmm_tgt = config
+                .meter_endpoint
+                .format_bus_target(config.primary_dmm.short_label(), true);
+            let sess = self
+                .hub
+                .open_session_with_timeout(&dmm_tgt, config.meter_endpoint.clone(), gate, tmo)
+                .map_err(|e| (Vec::new(), format!("{dmm_lbl} open failed: {e}")))?;
+            let mut meter = PrimaryDmmSession::new(sess, config, tmo);
             self.meter_blank_display_flag
                 .store(config.meter_3458a_blank_display, Ordering::SeqCst);
-            meter.set_ocomp_policy(config.meter_ocomp_mode, config.meter_ocomp_delay_secs);
             meter
                 .initialize_for_metrology(sweep.nplc)
-                .map_err(|e| (Vec::new(), format!("HP 3458A init failed: {e}")))?;
+                .map_err(|e| (Vec::new(), format!("{dmm_lbl} init failed: {e}")))?;
             for line in config
                 .pre_run_meter_cmds
                 .lines()
                 .map(str::trim)
                 .filter(|l| !l.is_empty() && !l.starts_with('#'))
             {
-                meter.session_mut().write(line, tmo).map_err(|e| {
+                meter.write_raw(line, tmo).map_err(|e| {
                     (
                         Vec::new(),
-                        format!("Pre-run 3458A command `{line}` failed: {e}"),
+                        format!("Pre-run {dmm_lbl} command `{line}` failed: {e}"),
                     )
                 })?;
             }
             if self.meter_blank_display_flag.load(Ordering::SeqCst) {
                 let _ = meter.set_display_blank(true);
-            } else {
-                let _ = meter.query_display_state();
+            } else if let Some(m3458) = meter.as_3458a_mut() {
+                let _ = m3458.query_display_state();
             }
 
             match sweep.pre_acal {
                 crate::protocol::LinearityPreAcal::Off => {}
                 crate::protocol::LinearityPreAcal::Dcv => {
-                    self.emit_phase(None, "Primary 3458A: Running ACAL DCV...", 0.02, true);
-                    let stop_ref = &self.emergency_stop;
-                    meter
-                        .run_acal_cancellable(AcalKind::DcVolts, || stop_ref.load(Ordering::SeqCst))
-                        .map_err(|e| (Vec::new(), format!("Primary 3458A ACAL DCV failed: {e}")))?;
+                    if let Some(m3458) = meter.as_3458a_mut() {
+                        self.emit_phase(None, "Primary 3458A: Running ACAL DCV...", 0.02, true);
+                        let stop_ref = &self.emergency_stop;
+                        m3458
+                            .run_acal_cancellable(AcalKind::DcVolts, || {
+                                stop_ref.load(Ordering::SeqCst)
+                            })
+                            .map_err(|e| {
+                                (Vec::new(), format!("Primary 3458A ACAL DCV failed: {e}"))
+                            })?;
+                    }
                 }
                 crate::protocol::LinearityPreAcal::All => {
-                    self.emit_phase(None, "Primary 3458A: Running ACAL ALL...", 0.02, true);
-                    let stop_ref = &self.emergency_stop;
-                    meter
-                        .run_acal_cancellable(AcalKind::All, || stop_ref.load(Ordering::SeqCst))
-                        .map_err(|e| (Vec::new(), format!("Primary 3458A ACAL ALL failed: {e}")))?;
+                    if let Some(m3458) = meter.as_3458a_mut() {
+                        self.emit_phase(None, "Primary 3458A: Running ACAL ALL...", 0.02, true);
+                        let stop_ref = &self.emergency_stop;
+                        m3458
+                            .run_acal_cancellable(AcalKind::All, || stop_ref.load(Ordering::SeqCst))
+                            .map_err(|e| {
+                                (Vec::new(), format!("Primary 3458A ACAL ALL failed: {e}"))
+                            })?;
+                    }
                 }
             }
             meter
@@ -9626,12 +9684,16 @@ impl EngineWorker {
                     max_sweep_setpoint,
                     sweep.dmm_range_override,
                     freq_opt,
+                    Some(sweep.nplc),
                 )
-                .map_err(|e| (Vec::new(), format!("HP 3458A range configure failed: {e}")))?;
+                .map_err(|e| {
+                    (
+                        Vec::new(),
+                        format!("{} range configure failed: {e}", meter.kind().label()),
+                    )
+                })?;
             let _ = meter.query_temp_c();
-            let _ = self
-                .ev_tx
-                .send(EngineEvent::MeterState(meter.live_state().clone()));
+            meter.emit_live_state(&self.ev_tx);
             meter_3458 = Some(meter);
         }
 
@@ -9771,7 +9833,8 @@ impl EngineWorker {
         }
 
         let release_3458_and_aux =
-            |m3458: &mut Option<Hp3458ADriver>, auxs: &mut Vec<(String, f64, Hp3458ADriver)>| {
+            |m3458: &mut Option<PrimaryDmmSession>,
+             auxs: &mut Vec<(String, f64, Hp3458ADriver)>| {
                 if let Some(ref mut d) = m3458 {
                     d.release_to_free_run();
                 }
@@ -10060,10 +10123,8 @@ impl EngineWorker {
                         }
                     };
                     let _ = dmm.query_temp_c();
-                    let _ = self
-                        .ev_tx
-                        .send(EngineEvent::MeterState(dmm.live_state().clone()));
-                    let tc = dmm.live_state().internal_temp_c;
+                    dmm.emit_live_state(&self.ev_tx);
+                    let tc = dmm.internal_temp_c();
                     (rds, tc)
                 };
 
@@ -10484,7 +10545,9 @@ impl EngineWorker {
                         sweep.nplc,
                         || stop_ref.load(Ordering::SeqCst),
                         |_, _, st| {
-                            let _ = ev_tx_ref.send(EngineEvent::MeterState(st.clone()));
+                            if let Some(st) = st {
+                                let _ = ev_tx_ref.send(EngineEvent::MeterState(st.clone()));
+                            }
                             std::ops::ControlFlow::Continue(())
                         },
                     ) {
@@ -10508,10 +10571,8 @@ impl EngineWorker {
                         }
                     };
                     let _ = dmm.query_temp_c();
-                    let _ = self
-                        .ev_tx
-                        .send(EngineEvent::MeterState(dmm.live_state().clone()));
-                    let tc = dmm.live_state().internal_temp_c;
+                    dmm.emit_live_state(&self.ev_tx);
+                    let tc = dmm.internal_temp_c();
                     (v_rds, tc)
                 };
 
@@ -10799,7 +10860,7 @@ impl EngineWorker {
                 config.meter_5790a_dfilt_restart
             };
 
-        let mut meter_3458: Option<Hp3458ADriver> = None;
+        let mut meter_3458: Option<PrimaryDmmSession> = None;
         let mut meter_5790: Option<pandora_instruments::Fluke5790ADriver> = None;
         if use_5790a {
             let drv5790 = self
@@ -10814,44 +10875,44 @@ impl EngineWorker {
                         .to_string(),
                 ));
             }
-            let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
-            let mut dmm = Hp3458ADriver::new(
-                self.hub
-                    .open_session_with_timeout(&dmm_tgt, config.meter_endpoint.clone(), gate, tmo)
-                    .map_err(|e| (Vec::new(), format!("HP 3458A open failed: {e}")))?,
-            )
-            .with_io_timeout(tmo);
+            let dmm_lbl = config.primary_dmm.label();
+            let dmm_tgt = config
+                .meter_endpoint
+                .format_bus_target(config.primary_dmm.short_label(), true);
+            let sess = self
+                .hub
+                .open_session_with_timeout(&dmm_tgt, config.meter_endpoint.clone(), gate, tmo)
+                .map_err(|e| (Vec::new(), format!("{dmm_lbl} open failed: {e}")))?;
+            let mut dmm = PrimaryDmmSession::new(sess, config, tmo);
             self.meter_blank_display_flag
                 .store(config.meter_3458a_blank_display, Ordering::SeqCst);
             dmm.initialize_for_metrology(sweep.nplc)
-                .map_err(|e| (Vec::new(), format!("HP 3458A init failed: {e}")))?;
+                .map_err(|e| (Vec::new(), format!("{dmm_lbl} init failed: {e}")))?;
             for line in config
                 .pre_run_meter_cmds
                 .lines()
                 .map(str::trim)
                 .filter(|l| !l.is_empty() && !l.starts_with('#'))
             {
-                dmm.session_mut().write(line, tmo).map_err(|e| {
+                dmm.write_raw(line, tmo).map_err(|e| {
                     (
                         Vec::new(),
-                        format!("Pre-run 3458A command `{line}` failed: {e}"),
+                        format!("Pre-run {dmm_lbl} command `{line}` failed: {e}"),
                     )
                 })?;
             }
             dmm.set_ac_aperture_secs(sweep.ac_aperture_secs);
             if self.meter_blank_display_flag.load(Ordering::SeqCst) {
                 let _ = dmm.set_display_blank(true);
-            } else {
-                let _ = dmm.query_display_state();
+            } else if let Some(m3458) = dmm.as_3458a_mut() {
+                let _ = m3458.query_display_state();
             }
             let _ = dmm.query_temp_c();
-            let _ = self
-                .ev_tx
-                .send(EngineEvent::MeterState(dmm.live_state().clone()));
+            dmm.emit_live_state(&self.ev_tx);
             meter_3458 = Some(dmm);
         }
 
-        let release_3458_only = |m3458: &mut Option<Hp3458ADriver>| {
+        let release_3458_only = |m3458: &mut Option<PrimaryDmmSession>| {
             if let Some(ref mut d) = m3458 {
                 d.release_to_free_run();
             }
@@ -11037,6 +11098,7 @@ impl EngineWorker {
                                 amp_abs,
                                 sweep.dmm_range_override,
                                 Some(freq_hz),
+                                Some(sweep.nplc),
                             ) {
                                 let _ = fluke.standby();
                                 let _ = fluke.drain_faults();
@@ -11064,9 +11126,7 @@ impl EngineWorker {
                                 release_3458_only(&mut meter_3458);
                                 return Err((records, e.to_string()));
                             }
-                            let _ = self
-                                .ev_tx
-                                .send(EngineEvent::MeterState(dmm.live_state().clone()));
+                            dmm.emit_live_state(&self.ev_tx);
                         }
 
                         let freq_only_change = prev_amp_abs
@@ -11344,7 +11404,7 @@ impl EngineWorker {
                                 }
                             };
                             let _ = dmm.query_temp_c();
-                            meter_tc = dmm.live_state().internal_temp_c;
+                            meter_tc = dmm.internal_temp_c();
                             ref_u_ppm = manual_specs::meter_3458a_uncertainty_for_tier(
                                 &func_up,
                                 amp_abs,
@@ -11590,6 +11650,7 @@ impl EngineWorker {
                                 amp_abs,
                                 sweep.dmm_range_override,
                                 Some(freq_hz),
+                                Some(sweep.nplc),
                             ) {
                                 let _ = datron.standby();
                                 prev_datron_amp_abs = None;
@@ -11616,9 +11677,7 @@ impl EngineWorker {
                                 release_3458_only(&mut meter_3458);
                                 return Err((records, e.to_string()));
                             }
-                            let _ = self
-                                .ev_tx
-                                .send(EngineEvent::MeterState(dmm.live_state().clone()));
+                            dmm.emit_live_state(&self.ev_tx);
                         }
                         let req = if func_up == "ACI" {
                             DatronOutputRequest::aci(
@@ -11900,13 +11959,15 @@ impl EngineWorker {
                                             error_ppm: err_ppm,
                                             spec_ppm: uut_spec_ppm.unwrap_or(100.0),
                                             tur: None,
-                                            meter_temp_c: st.internal_temp_c,
+                                            meter_temp_c: st.and_then(|s| s.internal_temp_c),
                                             env_temp_c: latest_env.map(|e| e.0),
                                             env_rh_pct: latest_env.map(|e| e.1),
                                             env_pressure_hpa: latest_env.and_then(|e| e.2),
                                             measured_freq_hz: Some(freq_hz),
                                         }));
-                                    let _ = ev_tx_ref.send(EngineEvent::MeterState(st.clone()));
+                                    if let Some(st) = st {
+                                        let _ = ev_tx_ref.send(EngineEvent::MeterState(st.clone()));
+                                    }
                                     std::ops::ControlFlow::Continue(())
                                 },
                             ) {
@@ -11947,7 +12008,7 @@ impl EngineWorker {
                                 }
                             };
                             let _ = dmm.query_temp_c();
-                            meter_tc = dmm.live_state().internal_temp_c;
+                            meter_tc = dmm.internal_temp_c();
                             ref_u_ppm = manual_specs::meter_3458a_uncertainty_for_tier(
                                 &func_up,
                                 amp_abs,
@@ -12069,7 +12130,6 @@ impl EngineWorker {
         let cal_tgt = config
             .calibrator_endpoint
             .format_bus_target(config.calibrator_family.short_label(), false);
-        let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
         let auto_gate = is_both_sim && config.auto_confirm_gates_in_sim;
 
         let needs_unlock = phases.iter().any(|p| {
@@ -12166,29 +12226,30 @@ impl EngineWorker {
             None
         };
         let mut meter = if needs_3458a {
-            let mut m = Hp3458ADriver::new(
-                self.hub
-                    .open_session_with_timeout(
-                        &dmm_tgt,
-                        config.meter_endpoint.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: config.allow_hv_above_100v,
-                        },
-                        tmo,
-                    )
-                    .map_err(|e| {
-                        self.emergency_reset_and_park_5790a(config, meter_5790a.as_mut());
-                        CampaignAbort::Error(format!("HP 3458A connect failed: {e}"))
-                    })?,
-            )
-            .with_io_timeout(tmo);
-            m.set_ocomp_policy(config.meter_ocomp_mode, config.meter_ocomp_delay_secs);
-            Some(m)
+            let dmm_lbl = config.primary_dmm.label();
+            let dmm_tgt = config
+                .meter_endpoint
+                .format_bus_target(config.primary_dmm.short_label(), true);
+            let sess = self
+                .hub
+                .open_session_with_timeout(
+                    &dmm_tgt,
+                    config.meter_endpoint.clone(),
+                    WriteGateMode::VerificationOutput {
+                        allow_hv_above_100v: config.allow_hv_above_100v,
+                    },
+                    tmo,
+                )
+                .map_err(|e| {
+                    self.emergency_reset_and_park_5790a(config, meter_5790a.as_mut());
+                    CampaignAbort::Error(format!("{dmm_lbl} connect failed: {e}"))
+                })?;
+            Some(PrimaryDmmSession::new(sess, config, tmo))
         } else {
             None
         };
 
-        let release_datron_3458 = |m3458: &mut Option<Hp3458ADriver>| {
+        let release_datron_3458 = |m3458: &mut Option<PrimaryDmmSession>| {
             if let Some(ref mut d) = m3458 {
                 d.release_to_free_run();
             }
@@ -12252,34 +12313,33 @@ impl EngineWorker {
         self.meter_blank_display_flag
             .store(config.meter_3458a_blank_display, Ordering::SeqCst);
         if let Some(ref mut dmm) = meter {
-            dmm.identify()
-                .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+            let dmm_lbl = dmm.kind().label();
+            dmm.identify_with_timeout(tmo)
+                .map_err(CampaignAbort::Error)?;
             dmm.initialize_for_metrology(config.nplc)
-                .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                .map_err(CampaignAbort::Error)?;
             dmm.set_ac_aperture_secs(config.ac_aperture_secs);
             if self.meter_blank_display_flag.load(Ordering::SeqCst) {
                 let _ = dmm.set_display_blank(true);
-            } else {
-                let _ = dmm.query_display_state();
+            } else if let Some(m3458) = dmm.as_3458a_mut() {
+                let _ = m3458.query_display_state();
             }
-            let is_front = dmm
-                .query_terminals_front()
-                .map_err(|e| CampaignAbort::Error(format!("HP 3458A TERM? check failed: {e}")))?;
-            if !is_front {
-                let _ = datron.standby();
-                release_datron_3458(&mut meter);
-                if meter_5790a.is_some() || config.meter_5790a_endpoint.is_some() {
-                    self.emergency_reset_and_park_5790a(config, meter_5790a.as_mut());
+            if let Some(is_front) = dmm.query_terminals_front().map_err(|e| {
+                CampaignAbort::Error(format!("{dmm_lbl} terminal check failed: {e}"))
+            })? {
+                if !is_front {
+                    let _ = datron.standby();
+                    release_datron_3458(&mut meter);
+                    if meter_5790a.is_some() || config.meter_5790a_endpoint.is_some() {
+                        self.emergency_reset_and_park_5790a(config, meter_5790a.as_mut());
+                    }
+                    return Err(CampaignAbort::Error(format!(
+                        "{dmm_lbl} Front/Rear switch is set to REAR; switch to FRONT"
+                    )));
                 }
-                return Err(CampaignAbort::Error(
-                    "HP 3458A Front/Rear switch is set to REAR (TERM? = 2); switch to FRONT"
-                        .to_string(),
-                ));
             }
             let _ = dmm.query_temp_c();
-            let _ = self
-                .ev_tx
-                .send(EngineEvent::MeterState(dmm.live_state().clone()));
+            dmm.emit_live_state(&self.ev_tx);
         }
 
         for line in config
@@ -12300,20 +12360,21 @@ impl EngineWorker {
             }
         }
         if let Some(ref mut dmm) = meter {
+            let dmm_lbl = dmm.kind().label();
             for line in config
                 .pre_run_meter_cmds
                 .lines()
                 .map(str::trim)
                 .filter(|l| !l.is_empty() && !l.starts_with('#'))
             {
-                if let Err(e) = dmm.session_mut().write(line, tmo) {
+                if let Err(e) = dmm.write_raw(line, tmo) {
                     let _ = datron.standby();
                     release_datron_3458(&mut meter);
                     if meter_5790a.is_some() || config.meter_5790a_endpoint.is_some() {
                         self.emergency_reset_and_park_5790a(config, meter_5790a.as_mut());
                     }
                     return Err(CampaignAbort::Error(format!(
-                        "Pre-run 3458A command `{line}` failed: {e}"
+                        "Pre-run {dmm_lbl} command `{line}` failed: {e}"
                     )));
                 }
             }
@@ -13043,9 +13104,7 @@ impl EngineWorker {
                                 upgrade_gate_mode_allow_hv(datron.session_mut().gate_mode());
                             datron.session_mut().set_gate_mode(new_gm);
                             if let Some(ref mut dmm_s) = meter {
-                                let dgm =
-                                    upgrade_gate_mode_allow_hv(dmm_s.session_mut().gate_mode());
-                                dmm_s.session_mut().set_gate_mode(dgm);
+                                dmm_s.set_gate_mode_allow_hv();
                             }
                             self.log(
                                 LogLevel::Info,
@@ -13802,13 +13861,15 @@ impl EngineWorker {
                                 error_ppm: err_ppm,
                                 spec_ppm,
                                 tur: prelim_tur,
-                                meter_temp_c: st.internal_temp_c,
+                                meter_temp_c: st.and_then(|s| s.internal_temp_c),
                                 env_temp_c: env_t,
                                 env_rh_pct: env_h,
                                 env_pressure_hpa: env_p,
                                 measured_freq_hz: pt.frequency_hz,
                             }));
-                            let _ = ev_tx_ref.send(EngineEvent::MeterState(st.clone()));
+                            if let Some(st) = st {
+                                let _ = ev_tx_ref.send(EngineEvent::MeterState(st.clone()));
+                            }
                             std::ops::ControlFlow::Continue(())
                         },
                     );
@@ -13816,7 +13877,7 @@ impl EngineWorker {
                         let _ = datron.standby();
                         prev_datron_kept_live = false;
                         match e {
-                            pandora_instruments::hp3458a::MeterError::Cancelled => {
+                            PrimaryDmmReadError::Cancelled => {
                                 release_datron_3458(&mut meter);
                                 if meter_5790a.is_some() || config.meter_5790a_endpoint.is_some() {
                                     self.emergency_reset_and_park_5790a(
@@ -13923,17 +13984,26 @@ impl EngineWorker {
                     env_pressure_samples_hpa: Vec::new(),
                     measured_freq_hz: meas_freq,
                     annotation: None,
-                    dmm_range_label: custom_dmm_range.map(|rng| {
-                        let meter_lbl = if use_live_5790a {
-                            "5790A"
-                        } else {
-                            config.primary_dmm.short_label()
-                        };
-                        format!(
-                            "{meter_lbl} {} {}",
-                            pandora_instruments::units::format_trimmed_value(rng, 4),
-                            pt.unit
-                        )
+                    dmm_range_label: Some(match custom_dmm_range {
+                        Some(rng) => {
+                            let meter_lbl = if use_live_5790a {
+                                "5790A"
+                            } else {
+                                config.primary_dmm.short_label()
+                            };
+                            format!(
+                                "{meter_lbl} {} {}",
+                                pandora_instruments::units::format_trimmed_value(rng, 4),
+                                pt.unit
+                            )
+                        }
+                        None if use_live_5790a => "5790A Auto".to_string(),
+                        None => meter
+                            .as_ref()
+                            .map(|d| d.active_range_label(pt.cal_function))
+                            .unwrap_or_else(|| {
+                                format!("{} Auto", config.primary_dmm.short_label())
+                            }),
                     }),
                     run_id: None,
                     attempt: Some(1),

@@ -1280,24 +1280,27 @@ pub fn bounded_dynamic_y_axis_formatter(
         } else {
             ((range.end() * 0.5 - range.start() * 0.5).abs() * 2.0).max(1e-12)
         };
-        let ref_step = choose_125_step_for_max_intervals(span, 8.0).max(1e-15);
+        let fine_step = choose_125_step_for_max_intervals(span, 24.0).max(1e-15);
+        let ref_step = if mark.step_size.is_finite() && mark.step_size > 0.0 {
+            mark.step_size.abs().min(fine_step).max(1e-15)
+        } else {
+            fine_step
+        };
         if v.abs() < ref_step * 1e-6 {
             return "0".to_string();
         }
         if v.abs() >= 1e6 || (v.abs() > 0.0 && v.abs() < 1e-4 && span < 1e-3) {
             return format!("{v:.3e}");
         }
-        let dec = (-ref_step.log10().floor()).clamp(0.0, 6.0) as usize;
-        let is_boundary =
-            (v - *range.start()).abs() <= span * 1e-6 || (v - *range.end()).abs() <= span * 1e-6;
-        let eff_dec = if is_boundary && dec < 4 {
-            // Preserve precision on non-round boundary ticks without adding trailing noise.
-            let rounded = (v * 10.0_f64.powi(dec as i32)).round() / 10.0_f64.powi(dec as i32);
-            if (v - rounded).abs() > ref_step * 0.08 {
-                (dec + 1).min(5)
-            } else {
-                dec
-            }
+        let mut dec = (-ref_step.log10().floor()).clamp(0.0, 6.0) as usize;
+        let step_scaled = ref_step * 10.0_f64.powi(dec as i32);
+        if (step_scaled - step_scaled.round()).abs() > 0.05 && dec < 6 {
+            dec += 1;
+        }
+        let scale = 10.0_f64.powi(dec as i32);
+        let rounded = (v * scale).round() / scale;
+        let eff_dec = if (v - rounded).abs() > ref_step * 0.05 && dec < 6 {
+            (dec + 1).min(6)
         } else {
             dec
         };

@@ -127,18 +127,18 @@ pub fn build_configure_commands(cfg: &Hp34420aMeasureConfig) -> Result<Vec<Strin
     match cfg.function {
         Hp34420aFunction::DcVoltsCh1 => {
             if cfg.autorange {
-                cmds.push("CONF:VOLT:DC AUTO,MIN,(@FRON1)".to_string());
+                cmds.push("CONF:VOLT:DC AUTO,MIN".to_string());
             } else {
-                cmds.push(format!("CONF:VOLT:DC {resolved_range:.6E},MIN,(@FRON1)"));
+                cmds.push(format!("CONF:VOLT:DC {resolved_range:.6E},MIN"));
             }
             cmds.push("ROUT:TERM FRON1".to_string());
             cmds.push(format!("SENS:VOLT:DC:NPLC {nplc}"));
         }
         Hp34420aFunction::DcVoltsCh2 => {
             if cfg.autorange {
-                cmds.push("CONF:VOLT:DC AUTO,MIN,(@FRON2)".to_string());
+                cmds.push("CONF:VOLT:DC AUTO,MIN".to_string());
             } else {
-                cmds.push(format!("CONF:VOLT:DC {resolved_range:.6E},MIN,(@FRON2)"));
+                cmds.push(format!("CONF:VOLT:DC {resolved_range:.6E},MIN"));
             }
             cmds.push("ROUT:TERM FRON2".to_string());
             cmds.push(format!("SENS:VOLT:DC:NPLC {nplc}"));
@@ -176,7 +176,7 @@ pub fn build_configure_commands(cfg: &Hp34420aMeasureConfig) -> Result<Vec<Strin
             cmds.push("SENS:FRES:POW:LIM:STAT OFF".to_string());
             cmds.push("SENS:FRES:VLIM:STAT OFF".to_string());
             cmds.push(format!(
-                "SENS:FRES:OCOMP {}",
+                "SENS:FRES:OCOM {}",
                 if cfg.ocomp { "ON" } else { "OFF" }
             ));
             cmds.push(format!("SENS:FRES:NPLC {nplc}"));
@@ -190,7 +190,7 @@ pub fn build_configure_commands(cfg: &Hp34420aMeasureConfig) -> Result<Vec<Strin
             cmds.push("SENS:FRES:VLIM:STAT OFF".to_string());
             cmds.push("SENS:FRES:POW:LIM:STAT ON".to_string());
             cmds.push(format!(
-                "SENS:FRES:OCOMP {}",
+                "SENS:FRES:OCOM {}",
                 if cfg.ocomp { "ON" } else { "OFF" }
             ));
             cmds.push(format!("SENS:FRES:NPLC {nplc}"));
@@ -208,7 +208,7 @@ pub fn build_configure_commands(cfg: &Hp34420aMeasureConfig) -> Result<Vec<Strin
                 cfg.voltage_limit.volts()
             ));
             cmds.push(format!(
-                "SENS:FRES:OCOMP {}",
+                "SENS:FRES:OCOM {}",
                 if cfg.ocomp { "ON" } else { "OFF" }
             ));
             cmds.push(format!("SENS:FRES:NPLC {nplc}"));

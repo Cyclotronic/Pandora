@@ -19,8 +19,7 @@ use pandora_core::{
 use pandora_datavisualization::{row_key, separate_repeated_keys, RecordKey, RowLink};
 use pandora_instruments::{
     format_3458a_range_label, format_5790a_range_label, CalFunction, CalibratorLiveState,
-    Fluke5790ALiveState, Meter3458ALiveState, FLUKE_5790A_RANGE_LABELS, HP3458A_ACI_RANGES_A,
-    HP3458A_ACV_RANGES_V, HP3458A_DCI_RANGES_A, HP3458A_DCV_RANGES_V, HP3458A_OHM_RANGES,
+    Fluke5790ALiveState, Meter3458ALiveState, FLUKE_5790A_RANGE_LABELS,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -2691,17 +2690,19 @@ impl LinearitySweepPanel {
                     ui.checkbox(&mut self.sweep.meter_5790a_ext_guard, "Ext Guard");
                     ui.checkbox(&mut self.sweep.meter_5790a_hires, "HIRES");
                 } else {
-                    let m3458a_ranges: &[(f64, &str)] = match self.sweep.function.as_str() {
-                        "ACV" => HP3458A_ACV_RANGES_V,
-                        "OHM" => HP3458A_OHM_RANGES,
-                        "DCI" => HP3458A_DCI_RANGES_A,
-                        "ACI" => HP3458A_ACI_RANGES_A,
-                        _ => HP3458A_DCV_RANGES_V,
-                    };
+                    let active_dmm = config.primary_dmm;
+                    let dmm_ranges =
+                        pandora_core::dmm_ranges_for_function(active_dmm, cal_fn_for_mtr);
                     let sel_mtr = self
                         .sweep
                         .dmm_range_override
-                        .map(|rv| format_3458a_range_label(cal_fn_for_mtr, rv))
+                        .map(|rv| {
+                            dmm_ranges
+                                .iter()
+                                .find(|(r, _)| (*r - rv).abs() <= r.abs().max(1e-12) * 1e-4)
+                                .map(|(_, lbl)| lbl.clone())
+                                .unwrap_or_else(|| format_3458a_range_label(cal_fn_for_mtr, rv))
+                        })
                         .unwrap_or_else(|| "Auto-lock FS".to_string());
                     egui::ComboBox::from_id_salt("lin_dmm_rng_ovr")
                         .selected_text(sel_mtr)
@@ -2712,10 +2713,10 @@ impl LinearitySweepPanel {
                                 None,
                                 "Auto-lock FS",
                             );
-                            for &(rv, rlbl) in m3458a_ranges {
+                            for (rv, rlbl) in &dmm_ranges {
                                 ui.selectable_value(
                                     &mut self.sweep.dmm_range_override,
-                                    Some(rv),
+                                    Some(*rv),
                                     rlbl,
                                 );
                             }
@@ -2854,7 +2855,13 @@ impl LinearitySweepPanel {
                         .fixed_decimals(1)
                         .suffix(" s"),
                 );
-                let lin_nplc_enabled = self.sweep.ref_meter == LinearityRefMeter::Hp3458A;
+                let nplc_bounds = pandora_core::dmm_nplc_bounds(config.primary_dmm);
+                let lin_nplc_enabled =
+                    self.sweep.ref_meter == LinearityRefMeter::Hp3458A && nplc_bounds.is_some();
+                let (nplc_lo, nplc_hi) = nplc_bounds.map(|(a, b, _)| (a, b)).unwrap_or((0.01, 100.0));
+                if lin_nplc_enabled {
+                    self.sweep.nplc = self.sweep.nplc.clamp(nplc_lo, nplc_hi);
+                }
                 ui.label(RichText::new("NPLC:").color(if lin_nplc_enabled {
                     pal.text_primary
                 } else {
@@ -2864,11 +2871,11 @@ impl LinearitySweepPanel {
                     lin_nplc_enabled,
                     egui::DragValue::new(&mut self.sweep.nplc)
                         .speed(0.5)
-                        .range(0.001..=1000.0)
+                        .range(nplc_lo..=nplc_hi)
                         .fixed_decimals(2),
                 )
                 .on_disabled_hover_text(
-                    "NPLC applies to HP 3458A only (not used by Fluke 5790A / 5790B)",
+                    "NPLC applies to NPLC-based Reference DMMs only (not used by Fluke 5790A or resolution-based DMMs)",
                 );
                 ui.label("Samples:");
                 let samples_resp = ui.add(

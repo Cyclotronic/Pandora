@@ -9,7 +9,10 @@
 //! - Same-Instrument Time A/B and Cross-Instrument S/N A/B Comparison Studio
 //! - Isolated per-S/N CSV and PDF report exports
 
-use crate::theme::{card_frame, draw_external_legend, draw_pill, LegendGlyph, Palette};
+use crate::theme::{
+    bounded_dynamic_y_axis_formatter, bounded_dynamic_y_grid_spacer, card_frame,
+    draw_external_legend, draw_pill, LegendGlyph, Palette,
+};
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{Bar, BarChart, HLine, Line, LineStyle, MarkerShape, Points};
@@ -598,6 +601,8 @@ impl CalDeepAnalyzerPanel {
             let mut has_step_jumps = false;
             egui_plot::Plot::new("deep_cal_historical_trends_plot")
                 .height(280.0)
+                .y_grid_spacer(bounded_dynamic_y_grid_spacer(280.0, None))
+                .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
                 .x_axis_label("Elapsed Time (days)")
                 .y_axis_label("Shift (ppm)")
                 .show(ui, |plot_ui| {
@@ -865,6 +870,8 @@ impl CalDeepAnalyzerPanel {
                 );
                 egui_plot::Plot::new("deep_cal_thermal_scatter")
                     .height(220.0)
+                    .y_grid_spacer(bounded_dynamic_y_grid_spacer(220.0, None))
+                    .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
                     .x_axis_label("Calibration Temperature (°C)")
                     .y_axis_label("Shift (ppm)")
                     .show(ui, |plot_ui| {
@@ -1118,6 +1125,8 @@ impl CalDeepAnalyzerPanel {
                     .collect();
                 egui_plot::Plot::new("deep_cal_ab_delta_bars")
                     .height(210.0)
+                    .y_grid_spacer(bounded_dynamic_y_grid_spacer(210.0, None))
+                    .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
                     .x_axis_label("Constant Index")
                     .y_axis_label("Δ (B − A) ppm")
                     .show(ui, |plot_ui| {

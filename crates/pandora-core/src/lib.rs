@@ -16,6 +16,7 @@ pub mod manual_specs;
 pub mod mcp;
 pub mod ppa_datalogger;
 pub mod pps;
+pub mod primary_dmm;
 pub mod protocol;
 pub mod raw_data;
 pub mod record_journal;
@@ -38,6 +39,10 @@ pub use diagnostics::*;
 pub use divider::*;
 pub use engine::{describe_wiring_group, help_anchor_for_wiring_group};
 pub use pps::{export_pps_spell, parse_pps_spell, ParsedPpsSpell};
+pub use primary_dmm::{
+    dmm_max_direct_amps, dmm_nplc_bounds, dmm_ranges_for_function, optimal_dmm_range_for_point,
+    DmmBackupOutcome, GenericDmmBackup, PrimaryDmmDriver, PrimaryDmmReadError, PrimaryDmmSession,
+};
 pub use protocol::*;
 pub use raw_data::*;
 pub use report::{

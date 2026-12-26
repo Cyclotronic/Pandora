@@ -6894,6 +6894,9 @@ impl Cal5700App {
             EngineEvent::MeterBackupSaved { json_path, .. } => {
                 self.last_meter_backup_path = Some(json_path);
             }
+            EngineEvent::GenericDmmBackupSaved { json_path, .. } => {
+                self.last_meter_backup_path = Some(json_path);
+            }
             EngineEvent::VaultDiffReady(diff) => {
                 self.vault_diff = Some(diff);
             }

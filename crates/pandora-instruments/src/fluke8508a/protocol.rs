@@ -33,7 +33,7 @@ pub fn parse_idn_reply(raw: &str) -> Result<Fluke8508aIdentity, Fluke8508aError>
     })
 }
 
-/// Formats a Fluke 8508A `INPUT <terminal>` command (`FRONT`, `REAR`, `RATIO`, `OFF`).
+/// Formats a Fluke 8508A `INPUT <terminal>` command (`FRONT`, `REAR`, `F_R`, `OFF`).
 pub fn format_input_command(terminal: Fluke8508aInputTerminal) -> String {
     format!("INPUT {}", terminal.command_arg())
 }
@@ -101,6 +101,9 @@ pub fn build_measure_command(
                 _ => four_wire,
             };
             parts.push(if use_4w { "FOUR_WR" } else { "TWO_WR" }.to_string());
+            if let Some(ohms_mod) = func.ohms_mode_modifier() {
+                parts.push(ohms_mod.to_string());
+            }
         }
     }
 

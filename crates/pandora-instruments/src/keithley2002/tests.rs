@@ -252,6 +252,7 @@ fn driver_identify_configure_read_scanner_and_service_flow() {
         "0",
         "2026,12,01",
         "2027,12,01",
+        "12",
         // read_cal_data()
         "1.000001,2.000002",
     ]);
@@ -277,6 +278,7 @@ fn driver_identify_configure_read_scanner_and_service_flow() {
         filter_enabled: true,
         filter_type: Keithley2002FilterType::Repeat,
         filter_count: 10,
+        expected_freq_hz: None,
     };
     drv.configure_measurement(&cfg).expect("configure DCV");
     assert_eq!(drv.live_state().meter_range, 20.0);
@@ -850,6 +852,7 @@ fn simulator_end_to_end_identify_configure_read_and_cal_status_through_write_gat
         filter_enabled: false,
         filter_type: Keithley2002FilterType::Repeat,
         filter_count: 10,
+        expected_freq_hz: None,
     };
     drv.configure_measurement(&cfg)
         .expect("configure simulated K2002 DCV");

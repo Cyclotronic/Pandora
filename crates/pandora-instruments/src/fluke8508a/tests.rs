@@ -77,7 +77,7 @@ fn measure_command_builders() {
         false,
         Fluke8508aGuardMode::Internal,
     );
-    assert_eq!(acv_cmd, "ACV 20,RESL6,FAST_OFF,ACCP,FILT40,INT_GRD");
+    assert_eq!(acv_cmd, "ACV 20,RESL6,FAST_OFF,ACCP,FILT40HZ,INT_GRD");
 
     let true_ohms_cmd = build_measure_command(
         Fluke8508aFunction::TrueOhms,
@@ -94,7 +94,7 @@ fn measure_command_builders() {
     );
     assert_eq!(
         true_ohms_cmd,
-        "TRUE_OHMS 2000,RESL8,FAST_OFF,FILT_ON,FOUR_WR,EXT_GRD"
+        "OHMS 2000,RESL8,FAST_OFF,FILT_ON,FOUR_WR,TRUE_OHMS,EXT_GRD"
     );
 }
 

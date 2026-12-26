@@ -98,6 +98,9 @@ pub fn build_measure_command(
                 _ => four_wire,
             };
             parts.push(if use_4w { "FOUR_WR" } else { "TWO_WR" }.to_string());
+            if let Some(ohms_mod) = func.ohms_mode_modifier() {
+                parts.push(ohms_mod.to_string());
+            }
         }
     }
 

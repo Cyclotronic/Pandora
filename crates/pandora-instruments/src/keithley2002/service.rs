@@ -25,6 +25,8 @@ pub struct Keithley2002CalStatus {
     pub low_level_unlocked: bool,
     pub cal_date: String,
     pub cal_due_date: String,
+    #[serde(default)]
+    pub cal_count: Option<u32>,
 }
 
 /// Comprehensive and AC self-calibration steps defined in `2002-905-01` Table 2-1.
@@ -176,6 +178,11 @@ impl Keithley2002Driver {
             .unwrap_or_default()
             .trim()
             .to_string();
+        let cal_count = self
+            .link
+            .query(":CAL:PROT:COUN?", t)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok());
 
         self.live_state.cal_unlocked = Some(comp);
         self.live_state.low_level_cal_unlocked = Some(llev);
@@ -185,6 +192,7 @@ impl Keithley2002Driver {
             low_level_unlocked: llev,
             cal_date,
             cal_due_date,
+            cal_count,
         })
     }
 

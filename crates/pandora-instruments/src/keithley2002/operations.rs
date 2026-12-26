@@ -2,8 +2,8 @@
 //! scanner routing, setup storage, display control, and trace buffer operations.
 
 use super::{
-    build_autozero_cmd, build_digits_cmd, build_display_text_cmd, build_filter_cmd,
-    build_format_elements_cmd, build_nplc_cmd, build_ocomp_cmd, build_range_cmd,
+    build_ac_detector_cmd, build_autozero_cmd, build_digits_cmd, build_display_text_cmd,
+    build_filter_cmd, build_format_elements_cmd, build_nplc_cmd, build_ocomp_cmd, build_range_cmd,
     build_route_close_cmd, build_select_function_cmd, covering_2002_range, parse_reading_reply,
     validate_input_limits, Keithley2002AutozeroType, Keithley2002DataElement, Keithley2002Driver,
     Keithley2002Error, Keithley2002FilterType, Keithley2002Function, KEITHLEY2002_MAX_OCOMP_OHMS,
@@ -31,6 +31,9 @@ pub struct Keithley2002MeasureConfig {
     pub filter_enabled: bool,
     pub filter_type: Keithley2002FilterType,
     pub filter_count: u16,
+    /// Optional expected AC signal frequency (Hz) used to configure `:DET:FUNC` and `:DET:BAND`.
+    #[serde(default)]
+    pub expected_freq_hz: Option<f64>,
 }
 
 impl Default for Keithley2002MeasureConfig {
@@ -47,6 +50,7 @@ impl Default for Keithley2002MeasureConfig {
             filter_enabled: false,
             filter_type: Keithley2002FilterType::Repeat,
             filter_count: 10,
+            expected_freq_hz: None,
         }
     }
 }
@@ -122,6 +126,9 @@ impl Keithley2002Driver {
         }
         if cfg.function.supports_ocomp() {
             parts.push(build_ocomp_cmd(cfg.function, cfg.ocomp)?);
+        }
+        if let Some(ac_det_cmd) = build_ac_detector_cmd(cfg.function, cfg.expected_freq_hz) {
+            parts.push(ac_det_cmd);
         }
 
         let compound = parts.join("; ");

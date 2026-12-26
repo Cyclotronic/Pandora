@@ -78,7 +78,7 @@ fn builds_scpi_for_ch1_dcv_dry_circuit_ohms_and_null() {
     assert!(cmds.iter().any(|c| c.starts_with("CONF:FRES 1.000000E2")));
     assert!(cmds.iter().any(|c| c == "SENS:FRES:VLIM:STAT ON"));
     assert!(cmds.iter().any(|c| c == "SENS:FRES:VLIM:VAL 0.020"));
-    assert!(cmds.iter().any(|c| c == "SENS:FRES:OCOMP ON"));
+    assert!(cmds.iter().any(|c| c == "SENS:FRES:OCOM ON"));
     assert!(cmds.iter().any(|c| c == "INP:FILT:DIG:RESP SLOW"));
     assert!(cmds.iter().any(|c| c == "CALC:FUNC NULL"));
     assert!(cmds.iter().any(|c| c == "CALC:STAT ON"));

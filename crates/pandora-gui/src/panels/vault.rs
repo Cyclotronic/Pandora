@@ -128,30 +128,44 @@ impl VaultPanel {
                 }
             });
 
-            // Card 2: HP 3458A Reference Backup
+            // Card 2: Active Reference DMM Backup & Self-Test
             card_frame(pal).show(&mut cols[1], |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_min_height(172.0);
-                ui.label(
-                    RichText::new("HP 3458A Reference DMM")
-                        .size(15.5)
-                        .strong(),
-                );
-                ui.label(
-                    RichText::new(
+                let dmm_kind = app.config.primary_dmm;
+                let (title, desc, chk_label, btn_label) = match dmm_kind {
+                    pandora_core::PrimaryReferenceDmm::Hp3458A => (
+                        "HP 3458A Reference DMM",
                         "Archives all CAL? calibration constants and optionally dumps the 2 KB U132 cal NVRAM (MREAD).",
-                    )
-                    .size(12.5)
-                    .color(pal.text_muted),
-                );
+                        "Include 2 KB U132 NVRAM Binary Dump",
+                        "Backup HP 3458A Now",
+                    ),
+                    pandora_core::PrimaryReferenceDmm::Keithley2002 => (
+                        "Keithley 2002 Reference DMM",
+                        "Queries :CAL:PROT:SWIT?/:DATE?/:NDUE?/:COUN?, archives :CAL:PROT:DATA? constants, and optionally runs *TST? self-test.",
+                        "Run Keithley 2002 *TST? Self-Test",
+                        "Backup Keithley 2002 Now",
+                    ),
+                    pandora_core::PrimaryReferenceDmm::Keithley2001 => (
+                        "Keithley 2001 Reference DMM",
+                        "Queries :CAL:PROT:SWIT?/:DATE?/:NDUE?/:COUN?, archives :CAL:PROT:DATA? constants, and optionally runs *TST? self-test.",
+                        "Run Keithley 2001 *TST? Self-Test",
+                        "Backup Keithley 2001 Now",
+                    ),
+                    other => (
+                        other.label(),
+                        "Captures Reference DMM identity, firmware, and optional built-in self-test snapshot to the backup vault.",
+                        "Run Built-In Self-Test before Snapshot",
+                        "Backup Reference DMM Now",
+                    ),
+                };
+                ui.label(RichText::new(title).size(15.5).strong());
+                ui.label(RichText::new(desc).size(12.5).color(pal.text_muted));
                 ui.add_space(8.0);
-                ui.checkbox(
-                    &mut app.include_u132_nvram,
-                    "Include 2 KB U132 NVRAM Binary Dump",
-                );
+                ui.checkbox(&mut app.include_u132_nvram, chk_label);
                 ui.add_space(6.0);
 
-                let dmm_btn = egui::Button::new(RichText::new("Backup HP 3458A Now").strong())
+                let dmm_btn = egui::Button::new(RichText::new(btn_label).strong())
                     .min_size(egui::vec2(ui.available_width(), 36.0));
                 if ui.add(dmm_btn).clicked() {
                     app.sync_config_from_forms();

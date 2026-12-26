@@ -2,10 +2,10 @@
 //! B-firmware-gated Model 1801 Nanovolt Preamp control, and display operations.
 
 use super::{
-    build_autozero_cmd, build_digits_cmd, build_display_text_cmd, build_filter_cmd,
-    build_format_elements_cmd, build_nplc_cmd, build_ocomp_cmd, build_preamp_1801_cmd,
-    build_range_cmd, build_select_function_cmd, covering_2001_range, parse_reading_reply,
-    validate_input_limits, Keithley1801FilterSpeed, Keithley2001AutozeroType,
+    build_ac_detector_cmd, build_autozero_cmd, build_digits_cmd, build_display_text_cmd,
+    build_filter_cmd, build_format_elements_cmd, build_nplc_cmd, build_ocomp_cmd,
+    build_preamp_1801_cmd, build_range_cmd, build_select_function_cmd, covering_2001_range,
+    parse_reading_reply, validate_input_limits, Keithley1801FilterSpeed, Keithley2001AutozeroType,
     Keithley2001DataElement, Keithley2001Driver, Keithley2001Error, Keithley2001FilterType,
     Keithley2001Function, KEITHLEY2001_MAX_OCOMP_OHMS,
 };
@@ -36,6 +36,9 @@ pub struct Keithley2001MeasureConfig {
     pub preamp_1801_enabled: bool,
     /// Keithley 1801 Nanovolt Preamp chopper/analog filter speed (`Slow` / `Medium` / `Fast`).
     pub preamp_1801_filter: Keithley1801FilterSpeed,
+    /// Optional expected AC signal frequency (Hz) used to configure `:DET:FUNC` and `:DET:BAND`.
+    #[serde(default)]
+    pub expected_freq_hz: Option<f64>,
 }
 
 impl Default for Keithley2001MeasureConfig {
@@ -54,6 +57,7 @@ impl Default for Keithley2001MeasureConfig {
             filter_count: 10,
             preamp_1801_enabled: false,
             preamp_1801_filter: Keithley1801FilterSpeed::Slow,
+            expected_freq_hz: None,
         }
     }
 }
@@ -177,6 +181,9 @@ impl Keithley2001Driver {
         }
         if cfg.function.supports_ocomp() {
             parts.push(build_ocomp_cmd(cfg.function, cfg.ocomp)?);
+        }
+        if let Some(ac_det_cmd) = build_ac_detector_cmd(cfg.function, cfg.expected_freq_hz) {
+            parts.push(ac_det_cmd);
         }
 
         let compound = parts.join("; ");

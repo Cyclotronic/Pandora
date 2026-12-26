@@ -57,6 +57,7 @@ pub const RESULTS_COL_HEADERS: &[&str] = &[
     "Function",
     "Test Point",
     "Cal Range",
+    "DMM Range",
     "Error",
     "DMM Uncert.",
     "UUT Spec",
@@ -81,6 +82,7 @@ const RESULTS_COL_TIPS: &[&str] = &[
     "Calibrated electrical function",
     "Cardinal nominal test point",
     "Active calibrator hardware range",
+    "Active Reference DMM / Transfer Standard range",
     "Deviation from calibrator output (physical SI units on zero points, % above 500 ppm, else ppm)",
     "Expanded (k=2, 95%) measurement uncertainty with explicit unit",
     "Calibrator (UUT) specification limit with explicit unit",
@@ -172,7 +174,8 @@ pub fn result_cell(r: &pandora_core::RangePointResult, as_returned: bool, c: usi
         1 => Cell::text(r.human_function_name()),
         2 => Cell::text(r.clean_test_point(false)),
         3 => Cell::text(r.human_cal_range(false)),
-        4 => match measured_stats {
+        4 => Cell::text(r.human_dmm_range(false)),
+        5 => match measured_stats {
             Some(s) => Cell::number(
                 r.format_error_with_unit(s, false),
                 if r.is_zero_point() {
@@ -184,19 +187,19 @@ pub fn result_cell(r: &pandora_core::RangePointResult, as_returned: bool, c: usi
             ),
             None => Cell::empty("—"),
         },
-        5 => match measured_stats {
+        6 => match measured_stats {
             Some(s) => r
                 .measurement_uncert_ppm(s)
                 .map(|v| limit(r.format_dmm_unc_with_unit(s, false), s, v))
                 .unwrap_or_else(|| Cell::empty("—")),
             None => Cell::empty("—"),
         },
-        6 => limit(
+        7 => limit(
             r.format_uut_spec_with_unit(stats.unwrap_or(&r.pre_stats), false),
             stats.unwrap_or(&r.pre_stats),
             r.spec_ppm,
         ),
-        7 => {
+        8 => {
             if r.is_skipped() {
                 Cell::text(pandora_core::ConformanceVerdict::NotTested.short_label())
             } else {
@@ -206,14 +209,14 @@ pub fn result_cell(r: &pandora_core::RangePointResult, as_returned: bool, c: usi
                 }
             }
         }
-        8 => match measured_stats {
+        9 => match measured_stats {
             Some(s) => {
                 let pct = r.stage_pct_of_total_uncert(s);
                 Cell::number(format!("{:+.1}%", pct), pct, "%")
             }
             None => Cell::empty("—"),
         },
-        9 => match measured_stats {
+        10 => match measured_stats {
             Some(s) => limit(
                 r.format_total_unc_with_unit(s, false),
                 s,
@@ -221,41 +224,41 @@ pub fn result_cell(r: &pandora_core::RangePointResult, as_returned: bool, c: usi
             ),
             None => Cell::empty("—"),
         },
-        10 => match measured_stats.and_then(|s| r.stage_tur(s)) {
+        11 => match measured_stats.and_then(|s| r.stage_tur(s)) {
             Some(tur) => Cell::number(format!("{tur:.2}:1"), tur, ":1"),
             None => Cell::empty("—"),
         },
-        11 => match measured_stats {
+        12 => match measured_stats {
             Some(s) => {
                 let (uut_str, _) = format_cal_and_std_for_row(r, s);
                 Cell::number(uut_str, r.nominal, &r.unit)
             }
             None => Cell::empty("—"),
         },
-        12 => match measured_stats {
+        13 => match measured_stats {
             Some(s) => {
                 let (_, std_str) = format_cal_and_std_for_row(r, s);
                 Cell::number(std_str, s.mean, &r.unit)
             }
             None => Cell::empty("—"),
         },
-        13 => match r.env_temp_c {
+        14 => match r.env_temp_c {
             Some(t) => Cell::number(format!("{t:.2}"), t, "°C"),
             None => Cell::empty("—"),
         },
-        14 => match r.env_rh_pct {
+        15 => match r.env_rh_pct {
             Some(rh) => Cell::number(format!("{rh:.1}"), rh, "%"),
             None => Cell::empty("—"),
         },
-        15 => match r.env_pressure_hpa {
+        16 => match r.env_pressure_hpa {
             Some(p) => Cell::number(format!("{p:.1}"), p, "hPa"),
             None => Cell::empty("—"),
         },
-        16 => {
+        17 => {
             let tur = measured_stats.and_then(|s| r.stage_tur(s));
             Cell::text(format_row_flags_text(r, measured_stats, tur))
         }
-        17 => Cell::text(r.annotation.as_deref().unwrap_or("")),
+        18 => Cell::text(r.annotation.as_deref().unwrap_or("")),
         _ => Cell::empty(""),
     }
 }
@@ -975,6 +978,7 @@ impl ResultsPanel {
                         .column(Column::initial(102.0))
                         .column(Column::initial(84.0))
                         .column(Column::initial(96.0))
+                        .column(Column::initial(96.0))
                         .column(Column::initial(94.0))
                         .column(Column::initial(92.0))
                         .column(Column::initial(70.0))
@@ -1062,7 +1066,13 @@ impl ResultsPanel {
                                 });
                                 grid.cell(&resp, r, 3);
 
-                                // 4: Error
+                                // 4: DMM Range
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    ui.label(RichText::new(res.human_dmm_range(false)).monospace());
+                                });
+                                grid.cell(&resp, r, 4);
+
+                                // 5: Error
                                 let measured_stats = if res.is_skipped() { None } else { stats };
                                 let resp = grid.column(&mut row, false, |ui| {
                                     let err_str = measured_stats
@@ -1070,18 +1080,18 @@ impl ResultsPanel {
                                         .unwrap_or_else(|| "—".to_string());
                                     ui.label(RichText::new(err_str).monospace());
                                 });
-                                grid.cell(&resp, r, 4);
+                                grid.cell(&resp, r, 5);
 
-                                // 5: DMM Uncert.
+                                // 6: DMM Uncert.
                                 let resp = grid.column(&mut row, false, |ui| {
                                     let dmm_u_str = measured_stats
                                         .map(|s| res.format_dmm_unc_with_unit(s, false))
                                         .unwrap_or_else(|| "—".to_string());
                                     ui.label(RichText::new(dmm_u_str).monospace());
                                 });
-                                grid.cell(&resp, r, 5);
+                                grid.cell(&resp, r, 6);
 
-                                // 6: UUT Spec
+                                // 7: UUT Spec
                                 let resp = grid.column(&mut row, false, |ui| {
                                     let spec_str = res.format_uut_spec_with_unit(
                                         stats.unwrap_or(&res.pre_stats),
@@ -1089,9 +1099,9 @@ impl ResultsPanel {
                                     );
                                     ui.label(RichText::new(spec_str).monospace());
                                 });
-                                grid.cell(&resp, r, 6);
+                                grid.cell(&resp, r, 7);
 
-                                // 7: Verdict
+                                // 8: Verdict
                                 let resp = grid.column(&mut row, false, |ui| {
                                     let (v_lbl, v_fg, v_bg) = if res.is_skipped() {
                                         let verdict = pandora_core::ConformanceVerdict::NotTested;
@@ -1115,27 +1125,27 @@ impl ResultsPanel {
                                     };
                                     draw_pill(ui, v_lbl, v_fg, v_bg);
                                 });
-                                grid.cell(&resp, r, 7);
+                                grid.cell(&resp, r, 8);
 
-                                // 8: % Total
+                                // 9: % Total
                                 let resp = grid.column(&mut row, false, |ui| {
                                     let pct_tot_str = measured_stats
                                         .map(|s| format!("{:+.1}%", res.stage_pct_of_total_uncert(s)))
                                         .unwrap_or_else(|| "—".to_string());
                                     ui.label(RichText::new(pct_tot_str).monospace());
                                 });
-                                grid.cell(&resp, r, 8);
+                                grid.cell(&resp, r, 9);
 
-                                // 9: Total Uncertainty
+                                // 10: Total Uncertainty
                                 let resp = grid.column(&mut row, false, |ui| {
                                     let tot_u_str = measured_stats
                                         .map(|s| res.format_total_unc_with_unit(s, false))
                                         .unwrap_or_else(|| "—".to_string());
                                     ui.label(RichText::new(tot_u_str).monospace());
                                 });
-                                grid.cell(&resp, r, 9);
+                                grid.cell(&resp, r, 10);
 
-                                // 10: TUR
+                                // 11: TUR
                                 let resp = grid.column(&mut row, false, |ui| {
                                     let tur_str = measured_stats
                                         .and_then(|s| res.stage_tur(s))
@@ -1143,27 +1153,27 @@ impl ResultsPanel {
                                         .unwrap_or_else(|| "—".to_string());
                                     ui.label(RichText::new(tur_str).monospace());
                                 });
-                                grid.cell(&resp, r, 10);
+                                grid.cell(&resp, r, 11);
 
-                                // 11: Calibrator Output
+                                // 12: Calibrator Output
                                 let resp = grid.column(&mut row, false, |ui| {
                                     let uut_str = measured_stats
                                         .map(|s| format_cal_and_std_for_row(res, s).0)
                                         .unwrap_or_else(|| "—".to_string());
                                     ui.label(RichText::new(uut_str).monospace());
                                 });
-                                grid.cell(&resp, r, 11);
+                                grid.cell(&resp, r, 12);
 
-                                // 12: Standard Reading
+                                // 13: Standard Reading
                                 let resp = grid.column(&mut row, false, |ui| {
                                     let std_str = measured_stats
                                         .map(|s| format_cal_and_std_for_row(res, s).1)
                                         .unwrap_or_else(|| "—".to_string());
                                     ui.label(RichText::new(std_str).monospace());
                                 });
-                                grid.cell(&resp, r, 12);
+                                grid.cell(&resp, r, 13);
 
-                                // 13: Temp (°C)
+                                // 14: Temp (°C)
                                 let resp = grid.column(&mut row, false, |ui| {
                                     let temp_str = res
                                         .env_temp_c
@@ -1171,9 +1181,9 @@ impl ResultsPanel {
                                         .unwrap_or_else(|| "—".to_string());
                                     ui.label(RichText::new(temp_str).monospace());
                                 });
-                                grid.cell(&resp, r, 13);
+                                grid.cell(&resp, r, 14);
 
-                                // 14: RH (%)
+                                // 15: RH (%)
                                 let resp = grid.column(&mut row, false, |ui| {
                                     let rh_str = res
                                         .env_rh_pct
@@ -1181,9 +1191,9 @@ impl ResultsPanel {
                                         .unwrap_or_else(|| "—".to_string());
                                     ui.label(RichText::new(rh_str).monospace());
                                 });
-                                grid.cell(&resp, r, 14);
+                                grid.cell(&resp, r, 15);
 
-                                // 15: Press (hPa)
+                                // 16: Press (hPa)
                                 let resp = grid.column(&mut row, false, |ui| {
                                     let press_str = res
                                         .env_pressure_hpa
@@ -1191,9 +1201,9 @@ impl ResultsPanel {
                                         .unwrap_or_else(|| "—".to_string());
                                     ui.label(RichText::new(press_str).monospace());
                                 });
-                                grid.cell(&resp, r, 15);
+                                grid.cell(&resp, r, 16);
 
-                                // 16: Flags / Notes
+                                // 17: Flags / Notes
                                 let resp = grid.column(&mut row, false, |ui| {
                                     ui.horizontal(|ui| {
                                         if let Some((yaml_p, pdf_p)) =
@@ -1247,9 +1257,9 @@ impl ResultsPanel {
                                         ui.label(RichText::new(&text).size(12.0).color(color));
                                     });
                                 });
-                                grid.cell(&resp, r, 16);
+                                grid.cell(&resp, r, 17);
 
-                                // 17: Annotation (inline editable; respects wants_keyboard_input())
+                                // 18: Annotation (inline editable; respects wants_keyboard_input())
                                 let resp = grid.column(&mut row, false, |ui| {
                                     let edit_id = egui::Id::new(("res_ann_edit", orig_idx));
                                     let is_editing = ui.memory(|m| m.has_focus(edit_id));
@@ -1279,7 +1289,7 @@ impl ResultsPanel {
                                         ui.ctx().data_mut(|d| d.remove::<String>(edit_id));
                                     }
                                 });
-                                grid.cell(&resp, r, 17);
+                                grid.cell(&resp, r, 18);
                             });
                         })
                 });
@@ -1346,26 +1356,27 @@ mod tests {
 
     #[test]
     fn test_results_grid_columns() {
-        assert_eq!(RESULTS_COL_HEADERS.len(), 18);
-        assert_eq!(RESULTS_COL_TIPS.len(), 18);
+        assert_eq!(RESULTS_COL_HEADERS.len(), 19);
+        assert_eq!(RESULTS_COL_TIPS.len(), 19);
         assert_eq!(RESULTS_COL_HEADERS[0], "#");
         assert_eq!(RESULTS_COL_HEADERS[1], "Function");
         assert_eq!(RESULTS_COL_HEADERS[2], "Test Point");
         assert_eq!(RESULTS_COL_HEADERS[3], "Cal Range");
-        assert_eq!(RESULTS_COL_HEADERS[4], "Error");
-        assert_eq!(RESULTS_COL_HEADERS[5], "DMM Uncert.");
-        assert_eq!(RESULTS_COL_HEADERS[6], "UUT Spec");
-        assert_eq!(RESULTS_COL_HEADERS[7], "Verdict");
-        assert_eq!(RESULTS_COL_HEADERS[8], "% Total");
-        assert_eq!(RESULTS_COL_HEADERS[9], "Total Uncertainty");
-        assert_eq!(RESULTS_COL_HEADERS[10], "TUR");
-        assert_eq!(RESULTS_COL_HEADERS[11], "Calibrator Output");
-        assert_eq!(RESULTS_COL_HEADERS[12], "Standard Reading");
-        assert_eq!(RESULTS_COL_HEADERS[13], "Temp (°C)");
-        assert_eq!(RESULTS_COL_HEADERS[14], "RH (%)");
-        assert_eq!(RESULTS_COL_HEADERS[15], "Press (hPa)");
-        assert_eq!(RESULTS_COL_HEADERS[16], "Flags / Notes");
-        assert_eq!(RESULTS_COL_HEADERS[17], "Annotation");
+        assert_eq!(RESULTS_COL_HEADERS[4], "DMM Range");
+        assert_eq!(RESULTS_COL_HEADERS[5], "Error");
+        assert_eq!(RESULTS_COL_HEADERS[6], "DMM Uncert.");
+        assert_eq!(RESULTS_COL_HEADERS[7], "UUT Spec");
+        assert_eq!(RESULTS_COL_HEADERS[8], "Verdict");
+        assert_eq!(RESULTS_COL_HEADERS[9], "% Total");
+        assert_eq!(RESULTS_COL_HEADERS[10], "Total Uncertainty");
+        assert_eq!(RESULTS_COL_HEADERS[11], "TUR");
+        assert_eq!(RESULTS_COL_HEADERS[12], "Calibrator Output");
+        assert_eq!(RESULTS_COL_HEADERS[13], "Standard Reading");
+        assert_eq!(RESULTS_COL_HEADERS[14], "Temp (°C)");
+        assert_eq!(RESULTS_COL_HEADERS[15], "RH (%)");
+        assert_eq!(RESULTS_COL_HEADERS[16], "Press (hPa)");
+        assert_eq!(RESULTS_COL_HEADERS[17], "Flags / Notes");
+        assert_eq!(RESULTS_COL_HEADERS[18], "Annotation");
     }
 
     #[test]
@@ -1450,15 +1461,15 @@ mod tests {
             env_age_secs: None,
         };
 
-        assert_eq!(result_cell(&r, false, 4).display, "—"); // Error
-        assert_eq!(result_cell(&r, false, 5).display, "—"); // DMM Uncert
-        assert_eq!(result_cell(&r, false, 7).display, "SKIP"); // Verdict
-        assert_eq!(result_cell(&r, false, 8).display, "—"); // % Total
-        assert_eq!(result_cell(&r, false, 9).display, "—"); // Total Uncert
-        assert_eq!(result_cell(&r, false, 10).display, "—"); // TUR
-        assert_eq!(result_cell(&r, false, 11).display, "—"); // Calibrator Output
-        assert_eq!(result_cell(&r, false, 12).display, "—"); // Standard Reading
-        assert!(result_cell(&r, false, 16)
+        assert_eq!(result_cell(&r, false, 5).display, "—"); // Error
+        assert_eq!(result_cell(&r, false, 6).display, "—"); // DMM Uncert
+        assert_eq!(result_cell(&r, false, 8).display, "SKIP"); // Verdict
+        assert_eq!(result_cell(&r, false, 9).display, "—"); // % Total
+        assert_eq!(result_cell(&r, false, 10).display, "—"); // Total Uncert
+        assert_eq!(result_cell(&r, false, 11).display, "—"); // TUR
+        assert_eq!(result_cell(&r, false, 12).display, "—"); // Calibrator Output
+        assert_eq!(result_cell(&r, false, 13).display, "—"); // Standard Reading
+        assert!(result_cell(&r, false, 17)
             .display
             .contains("HV >100 V safety lock is active"));
     }

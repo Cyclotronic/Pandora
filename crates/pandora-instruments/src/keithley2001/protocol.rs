@@ -180,10 +180,40 @@ pub fn build_nplc_cmd(func: Keithley2001Function, nplc: f64) -> Result<String, K
             "NPLC {nplc} out of Keithley 2001 range [{KEITHLEY2001_MIN_NPLC}, {KEITHLEY2001_MAX_NPLC}]"
         )));
     }
-    Ok(format!(
-        ":SENS:{}:NPLC:AUTO OFF; :SENS:{}:NPLC {nplc:.4}",
-        func.scpi_sense_prefix(),
-        func.scpi_sense_prefix()
+    Ok(format!(":SENS:{}:NPLC {nplc:.4}", func.scpi_sense_prefix()))
+}
+
+/// Builds `:SENSe:<VOLT|CURR>:AC:DETector:BANDwidth` and `:FUNCtion` commands for Keithley 2001.
+pub fn build_ac_detector_cmd(
+    func: Keithley2001Function,
+    expected_freq_hz: Option<f64>,
+) -> Option<String> {
+    if !matches!(
+        func,
+        Keithley2001Function::AcVolts | Keithley2001Function::AcCurrent
+    ) {
+        return None;
+    }
+    let prefix = func.scpi_sense_prefix();
+    let max_bw = if matches!(func, Keithley2001Function::AcVolts) {
+        2_000_000.0
+    } else {
+        100_000.0
+    };
+    let freq = expected_freq_hz
+        .filter(|f| f.is_finite() && *f > 0.0)
+        .unwrap_or(1000.0);
+    let det_func = if freq < 20.0 { "LFRM" } else { "RMS" };
+    let band_hz: f64 = if freq < 20.0 {
+        1.0
+    } else if freq < 300.0 {
+        20.0
+    } else {
+        300.0
+    };
+    let band_hz = band_hz.min(max_bw);
+    Some(format!(
+        ":SENS:{prefix}:DET:FUNC {det_func}; :SENS:{prefix}:DET:BAND {band_hz:.1}"
     ))
 }
 

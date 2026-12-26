@@ -5518,6 +5518,8 @@ impl SimKeithley2001State {
             } else if up == ":CAL:PROT:NDUE?" {
                 self.tx_queue
                     .push_back(SimReply::Message("2027,12,01".to_string()));
+            } else if up == ":CAL:PROT:COUN?" || up == ":CAL:PROT:COUNT?" {
+                self.tx_queue.push_back(SimReply::Message("12".to_string()));
             } else if up == ":CAL:PROT:DATA?" {
                 self.tx_queue.push_back(SimReply::Message(
                     "1.000000E+00,0.000000E+00,1.000000E+00".to_string(),
@@ -6064,6 +6066,8 @@ impl SimKeithley2002State {
             } else if up == ":CAL:PROT:NDUE?" {
                 self.tx_queue
                     .push_back(SimReply::Message("2027,12,01".to_string()));
+            } else if up == ":CAL:PROT:COUN?" || up == ":CAL:PROT:COUNT?" {
+                self.tx_queue.push_back(SimReply::Message("12".to_string()));
             } else if up == ":CAL:PROT:DATA?" {
                 self.tx_queue.push_back(SimReply::Message(
                     "1.00000000E+00,0.00000000E+00,1.00000000E+00".to_string(),

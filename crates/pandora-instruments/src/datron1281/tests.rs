@@ -104,7 +104,7 @@ fn builds_high_res_acv_and_ratio_commands() {
         false,
         Datron1281GuardMode::External,
     );
-    assert_eq!(acv_cmd, "ACV 10,RESL6,FAST_OFF,DCCP,FILT10,EXT_GRD");
+    assert_eq!(acv_cmd, "ACV 10,RESL6,FAST_OFF,DCCP,FILT10HZ,EXT_GRD");
 
     assert_eq!(
         format_input_command(Datron1281InputTerminal::RatioADivB),
@@ -178,7 +178,7 @@ fn driver_high_res_acv_and_rear_ratio_end_to_end() {
     assert!(log.iter().any(|c| c == "INPUT CH_A"));
     assert!(log
         .iter()
-        .any(|c| c == "ACV 10,RESL6,FAST_OFF,ACCP,FILT40,INT_GRD"));
+        .any(|c| c == "ACV 10,RESL6,FAST_OFF,ACCP,FILT40HZ,INT_GRD"));
     assert!(log.iter().any(|c| c == "INPUT DIV_B"));
     assert!(log.iter().any(|c| c == "DCV 1000,RESL6,FAST_OFF,FILT_OFF"));
 }

@@ -1832,8 +1832,21 @@ impl HeaderPanel {
             // 2. Reference Meter VFD Bezel (HP / Keysight 3458A or Fluke 5790A)
             // =========================================================================
             ref_bezel_h = Self::draw_locked_bezel_shell(ui, inst_w, deck_h, &vfd, |ui| {
+                            let primary_dmm = app.config.primary_dmm;
+                            let primary_dmm_has_state = match primary_dmm {
+                                pandora_core::PrimaryReferenceDmm::Hp3458A => app.meter_state.is_some(),
+                                pandora_core::PrimaryReferenceDmm::Keithley2002 => app.meter_2002_state.is_some(),
+                                pandora_core::PrimaryReferenceDmm::Keithley2001 => app.meter_2001_state.is_some(),
+                                pandora_core::PrimaryReferenceDmm::Fluke8508a => app.meter_8508a_state.is_some(),
+                                pandora_core::PrimaryReferenceDmm::Datron1281 => app.meter_1281_state.is_some(),
+                                pandora_core::PrimaryReferenceDmm::Datron1271 => app.meter_1271_state.is_some(),
+                                pandora_core::PrimaryReferenceDmm::Datron4950 => app.meter_4950_state.is_some(),
+                                pandora_core::PrimaryReferenceDmm::Hp34420a => app.meter_34420a_state.is_some(),
+                                pandora_core::PrimaryReferenceDmm::Keithley182 => app.meter_182_state.is_some(),
+                                pandora_core::PrimaryReferenceDmm::Keithley2182 => app.meter_2182_state.is_some(),
+                            };
                             let both_meters_available = app.config.meter_3458a_enabled
-                                && app.meter_state.is_some()
+                                && primary_dmm_has_state
                                 && app.meter_5790a_state.is_some();
                             let prefer_5790a_only =
                                 !app.config.meter_3458a_enabled && app.meter_5790a_enabled;
@@ -1841,7 +1854,7 @@ impl HeaderPanel {
                                 || (app.active_meter_bezel_5790a
                                     && (app.meter_5790a_state.is_some()
                                         || app.detector_5790a_last_fault.is_some()))
-                                || (app.meter_state.is_none()
+                                || (!primary_dmm_has_state
                                     && (app.meter_5790a_state.is_some()
                                         || app.detector_5790a_last_fault.is_some()));
                             let ref_nom_opt = app
@@ -1852,7 +1865,329 @@ impl HeaderPanel {
                                 .or_else(|| app.live_pre_samples.last().map(|s| s.nominal));
 
                             if !show_5790a_now {
-                                if let Some(ms) = &app.meter_state {
+                                if primary_dmm != pandora_core::PrimaryReferenceDmm::Hp3458A && primary_dmm_has_state {
+                                    // Dynamic Reference DMM VFD Bezel for all 9 non-3458A instruments
+                                    let (
+                                        title_s,
+                                        is_unknown,
+                                        is_local_unpolled,
+                                        unknown_reason,
+                                        pill_s,
+                                        reading_opt,
+                                        unit_s,
+                                        func_s,
+                                        range_s,
+                                        aper_s,
+                                        input_s,
+                                        cond_s,
+                                    ) = match primary_dmm {
+                                        pandora_core::PrimaryReferenceDmm::Keithley2002 => {
+                                            let s = app.meter_2002_state.as_ref().unwrap();
+                                            let unk = matches!(
+                                                s.state_certainty,
+                                                pandora_instruments::HardwareStateCertainty::Unknown { .. }
+                                            );
+                                            let loc = matches!(
+                                                s.state_certainty,
+                                                pandora_instruments::HardwareStateCertainty::LocalControlUnknown
+                                            );
+                                            let reason = match &s.state_certainty {
+                                                pandora_instruments::HardwareStateCertainty::Unknown { reason } => reason.clone(),
+                                                _ => String::new(),
+                                            };
+                                            let title = if s.identity.model.is_empty() {
+                                                "Keithley 2002 Reference DMM".to_string()
+                                            } else {
+                                                format!(
+                                                    "Keithley {} (SN {}, {})",
+                                                    s.identity.model,
+                                                    s.identity.serial,
+                                                    s.identity.firmware_display_str()
+                                                )
+                                            };
+                                            let az_lbl = match s.autozero_type {
+                                                pandora_instruments::Keithley2002AutozeroType::Synchronous => "SYNC AZER",
+                                                pandora_instruments::Keithley2002AutozeroType::Normal => "NORM AZER",
+                                            };
+                                            let pill = format!("{} • {az_lbl}", s.options.memory.label());
+                                            let mut cond_parts: Vec<&str> = Vec::new();
+                                            if s.line_sync { cond_parts.push("LSYN"); }
+                                            if s.ocomp_on { cond_parts.push("OCOMP"); }
+                                            if s.filter_enabled { cond_parts.push("DFILT"); }
+                                            if !s.display_enabled { cond_parts.push("VFD OFF"); }
+                                            let cond = if cond_parts.is_empty() {
+                                                "READY".to_string()
+                                            } else {
+                                                cond_parts.join(" ")
+                                            };
+                                            let term = match s.front_inputs {
+                                                Some(true) => "FRONT",
+                                                Some(false) => "REAR",
+                                                None => "—",
+                                            };
+                                            let rng_txt = if s.autorange {
+                                                "AUTO".to_string()
+                                            } else if s.meter_range > 0.0 {
+                                                format!(
+                                                    "{} {}",
+                                                    pandora_instruments::units::format_trimmed_value(s.meter_range, 4),
+                                                    s.active_function.unit()
+                                                )
+                                            } else {
+                                                "—".to_string()
+                                            };
+                                            (
+                                                title,
+                                                unk,
+                                                loc,
+                                                reason,
+                                                pill,
+                                                s.latest_reading.or_else(|| app.live_pre_samples.last().map(|p| p.raw_reading)),
+                                                s.active_function.unit(),
+                                                s.active_function.scpi_func_name().to_string(),
+                                                rng_txt,
+                                                format!("{:.2} NPLC • {}d", s.nplc, s.digits),
+                                                term.to_string(),
+                                                cond,
+                                            )
+                                        }
+                                        pandora_core::PrimaryReferenceDmm::Keithley2001 => {
+                                            let s = app.meter_2001_state.as_ref().unwrap();
+                                            let unk = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::Unknown { .. });
+                                            let loc = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::LocalControlUnknown);
+                                            let reason = match &s.state_certainty {
+                                                pandora_instruments::HardwareStateCertainty::Unknown { reason } => reason.clone(),
+                                                _ => String::new(),
+                                            };
+                                            let title = if s.identity.model.is_empty() {
+                                                "Keithley 2001 Reference DMM".to_string()
+                                            } else {
+                                                format!("Keithley {} (SN {}, {})", s.identity.model, s.identity.serial, s.identity.firmware_display_str())
+                                            };
+                                            let pill = if s.preamp_1801_enabled { "1801 PREAMP" } else { s.options.memory.label() }.to_string();
+                                            let term = match s.front_inputs { Some(true) => "FRONT", Some(false) => "REAR", None => "—" };
+                                            let rng_txt = if s.autorange { "AUTO".to_string() } else if s.meter_range > 0.0 {
+                                                format!("{} {}", pandora_instruments::units::format_trimmed_value(s.meter_range, 4), s.active_function.unit())
+                                            } else { "—".to_string() };
+                                            (
+                                                title, unk, loc, reason, pill,
+                                                s.latest_reading.or_else(|| app.live_pre_samples.last().map(|p| p.raw_reading)),
+                                                s.active_function.unit(),
+                                                s.active_function.scpi_func_name().to_string(),
+                                                rng_txt,
+                                                format!("{:.2} NPLC • {}d", s.nplc, s.digits),
+                                                term.to_string(),
+                                                if s.ocomp_on { "OCOMP".to_string() } else { "READY".to_string() },
+                                            )
+                                        }
+                                        pandora_core::PrimaryReferenceDmm::Fluke8508a => {
+                                            let s = app.meter_8508a_state.as_ref().unwrap();
+                                            let unk = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::Unknown { .. });
+                                            let loc = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::LocalControlUnknown);
+                                            let reason = match &s.state_certainty {
+                                                pandora_instruments::HardwareStateCertainty::Unknown { reason } => reason.clone(),
+                                                _ => String::new(),
+                                            };
+                                            let title = format!("Fluke {} ({})", s.identity.model, s.identity.firmware);
+                                            let rng_txt = if s.autorange {
+                                                "AUTO".to_string()
+                                            } else if s.meter_range > 0.0 {
+                                                pandora_instruments::units::format_trimmed_value(s.meter_range, 4)
+                                            } else {
+                                                "—".to_string()
+                                            };
+                                            (
+                                                title, unk, loc, reason,
+                                                s.input_terminal.label().to_string(),
+                                                s.latest_reading.or_else(|| app.live_pre_samples.last().map(|p| p.raw_reading)),
+                                                "",
+                                                s.active_function.short_label().to_string(),
+                                                rng_txt,
+                                                s.resolution.short_label().to_string(),
+                                                s.input_terminal.command_arg().to_string(),
+                                                if s.acv_hires { "HIRES AC".to_string() } else { "READY".to_string() },
+                                            )
+                                        }
+                                        pandora_core::PrimaryReferenceDmm::Datron1281 => {
+                                            let s = app.meter_1281_state.as_ref().unwrap();
+                                            let unk = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::Unknown { .. });
+                                            let loc = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::LocalControlUnknown);
+                                            let reason = match &s.state_certainty {
+                                                pandora_instruments::HardwareStateCertainty::Unknown { reason } => reason.clone(),
+                                                _ => String::new(),
+                                            };
+                                            let title = format!("Datron {} ({})", s.identity.model, s.identity.firmware);
+                                            let rng_txt = if s.autorange {
+                                                "AUTO".to_string()
+                                            } else if s.meter_range > 0.0 {
+                                                pandora_instruments::units::format_trimmed_value(s.meter_range, 4)
+                                            } else {
+                                                "—".to_string()
+                                            };
+                                            (
+                                                title, unk, loc, reason,
+                                                if s.selfcorr_enabled { "SELFCORR ON" } else { "SELFCORR OFF" }.to_string(),
+                                                s.latest_reading.or_else(|| app.live_pre_samples.last().map(|p| p.raw_reading)),
+                                                "",
+                                                s.active_function.short_label().to_string(),
+                                                rng_txt,
+                                                s.resolution.short_label().to_string(),
+                                                s.input_terminal.command_arg().to_string(),
+                                                if s.acv_hires { "HIRES AC".to_string() } else { "READY".to_string() },
+                                            )
+                                        }
+                                        pandora_core::PrimaryReferenceDmm::Datron1271 => {
+                                            let s = app.meter_1271_state.as_ref().unwrap();
+                                            let unk = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::Unknown { .. });
+                                            let loc = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::LocalControlUnknown);
+                                            let reason = match &s.state_certainty {
+                                                pandora_instruments::HardwareStateCertainty::Unknown { reason } => reason.clone(),
+                                                _ => String::new(),
+                                            };
+                                            let title = format!("Datron {} ({})", s.identity.model, s.identity.firmware);
+                                            let rng_txt = if s.autorange {
+                                                "AUTO".to_string()
+                                            } else if s.meter_range > 0.0 {
+                                                pandora_instruments::units::format_trimmed_value(s.meter_range, 4)
+                                            } else {
+                                                "—".to_string()
+                                            };
+                                            (
+                                                title, unk, loc, reason,
+                                                if s.selfcorr_enabled { "SELFCORR ON" } else { "SELFCORR OFF" }.to_string(),
+                                                s.latest_reading.or_else(|| app.live_pre_samples.last().map(|p| p.raw_reading)),
+                                                "",
+                                                s.active_function.short_label().to_string(),
+                                                rng_txt,
+                                                s.resolution.short_label().to_string(),
+                                                s.input_terminal.command_arg().to_string(),
+                                                "READY".to_string(),
+                                            )
+                                        }
+                                        pandora_core::PrimaryReferenceDmm::Datron4950 => {
+                                            let s = app.meter_4950_state.as_ref().unwrap();
+                                            let unk = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::Unknown { .. });
+                                            let loc = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::LocalControlUnknown);
+                                            let reason = match &s.state_certainty {
+                                                pandora_instruments::HardwareStateCertainty::Unknown { reason } => reason.clone(),
+                                                _ => String::new(),
+                                            };
+                                            let title = format!("Datron {} ({})", s.identity.model, s.identity.firmware);
+                                            let rng_txt = if s.autorange {
+                                                "AUTO".to_string()
+                                            } else if s.meter_range > 0.0 {
+                                                pandora_instruments::units::format_trimmed_value(s.meter_range, 4)
+                                            } else {
+                                                "—".to_string()
+                                            };
+                                            (
+                                                title, unk, loc, reason,
+                                                if s.selfcorr_enabled { "SELFCORR ON" } else { "SELFCORR OFF" }.to_string(),
+                                                s.latest_reading.or_else(|| app.live_pre_samples.last().map(|p| p.raw_reading)),
+                                                "",
+                                                s.active_function.short_label().to_string(),
+                                                rng_txt,
+                                                s.resolution.short_label().to_string(),
+                                                s.input_terminal.command_arg().to_string(),
+                                                "READY".to_string(),
+                                            )
+                                        }
+                                        _ => {
+                                            (
+                                                format!("{} Reference DMM", primary_dmm.label()),
+                                                false, false, String::new(),
+                                                "ONLINE".to_string(),
+                                                app.live_pre_samples.last().map(|p| p.raw_reading),
+                                                "V",
+                                                "DCV".to_string(),
+                                                "—".to_string(),
+                                                format!("{:.2} NPLC", app.config.nplc),
+                                                "FRONT".to_string(),
+                                                "READY".to_string(),
+                                            )
+                                        }
+                                    };
+
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(inner_w, 22.0),
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if both_meters_available
+                                                && ui
+                                                    .add(egui::Button::new(RichText::new("5790A ⇄").size(12.0)))
+                                                    .on_hover_text("Switch meter bezel view to Fluke 5790A")
+                                                    .clicked()
+                                            {
+                                                app.active_meter_bezel_5790a = true;
+                                            }
+                                            if is_unknown {
+                                                draw_pill(ui, "STATE UNKNOWN", Color32::WHITE, pal.bad);
+                                            } else if is_local_unpolled {
+                                                draw_pill(ui, "LOCAL (GTL)", Color32::from_rgb(20, 20, 20), pal.weak);
+                                            } else if !pill_s.is_empty() {
+                                                draw_pill(ui, &Self::truncate_bar_text(&pill_s, 22), Color32::from_rgb(10, 30, 18), pal.good);
+                                            }
+                                            if !m3458a_tag.is_empty() {
+                                                draw_pill(ui, &Self::truncate_bar_text(&m3458a_tag, 16), pal.accent_fg(), pal.accent_soft_bg);
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(&title_s)
+                                                            .size(12.6)
+                                                            .strong()
+                                                            .color(vfd.title_fg),
+                                                    );
+                                                },
+                                            );
+                                        },
+                                    );
+                                    Frame::NONE
+                                        .fill(vfd.glass_bg)
+                                        .stroke(Stroke::new(1.1_f32, vfd.glass_stroke))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(Margin::symmetric(12, 7))
+                                        .show(ui, |ui| {
+                                            let gw = (inner_w - 26.2_f32).max(120.0);
+                                            let gh = glass_h - 16.2_f32;
+                                            ui.set_min_size(egui::vec2(gw, gh));
+                                            ui.set_max_size(egui::vec2(gw, gh));
+                                            if is_unknown {
+                                                ui.vertical(|ui| {
+                                                    ui.label(RichText::new("STATE UNKNOWN").monospace().size(primary_digit_sz * 0.85).strong().color(pal.bad));
+                                                    ui.label(RichText::new(&unknown_reason).size(11.5).color(vfd.label_muted));
+                                                });
+                                            } else if is_local_unpolled {
+                                                ui.vertical(|ui| {
+                                                    ui.label(RichText::new("LOCAL (GTL)").monospace().size(primary_digit_sz * 0.85).strong().color(pal.weak));
+                                                    ui.label(RichText::new("Released to front-panel local control").size(12.0).color(vfd.label_muted));
+                                                });
+                                            } else {
+                                                let val_str = match reading_opt {
+                                                    Some(v) if v.is_finite() => format!("{v:+.8} {unit_s}"),
+                                                    _ => "READY — AWAITING SAMPLE".to_string(),
+                                                };
+                                                ui.vertical(|ui| {
+                                                    ui.label(
+                                                        RichText::new(val_str)
+                                                            .monospace()
+                                                            .size(primary_digit_sz * 0.92)
+                                                            .strong()
+                                                            .color(vfd.tile_active_fg),
+                                                    );
+                                                });
+                                            }
+                                        });
+                                    let tiles = [
+                                        ("FUNCTION", func_s, true),
+                                        ("RANGE", range_s, true),
+                                        ("INTEG / RES", aper_s, true),
+                                        ("INPUT", input_s, true),
+                                        ("COND", cond_s, true),
+                                    ];
+                                    Self::draw_vfd_annunciator_row(ui, &vfd, inner_w, &tiles);
+                                } else if let Some(ms) = &app.meter_state {
                                     let is_unknown = matches!(
                                         ms.state_certainty,
                                         pandora_instruments::HardwareStateCertainty::Unknown { .. }
@@ -2276,9 +2611,10 @@ impl HeaderPanel {
                                                 egui::Layout::left_to_right(egui::Align::Center),
                                                 |ui| {
                                                     ui.label(
-                                                        RichText::new(
-                                                            "HP / Keysight 3458A Reference DMM",
-                                                        )
+                                                        RichText::new(format!(
+                                                            "{} Reference DMM",
+                                                            primary_dmm.label()
+                                                        ))
                                                         .size(12.6)
                                                         .strong()
                                                         .color(vfd.title_fg),
@@ -2299,12 +2635,16 @@ impl HeaderPanel {
                                             ui.set_max_size(egui::vec2(gw, gh));
                                             ui.vertical(|ui| {
                                                 ui.spacing_mut().item_spacing.y = 4.0;
+                                                let disabled_lbl = format!(
+                                                    "{} DISABLED",
+                                                    primary_dmm.short_label()
+                                                );
                                                 ui.label(
                                                     RichText::new(
                                                         if app.config.meter_3458a_enabled {
                                                             "NOT CONNECTED"
                                                         } else if app.meter_5790a_enabled {
-                                                            "3458A DISABLED"
+                                                            disabled_lbl.as_str()
                                                         } else {
                                                             "NO REF METER"
                                                         },
@@ -2314,6 +2654,34 @@ impl HeaderPanel {
                                                     .strong()
                                                     .color(vfd.label_muted),
                                                 );
+                                                let proto_hint = match primary_dmm {
+                                                    pandora_core::PrimaryReferenceDmm::Hp3458A => {
+                                                        "HPL mode (ID?, FUNC?, TEMP?, ACAL, 8.5-digit TARM SGL)"
+                                                    }
+                                                    pandora_core::PrimaryReferenceDmm::Keithley2002 => {
+                                                        "SCPI-1991.0 (:SENS:FUNC, :READ?, 8.5-digit, SYNC AZER)"
+                                                    }
+                                                    pandora_core::PrimaryReferenceDmm::Keithley2001 => {
+                                                        "SCPI-1991.0 (:SENS:FUNC, :READ?, 7.5-digit / 1801 Preamp)"
+                                                    }
+                                                    pandora_core::PrimaryReferenceDmm::Fluke8508a => {
+                                                        "IEEE-488.2 (DCV/ACV/OHMS, RESL5..8, INPUT FRONT/REAR/F_R)"
+                                                    }
+                                                    pandora_core::PrimaryReferenceDmm::Datron1281
+                                                    | pandora_core::PrimaryReferenceDmm::Datron1271
+                                                    | pandora_core::PrimaryReferenceDmm::Datron4950 => {
+                                                        "IEEE-488.2 (DCV/ACV/OHMS, RESL4..8, SELFCORR, TRUE_OHMS)"
+                                                    }
+                                                    pandora_core::PrimaryReferenceDmm::Hp34420a => {
+                                                        "SCPI-1994.0 (CONF:VOLT:DC / FRES, 7.5-digit NanoVolt)"
+                                                    }
+                                                    pandora_core::PrimaryReferenceDmm::Keithley182 => {
+                                                        "DDC mode (R1..R5, S0..S2, 6.5-digit Sensitive DVM)"
+                                                    }
+                                                    pandora_core::PrimaryReferenceDmm::Keithley2182 => {
+                                                        "SCPI-1996.0 (:SENS:VOLT:DC, CH1/CH2, 7.5-digit NanoVolt)"
+                                                    }
+                                                };
                                                 ui.label(
                                                     RichText::new(
                                                         if !app.config.meter_3458a_enabled
@@ -2321,7 +2689,7 @@ impl HeaderPanel {
                                                         {
                                                             "Calibrator-only mode (checks & backups)"
                                                         } else {
-                                                            "HPL mode (ID?, FUNC?, TEMP?, ACAL, 8.5-digit TARM SGL)"
+                                                            proto_hint
                                                         },
                                                     )
                                                     .size(12.4)
@@ -2354,11 +2722,16 @@ impl HeaderPanel {
                                         if both_meters_available
                                             && ui
                                                 .add(egui::Button::new(
-                                                    RichText::new("3458A ⇄").size(12.0),
+                                                    RichText::new(format!(
+                                                        "{} ⇄",
+                                                        primary_dmm.short_label()
+                                                    ))
+                                                    .size(12.0),
                                                 ))
-                                                .on_hover_text(
-                                                    "Switch meter bezel view to HP 3458A",
-                                                )
+                                                .on_hover_text(format!(
+                                                    "Switch meter bezel view to {}",
+                                                    primary_dmm.label()
+                                                ))
                                                 .clicked()
                                         {
                                             app.active_meter_bezel_5790a = false;

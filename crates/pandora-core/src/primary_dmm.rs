@@ -1,0 +1,1858 @@
+//! Unified Reference DMM session dispatch layer (`PrimaryDmmSession`).
+//!
+//! Routes every measurement, verification, calibration, linearity, AC flatness,
+//! display-blank, local-release, emergency-reset, and calibration-backup operation
+//! to the actual selected [`PrimaryReferenceDmm`] driver instead of hardcoding
+//! [`Hp3458ADriver`].
+
+use crate::protocol::{EngineEvent, PrimaryReferenceDmm, RunConfiguration};
+use crate::vault;
+use chrono::Utc;
+use crossbeam_channel::Sender;
+use pandora_instruments::{
+    datron1271::{
+        covering_1271_range, Datron1271Driver, Datron1271Error, Datron1271Function,
+        Datron1271MeasureConfig,
+    },
+    datron1281::{
+        covering_1281_range, Datron1281Driver, Datron1281Error, Datron1281Function,
+        Datron1281MeasureConfig,
+    },
+    datron4950::{
+        covering_4950_range, Datron4950Driver, Datron4950Error, Datron4950Function,
+        Datron4950MeasureConfig,
+    },
+    fluke8508a::{
+        covering_8508a_range, Fluke8508aDriver, Fluke8508aError, Fluke8508aFunction,
+        Fluke8508aMeasureConfig,
+    },
+    hp34420a::{
+        Hp34420aDigitalFilterResponse, Hp34420aDriver, Hp34420aError, Hp34420aFunction,
+        Hp34420aMeasureConfig, Hp34420aVoltageLimit,
+    },
+    hp3458a::{Hp3458ADriver, Meter3458ABackup, MeterError},
+    keithley182::{Keithley182Driver, Keithley182Error, Keithley182MeasureConfig},
+    keithley2001::{
+        covering_2001_range, Keithley2001AutozeroType, Keithley2001Driver, Keithley2001Error,
+        Keithley2001FilterType, Keithley2001Function, Keithley2001MeasureConfig,
+        KEITHLEY2001_MAX_NPLC, KEITHLEY2001_MAX_OCOMP_OHMS, KEITHLEY2001_MIN_NPLC,
+    },
+    keithley2002::{
+        covering_2002_range, Keithley2002Driver, Keithley2002Error, Keithley2002FilterType,
+        Keithley2002Function, Keithley2002MeasureConfig, KEITHLEY2002_MAX_NPLC,
+        KEITHLEY2002_MAX_OCOMP_OHMS, KEITHLEY2002_MIN_NPLC,
+    },
+    keithley2182::{
+        Keithley2182Driver, Keithley2182Error, Keithley2182FilterMode, Keithley2182Function,
+        Keithley2182MeasureConfig,
+    },
+    CalFunction, Hp3458ADisplayState, Meter3458ALiveState,
+};
+use pandora_transport::{EndpointConfig, GpibSession};
+use serde::{Deserialize, Serialize};
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+/// Unified reading error returned by [`PrimaryDmmSession::read_burst_streaming_cancellable`].
+#[derive(Debug, Clone)]
+pub enum PrimaryDmmReadError {
+    Overload,
+    Cancelled,
+    Other(String),
+}
+
+impl std::fmt::Display for PrimaryDmmReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Overload => write!(f, "Reference DMM input overload"),
+            Self::Cancelled => write!(f, "Measurement cancelled"),
+            Self::Other(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+/// Non-3458A Reference DMM self-test & calibration-constants backup artifact saved to disk.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GenericDmmBackup {
+    pub dmm_model: String,
+    pub serial: String,
+    pub firmware: String,
+    pub captured_at_utc: String,
+    pub self_test_passed: Option<bool>,
+    pub self_test_code: Option<i32>,
+    pub self_test_faults: Vec<String>,
+    pub cal_unlocked: Option<bool>,
+    pub cal_date: Option<String>,
+    pub cal_due_date: Option<String>,
+    pub cal_count: Option<u32>,
+    pub cal_data_raw: Option<String>,
+    pub notes: String,
+}
+
+/// Outcome of [`PrimaryDmmSession::capture_dmm_backup`].
+pub enum DmmBackupOutcome {
+    Hp3458A {
+        json_path: PathBuf,
+        nvram_bin_path: Option<PathBuf>,
+        backup: Meter3458ABackup,
+    },
+    Generic {
+        json_path: PathBuf,
+        backup: GenericDmmBackup,
+    },
+}
+
+/// Unified Reference DMM driver wrapper holding the active [`PrimaryReferenceDmm`] driver.
+#[allow(clippy::large_enum_variant)]
+pub enum PrimaryDmmDriver {
+    Hp3458A(Hp3458ADriver),
+    Keithley2002(Keithley2002Driver),
+    Keithley2001(Keithley2001Driver),
+    Fluke8508a(Fluke8508aDriver),
+    Datron1281(Datron1281Driver),
+    Datron1271(Datron1271Driver),
+    Datron4950(Datron4950Driver),
+    Hp34420a(Hp34420aDriver),
+    Keithley182(Keithley182Driver),
+    Keithley2182(Keithley2182Driver),
+}
+
+/// Active Reference DMM session paired with the bench [`RunConfiguration`] preferences.
+pub struct PrimaryDmmSession {
+    pub driver: PrimaryDmmDriver,
+    config: RunConfiguration,
+    last_configured_range_si: Option<f64>,
+    last_configured_func: CalFunction,
+}
+
+impl PrimaryDmmSession {
+    /// Wraps an already-opened [`GpibSession`] in the concrete driver matching `config.primary_dmm`.
+    pub fn new(sess: Box<dyn GpibSession>, config: &RunConfiguration, tmo: Duration) -> Self {
+        let driver = match config.primary_dmm {
+            PrimaryReferenceDmm::Hp3458A => {
+                let mut m = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+                m.set_ocomp_policy(config.meter_ocomp_mode, config.meter_ocomp_delay_secs);
+                m.set_ac_aperture_secs(config.ac_aperture_secs);
+                PrimaryDmmDriver::Hp3458A(m)
+            }
+            PrimaryReferenceDmm::Keithley2002 => {
+                PrimaryDmmDriver::Keithley2002(Keithley2002Driver::new(sess).with_io_timeout(tmo))
+            }
+            PrimaryReferenceDmm::Keithley2001 => {
+                PrimaryDmmDriver::Keithley2001(Keithley2001Driver::new(sess).with_io_timeout(tmo))
+            }
+            PrimaryReferenceDmm::Fluke8508a => {
+                PrimaryDmmDriver::Fluke8508a(Fluke8508aDriver::new(sess).with_io_timeout(tmo))
+            }
+            PrimaryReferenceDmm::Datron1281 => {
+                PrimaryDmmDriver::Datron1281(Datron1281Driver::new(sess).with_io_timeout(tmo))
+            }
+            PrimaryReferenceDmm::Datron1271 => {
+                PrimaryDmmDriver::Datron1271(Datron1271Driver::new(sess).with_io_timeout(tmo))
+            }
+            PrimaryReferenceDmm::Datron4950 => {
+                let mut d = Datron4950Driver::new(sess).with_io_timeout(tmo);
+                d.set_shunt_4953_enabled(config.datron4950_shunt_4953);
+                PrimaryDmmDriver::Datron4950(d)
+            }
+            PrimaryReferenceDmm::Hp34420a => {
+                PrimaryDmmDriver::Hp34420a(Hp34420aDriver::new(sess).with_timeout(tmo))
+            }
+            PrimaryReferenceDmm::Keithley182 => {
+                PrimaryDmmDriver::Keithley182(Keithley182Driver::new(sess).with_timeout(tmo))
+            }
+            PrimaryReferenceDmm::Keithley2182 => {
+                PrimaryDmmDriver::Keithley2182(Keithley2182Driver::new(sess).with_timeout(tmo))
+            }
+        };
+        Self {
+            driver,
+            config: config.clone(),
+            last_configured_range_si: None,
+            last_configured_func: CalFunction::DcVolts,
+        }
+    }
+
+    pub const fn kind(&self) -> PrimaryReferenceDmm {
+        match &self.driver {
+            PrimaryDmmDriver::Hp3458A(_) => PrimaryReferenceDmm::Hp3458A,
+            PrimaryDmmDriver::Keithley2002(_) => PrimaryReferenceDmm::Keithley2002,
+            PrimaryDmmDriver::Keithley2001(_) => PrimaryReferenceDmm::Keithley2001,
+            PrimaryDmmDriver::Fluke8508a(_) => PrimaryReferenceDmm::Fluke8508a,
+            PrimaryDmmDriver::Datron1281(_) => PrimaryReferenceDmm::Datron1281,
+            PrimaryDmmDriver::Datron1271(_) => PrimaryReferenceDmm::Datron1271,
+            PrimaryDmmDriver::Datron4950(_) => PrimaryReferenceDmm::Datron4950,
+            PrimaryDmmDriver::Hp34420a(_) => PrimaryReferenceDmm::Hp34420a,
+            PrimaryDmmDriver::Keithley182(_) => PrimaryReferenceDmm::Keithley182,
+            PrimaryDmmDriver::Keithley2182(_) => PrimaryReferenceDmm::Keithley2182,
+        }
+    }
+
+    pub fn as_3458a(&self) -> Option<&Hp3458ADriver> {
+        match &self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    pub fn as_3458a_mut(&mut self) -> Option<&mut Hp3458ADriver> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    pub fn is_simulated(&self) -> bool {
+        match &self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => {
+                matches!(d.session().endpoint(), EndpointConfig::Simulated { .. })
+            }
+            PrimaryDmmDriver::Fluke8508a(d) => {
+                matches!(d.session().endpoint(), EndpointConfig::Simulated { .. })
+            }
+            PrimaryDmmDriver::Datron1281(d) => {
+                matches!(d.session().endpoint(), EndpointConfig::Simulated { .. })
+            }
+            PrimaryDmmDriver::Datron1271(d) => {
+                matches!(d.session().endpoint(), EndpointConfig::Simulated { .. })
+            }
+            PrimaryDmmDriver::Datron4950(d) => {
+                matches!(d.session().endpoint(), EndpointConfig::Simulated { .. })
+            }
+            _ => matches!(self.config.meter_endpoint, EndpointConfig::Simulated { .. }),
+        }
+    }
+
+    pub fn active_range_si(&self) -> Option<f64> {
+        let live = match &self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => Some(d.live_state().meter_range),
+            PrimaryDmmDriver::Keithley2002(d) => Some(d.live_state().meter_range),
+            PrimaryDmmDriver::Keithley2001(d) => Some(d.live_state().meter_range),
+            PrimaryDmmDriver::Keithley182(d) => Some(d.live_state().meter_range_v),
+            _ => None,
+        };
+        live.filter(|r| r.is_finite() && *r > 0.0)
+            .or(self.last_configured_range_si)
+    }
+
+    pub fn active_range_label(&self, func: CalFunction) -> String {
+        if let Some(r) = self.active_range_si() {
+            let unit = match func {
+                CalFunction::DcVolts | CalFunction::AcVolts | CalFunction::WidebandAc => "V",
+                CalFunction::DcCurrent | CalFunction::AcCurrent => "A",
+                CalFunction::Resistance2W | CalFunction::Resistance4W => "Ω",
+            };
+            format!(
+                "{} {} {unit}",
+                self.kind().short_label(),
+                pandora_instruments::units::format_trimmed_value(r, 4)
+            )
+        } else {
+            format!("{} Auto", self.kind().short_label())
+        }
+    }
+
+    pub fn mark_state_unknown(&mut self, reason: String) {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => d.mark_state_unknown(reason),
+            PrimaryDmmDriver::Keithley2002(d) => d.mark_state_unknown(reason),
+            PrimaryDmmDriver::Keithley2001(d) => d.mark_state_unknown(reason),
+            PrimaryDmmDriver::Fluke8508a(d) => d.mark_state_unknown(reason),
+            PrimaryDmmDriver::Datron1281(d) => d.mark_state_unknown(reason),
+            PrimaryDmmDriver::Datron1271(d) => d.mark_state_unknown(reason),
+            PrimaryDmmDriver::Datron4950(d) => d.mark_state_unknown(reason),
+            _ => {}
+        }
+    }
+
+    pub fn reset_safe_after_fault(&mut self) -> Result<(), String> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => d.reset_safe_after_fault().map_err(|e| e.to_string()),
+            _ => {
+                self.emergency_reset();
+                Ok(())
+            }
+        }
+    }
+
+    /// Initializes the selected Reference DMM for metrology measurements using its native dialect.
+    pub fn initialize_for_metrology(&mut self, nplc: f64) -> Result<(), String> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => {
+                d.initialize_for_metrology(nplc).map_err(|e| e.to_string())
+            }
+            PrimaryDmmDriver::Keithley2002(d) => {
+                d.identify().map(|_| ()).map_err(|e| e.to_string())
+            }
+            PrimaryDmmDriver::Keithley2001(d) => {
+                let st = d.identify().map_err(|e| e.to_string())?;
+                if self.config.keithley2001_preamp_1801 && st.preamp_1801_firmware_supported {
+                    let _ = d.set_preamp_1801_state(true, self.config.keithley2001_preamp_filter);
+                }
+                Ok(())
+            }
+            PrimaryDmmDriver::Fluke8508a(d) => {
+                d.sync_live_state().map_err(|e| e.to_string())?;
+                let _ = d.set_input_terminal(self.config.fluke8508a_input_terminal);
+                Ok(())
+            }
+            PrimaryDmmDriver::Datron1281(d) => {
+                d.sync_live_state().map_err(|e| e.to_string())?;
+                let _ = d.set_input_terminal(self.config.datron1281_input_terminal);
+                let _ = d.set_selfcorr(self.config.datron1281_selfcorr);
+                Ok(())
+            }
+            PrimaryDmmDriver::Datron1271(d) => {
+                d.sync_live_state().map_err(|e| e.to_string())?;
+                let _ = d.set_input_terminal(self.config.datron1271_input_terminal);
+                let _ = d.set_selfcorr(self.config.datron1271_selfcorr);
+                Ok(())
+            }
+            PrimaryDmmDriver::Datron4950(d) => {
+                d.sync_live_state().map_err(|e| e.to_string())?;
+                let _ = d.set_input_terminal(self.config.datron4950_input_terminal);
+                let _ = d.set_selfcorr(self.config.datron4950_selfcorr);
+                Ok(())
+            }
+            PrimaryDmmDriver::Hp34420a(d) => d.initialize().map(|_| ()).map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Keithley182(d) => {
+                d.initialize().map(|_| ()).map_err(|e| e.to_string())
+            }
+            PrimaryDmmDriver::Keithley2182(d) => {
+                d.initialize().map(|_| ()).map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    pub fn set_ac_aperture_secs(&mut self, secs: f64) {
+        if let PrimaryDmmDriver::Hp3458A(d) = &mut self.driver {
+            d.set_ac_aperture_secs(secs);
+        }
+    }
+
+    pub fn query_temp_c(&mut self) -> Result<Option<f64>, String> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => d.query_temp_c().map(Some).map_err(|e| e.to_string()),
+            _ => Ok(None),
+        }
+    }
+
+    pub fn internal_temp_c(&self) -> Option<f64> {
+        self.as_3458a().and_then(|d| d.live_state().internal_temp_c)
+    }
+
+    pub fn set_gate_mode_allow_hv(&mut self) {
+        let upgrade = |gm: pandora_transport::WriteGateMode| match gm {
+            pandora_transport::WriteGateMode::VerificationOutput { .. } => {
+                pandora_transport::WriteGateMode::VerificationOutput {
+                    allow_hv_above_100v: true,
+                }
+            }
+            pandora_transport::WriteGateMode::CalibrationUnlocked { .. } => {
+                pandora_transport::WriteGateMode::CalibrationUnlocked {
+                    allow_hv_above_100v: true,
+                }
+            }
+            other => other,
+        };
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => {
+                let gm = upgrade(d.session_mut().gate_mode());
+                d.session_mut().set_gate_mode(gm);
+            }
+            PrimaryDmmDriver::Fluke8508a(d) => {
+                let gm = upgrade(d.session_mut().gate_mode());
+                d.session_mut().set_gate_mode(gm);
+            }
+            PrimaryDmmDriver::Datron1281(d) => {
+                let gm = upgrade(d.session_mut().gate_mode());
+                d.session_mut().set_gate_mode(gm);
+            }
+            PrimaryDmmDriver::Datron1271(d) => {
+                let gm = upgrade(d.session_mut().gate_mode());
+                d.session_mut().set_gate_mode(gm);
+            }
+            PrimaryDmmDriver::Datron4950(d) => {
+                let gm = upgrade(d.session_mut().gate_mode());
+                d.session_mut().set_gate_mode(gm);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn write_raw(&mut self, cmd: &str, tmo: Duration) -> Result<(), String> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => {
+                d.session_mut().write(cmd, tmo).map_err(|e| e.to_string())
+            }
+            PrimaryDmmDriver::Fluke8508a(d) => {
+                d.session_mut().write(cmd, tmo).map_err(|e| e.to_string())
+            }
+            PrimaryDmmDriver::Datron1281(d) => {
+                d.session_mut().write(cmd, tmo).map_err(|e| e.to_string())
+            }
+            PrimaryDmmDriver::Datron1271(d) => {
+                d.session_mut().write(cmd, tmo).map_err(|e| e.to_string())
+            }
+            PrimaryDmmDriver::Datron4950(d) => {
+                d.session_mut().write(cmd, tmo).map_err(|e| e.to_string())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub fn prepare_for_queries(&mut self) -> Result<(), String> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => d.prepare_for_queries().map_err(|e| e.to_string()),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn prepare_for_queries_with_timeout(&mut self, tmo: Duration) -> Result<(), String> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => d
+                .prepare_for_queries_with_timeout(tmo)
+                .map_err(|e| e.to_string()),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn identify_with_timeout(&mut self, tmo: Duration) -> Result<(String, String), String> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => d.identify_with_timeout(tmo).map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Keithley2002(d) => {
+                let st = d.identify().map_err(|e| e.to_string())?;
+                let fw = st.identity.firmware_display_str();
+                Ok((st.identity.model, fw))
+            }
+            PrimaryDmmDriver::Keithley2001(d) => {
+                let st = d.identify().map_err(|e| e.to_string())?;
+                let fw = st.identity.firmware_display_str();
+                Ok((st.identity.model, fw))
+            }
+            PrimaryDmmDriver::Fluke8508a(d) => {
+                let st = d.sync_live_state().map_err(|e| e.to_string())?;
+                Ok((st.identity.model, st.identity.firmware))
+            }
+            PrimaryDmmDriver::Datron1281(d) => {
+                let st = d.sync_live_state().map_err(|e| e.to_string())?;
+                Ok((st.identity.model, st.identity.firmware))
+            }
+            PrimaryDmmDriver::Datron1271(d) => {
+                let st = d.sync_live_state().map_err(|e| e.to_string())?;
+                Ok((st.identity.model, st.identity.firmware))
+            }
+            PrimaryDmmDriver::Datron4950(d) => {
+                let st = d.sync_live_state().map_err(|e| e.to_string())?;
+                Ok((st.identity.model, st.identity.firmware))
+            }
+            PrimaryDmmDriver::Hp34420a(d) => {
+                let id = d.identify().map_err(|e| e.to_string())?;
+                Ok((id.model, id.firmware))
+            }
+            PrimaryDmmDriver::Keithley182(d) => {
+                let id = d.initialize().map_err(|e| e.to_string())?;
+                Ok((id.model, id.firmware))
+            }
+            PrimaryDmmDriver::Keithley2182(d) => {
+                let id = d.initialize().map_err(|e| e.to_string())?;
+                Ok((id.model, id.firmware))
+            }
+        }
+    }
+
+    pub fn drain_errors(&mut self) -> Result<Vec<(i32, String)>, String> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => d.drain_errors().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Keithley2002(d) => d.drain_errors().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Keithley2001(d) => d.drain_errors().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Hp34420a(d) => d.drain_errors().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Keithley2182(d) => d.drain_errors().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Keithley182(d) => d
+                .check_errors()
+                .map(|v| v.into_iter().map(|s| (1, s)).collect())
+                .map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Fluke8508a(_)
+            | PrimaryDmmDriver::Datron1281(_)
+            | PrimaryDmmDriver::Datron1271(_)
+            | PrimaryDmmDriver::Datron4950(_) => Ok(Vec::new()),
+        }
+    }
+
+    pub fn query_terminals_front(&mut self) -> Result<Option<bool>, String> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => d
+                .query_terminals_front()
+                .map(Some)
+                .map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Keithley2002(d) => Ok(d.live_state().front_inputs),
+            PrimaryDmmDriver::Keithley2001(d) => Ok(d.live_state().front_inputs),
+            PrimaryDmmDriver::Fluke8508a(d) => {
+                let term = d.query_input_terminal().map_err(|e| e.to_string())?;
+                Ok(Some(matches!(
+                    term,
+                    pandora_instruments::Fluke8508aInputTerminal::Front
+                )))
+            }
+            PrimaryDmmDriver::Datron1281(d) => {
+                let term = d.query_input_terminal().map_err(|e| e.to_string())?;
+                Ok(Some(matches!(
+                    term,
+                    pandora_instruments::Datron1281InputTerminal::Front
+                )))
+            }
+            PrimaryDmmDriver::Datron1271(d) => {
+                let term = d.query_input_terminal().map_err(|e| e.to_string())?;
+                Ok(Some(matches!(
+                    term,
+                    pandora_instruments::Datron1271InputTerminal::Front
+                )))
+            }
+            PrimaryDmmDriver::Datron4950(d) => {
+                let term = d.query_input_terminal().map_err(|e| e.to_string())?;
+                Ok(Some(matches!(
+                    term,
+                    pandora_instruments::Datron4950InputTerminal::Front
+                )))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Configures the active Reference DMM for `func`, `expected_value`, optional fixed
+    /// `range_override`, optional AC frequency `expected_freq_hz`, and optional `nplc_override`.
+    pub fn configure_measurement_with_range(
+        &mut self,
+        func: CalFunction,
+        expected_value: f64,
+        range_override: Option<f64>,
+        expected_freq_hz: Option<f64>,
+        nplc_override: Option<f64>,
+    ) -> Result<(), String> {
+        self.last_configured_func = func;
+        let target_mag = range_override
+            .filter(|r| r.is_finite() && *r > 0.0)
+            .unwrap_or_else(|| expected_value.abs());
+
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => {
+                d.configure_measurement_with_range(
+                    func,
+                    expected_value,
+                    range_override,
+                    expected_freq_hz,
+                )
+                .map_err(|e| e.to_string())?;
+                self.last_configured_range_si = Some(d.live_state().meter_range);
+                Ok(())
+            }
+            PrimaryDmmDriver::Keithley2002(d) => {
+                let kfunc = match func {
+                    CalFunction::DcVolts => Keithley2002Function::DcVolts,
+                    CalFunction::AcVolts | CalFunction::WidebandAc => Keithley2002Function::AcVolts,
+                    CalFunction::DcCurrent => Keithley2002Function::DcCurrent,
+                    CalFunction::AcCurrent => Keithley2002Function::AcCurrent,
+                    CalFunction::Resistance2W => Keithley2002Function::Resistance2W,
+                    CalFunction::Resistance4W => {
+                        // Keithley 2002 4W ohms (:FRES) tops out at 2 MOhm; use 2W (:RES) above 2 MOhm.
+                        if target_mag > 2.0e6 {
+                            Keithley2002Function::Resistance2W
+                        } else {
+                            Keithley2002Function::Resistance4W
+                        }
+                    }
+                };
+                let eff_range = covering_2002_range(kfunc, target_mag.max(1e-9));
+                let eff_nplc = nplc_override
+                    .unwrap_or(self.config.keithley2002_nplc)
+                    .clamp(KEITHLEY2002_MIN_NPLC, KEITHLEY2002_MAX_NPLC);
+                let eff_ocomp = self.config.keithley2002_ocomp
+                    && kfunc.supports_ocomp()
+                    && eff_range <= KEITHLEY2002_MAX_OCOMP_OHMS;
+                let cfg = Keithley2002MeasureConfig {
+                    function: kfunc,
+                    range: Some(eff_range),
+                    nplc: eff_nplc,
+                    digits: 9,
+                    autozero_enabled: true,
+                    autozero_type: self.config.keithley2002_autozero_type,
+                    line_sync: self.config.keithley2002_line_sync,
+                    ocomp: eff_ocomp,
+                    filter_enabled: false,
+                    filter_type: Keithley2002FilterType::Repeat,
+                    filter_count: 10,
+                    expected_freq_hz,
+                };
+                d.configure_measurement(&cfg).map_err(|e| e.to_string())?;
+                self.last_configured_range_si = Some(d.live_state().meter_range);
+                Ok(())
+            }
+            PrimaryDmmDriver::Keithley2001(d) => {
+                let kfunc = match func {
+                    CalFunction::DcVolts => Keithley2001Function::DcVolts,
+                    CalFunction::AcVolts | CalFunction::WidebandAc => Keithley2001Function::AcVolts,
+                    CalFunction::DcCurrent => Keithley2001Function::DcCurrent,
+                    CalFunction::AcCurrent => Keithley2001Function::AcCurrent,
+                    CalFunction::Resistance2W => Keithley2001Function::Resistance2W,
+                    CalFunction::Resistance4W => {
+                        if target_mag > 2.0e6 {
+                            Keithley2001Function::Resistance2W
+                        } else {
+                            Keithley2001Function::Resistance4W
+                        }
+                    }
+                };
+                let use_1801 = self.config.keithley2001_preamp_1801
+                    && d.live_state().identity.supports_1801_preamp()
+                    && kfunc.supports_1801_preamp()
+                    && target_mag <= 2.0e-3;
+                let eff_range = covering_2001_range(kfunc, target_mag.max(1e-9), use_1801);
+                let eff_nplc = nplc_override
+                    .unwrap_or(self.config.keithley2001_nplc)
+                    .clamp(KEITHLEY2001_MIN_NPLC, KEITHLEY2001_MAX_NPLC);
+                let eff_ocomp = self.config.keithley2001_ocomp
+                    && kfunc.supports_ocomp()
+                    && eff_range <= KEITHLEY2001_MAX_OCOMP_OHMS;
+                let cfg = Keithley2001MeasureConfig {
+                    function: kfunc,
+                    range: Some(eff_range),
+                    nplc: eff_nplc,
+                    digits: 8,
+                    autozero_enabled: true,
+                    autozero_type: Keithley2001AutozeroType::Synchronous,
+                    line_sync: true,
+                    ocomp: eff_ocomp,
+                    filter_enabled: false,
+                    filter_type: Keithley2001FilterType::Repeat,
+                    filter_count: 10,
+                    preamp_1801_enabled: use_1801,
+                    preamp_1801_filter: self.config.keithley2001_preamp_filter,
+                    expected_freq_hz,
+                };
+                d.configure_measurement(&cfg).map_err(|e| e.to_string())?;
+                self.last_configured_range_si = Some(d.live_state().meter_range);
+                Ok(())
+            }
+            PrimaryDmmDriver::Fluke8508a(d) => {
+                let true_ohms = self.config.fluke8508a_true_ohms
+                    && matches!(func, CalFunction::Resistance4W)
+                    && target_mag <= 20e3;
+                let f8508_func = Fluke8508aFunction::from_cal_function(func, true_ohms);
+                let eff_range = covering_8508a_range(f8508_func, target_mag.max(1e-9));
+                let cfg = Fluke8508aMeasureConfig {
+                    function: f8508_func,
+                    range: eff_range,
+                    expected_freq_hz,
+                    resolution: self.config.fluke8508a_resolution,
+                    acv_hires: self.config.fluke8508a_acv_hires,
+                    acv_coupling: self.config.fluke8508a_acv_coupling,
+                    acv_filter: self.config.fluke8508a_acv_filter,
+                    dc_filter_on: true,
+                    fast_mode: false,
+                    four_wire: matches!(func, CalFunction::Resistance4W),
+                    guard_mode: self.config.fluke8508a_guard_mode,
+                    input_terminal: Some(self.config.fluke8508a_input_terminal),
+                };
+                d.configure(&cfg).map_err(|e| e.to_string())?;
+                self.last_configured_range_si = eff_range;
+                Ok(())
+            }
+            PrimaryDmmDriver::Datron1281(d) => {
+                let true_ohms = self.config.datron1281_true_ohms
+                    && matches!(func, CalFunction::Resistance4W)
+                    && target_mag <= 10e3;
+                let d_func = Datron1281Function::from_cal_function(func, true_ohms);
+                let eff_range = covering_1281_range(d_func, target_mag.max(1e-9));
+                let cfg = Datron1281MeasureConfig {
+                    function: d_func,
+                    range: eff_range,
+                    expected_freq_hz,
+                    resolution: self.config.datron1281_resolution,
+                    acv_hires: self.config.datron1281_acv_hires,
+                    acv_coupling: self.config.datron1281_acv_coupling,
+                    acv_filter: self.config.datron1281_acv_filter,
+                    dc_filter_on: true,
+                    fast_mode: false,
+                    four_wire: matches!(func, CalFunction::Resistance4W),
+                    guard_mode: self.config.datron1281_guard_mode,
+                    input_terminal: Some(self.config.datron1281_input_terminal),
+                };
+                d.configure(&cfg).map_err(|e| e.to_string())?;
+                self.last_configured_range_si = eff_range;
+                Ok(())
+            }
+            PrimaryDmmDriver::Datron1271(d) => {
+                let true_ohms = self.config.datron1271_true_ohms
+                    && matches!(func, CalFunction::Resistance4W)
+                    && target_mag <= 10e3;
+                let d_func = Datron1271Function::from_cal_function(func, true_ohms);
+                let eff_range = covering_1271_range(d_func, target_mag.max(1e-9));
+                let cfg = Datron1271MeasureConfig {
+                    function: d_func,
+                    range: eff_range,
+                    expected_freq_hz,
+                    resolution: self.config.datron1271_resolution,
+                    acv_hires: self.config.datron1271_acv_hires,
+                    acv_coupling: self.config.datron1271_acv_coupling,
+                    acv_filter: self.config.datron1271_acv_filter,
+                    dc_filter_on: true,
+                    fast_mode: false,
+                    four_wire: matches!(func, CalFunction::Resistance4W),
+                    guard_mode: self.config.datron1271_guard_mode,
+                    input_terminal: Some(self.config.datron1271_input_terminal),
+                };
+                d.configure(&cfg).map_err(|e| e.to_string())?;
+                self.last_configured_range_si = eff_range;
+                Ok(())
+            }
+            PrimaryDmmDriver::Datron4950(d) => {
+                let true_ohms = self.config.datron4950_true_ohms
+                    && matches!(func, CalFunction::Resistance4W)
+                    && target_mag <= 10e3;
+                let d_func = Datron4950Function::from_cal_function(func, true_ohms);
+                let eff_range = covering_4950_range(d_func, target_mag.max(1e-9));
+                let cfg = Datron4950MeasureConfig {
+                    function: d_func,
+                    range: eff_range,
+                    expected_freq_hz,
+                    resolution: self.config.datron4950_resolution,
+                    acv_hires: self.config.datron4950_acv_hires,
+                    acv_coupling: self.config.datron4950_acv_coupling,
+                    acv_filter: self.config.datron4950_acv_filter,
+                    dc_filter_on: true,
+                    fast_mode: false,
+                    four_wire: matches!(func, CalFunction::Resistance4W),
+                    guard_mode: self.config.datron4950_guard_mode,
+                    input_terminal: Some(self.config.datron4950_input_terminal),
+                    shunt_4953_enabled: self.config.datron4950_shunt_4953,
+                };
+                d.configure(&cfg).map_err(|e| e.to_string())?;
+                self.last_configured_range_si = eff_range;
+                Ok(())
+            }
+            PrimaryDmmDriver::Hp34420a(d) => {
+                let hfunc = match func {
+                    CalFunction::DcVolts => match self.config.hp34420a_function {
+                        Hp34420aFunction::DcVoltsCh2 => Hp34420aFunction::DcVoltsCh2,
+                        _ => Hp34420aFunction::DcVoltsCh1,
+                    },
+                    CalFunction::Resistance2W => Hp34420aFunction::Ohms2W,
+                    CalFunction::Resistance4W => Hp34420aFunction::Ohms4W,
+                    other => {
+                        return Err(format!(
+                            "HP 34420A NanoVolt/Micro-Ohm Meter does not support {:?}",
+                            other
+                        ));
+                    }
+                };
+                let eff_range = hfunc
+                    .ranges()
+                    .iter()
+                    .copied()
+                    .find(|&r| r * 1.19 >= target_mag)
+                    .unwrap_or_else(|| *hfunc.ranges().last().unwrap_or(&100.0));
+                let cfg = Hp34420aMeasureConfig {
+                    function: hfunc,
+                    range: eff_range,
+                    autorange: false,
+                    nplc: nplc_override.unwrap_or(self.config.hp34420a_nplc),
+                    autozero: true,
+                    filter_enabled: self.config.hp34420a_filter_enabled,
+                    filter_type: self.config.hp34420a_filter_type,
+                    digital_filter_response: Hp34420aDigitalFilterResponse::Medium,
+                    ocomp: matches!(hfunc, Hp34420aFunction::Ohms4W) && eff_range <= 10e3,
+                    voltage_limit: Hp34420aVoltageLimit::Mv20,
+                    null_enabled: self.config.hp34420a_zero_null_enabled,
+                    null_offset_si: None,
+                };
+                d.configure(&cfg).map_err(|e| e.to_string())?;
+                self.last_configured_range_si = Some(eff_range);
+                Ok(())
+            }
+            PrimaryDmmDriver::Keithley182(d) => {
+                if !matches!(func, CalFunction::DcVolts) {
+                    return Err(format!(
+                        "Keithley 182 Sensitive Digital Voltmeter only supports DCV (requested {:?})",
+                        func
+                    ));
+                }
+                let ranges = [3e-3, 30e-3, 300e-3, 3.0, 30.0];
+                let eff_range = ranges
+                    .iter()
+                    .copied()
+                    .find(|&r| r >= target_mag)
+                    .unwrap_or(30.0);
+                let cfg = Keithley182MeasureConfig {
+                    range_v: eff_range,
+                    autorange: false,
+                    resolution: self.config.keithley182_resolution,
+                    integration_rate: self.config.keithley182_integration_rate,
+                    analog_filter: self.config.keithley182_analog_filter,
+                    digital_filter: self.config.keithley182_digital_filter,
+                    rel_enabled: self.config.keithley182_rel_enabled,
+                    ..Keithley182MeasureConfig::default()
+                };
+                d.configure(&cfg).map_err(|e| e.to_string())?;
+                self.last_configured_range_si = Some(eff_range);
+                Ok(())
+            }
+            PrimaryDmmDriver::Keithley2182(d) => {
+                if !matches!(func, CalFunction::DcVolts) {
+                    return Err(format!(
+                        "Keithley 2182/2182A Nanovoltmeter only supports DCV (requested {:?})",
+                        func
+                    ));
+                }
+                let kfunc = match self.config.keithley2182_channel {
+                    pandora_instruments::Keithley2182Channel::Ch2 => {
+                        Keithley2182Function::DcVoltsCh2
+                    }
+                    pandora_instruments::Keithley2182Channel::Ch1 => {
+                        Keithley2182Function::DcVoltsCh1
+                    }
+                };
+                let eff_range = kfunc
+                    .ranges()
+                    .iter()
+                    .copied()
+                    .find(|&r| r * 1.19 >= target_mag)
+                    .unwrap_or_else(|| *kfunc.ranges().last().unwrap_or(&100.0));
+                let cfg = Keithley2182MeasureConfig {
+                    function: kfunc,
+                    range: eff_range,
+                    autorange: false,
+                    nplc: nplc_override.unwrap_or(5.0).clamp(0.01, 50.0),
+                    resolution_digits: 8,
+                    autozero: true,
+                    front_autozero: true,
+                    line_sync: true,
+                    analog_filter: self.config.keithley2182_analog_filter,
+                    digital_filter: self.config.keithley2182_digital_filter,
+                    digital_filter_mode: Keithley2182FilterMode::default(),
+                    digital_filter_count: 10,
+                    rel_enabled: self.config.keithley2182_rel_enabled,
+                    rel_offset_si: None,
+                };
+                d.configure(&cfg).map_err(|e| e.to_string())?;
+                self.last_configured_range_si = Some(eff_range);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn configure_measurement_with_freq(
+        &mut self,
+        func: CalFunction,
+        expected_value: f64,
+        expected_freq_hz: Option<f64>,
+    ) -> Result<(), String> {
+        self.configure_measurement_with_range(func, expected_value, None, expected_freq_hz, None)
+    }
+
+    /// Acquires `count` readings, invoking `on_sample(idx, reading, opt_3458a_state)` after each
+    /// reading and honoring both `is_cancelled()` and `ControlFlow::Break(())` early-settle.
+    pub fn read_burst_streaming_cancellable<C, F>(
+        &mut self,
+        count: usize,
+        nplc: f64,
+        mut is_cancelled: C,
+        mut on_sample: F,
+    ) -> Result<Vec<f64>, PrimaryDmmReadError>
+    where
+        C: FnMut() -> bool,
+        F: FnMut(usize, f64, Option<&Meter3458ALiveState>) -> ControlFlow<()>,
+    {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => d
+                .read_burst_streaming_cancellable(count, nplc, is_cancelled, |idx, val, st| {
+                    on_sample(idx, val, Some(st))
+                })
+                .map_err(|e| match e {
+                    MeterError::Overload => PrimaryDmmReadError::Overload,
+                    MeterError::Cancelled => PrimaryDmmReadError::Cancelled,
+                    other => PrimaryDmmReadError::Other(other.to_string()),
+                }),
+            _ => {
+                let total = count.max(1);
+                let mut out = Vec::with_capacity(total);
+                for idx in 0..total {
+                    if is_cancelled() {
+                        return Err(PrimaryDmmReadError::Cancelled);
+                    }
+                    let val = self.read_one_non_3458a()?;
+                    out.push(val);
+                    if matches!(on_sample(idx, val, None), ControlFlow::Break(())) {
+                        break;
+                    }
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    fn read_one_non_3458a(&mut self) -> Result<f64, PrimaryDmmReadError> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(_) => {
+                unreachable!("Hp3458A handled directly in read_burst_streaming_cancellable")
+            }
+            PrimaryDmmDriver::Keithley2002(d) => {
+                d.read_single().map(|r| r.value).map_err(|e| match e {
+                    Keithley2002Error::Overload => PrimaryDmmReadError::Overload,
+                    Keithley2002Error::Cancelled => PrimaryDmmReadError::Cancelled,
+                    other => PrimaryDmmReadError::Other(other.to_string()),
+                })
+            }
+            PrimaryDmmDriver::Keithley2001(d) => {
+                d.read_single().map(|r| r.value).map_err(|e| match e {
+                    Keithley2001Error::Overload => PrimaryDmmReadError::Overload,
+                    Keithley2001Error::Cancelled => PrimaryDmmReadError::Cancelled,
+                    other => PrimaryDmmReadError::Other(other.to_string()),
+                })
+            }
+            PrimaryDmmDriver::Fluke8508a(d) => {
+                d.trigger_and_read().map(|r| r.value).map_err(|e| match e {
+                    Fluke8508aError::Overload => PrimaryDmmReadError::Overload,
+                    Fluke8508aError::Cancelled => PrimaryDmmReadError::Cancelled,
+                    other => PrimaryDmmReadError::Other(other.to_string()),
+                })
+            }
+            PrimaryDmmDriver::Datron1281(d) => {
+                d.trigger_and_read().map(|r| r.value).map_err(|e| match e {
+                    Datron1281Error::Overload => PrimaryDmmReadError::Overload,
+                    Datron1281Error::Cancelled => PrimaryDmmReadError::Cancelled,
+                    other => PrimaryDmmReadError::Other(other.to_string()),
+                })
+            }
+            PrimaryDmmDriver::Datron1271(d) => {
+                d.trigger_and_read().map(|r| r.value).map_err(|e| match e {
+                    Datron1271Error::Overload => PrimaryDmmReadError::Overload,
+                    Datron1271Error::Cancelled => PrimaryDmmReadError::Cancelled,
+                    other => PrimaryDmmReadError::Other(other.to_string()),
+                })
+            }
+            PrimaryDmmDriver::Datron4950(d) => {
+                d.trigger_and_read().map(|r| r.value).map_err(|e| match e {
+                    Datron4950Error::Overload => PrimaryDmmReadError::Overload,
+                    Datron4950Error::Cancelled => PrimaryDmmReadError::Cancelled,
+                    other => PrimaryDmmReadError::Other(other.to_string()),
+                })
+            }
+            PrimaryDmmDriver::Hp34420a(d) => {
+                d.read_single().map(|r| r.value_si).map_err(|e| match e {
+                    Hp34420aError::Overload => PrimaryDmmReadError::Overload,
+                    other => PrimaryDmmReadError::Other(other.to_string()),
+                })
+            }
+            PrimaryDmmDriver::Keithley182(d) => {
+                d.read_single().map(|r| r.value_v).map_err(|e| match e {
+                    Keithley182Error::Overload => PrimaryDmmReadError::Overload,
+                    other => PrimaryDmmReadError::Other(other.to_string()),
+                })
+            }
+            PrimaryDmmDriver::Keithley2182(d) => {
+                d.read_single().map(|r| r.value_si).map_err(|e| match e {
+                    Keithley2182Error::Overload => PrimaryDmmReadError::Overload,
+                    other => PrimaryDmmReadError::Other(other.to_string()),
+                })
+            }
+        }
+    }
+
+    /// Blanks or restores the front-panel display using the active DMM's native command set.
+    /// Returns the verified display-enabled state (`true` = ON, `false` = OFF/blanked).
+    pub fn set_display_blank(&mut self, blank_display: bool) -> Result<bool, String> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => {
+                d.prepare_for_queries().map_err(|e| e.to_string())?;
+                d.set_display_blank(blank_display)
+                    .map_err(|e| e.to_string())?;
+                let verified = d.query_display_state().map_err(|e| e.to_string())?;
+                if verified == Hp3458ADisplayState::Off || blank_display {
+                    d.release_to_free_run_keeping_display();
+                } else {
+                    d.release_to_free_run();
+                }
+                Ok(verified != Hp3458ADisplayState::Off)
+            }
+            PrimaryDmmDriver::Keithley2002(d) => {
+                d.set_display_enabled(!blank_display)
+                    .map_err(|e| e.to_string())?;
+                Ok(!blank_display)
+            }
+            PrimaryDmmDriver::Keithley2001(d) => {
+                d.set_display_enabled(!blank_display)
+                    .map_err(|e| e.to_string())?;
+                Ok(!blank_display)
+            }
+            PrimaryDmmDriver::Hp34420a(d) => {
+                if blank_display {
+                    d.set_display_text(" ").map_err(|e| e.to_string())?;
+                } else {
+                    d.clear_display_text().map_err(|e| e.to_string())?;
+                }
+                Ok(!blank_display)
+            }
+            PrimaryDmmDriver::Keithley2182(d) => {
+                if blank_display {
+                    d.set_display_text(" ").map_err(|e| e.to_string())?;
+                } else {
+                    d.set_display_text("").map_err(|e| e.to_string())?;
+                }
+                Ok(!blank_display)
+            }
+            PrimaryDmmDriver::Keithley182(d) => {
+                if blank_display {
+                    d.set_display_text(" ").map_err(|e| e.to_string())?;
+                } else {
+                    d.clear_display_text().map_err(|e| e.to_string())?;
+                }
+                Ok(!blank_display)
+            }
+            PrimaryDmmDriver::Fluke8508a(_)
+            | PrimaryDmmDriver::Datron1281(_)
+            | PrimaryDmmDriver::Datron1271(_)
+            | PrimaryDmmDriver::Datron4950(_) => Ok(!blank_display),
+        }
+    }
+
+    pub fn release_to_free_run(&mut self) {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => d.release_to_free_run(),
+            PrimaryDmmDriver::Keithley2002(d) => {
+                let _ = d.disconnect_local();
+            }
+            PrimaryDmmDriver::Keithley2001(d) => {
+                let _ = d.disconnect_local();
+            }
+            PrimaryDmmDriver::Fluke8508a(d) => {
+                let _ = d.session_mut().go_local();
+            }
+            PrimaryDmmDriver::Datron1281(d) => {
+                let _ = d.session_mut().go_local();
+            }
+            PrimaryDmmDriver::Datron1271(d) => {
+                let _ = d.session_mut().go_local();
+            }
+            PrimaryDmmDriver::Datron4950(d) => {
+                let _ = d.session_mut().go_local();
+            }
+            PrimaryDmmDriver::Hp34420a(d) => {
+                let _ = d.park_safe();
+            }
+            PrimaryDmmDriver::Keithley182(d) => {
+                let _ = d.park_safe();
+            }
+            PrimaryDmmDriver::Keithley2182(d) => {
+                let _ = d.safe_park();
+            }
+        }
+    }
+
+    pub fn disconnect_local(&mut self) {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => {
+                let _ = d.disconnect_local();
+            }
+            _ => self.release_to_free_run(),
+        }
+    }
+
+    pub fn emergency_reset(&mut self) {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => {
+                let _ = d.disconnect_local();
+            }
+            PrimaryDmmDriver::Keithley2002(d) => {
+                let _ = d.emergency_reset_all();
+            }
+            PrimaryDmmDriver::Keithley2001(d) => {
+                let _ = d.park_safe_1000v();
+            }
+            PrimaryDmmDriver::Fluke8508a(d) => {
+                let _ = d.park_safe_1000v();
+            }
+            PrimaryDmmDriver::Datron1281(d) => {
+                let _ = d.park_safe_1000v();
+            }
+            PrimaryDmmDriver::Datron1271(d) => {
+                let _ = d.park_safe_1000v();
+            }
+            PrimaryDmmDriver::Datron4950(d) => {
+                let _ = d.park_safe_1000v();
+            }
+            PrimaryDmmDriver::Hp34420a(d) => {
+                let _ = d.park_safe();
+            }
+            PrimaryDmmDriver::Keithley182(d) => {
+                let _ = d.park_safe();
+            }
+            PrimaryDmmDriver::Keithley2182(d) => {
+                let _ = d.safe_park();
+            }
+        }
+    }
+
+    /// Emits the live-state event matching the active Reference DMM so the GUI header and
+    /// status panels reflect real-time hardware parameters.
+    pub fn emit_live_state(&self, ev_tx: &Sender<EngineEvent>) {
+        match &self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => {
+                let _ = ev_tx.send(EngineEvent::MeterState(d.live_state().clone()));
+            }
+            PrimaryDmmDriver::Keithley2002(d) => {
+                let _ = ev_tx.send(EngineEvent::Keithley2002State(d.live_state().clone()));
+            }
+            PrimaryDmmDriver::Keithley2001(d) => {
+                let _ = ev_tx.send(EngineEvent::Keithley2001State(d.live_state().clone()));
+            }
+            PrimaryDmmDriver::Fluke8508a(d) => {
+                let _ = ev_tx.send(EngineEvent::Fluke8508aState(d.live_state().clone()));
+            }
+            PrimaryDmmDriver::Datron1281(d) => {
+                let _ = ev_tx.send(EngineEvent::Datron1281State(d.live_state().clone()));
+            }
+            PrimaryDmmDriver::Datron1271(d) => {
+                let _ = ev_tx.send(EngineEvent::Datron1271State(d.live_state().clone()));
+            }
+            PrimaryDmmDriver::Datron4950(d) => {
+                let _ = ev_tx.send(EngineEvent::Datron4950State(d.live_state().clone()));
+            }
+            PrimaryDmmDriver::Hp34420a(d) => {
+                let _ = ev_tx.send(EngineEvent::Hp34420aState(d.live_state().clone()));
+            }
+            PrimaryDmmDriver::Keithley182(d) => {
+                let _ = ev_tx.send(EngineEvent::Keithley182State(d.live_state().clone()));
+            }
+            PrimaryDmmDriver::Keithley2182(d) => {
+                let _ = ev_tx.send(EngineEvent::Keithley2182State(d.live_state().clone()));
+            }
+        }
+    }
+
+    /// Captures a model-specific self-test and calibration constants backup archive for the
+    /// active Reference DMM.
+    pub fn capture_dmm_backup(
+        &mut self,
+        output_dir: &Path,
+        include_u132_nvram: bool,
+        run_self_test: bool,
+        cancel: &AtomicBool,
+        on_progress: impl Fn(usize, usize),
+    ) -> Result<DmmBackupOutcome, String> {
+        let ts = Utc::now().format("%Y%m%d_%H%M%S").to_string();
+        let captured_at_utc = Utc::now().to_rfc3339();
+        let backup_dir = output_dir.join("backups");
+        std::fs::create_dir_all(&backup_dir)
+            .map_err(|e| format!("Failed to create backup dir {}: {e}", backup_dir.display()))?;
+
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => {
+                let (json_path, nvram_bin_path, backup) = vault::capture_meter_3458a_backup(
+                    d,
+                    output_dir,
+                    include_u132_nvram,
+                    on_progress,
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(DmmBackupOutcome::Hp3458A {
+                    json_path,
+                    nvram_bin_path,
+                    backup,
+                })
+            }
+            PrimaryDmmDriver::Keithley2002(d) => {
+                let st = d.identify().map_err(|e| e.to_string())?;
+                let tst = if run_self_test {
+                    Some(d.run_self_test(cancel).map_err(|e| e.to_string())?)
+                } else {
+                    None
+                };
+                let cal = d.query_cal_status().map_err(|e| e.to_string())?;
+                let cal_data = d.read_cal_data().map_err(|e| e.to_string())?;
+                let backup = GenericDmmBackup {
+                    dmm_model: st.identity.model.clone(),
+                    serial: st.identity.serial.clone(),
+                    firmware: st.identity.firmware_display_str(),
+                    captured_at_utc,
+                    self_test_passed: tst.as_ref().map(|r| r.passed),
+                    self_test_code: tst.as_ref().map(|r| r.tst_code),
+                    self_test_faults: tst
+                        .map(|r| {
+                            r.faults
+                                .into_iter()
+                                .map(|(c, m)| format!("{c}: {m}"))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    cal_unlocked: Some(cal.comprehensive_unlocked),
+                    cal_date: Some(cal.cal_date),
+                    cal_due_date: Some(cal.cal_due_date),
+                    cal_count: cal.cal_count,
+                    cal_data_raw: Some(cal_data),
+                    notes: "Keithley 2002 :CAL:PROT:DATA? non-volatile constants backup"
+                        .to_string(),
+                };
+                let json_path = backup_dir.join(format!("keithley2002_cal_backup_{ts}.json"));
+                let text = serde_json::to_string_pretty(&backup)
+                    .map_err(|e| format!("Serialize Keithley 2002 backup: {e}"))?;
+                std::fs::write(&json_path, text)
+                    .map_err(|e| format!("Write {}: {e}", json_path.display()))?;
+                Ok(DmmBackupOutcome::Generic { json_path, backup })
+            }
+            PrimaryDmmDriver::Keithley2001(d) => {
+                let st = d.identify().map_err(|e| e.to_string())?;
+                let tst = if run_self_test {
+                    Some(d.run_self_test(cancel).map_err(|e| e.to_string())?)
+                } else {
+                    None
+                };
+                let cal = d.query_adjustment_status().map_err(|e| e.to_string())?;
+                let cal_data = d.read_adjustment_data().map_err(|e| e.to_string())?;
+                let backup = GenericDmmBackup {
+                    dmm_model: st.identity.model.clone(),
+                    serial: st.identity.serial.clone(),
+                    firmware: st.identity.firmware_display_str(),
+                    captured_at_utc,
+                    self_test_passed: tst.as_ref().map(|r| r.passed),
+                    self_test_code: tst.as_ref().map(|r| r.tst_code),
+                    self_test_faults: tst
+                        .map(|r| {
+                            r.faults
+                                .into_iter()
+                                .map(|(c, m)| format!("{c}: {m}"))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    cal_unlocked: Some(cal.adjustment_unlocked),
+                    cal_date: Some(cal.adjustment_date),
+                    cal_due_date: Some(cal.adjustment_due_date),
+                    cal_count: cal.cal_count,
+                    cal_data_raw: Some(cal_data),
+                    notes: "Keithley 2001 :CAL:PROT:DATA? non-volatile constants backup"
+                        .to_string(),
+                };
+                let json_path = backup_dir.join(format!("keithley2001_cal_backup_{ts}.json"));
+                let text = serde_json::to_string_pretty(&backup)
+                    .map_err(|e| format!("Serialize Keithley 2001 backup: {e}"))?;
+                std::fs::write(&json_path, text)
+                    .map_err(|e| format!("Write {}: {e}", json_path.display()))?;
+                Ok(DmmBackupOutcome::Generic { json_path, backup })
+            }
+            PrimaryDmmDriver::Fluke8508a(d) => {
+                let st = d.sync_live_state().map_err(|e| e.to_string())?;
+                let tst = if run_self_test {
+                    d.run_self_test().ok()
+                } else {
+                    None
+                };
+                let backup = GenericDmmBackup {
+                    dmm_model: st.identity.model.clone(),
+                    serial: st.identity.serial.clone(),
+                    firmware: st.identity.firmware.clone(),
+                    captured_at_utc,
+                    self_test_passed: tst.as_ref().map(|r| r.passed),
+                    self_test_code: None,
+                    self_test_faults: tst
+                        .map(|r| {
+                            r.errors
+                                .into_iter()
+                                .map(|(c, m)| format!("{c}: {m}"))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    cal_unlocked: None,
+                    cal_date: None,
+                    cal_due_date: None,
+                    cal_count: None,
+                    cal_data_raw: None,
+                    notes: "Fluke 8508A identity & self-test snapshot".to_string(),
+                };
+                let json_path = backup_dir.join(format!("fluke8508a_snapshot_{ts}.json"));
+                let text = serde_json::to_string_pretty(&backup)
+                    .map_err(|e| format!("Serialize Fluke 8508A snapshot: {e}"))?;
+                std::fs::write(&json_path, text)
+                    .map_err(|e| format!("Write {}: {e}", json_path.display()))?;
+                Ok(DmmBackupOutcome::Generic { json_path, backup })
+            }
+            PrimaryDmmDriver::Datron1281(d) => {
+                let st = d.sync_live_state().map_err(|e| e.to_string())?;
+                let tst = if run_self_test {
+                    d.run_self_test().ok()
+                } else {
+                    None
+                };
+                let backup = GenericDmmBackup {
+                    dmm_model: st.identity.model.clone(),
+                    serial: st.identity.serial.clone(),
+                    firmware: st.identity.firmware.clone(),
+                    captured_at_utc,
+                    self_test_passed: tst.as_ref().map(|r| r.passed),
+                    self_test_code: None,
+                    self_test_faults: tst
+                        .map(|r| {
+                            r.errors
+                                .into_iter()
+                                .map(|(c, m)| format!("{c}: {m}"))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    cal_unlocked: None,
+                    cal_date: None,
+                    cal_due_date: None,
+                    cal_count: None,
+                    cal_data_raw: None,
+                    notes: "Datron 1281 identity & self-test snapshot".to_string(),
+                };
+                let json_path = backup_dir.join(format!("datron1281_snapshot_{ts}.json"));
+                let text = serde_json::to_string_pretty(&backup)
+                    .map_err(|e| format!("Serialize Datron 1281 snapshot: {e}"))?;
+                std::fs::write(&json_path, text)
+                    .map_err(|e| format!("Write {}: {e}", json_path.display()))?;
+                Ok(DmmBackupOutcome::Generic { json_path, backup })
+            }
+            PrimaryDmmDriver::Datron1271(d) => {
+                let st = d.sync_live_state().map_err(|e| e.to_string())?;
+                let tst = if run_self_test {
+                    d.run_self_test().ok()
+                } else {
+                    None
+                };
+                let backup = GenericDmmBackup {
+                    dmm_model: st.identity.model.clone(),
+                    serial: st.identity.serial.clone(),
+                    firmware: st.identity.firmware.clone(),
+                    captured_at_utc,
+                    self_test_passed: tst.as_ref().map(|r| r.passed),
+                    self_test_code: None,
+                    self_test_faults: tst
+                        .map(|r| {
+                            r.errors
+                                .into_iter()
+                                .map(|(c, m)| format!("{c}: {m}"))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    cal_unlocked: None,
+                    cal_date: None,
+                    cal_due_date: None,
+                    cal_count: None,
+                    cal_data_raw: None,
+                    notes: "Datron 1271 identity & self-test snapshot".to_string(),
+                };
+                let json_path = backup_dir.join(format!("datron1271_snapshot_{ts}.json"));
+                let text = serde_json::to_string_pretty(&backup)
+                    .map_err(|e| format!("Serialize Datron 1271 snapshot: {e}"))?;
+                std::fs::write(&json_path, text)
+                    .map_err(|e| format!("Write {}: {e}", json_path.display()))?;
+                Ok(DmmBackupOutcome::Generic { json_path, backup })
+            }
+            PrimaryDmmDriver::Datron4950(d) => {
+                let st = d.sync_live_state().map_err(|e| e.to_string())?;
+                let tst = if run_self_test {
+                    d.run_self_test().ok()
+                } else {
+                    None
+                };
+                let backup = GenericDmmBackup {
+                    dmm_model: st.identity.model.clone(),
+                    serial: st.identity.serial.clone(),
+                    firmware: st.identity.firmware.clone(),
+                    captured_at_utc,
+                    self_test_passed: tst.as_ref().map(|r| r.passed),
+                    self_test_code: None,
+                    self_test_faults: tst
+                        .map(|r| {
+                            r.errors
+                                .into_iter()
+                                .map(|(c, m)| format!("{c}: {m}"))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    cal_unlocked: None,
+                    cal_date: None,
+                    cal_due_date: None,
+                    cal_count: None,
+                    cal_data_raw: None,
+                    notes: "Datron 4950 identity & self-test snapshot".to_string(),
+                };
+                let json_path = backup_dir.join(format!("datron4950_snapshot_{ts}.json"));
+                let text = serde_json::to_string_pretty(&backup)
+                    .map_err(|e| format!("Serialize Datron 4950 snapshot: {e}"))?;
+                std::fs::write(&json_path, text)
+                    .map_err(|e| format!("Write {}: {e}", json_path.display()))?;
+                Ok(DmmBackupOutcome::Generic { json_path, backup })
+            }
+            PrimaryDmmDriver::Hp34420a(d) => {
+                let id = d.initialize().map_err(|e| e.to_string())?;
+                let backup = GenericDmmBackup {
+                    dmm_model: id.model,
+                    serial: id.serial,
+                    firmware: id.firmware,
+                    captured_at_utc,
+                    self_test_passed: None,
+                    self_test_code: None,
+                    self_test_faults: Vec::new(),
+                    cal_unlocked: None,
+                    cal_date: None,
+                    cal_due_date: None,
+                    cal_count: None,
+                    cal_data_raw: None,
+                    notes: "HP 34420A identity snapshot".to_string(),
+                };
+                let json_path = backup_dir.join(format!("hp34420a_snapshot_{ts}.json"));
+                let text = serde_json::to_string_pretty(&backup)
+                    .map_err(|e| format!("Serialize HP 34420A snapshot: {e}"))?;
+                std::fs::write(&json_path, text)
+                    .map_err(|e| format!("Write {}: {e}", json_path.display()))?;
+                Ok(DmmBackupOutcome::Generic { json_path, backup })
+            }
+            PrimaryDmmDriver::Keithley182(d) => {
+                let id = d.initialize().map_err(|e| e.to_string())?;
+                let backup = GenericDmmBackup {
+                    dmm_model: id.model,
+                    serial: String::new(),
+                    firmware: id.firmware,
+                    captured_at_utc,
+                    self_test_passed: None,
+                    self_test_code: None,
+                    self_test_faults: Vec::new(),
+                    cal_unlocked: None,
+                    cal_date: None,
+                    cal_due_date: None,
+                    cal_count: None,
+                    cal_data_raw: Some(id.cal_message),
+                    notes: "Keithley 182 identity & calibration message snapshot".to_string(),
+                };
+                let json_path = backup_dir.join(format!("keithley182_snapshot_{ts}.json"));
+                let text = serde_json::to_string_pretty(&backup)
+                    .map_err(|e| format!("Serialize Keithley 182 snapshot: {e}"))?;
+                std::fs::write(&json_path, text)
+                    .map_err(|e| format!("Write {}: {e}", json_path.display()))?;
+                Ok(DmmBackupOutcome::Generic { json_path, backup })
+            }
+            PrimaryDmmDriver::Keithley2182(d) => {
+                let id = d.initialize().map_err(|e| e.to_string())?;
+                let backup = GenericDmmBackup {
+                    dmm_model: id.model,
+                    serial: id.serial,
+                    firmware: id.firmware,
+                    captured_at_utc,
+                    self_test_passed: None,
+                    self_test_code: None,
+                    self_test_faults: Vec::new(),
+                    cal_unlocked: None,
+                    cal_date: None,
+                    cal_due_date: None,
+                    cal_count: None,
+                    cal_data_raw: None,
+                    notes: "Keithley 2182/2182A identity snapshot".to_string(),
+                };
+                let json_path = backup_dir.join(format!("keithley2182_snapshot_{ts}.json"));
+                let text = serde_json::to_string_pretty(&backup)
+                    .map_err(|e| format!("Serialize Keithley 2182 snapshot: {e}"))?;
+                std::fs::write(&json_path, text)
+                    .map_err(|e| format!("Write {}: {e}", json_path.display()))?;
+                Ok(DmmBackupOutcome::Generic { json_path, backup })
+            }
+        }
+    }
+}
+
+/// Returns `(min_nplc, max_nplc, default_nplc)` for NPLC-based Reference DMMs, or `None`
+/// for resolution-based DMMs (`Fluke 8508A`, `Datron 1281/1271/4950`, `Keithley 182`).
+pub const fn dmm_nplc_bounds(dmm: PrimaryReferenceDmm) -> Option<(f64, f64, f64)> {
+    match dmm {
+        PrimaryReferenceDmm::Hp3458A => Some((0.001, 1000.0, 10.0)),
+        PrimaryReferenceDmm::Keithley2002 => Some((0.01, 50.0, 10.0)),
+        PrimaryReferenceDmm::Keithley2001 => Some((0.01, 10.0, 10.0)),
+        PrimaryReferenceDmm::Hp34420a => Some((0.02, 200.0, 10.0)),
+        PrimaryReferenceDmm::Keithley2182 => Some((0.01, 50.0, 5.0)),
+        PrimaryReferenceDmm::Fluke8508a
+        | PrimaryReferenceDmm::Datron1281
+        | PrimaryReferenceDmm::Datron1271
+        | PrimaryReferenceDmm::Datron4950
+        | PrimaryReferenceDmm::Keithley182 => None,
+    }
+}
+
+/// Maximum direct current (Amps) accepted by the Reference DMM without an external shunt.
+pub const fn dmm_max_direct_amps(dmm: PrimaryReferenceDmm, datron4950_shunt_4953: bool) -> f64 {
+    match dmm {
+        PrimaryReferenceDmm::Hp3458A => 1.05,
+        PrimaryReferenceDmm::Keithley2002 | PrimaryReferenceDmm::Keithley2001 => 2.1,
+        PrimaryReferenceDmm::Fluke8508a => 20.0,
+        PrimaryReferenceDmm::Datron1281 | PrimaryReferenceDmm::Datron1271 => 1.05,
+        PrimaryReferenceDmm::Datron4950 => {
+            if datron4950_shunt_4953 {
+                10.5
+            } else {
+                1.05
+            }
+        }
+        PrimaryReferenceDmm::Hp34420a
+        | PrimaryReferenceDmm::Keithley182
+        | PrimaryReferenceDmm::Keithley2182 => 0.0,
+    }
+}
+
+/// Returns the discrete hardware range table `(range_si, human_label)` for `(dmm, func)`.
+pub fn dmm_ranges_for_function(dmm: PrimaryReferenceDmm, func: CalFunction) -> Vec<(f64, String)> {
+    let raw: &[(f64, &str)] = match (dmm, func) {
+        (PrimaryReferenceDmm::Hp3458A, CalFunction::DcVolts) => &[
+            (0.1, "100 mV"),
+            (1.0, "1 V"),
+            (10.0, "10 V"),
+            (100.0, "100 V"),
+            (1000.0, "1000 V"),
+        ],
+        (PrimaryReferenceDmm::Hp3458A, CalFunction::AcVolts | CalFunction::WidebandAc) => &[
+            (0.01, "10 mV"),
+            (0.1, "100 mV"),
+            (1.0, "1 V"),
+            (10.0, "10 V"),
+            (100.0, "100 V"),
+            (700.0, "700 V"),
+        ],
+        (PrimaryReferenceDmm::Hp3458A, CalFunction::Resistance2W | CalFunction::Resistance4W) => &[
+            (10.0, "10 Ω"),
+            (100.0, "100 Ω"),
+            (1e3, "1 kΩ"),
+            (10e3, "10 kΩ"),
+            (100e3, "100 kΩ"),
+            (1e6, "1 MΩ"),
+            (10e6, "10 MΩ"),
+            (100e6, "100 MΩ"),
+            (1e9, "1 GΩ"),
+        ],
+        (PrimaryReferenceDmm::Hp3458A, CalFunction::DcCurrent) => &[
+            (1e-7, "100 nA"),
+            (1e-6, "1 µA"),
+            (1e-5, "10 µA"),
+            (1e-4, "100 µA"),
+            (1e-3, "1 mA"),
+            (1e-2, "10 mA"),
+            (1e-1, "100 mA"),
+            (1.0, "1 A"),
+        ],
+        (PrimaryReferenceDmm::Hp3458A, CalFunction::AcCurrent) => &[
+            (1e-4, "100 µA"),
+            (1e-3, "1 mA"),
+            (1e-2, "10 mA"),
+            (1e-1, "100 mA"),
+            (1.0, "1 A"),
+        ],
+        (
+            PrimaryReferenceDmm::Keithley2002 | PrimaryReferenceDmm::Keithley2001,
+            CalFunction::DcVolts,
+        ) => &[
+            (0.2, "200 mV"),
+            (2.0, "2 V"),
+            (20.0, "20 V"),
+            (200.0, "200 V"),
+            (1000.0, "1000 V"),
+        ],
+        (
+            PrimaryReferenceDmm::Keithley2002 | PrimaryReferenceDmm::Keithley2001,
+            CalFunction::AcVolts | CalFunction::WidebandAc,
+        ) => &[
+            (0.2, "200 mV"),
+            (2.0, "2 V"),
+            (20.0, "20 V"),
+            (200.0, "200 V"),
+            (750.0, "750 V"),
+        ],
+        (
+            PrimaryReferenceDmm::Keithley2002 | PrimaryReferenceDmm::Keithley2001,
+            CalFunction::Resistance4W,
+        ) => &[
+            (20.0, "20 Ω"),
+            (200.0, "200 Ω"),
+            (2e3, "2 kΩ"),
+            (20e3, "20 kΩ"),
+            (200e3, "200 kΩ"),
+            (2e6, "2 MΩ"),
+        ],
+        (
+            PrimaryReferenceDmm::Keithley2002 | PrimaryReferenceDmm::Keithley2001,
+            CalFunction::Resistance2W,
+        ) => &[
+            (20.0, "20 Ω"),
+            (200.0, "200 Ω"),
+            (2e3, "2 kΩ"),
+            (20e3, "20 kΩ"),
+            (200e3, "200 kΩ"),
+            (2e6, "2 MΩ"),
+            (20e6, "20 MΩ"),
+            (200e6, "200 MΩ"),
+            (1e9, "1 GΩ"),
+        ],
+        (
+            PrimaryReferenceDmm::Keithley2002 | PrimaryReferenceDmm::Keithley2001,
+            CalFunction::DcCurrent | CalFunction::AcCurrent,
+        ) => &[
+            (2e-4, "200 µA"),
+            (2e-3, "2 mA"),
+            (2e-2, "20 mA"),
+            (2e-1, "200 mA"),
+            (2.0, "2 A"),
+        ],
+        (PrimaryReferenceDmm::Fluke8508a, CalFunction::DcVolts) => &[
+            (0.2, "200 mV"),
+            (2.0, "2 V"),
+            (20.0, "20 V"),
+            (200.0, "200 V"),
+            (1000.0, "1000 V"),
+        ],
+        (PrimaryReferenceDmm::Fluke8508a, CalFunction::AcVolts | CalFunction::WidebandAc) => &[
+            (0.2, "200 mV"),
+            (2.0, "2 V"),
+            (20.0, "20 V"),
+            (200.0, "200 V"),
+            (1000.0, "1000 V"),
+        ],
+        (
+            PrimaryReferenceDmm::Fluke8508a,
+            CalFunction::Resistance2W | CalFunction::Resistance4W,
+        ) => &[
+            (2.0, "2 Ω"),
+            (20.0, "20 Ω"),
+            (200.0, "200 Ω"),
+            (2e3, "2 kΩ"),
+            (20e3, "20 kΩ"),
+            (200e3, "200 kΩ"),
+            (2e6, "2 MΩ"),
+            (20e6, "20 MΩ"),
+            (200e6, "200 MΩ"),
+            (2e9, "2 GΩ"),
+            (20e9, "20 GΩ"),
+        ],
+        (PrimaryReferenceDmm::Fluke8508a, CalFunction::DcCurrent | CalFunction::AcCurrent) => &[
+            (2e-4, "200 µA"),
+            (2e-3, "2 mA"),
+            (2e-2, "20 mA"),
+            (2e-1, "200 mA"),
+            (2.0, "2 A"),
+            (20.0, "20 A"),
+        ],
+        (
+            PrimaryReferenceDmm::Datron1281
+            | PrimaryReferenceDmm::Datron1271
+            | PrimaryReferenceDmm::Datron4950,
+            CalFunction::DcVolts | CalFunction::AcVolts | CalFunction::WidebandAc,
+        ) => &[
+            (0.1, "100 mV"),
+            (1.0, "1 V"),
+            (10.0, "10 V"),
+            (100.0, "100 V"),
+            (1000.0, "1000 V"),
+        ],
+        (
+            PrimaryReferenceDmm::Datron1281
+            | PrimaryReferenceDmm::Datron1271
+            | PrimaryReferenceDmm::Datron4950,
+            CalFunction::Resistance2W | CalFunction::Resistance4W,
+        ) => &[
+            (10.0, "10 Ω"),
+            (100.0, "100 Ω"),
+            (1e3, "1 kΩ"),
+            (10e3, "10 kΩ"),
+            (100e3, "100 kΩ"),
+            (1e6, "1 MΩ"),
+            (10e6, "10 MΩ"),
+            (100e6, "100 MΩ"),
+            (1e9, "1 GΩ"),
+        ],
+        (
+            PrimaryReferenceDmm::Datron1281 | PrimaryReferenceDmm::Datron1271,
+            CalFunction::DcCurrent | CalFunction::AcCurrent,
+        ) => &[
+            (1e-4, "100 µA"),
+            (1e-3, "1 mA"),
+            (1e-2, "10 mA"),
+            (1e-1, "100 mA"),
+            (1.0, "1 A"),
+        ],
+        (PrimaryReferenceDmm::Datron4950, CalFunction::DcCurrent | CalFunction::AcCurrent) => &[
+            (1e-4, "100 µA"),
+            (1e-3, "1 mA"),
+            (1e-2, "10 mA"),
+            (1e-1, "100 mA"),
+            (1.0, "1 A"),
+            (10.0, "10 A (4953)"),
+        ],
+        (PrimaryReferenceDmm::Hp34420a, CalFunction::DcVolts) => &[
+            (1e-3, "1 mV"),
+            (10e-3, "10 mV"),
+            (100e-3, "100 mV"),
+            (1.0, "1 V"),
+            (10.0, "10 V"),
+            (100.0, "100 V"),
+        ],
+        (PrimaryReferenceDmm::Hp34420a, CalFunction::Resistance2W | CalFunction::Resistance4W) => {
+            &[
+                (1.0, "1 Ω"),
+                (10.0, "10 Ω"),
+                (100.0, "100 Ω"),
+                (1e3, "1 kΩ"),
+                (10e3, "10 kΩ"),
+                (100e3, "100 kΩ"),
+                (1e6, "1 MΩ"),
+            ]
+        }
+        (PrimaryReferenceDmm::Keithley182, CalFunction::DcVolts) => &[
+            (3e-3, "3 mV"),
+            (30e-3, "30 mV"),
+            (300e-3, "300 mV"),
+            (3.0, "3 V"),
+            (30.0, "30 V"),
+        ],
+        (PrimaryReferenceDmm::Keithley2182, CalFunction::DcVolts) => &[
+            (10e-3, "10 mV"),
+            (100e-3, "100 mV"),
+            (1.0, "1 V"),
+            (10.0, "10 V"),
+            (100.0, "100 V"),
+        ],
+        _ => &[],
+    };
+    raw.iter().map(|&(v, lbl)| (v, lbl.to_string())).collect()
+}
+
+/// Selects the fixed range of `dmm` that safely covers `|value|` for `func` (and `freq_hz`)
+/// while minimizing combined total uncertainty (calibrator source scale is fixed first, then
+/// the DMM range is chosen to minimize reference DMM uncertainty on that point).
+///
+/// For zero points (`|value| < 1e-12`), returns the lowest native range for `(dmm, func)`.
+pub fn optimal_dmm_range_for_point(
+    dmm: PrimaryReferenceDmm,
+    func: CalFunction,
+    value: f64,
+    freq_hz: Option<f64>,
+) -> Option<f64> {
+    let eff_func = if matches!(
+        dmm,
+        PrimaryReferenceDmm::Keithley2002 | PrimaryReferenceDmm::Keithley2001
+    ) && matches!(func, CalFunction::Resistance4W)
+        && value.abs() > 2.0e6
+    {
+        CalFunction::Resistance2W
+    } else {
+        func
+    };
+    let ranges = dmm_ranges_for_function(dmm, eff_func);
+    if ranges.is_empty() {
+        return None;
+    }
+    let mag = value.abs();
+    if mag < 1e-12 {
+        return Some(ranges[0].0);
+    }
+
+    // Overrange headroom factor per DMM family (respecting hard HV/current ceilings).
+    let overrange_factor = |r: f64| -> f64 {
+        match dmm {
+            PrimaryReferenceDmm::Hp3458A => {
+                if (matches!(eff_func, CalFunction::DcVolts) && r >= 1000.0)
+                    || (matches!(eff_func, CalFunction::AcVolts | CalFunction::WidebandAc)
+                        && r >= 700.0)
+                {
+                    1.0
+                } else {
+                    1.2
+                }
+            }
+            PrimaryReferenceDmm::Keithley2002 | PrimaryReferenceDmm::Keithley2001 => {
+                if (matches!(eff_func, CalFunction::DcVolts) && r >= 1000.0)
+                    || (matches!(eff_func, CalFunction::AcVolts | CalFunction::WidebandAc)
+                        && r >= 750.0)
+                {
+                    1.0
+                } else {
+                    1.05
+                }
+            }
+            PrimaryReferenceDmm::Fluke8508a => 1.0,
+            PrimaryReferenceDmm::Datron1281
+            | PrimaryReferenceDmm::Datron1271
+            | PrimaryReferenceDmm::Datron4950 => {
+                if matches!(
+                    eff_func,
+                    CalFunction::DcVolts | CalFunction::AcVolts | CalFunction::WidebandAc
+                ) && r >= 1000.0
+                {
+                    1.0
+                } else {
+                    1.99
+                }
+            }
+            PrimaryReferenceDmm::Hp34420a | PrimaryReferenceDmm::Keithley2182 => 1.19,
+            PrimaryReferenceDmm::Keithley182 => 1.0,
+        }
+    };
+
+    let covering: Vec<f64> = ranges
+        .iter()
+        .map(|(r, _)| *r)
+        .filter(|&r| mag <= r * overrange_factor(r) + 1e-15)
+        .collect();
+    if covering.is_empty() {
+        return ranges.last().map(|(r, _)| *r);
+    }
+
+    // Evaluate tightest covering range vs next range up using published DMM uncertainty where available
+    // (lowest covering range is almost always optimal because floor term scales with range, except
+    // near range crossover boundaries where overrange specs may degrade).
+    let mut best_range = covering[0];
+    let mut best_uncert = f64::INFINITY;
+    for &r in covering.iter().take(2) {
+        let u = match dmm {
+            PrimaryReferenceDmm::Keithley2002 => {
+                let kf = match eff_func {
+                    CalFunction::DcVolts => Keithley2002Function::DcVolts,
+                    CalFunction::AcVolts | CalFunction::WidebandAc => Keithley2002Function::AcVolts,
+                    CalFunction::DcCurrent => Keithley2002Function::DcCurrent,
+                    CalFunction::AcCurrent => Keithley2002Function::AcCurrent,
+                    CalFunction::Resistance2W => Keithley2002Function::Resistance2W,
+                    CalFunction::Resistance4W => Keithley2002Function::Resistance4W,
+                };
+                pandora_instruments::keithley2002_uncertainty_for_value(
+                    kf,
+                    mag,
+                    freq_hz,
+                    pandora_instruments::Keithley2002CalWindow::Year1,
+                    Some(r),
+                )
+                .map(|s| s.abs_uncertainty)
+                .unwrap_or(r)
+            }
+            PrimaryReferenceDmm::Keithley2001 => {
+                let kf = match eff_func {
+                    CalFunction::DcVolts => Keithley2001Function::DcVolts,
+                    CalFunction::AcVolts | CalFunction::WidebandAc => Keithley2001Function::AcVolts,
+                    CalFunction::DcCurrent => Keithley2001Function::DcCurrent,
+                    CalFunction::AcCurrent => Keithley2001Function::AcCurrent,
+                    CalFunction::Resistance2W => Keithley2001Function::Resistance2W,
+                    CalFunction::Resistance4W => Keithley2001Function::Resistance4W,
+                };
+                pandora_instruments::keithley2001_uncertainty_for_value(
+                    kf,
+                    mag,
+                    freq_hz,
+                    pandora_instruments::Keithley2001CalWindow::Year1,
+                    Some(r),
+                    false,
+                )
+                .map(|s| s.abs_uncertainty)
+                .unwrap_or(r)
+            }
+            _ => r,
+        };
+        if u < best_uncert {
+            best_uncert = u;
+            best_range = r;
+        }
+    }
+    Some(best_range)
+}

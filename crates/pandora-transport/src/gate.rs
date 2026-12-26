@@ -1073,6 +1073,7 @@ fn is_safe_keithley_dmm_readonly(uc: &str) -> bool {
             | ":CAL:PROT:LLEV:SWIT?"
             | ":CAL:PROT:DATE?"
             | ":CAL:PROT:NDUE?"
+            | ":CAL:PROT:COUN?"
             | ":CAL:PROT:DATA?"
             | ":READ?"
             | ":SENS:DATA:LAT?"
@@ -1115,6 +1116,8 @@ fn is_safe_keithley_dmm_config(uc: &str, base: &str) -> bool {
                 || rest.contains(":DIG")
                 || rest.contains(":AVER")
                 || rest.contains(":OCOM")
+                || rest.contains(":DET:FUNC")
+                || rest.contains(":DET:BAND")
                 || rest.contains(":PRE:STAT")
                 || rest.contains(":PRE:FILT"))
         {
@@ -1170,6 +1173,7 @@ fn is_safe_hp34420a_config(uc: &str, base: &str) -> bool {
             | "SENS:RES:NPLC"
             | "SENS:FRES:NPLC"
             | "SENS:ZERO:AUTO"
+            | "SENS:FRES:OCOM"
             | "SENS:FRES:OCOMP"
             | "SENS:FRES:POW:LIM:STAT"
             | "SENS:FRES:VLIM:STAT"
@@ -1295,6 +1299,8 @@ fn is_safe_keithley2182_config(uc: &str, base: &str) -> bool {
             | ":SENS:VOLT:CHAN2:REF:ACQ"
             | ":SENS:VOLT:CHAN1:REF:STAT"
             | ":SENS:VOLT:CHAN2:REF:STAT"
+            | ":SENS:VOLT:DC:RAT"
+            | ":SENS:VOLT:DELT"
             | ":SENS:VOLT:CHAN1:MEAS:RAT"
             | ":SENS:VOLT:CHAN1:MEAS:DELT"
             | ":SYST:FAZ:STAT"

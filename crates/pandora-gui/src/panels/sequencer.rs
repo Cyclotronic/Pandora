@@ -27,7 +27,7 @@ use pandora_core::{
         Meter5790ADfiltRestart, Meter5790AInputChoice, PointDetectorChoice, SampleStage,
         SimulatedAdjustmentStep,
     },
-    CableHarnessMode, EngineCommand, LogLevel, OperationMode, OperatorGate,
+    CableHarnessMode, EngineCommand, LogLevel, OperationMode, OperatorGate, PrimaryReferenceDmm,
 };
 use pandora_instruments::MeterOcompMode;
 
@@ -1877,86 +1877,218 @@ impl SequencerPanel {
                             .num_columns(2)
                             .spacing([14.0, 9.0])
                             .show(ui, |ui| {
+                                let dmm_kind = app.config.primary_dmm;
+                                let dmm_lbl = dmm_kind.short_label();
+                                let nplc_bounds = pandora_core::dmm_nplc_bounds(dmm_kind);
                                 let nplc_applicable = app.config.meter_3458a_enabled
                                     && app.config.point_profile
-                                        != VerificationPointProfile::Fluke5790AAcv;
-                                ui.label(
-                                    RichText::new("Integration Time:").color(if nplc_applicable {
-                                        pal.text_primary
-                                    } else {
-                                        pal.text_muted
-                                    }),
-                                );
-                                ui.add_enabled_ui(nplc_applicable, |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.add(
-                                            egui::DragValue::new(&mut app.config.nplc)
-                                                .speed(0.5)
-                                                .range(crate::limits::NPLC_MIN..=crate::limits::NPLC_MAX)
-                                                .fixed_decimals(3)
-                                                .suffix(" NPLC"),
-                                        );
-                                        for &(preset, lbl) in &[
-                                            (0.1_f64, "0.1"),
-                                            (1.0, "1"),
-                                            (10.0, "10"),
-                                            (100.0, "100"),
-                                        ] {
-                                            let active = (app.config.nplc - preset).abs() < 1e-4;
-                                            if ui.selectable_label(active, lbl).clicked() {
-                                                app.config.nplc = preset;
+                                        != VerificationPointProfile::Fluke5790AAcv
+                                    && nplc_bounds.is_some();
+                                if let Some((nplc_min, nplc_max, _)) = nplc_bounds {
+                                    ui.label(
+                                        RichText::new(format!("{dmm_lbl} Integration:"))
+                                            .color(if nplc_applicable {
+                                                pal.text_primary
+                                            } else {
+                                                pal.text_muted
+                                            }),
+                                    );
+                                    ui.add_enabled_ui(nplc_applicable, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            let nplc_ref: &mut f64 = match dmm_kind {
+                                                PrimaryReferenceDmm::Keithley2002 => {
+                                                    &mut app.config.keithley2002_nplc
+                                                }
+                                                PrimaryReferenceDmm::Keithley2001 => {
+                                                    &mut app.config.keithley2001_nplc
+                                                }
+                                                PrimaryReferenceDmm::Hp34420a => {
+                                                    &mut app.config.hp34420a_nplc
+                                                }
+                                                _ => &mut app.config.nplc,
+                                            };
+                                            *nplc_ref = nplc_ref.clamp(nplc_min, nplc_max);
+                                            ui.add(
+                                                egui::DragValue::new(nplc_ref)
+                                                    .speed(0.5)
+                                                    .range(nplc_min..=nplc_max)
+                                                    .fixed_decimals(3)
+                                                    .suffix(" NPLC"),
+                                            );
+                                            let presets: &[(f64, &str)] = match dmm_kind {
+                                                PrimaryReferenceDmm::Keithley2002
+                                                | PrimaryReferenceDmm::Keithley2182 => &[
+                                                    (0.1, "0.1"),
+                                                    (1.0, "1"),
+                                                    (10.0, "10"),
+                                                    (50.0, "50"),
+                                                ],
+                                                PrimaryReferenceDmm::Keithley2001 => &[
+                                                    (0.1, "0.1"),
+                                                    (1.0, "1"),
+                                                    (5.0, "5"),
+                                                    (10.0, "10"),
+                                                ],
+                                                PrimaryReferenceDmm::Hp34420a => &[
+                                                    (1.0, "1"),
+                                                    (10.0, "10"),
+                                                    (20.0, "20"),
+                                                    (100.0, "100"),
+                                                ],
+                                                _ => &[
+                                                    (0.1, "0.1"),
+                                                    (1.0, "1"),
+                                                    (10.0, "10"),
+                                                    (100.0, "100"),
+                                                ],
+                                            };
+                                            for &(preset, lbl) in presets {
+                                                let active = (*nplc_ref - preset).abs() < 1e-4;
+                                                if ui.selectable_label(active, lbl).clicked() {
+                                                    *nplc_ref = preset;
+                                                }
                                             }
-                                        }
+                                            if dmm_kind != PrimaryReferenceDmm::Hp3458A {
+                                                app.config.nplc = *nplc_ref;
+                                            }
+                                        });
+                                    })
+                                    .response
+                                    .on_disabled_hover_text(
+                                        "NPLC applies to NPLC-based Reference DMMs (not used by Fluke 5790A / 5790B)",
+                                    );
+                                    ui.end_row();
+                                } else {
+                                    ui.label(
+                                        RichText::new(format!("{dmm_lbl} Resolution:")).color(
+                                            if app.config.meter_3458a_enabled {
+                                                pal.text_primary
+                                            } else {
+                                                pal.text_muted
+                                            },
+                                        ),
+                                    );
+                                    ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                        ui.horizontal_wrapped(|ui| match dmm_kind {
+                                            PrimaryReferenceDmm::Fluke8508a => {
+                                                for r in pandora_instruments::Fluke8508aResolution::ALL {
+                                                    ui.selectable_value(
+                                                        &mut app.config.fluke8508a_resolution,
+                                                        r,
+                                                        r.short_label(),
+                                                    );
+                                                }
+                                            }
+                                            PrimaryReferenceDmm::Datron1281 => {
+                                                for r in pandora_instruments::Datron1281Resolution::ALL {
+                                                    ui.selectable_value(
+                                                        &mut app.config.datron1281_resolution,
+                                                        r,
+                                                        r.short_label(),
+                                                    );
+                                                }
+                                            }
+                                            PrimaryReferenceDmm::Datron1271 => {
+                                                for r in pandora_instruments::Datron1271Resolution::ALL {
+                                                    ui.selectable_value(
+                                                        &mut app.config.datron1271_resolution,
+                                                        r,
+                                                        r.short_label(),
+                                                    );
+                                                }
+                                            }
+                                            PrimaryReferenceDmm::Datron4950 => {
+                                                for r in pandora_instruments::Datron4950Resolution::ALL {
+                                                    ui.selectable_value(
+                                                        &mut app.config.datron4950_resolution,
+                                                        r,
+                                                        r.short_label(),
+                                                    );
+                                                }
+                                            }
+                                            PrimaryReferenceDmm::Keithley182 => {
+                                                ui.selectable_value(
+                                                    &mut app.config.keithley182_resolution,
+                                                    pandora_instruments::Keithley182Resolution::Digits5_5,
+                                                    "5.5d",
+                                                );
+                                                ui.selectable_value(
+                                                    &mut app.config.keithley182_resolution,
+                                                    pandora_instruments::Keithley182Resolution::Digits6_5,
+                                                    "6.5d",
+                                                );
+                                            }
+                                            _ => {}
+                                        });
                                     });
-                                })
-                                .response
-                                .on_disabled_hover_text(
-                                    "NPLC applies to HP 3458A DC/Ohms only (not used by Fluke 5790A / 5790B)",
-                                );
-                                ui.end_row();
+                                    ui.end_row();
+                                }
 
-                                ui.label(
-                                    RichText::new("3458A AC Aperture:").color(if nplc_applicable {
-                                        pal.text_primary
-                                    } else {
-                                        pal.text_muted
-                                    }),
-                                );
-                                ui.add_enabled_ui(nplc_applicable, |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.add(
-                                            egui::DragValue::new(&mut app.config.ac_aperture_secs)
-                                                .speed(0.001)
-                                                .range(5.0e-7..=1.0)
-                                                .max_decimals(6)
-                                                .suffix(" s"),
-                                        );
-                                        for &(preset, lbl) in &[
-                                            (0.001_f64, "1 ms"),
-                                            (0.01, "10 ms"),
-                                            (0.1, "0.1 s"),
-                                            (1.0, "1.0 s"),
-                                        ] {
-                                            let active =
-                                                (app.config.ac_aperture_secs - preset).abs() < 1e-7;
-                                            if ui.selectable_label(active, lbl).clicked() {
-                                                app.config.ac_aperture_secs = preset;
+                                if dmm_kind == PrimaryReferenceDmm::Hp3458A {
+                                    ui.label(
+                                        RichText::new("3458A AC Aperture:").color(if nplc_applicable {
+                                            pal.text_primary
+                                        } else {
+                                            pal.text_muted
+                                        }),
+                                    );
+                                    ui.add_enabled_ui(nplc_applicable, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.add(
+                                                egui::DragValue::new(&mut app.config.ac_aperture_secs)
+                                                    .speed(0.001)
+                                                    .range(5.0e-7..=1.0)
+                                                    .max_decimals(6)
+                                                    .suffix(" s"),
+                                            );
+                                            for &(preset, lbl) in &[
+                                                (0.001_f64, "1 ms"),
+                                                (0.01, "10 ms"),
+                                                (0.1, "0.1 s"),
+                                                (1.0, "1.0 s"),
+                                            ] {
+                                                let active =
+                                                    (app.config.ac_aperture_secs - preset).abs() < 1e-7;
+                                                if ui.selectable_label(active, lbl).clicked() {
+                                                    app.config.ac_aperture_secs = preset;
+                                                }
                                             }
-                                        }
-                                        ui.label(
-                                            RichText::new(
-                                                "HP 3458A APER command (5e-7 ..= 1.0 s) used for ACV & ACI",
-                                            )
-                                            .size(11.5)
-                                            .color(pal.text_muted),
-                                        );
+                                            ui.label(
+                                                RichText::new(
+                                                    "HP 3458A APER command (5e-7 ..= 1.0 s) used for ACV & ACI",
+                                                )
+                                                .size(11.5)
+                                                .color(pal.text_muted),
+                                            );
+                                        });
+                                    })
+                                    .response
+                                    .on_disabled_hover_text(
+                                        "APER applies to HP 3458A ACV/ACI only (not used by Fluke 5790A / 5790B)",
+                                    );
+                                    ui.end_row();
+                                } else if dmm_kind == PrimaryReferenceDmm::Keithley2002 {
+                                    ui.label("K2002 AutoZero & Sync:");
+                                    ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.selectable_value(
+                                                &mut app.config.keithley2002_autozero_type,
+                                                pandora_instruments::Keithley2002AutozeroType::Synchronous,
+                                                "SYNC AZER",
+                                            );
+                                            ui.selectable_value(
+                                                &mut app.config.keithley2002_autozero_type,
+                                                pandora_instruments::Keithley2002AutozeroType::Normal,
+                                                "NORM AZER",
+                                            );
+                                            ui.checkbox(
+                                                &mut app.config.keithley2002_line_sync,
+                                                "Line Sync (:SYST:LSYN)",
+                                            );
+                                        });
                                     });
-                                })
-                                .response
-                                .on_disabled_hover_text(
-                                    "APER applies to HP 3458A ACV/ACI only (not used by Fluke 5790A / 5790B)",
-                                );
-                                ui.end_row();
+                                    ui.end_row();
+                                }
 
                                 ui.label("Samples per Point:");
                                 ui.horizontal_wrapped(|ui| {
@@ -2004,33 +2136,98 @@ impl SequencerPanel {
                                 });
                                 ui.end_row();
 
-                                ui.label("3458A Ohms OCOMP:");
-                                ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
-                                    ui.horizontal(|ui| {
-                                        for m in MeterOcompMode::ALL {
-                                            ui.selectable_value(
-                                                &mut app.config.meter_ocomp_mode,
-                                                m,
-                                                m.label(),
+                                match dmm_kind {
+                                    PrimaryReferenceDmm::Hp3458A => {
+                                        ui.label("3458A Ohms OCOMP:");
+                                        ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                            ui.horizontal(|ui| {
+                                                for m in MeterOcompMode::ALL {
+                                                    ui.selectable_value(
+                                                        &mut app.config.meter_ocomp_mode,
+                                                        m,
+                                                        m.label(),
+                                                    );
+                                                }
+                                                ui.add_enabled(
+                                                    app.config.meter_ocomp_mode != MeterOcompMode::Off,
+                                                    egui::DragValue::new(
+                                                        &mut app.config.meter_ocomp_delay_secs,
+                                                    )
+                                                    .speed(0.05)
+                                                    .range(
+                                                        crate::limits::OCOMP_DELAY_MIN_SECS
+                                                            ..=crate::limits::OCOMP_DELAY_MAX_SECS,
+                                                    )
+                                                    .fixed_decimals(2)
+                                                    .prefix("DELAY ")
+                                                    .suffix(" s"),
+                                                );
+                                            });
+                                        });
+                                        ui.end_row();
+                                    }
+                                    PrimaryReferenceDmm::Keithley2002 => {
+                                        ui.label("K2002 Ohms OCOMP:");
+                                        ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                            ui.checkbox(
+                                                &mut app.config.keithley2002_ocomp,
+                                                "Enable :OCOMpensated Ohms (ranges ≤ 200 kΩ)",
                                             );
-                                        }
-                                        ui.add_enabled(
-                                            app.config.meter_ocomp_mode != MeterOcompMode::Off,
-                                            egui::DragValue::new(
-                                                &mut app.config.meter_ocomp_delay_secs,
-                                            )
-                                            .speed(0.05)
-                                            .range(
-                                                crate::limits::OCOMP_DELAY_MIN_SECS
-                                                    ..=crate::limits::OCOMP_DELAY_MAX_SECS,
-                                            )
-                                            .fixed_decimals(2)
-                                            .prefix("DELAY ")
-                                            .suffix(" s"),
-                                        );
-                                    });
-                                });
-                                ui.end_row();
+                                        });
+                                        ui.end_row();
+                                    }
+                                    PrimaryReferenceDmm::Keithley2001 => {
+                                        ui.label("K2001 Ohms OCOMP:");
+                                        ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                            ui.checkbox(
+                                                &mut app.config.keithley2001_ocomp,
+                                                "Enable :OCOMpensated Ohms (ranges ≤ 20 kΩ)",
+                                            );
+                                        });
+                                        ui.end_row();
+                                    }
+                                    PrimaryReferenceDmm::Fluke8508a => {
+                                        ui.label("8508A True-Ohms:");
+                                        ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                            ui.checkbox(
+                                                &mut app.config.fluke8508a_true_ohms,
+                                                "Use True-Ohms (switched current reversal ≤ 20 kΩ)",
+                                            );
+                                        });
+                                        ui.end_row();
+                                    }
+                                    PrimaryReferenceDmm::Datron1281 => {
+                                        ui.label("1281 True-Ohms:");
+                                        ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                            ui.checkbox(
+                                                &mut app.config.datron1281_true_ohms,
+                                                "Use True-Ohms (≤ 10 kΩ)",
+                                            );
+                                        });
+                                        ui.end_row();
+                                    }
+                                    PrimaryReferenceDmm::Datron1271 => {
+                                        ui.label("1271 True-Ohms:");
+                                        ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                            ui.checkbox(
+                                                &mut app.config.datron1271_true_ohms,
+                                                "Use True-Ohms (≤ 10 kΩ)",
+                                            );
+                                        });
+                                        ui.end_row();
+                                    }
+                                    PrimaryReferenceDmm::Datron4950 => {
+                                        ui.label("4950 True-Ohms:");
+                                        ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                            ui.checkbox(
+                                                &mut app.config.datron4950_true_ohms,
+                                                "Use True-Ohms (≤ 10 kΩ)",
+                                            );
+                                        });
+                                        ui.end_row();
+                                    }
+                                    _ => {}
+                                }
 
                                 ui.label("GPIB I/O Timeout:");
                                 ui.horizontal_wrapped(|ui| {
@@ -2325,7 +2522,16 @@ impl SequencerPanel {
                                 });
                                 ui.end_row();
 
-                                ui.checkbox(&mut app.shunt_enabled, "Ext Shunt (> 1 A):");
+                                let max_direct_a = pandora_core::dmm_max_direct_amps(
+                                    app.config.primary_dmm,
+                                    app.config.datron4950_shunt_4953,
+                                );
+                                let shunt_lbl = if max_direct_a > 0.0 {
+                                    format!("Ext Shunt (> {max_direct_a:.0} A):")
+                                } else {
+                                    "Ext Shunt (Current):".to_string()
+                                };
+                                ui.checkbox(&mut app.shunt_enabled, shunt_lbl);
                                 if app.shunt_enabled {
                                     ui.add(
                                         egui::DragValue::new(&mut app.shunt_ohms_val)
@@ -2334,8 +2540,19 @@ impl SequencerPanel {
                                             .suffix(" Ω"),
                                     );
                                 } else {
+                                    let direct_msg = if max_direct_a > 0.0 {
+                                        format!(
+                                            "Direct {} DCI/ACI (≤ {max_direct_a:.0} A)",
+                                            app.config.primary_dmm.short_label()
+                                        )
+                                    } else {
+                                        format!(
+                                            "{} requires external shunt for DCI/ACI",
+                                            app.config.primary_dmm.short_label()
+                                        )
+                                    };
                                     ui.label(
-                                        RichText::new("Direct 3458A DCI/ACI (≤ 1 A)")
+                                        RichText::new(direct_msg)
                                             .size(12.5)
                                             .color(pal.text_muted),
                                     );
@@ -2600,7 +2817,26 @@ impl SequencerPanel {
                                     has_5725a_amp,
                                 )
                             };
+                            pandora_core::apply_optimal_dmm_ranges_to_points(
+                                &mut app.config.custom_points,
+                                app.config.primary_dmm,
+                            );
                             app.config.point_profile = VerificationPointProfile::CustomTable;
+                        }
+                        if ui
+                            .button(format!(
+                                "Optimize {} Ranges",
+                                app.config.primary_dmm.short_label()
+                            ))
+                            .on_hover_text(
+                                "Assign optimal fixed Reference DMM ranges to every point to minimize combined total uncertainty while preserving calibrator source scales",
+                            )
+                            .clicked()
+                        {
+                            pandora_core::apply_optimal_dmm_ranges_to_points(
+                                &mut app.config.custom_points,
+                                app.config.primary_dmm,
+                            );
                         }
                         if is_datron {
                             if ui.button("Load Datron Sec. 7 Cardinal -> Custom").clicked() {
@@ -2611,12 +2847,16 @@ impl SequencerPanel {
                                         VerificationPointProfile::ServiceManual,
                                         allow_ext_5790a,
                                     );
+                                pandora_core::apply_optimal_dmm_ranges_to_points(
+                                    &mut app.config.custom_points,
+                                    app.config.primary_dmm,
+                                );
                                 app.config.point_profile = VerificationPointProfile::CustomTable;
                             }
                             if ui
-                                .button("Load Datron 3458A & 1.9x -> Custom")
+                                .button("Load Datron Overrange (1.9x) -> Custom")
                                 .on_hover_text(
-                                    "Populate Custom Editable Table with Datron 10% / 50% / 100% / 1.9x overrange points",
+                                    "Populate Custom Editable Table with Datron 10% / 50% / 100% / 1.9x overrange points and optimal DMM ranges",
                                 )
                                 .clicked()
                             {
@@ -2627,6 +2867,10 @@ impl SequencerPanel {
                                         VerificationPointProfile::Dmm3458AAligned,
                                         allow_ext_5790a,
                                     );
+                                pandora_core::apply_optimal_dmm_ranges_to_points(
+                                    &mut app.config.custom_points,
+                                    app.config.primary_dmm,
+                                );
                                 app.config.point_profile = VerificationPointProfile::CustomTable;
                             }
                         } else {
@@ -2636,14 +2880,22 @@ impl SequencerPanel {
                                         VerificationPointProfile::ServiceManual,
                                         has_5725a_amp,
                                     );
+                                pandora_core::apply_optimal_dmm_ranges_to_points(
+                                    &mut app.config.custom_points,
+                                    app.config.primary_dmm,
+                                );
                                 app.config.point_profile = VerificationPointProfile::CustomTable;
                             }
-                            if ui.button("Load 3458A 10%/50%/100% -> Custom").clicked() {
+                            if ui.button("Load 10%/50%/100% -> Custom").clicked() {
                                 app.config.custom_points =
                                     default_editable_points_for_profile_with_5725a(
                                         VerificationPointProfile::Dmm3458AAligned,
                                         has_5725a_amp,
                                     );
+                                pandora_core::apply_optimal_dmm_ranges_to_points(
+                                    &mut app.config.custom_points,
+                                    app.config.primary_dmm,
+                                );
                                 app.config.point_profile = VerificationPointProfile::CustomTable;
                             }
                         }
@@ -3129,6 +3381,7 @@ impl SequencerPanel {
                             .selected_row_col_slices(points_snapshot.len(), CUSTOM_HEADERS.len())
                             .0;
 
+                        let active_primary_dmm = app.config.primary_dmm;
                         let scroll_out = crate::theme::show_bidirectional_table(
                             ui,
                             "proto_custom_hscroll",
@@ -3587,30 +3840,55 @@ impl SequencerPanel {
                                     attach_cell(&mut grid, &resp, 10);
 
                                     let resp = grid.column(&mut row, false, |ui| {
-                                        let mut has_dmm = pt.dmm_range_override.is_some();
-                                        ui.horizontal(|ui| {
-                                            if ui.checkbox(&mut has_dmm, "").changed() {
-                                                pt.dmm_range_override =
-                                                    if has_dmm { Some(pt.value) } else { None };
+                                        let fn_up = pt.function.trim().to_ascii_uppercase();
+                                        let cal_fn = match fn_up.as_str() {
+                                            "ACV" => pandora_instruments::CalFunction::AcVolts,
+                                            "WBV" => pandora_instruments::CalFunction::WidebandAc,
+                                            "DCI" => pandora_instruments::CalFunction::DcCurrent,
+                                            "ACI" => pandora_instruments::CalFunction::AcCurrent,
+                                            "OHM2W" | "RES2W" => {
+                                                pandora_instruments::CalFunction::Resistance2W
                                             }
-                                            if let Some(ref mut r) = pt.dmm_range_override {
-                                                ui.add(
-                                                    egui::DragValue::new(r)
-                                                        .speed(0.001)
-                                                        .max_decimals(8)
-                                                        .custom_formatter(|n, _| {
-                                                            if !n.is_finite() {
-                                                                return "0".to_string();
-                                                            }
-                                                            let s = format!("{n:.8}");
-                                                            let s = s.trim_end_matches('0');
-                                                            s.trim_end_matches('.').to_string()
-                                                        }),
+                                            "OHM" | "OHM4W" | "RES" => {
+                                                pandora_instruments::CalFunction::Resistance4W
+                                            }
+                                            _ => pandora_instruments::CalFunction::DcVolts,
+                                        };
+                                        let dmm_ranges = pandora_core::dmm_ranges_for_function(
+                                            active_primary_dmm,
+                                            cal_fn,
+                                        );
+                                        let sel_txt = match pt.dmm_range_override {
+                                            None => "Auto".to_string(),
+                                            Some(r) => dmm_ranges
+                                                .iter()
+                                                .find(|(rv, _)| {
+                                                    (*rv - r).abs() <= rv.abs().max(1e-12) * 1e-4
+                                                })
+                                                .map(|(_, lbl)| lbl.clone())
+                                                .unwrap_or_else(|| {
+                                                    pandora_instruments::units::format_trimmed_value(
+                                                        r, 4,
+                                                    )
+                                                }),
+                                        };
+                                        egui::ComboBox::from_id_salt(("tp_dmm_rng", i))
+                                            .selected_text(sel_txt)
+                                            .width(86.0)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    &mut pt.dmm_range_override,
+                                                    None,
+                                                    "Auto (optimal)",
                                                 );
-                                            } else {
-                                                ui.weak("default");
-                                            }
-                                        });
+                                                for (rv, rlbl) in &dmm_ranges {
+                                                    ui.selectable_value(
+                                                        &mut pt.dmm_range_override,
+                                                        Some(*rv),
+                                                        rlbl,
+                                                    );
+                                                }
+                                            });
                                     });
                                     attach_cell(&mut grid, &resp, 11);
 
@@ -3959,6 +4237,7 @@ impl SequencerPanel {
                         );
                         grid.toolbar(ui);
 
+                        let _active_primary_dmm = app.config.primary_dmm;
                         let scroll_out = crate::theme::show_bidirectional_table(
                             ui,
                             (

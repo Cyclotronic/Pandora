@@ -28,6 +28,8 @@ pub struct Keithley2001AdjustmentStatus {
     pub adjustment_unlocked: bool,
     pub adjustment_date: String,
     pub adjustment_due_date: String,
+    #[serde(default)]
+    pub cal_count: Option<u32>,
     pub preamp_1801_firmware_supported: bool,
     pub preamp_1801_present: bool,
 }
@@ -179,6 +181,11 @@ impl Keithley2001Driver {
             .unwrap_or_default()
             .trim()
             .to_string();
+        let cal_count = self
+            .link
+            .query(":CAL:PROT:COUN?", t)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok());
 
         self.live_state.cal_unlocked = Some(unlocked);
 
@@ -186,6 +193,7 @@ impl Keithley2001Driver {
             adjustment_unlocked: unlocked,
             adjustment_date,
             adjustment_due_date,
+            cal_count,
             preamp_1801_firmware_supported: self.live_state.identity.supports_1801_preamp(),
             preamp_1801_present: self.live_state.options.has_1801_preamp(),
         })

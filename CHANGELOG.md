@@ -4,6 +4,28 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.3] - 2026-12-26
+
+### Fixed
+- **Unified Multi-DMM Engine Dispatch (`pandora-core`)**:
+  - Replaced hardcoded `Hp3458ADriver` instantiations across Fluke 57xx, Datron 4708/4808/4600, Linearity Sweep, AC Flatness, Quick Health Check, Display Blank, Disconnect/Local, Emergency Reset, and Vault Backup paths with a unified `PrimaryDmmSession` dispatch layer covering all 10 supported Reference DMMs (`HP 3458A`, `Keithley 2002`, `Keithley 2001`, `Fluke 8508A`, `Datron 1281`, `Datron 1271`, `Datron 4950`, `HP 34420A`, `Keithley 182`, `Keithley 2182/2182A`).
+  - Selected non-3458A Reference DMMs (such as Keithley 2002) now transmit only their own documented SCPI/GPIB/DDC command sets during every measurement, verification, calibration, and service workflow.
+- **Documented SCPI / GPIB Command Conformance Across DMM Drivers (`pandora-instruments`, `pandora-transport`)**:
+  - **Keithley 2002 & 2001**: Removed invalid `:NPLC:AUTO OFF` subcommand (avoiding SCPI `-113` error), added AC detector function/bandwidth setup (`:DET:FUNC RMS|LFRM`, `:DET:BAND`), and added `:CAL:PROT:COUN?` query to calibration status snapshots.
+  - **HP / Agilent 34420A**: Removed invalid 3rd channel-list argument on `CONF:VOLT:DC` (`ROUT:TERM FRON1|FRON2` already routes terminals) and corrected 4-wire offset-compensated ohms short form to `SENS:FRES:OCOM`.
+  - **Fluke 8508A & Datron 1281 / 1271 / 4950**: Corrected `OHMS` modifiers (`TRUE_OHMS`, `LOI_ON`, `HIV_ON`), Fluke 8508A Front/Rear ratio command (`INPUT F_R`), and AC bandwidth filter tokens (`FILT100HZ`, `FILT40HZ`, `FILT10HZ`, `FILT1HZ`).
+  - **Keithley 2182 / 2182A**: Corrected ratio and delta mode SCPI nodes to `:SENS:VOLT:DC:RAT` and `:SENS:VOLT:DELT`.
+- **Calibrator-First Test Points, Optimal Reference DMM Range Selection, & DMM-Aware Timing (`pandora-core`, `pandora-gui`)**:
+  - Added `optimal_dmm_range_for_point` and `apply_optimal_dmm_ranges_to_points` so default test point tables conform to calibrator source scales first and automatically select the fixed Reference DMM range that minimizes combined total uncertainty for the active DMM.
+  - Replaced the per-point DMM range input in the Test Points Editor with a dropdown listing the active DMM's native hardware ranges (`Auto` + discrete ranges) and added a dedicated **DMM Range** column to the Calibration Results list (matching the PDF report).
+  - Updated Reference Measurement & Bus Timing and Linearity Sweep controls to dynamically adapt NPLC bounds/presets (e.g. `0.01..50` NPLC on Keithley 2002, `0.01..10` on Keithley 2001), resolution selectors (`RESL4..8` on Datron/Fluke DMMs), OCOMP/True-Ohms toggles, AutoZero/Line Sync, and direct-current shunt ceilings.
+- **DMM-Aware Calibration Vault, Bench Connection Metrology Card, & Top Status Monitor (`pandora-gui`, `pandora-core`)**:
+  - Updated the Calibration Constants & Backups panel to expose model-specific self-test (`*TST?`) and non-volatile calibration constants backup (`:CAL:PROT:DATA?` + lock/date/count queries on Keithley 2002/2001; identity & self-test snapshots on other DMMs).
+  - Made the Bench Connection Metrology Settings card and Top Status Monitor VFD bezel dynamically reflect the active Reference DMM's identity, live reading, function, range, integration/resolution, terminals, and condition annunciators.
+- **Chart Vertical Axis Precision (`pandora-gui`, `pandora-core`)**:
+  - Fixed `bounded_dynamic_y_axis_formatter` to derive decimal precision from the actual minimum inter-tick spacing so adjacent Y-axis ticks are never rounded to duplicate labels (e.g. `0.1, 0.1, 0.1`).
+  - Attached precision-aware Y-axis grid spacers and formatters to Deep Cal Analyzer GUI plots and dynamic tick precision to Deep Cal PDF vector charts.
+
 ## [0.7.2] - 2026-12-25
 
 ### Fixed

@@ -151,15 +151,15 @@ pub fn build_configure_commands(
 
     match cfg.function {
         Keithley2182Function::DcVoltsRatio => {
-            cmds.push(":SENS:VOLT:CHAN1:MEAS:RAT ON".to_string());
+            cmds.push(":SENS:VOLT:DC:RAT ON".to_string());
         }
         Keithley2182Function::DcVoltsDelta => {
-            cmds.push(":SENS:VOLT:CHAN1:MEAS:DELT ON".to_string());
+            cmds.push(":SENS:VOLT:DELT ON".to_string());
         }
         Keithley2182Function::DcVoltsCh1 => {
-            cmds.push(":SENS:VOLT:CHAN1:MEAS:RAT OFF".to_string());
+            cmds.push(":SENS:VOLT:DC:RAT OFF".to_string());
             if variant.supports_delta_mode() {
-                cmds.push(":SENS:VOLT:CHAN1:MEAS:DELT OFF".to_string());
+                cmds.push(":SENS:VOLT:DELT OFF".to_string());
             }
         }
         Keithley2182Function::DcVoltsCh2 => {}

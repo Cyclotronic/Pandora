@@ -53,7 +53,7 @@ fn builds_expected_measure_commands_including_hires_acv_and_true_ohms() {
         false,
         Datron4950GuardMode::External,
     );
-    assert_eq!(acv_hi, "ACV 10,RESL6,FAST_OFF,DCCP,FILT10,EXT_GRD");
+    assert_eq!(acv_hi, "ACV 10,RESL6,FAST_OFF,DCCP,FILT10HZ,EXT_GRD");
 
     let true_ohm = build_measure_command(
         Datron4950Function::TrueOhms,
@@ -70,7 +70,7 @@ fn builds_expected_measure_commands_including_hires_acv_and_true_ohms() {
     );
     assert_eq!(
         true_ohm,
-        "TRUE_OHMS 10000,RESL8,FAST_OFF,FILT_ON,FOUR_WR,INT_GRD"
+        "OHMS 10000,RESL8,FAST_OFF,FILT_ON,FOUR_WR,TRUE_OHMS,INT_GRD"
     );
 }
 

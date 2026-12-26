@@ -591,7 +591,16 @@ impl ConfigModal {
     }
 
     fn show_export_import_bundle_modal(app: &mut Cal5700App, ctx: &egui::Context, pal: &Palette) {
+        #[derive(Clone, Default)]
+        struct CachedBundleBrowserDir {
+            dir: PathBuf,
+            dirs: Vec<PathBuf>,
+            files: Vec<PathBuf>,
+        }
+        let dir_cache_id = egui::Id::new("config_bundle_browser_dir_cache");
+
         if !app.config_bundle_modal_open {
+            ctx.data_mut(|d| d.remove_temp::<CachedBundleBrowserDir>(dir_cache_id));
             return;
         }
 
@@ -633,6 +642,7 @@ impl ConfigModal {
                 );
                 ui.add_space(6.0);
 
+                let mut force_refresh = false;
                 ui.horizontal(|ui| {
                     if ui.button("Up Dir").clicked() {
                         if let Some(parent) = app.cal72_browser_dir.parent() {
@@ -644,6 +654,9 @@ impl ConfigModal {
                             app.cal72_browser_dir = cwd;
                         }
                     }
+                    if ui.button("Refresh").clicked() {
+                        force_refresh = true;
+                    }
                     ui.label(
                         RichText::new(app.cal72_browser_dir.display().to_string())
                             .monospace()
@@ -653,30 +666,54 @@ impl ConfigModal {
                 });
 
                 ui.separator();
-                let mut dirs = Vec::new();
-                let mut files = Vec::new();
-                if let Ok(rd) = std::fs::read_dir(&app.cal72_browser_dir) {
-                    for entry in rd.flatten() {
-                        let p = entry.path();
-                        if p.is_dir() {
-                            dirs.push(p);
-                        } else if p.is_file() {
-                            let ext = p
-                                .extension()
-                                .and_then(|e| e.to_str())
-                                .map(|s| s.to_ascii_lowercase())
-                                .unwrap_or_default();
-                            if ext == "json" {
-                                files.push(p);
+                let cached = if !force_refresh {
+                    ui.ctx()
+                        .data_mut(|d| d.get_temp::<CachedBundleBrowserDir>(dir_cache_id))
+                        .filter(|c| c.dir == app.cal72_browser_dir)
+                } else {
+                    None
+                };
+                let (dirs, files) = if let Some(hit) = cached {
+                    (hit.dirs, hit.files)
+                } else {
+                    let mut dirs = Vec::new();
+                    let mut files = Vec::new();
+                    if let Ok(rd) = std::fs::read_dir(&app.cal72_browser_dir) {
+                        for entry in rd.flatten() {
+                            let p = entry.path();
+                            if p.is_dir() {
+                                dirs.push(p);
+                            } else if p.is_file() {
+                                let ext = p
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .map(|s| s.to_ascii_lowercase())
+                                    .unwrap_or_default();
+                                if ext == "json" {
+                                    files.push(p);
+                                }
                             }
                         }
                     }
-                }
-                dirs.sort();
-                files.sort();
+                    dirs.sort();
+                    files.sort();
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(
+                            dir_cache_id,
+                            CachedBundleBrowserDir {
+                                dir: app.cal72_browser_dir.clone(),
+                                dirs: dirs.clone(),
+                                files: files.clone(),
+                            },
+                        );
+                    });
+                    (dirs, files)
+                };
 
                 egui::ScrollArea::vertical()
+                    .min_scrolled_height(190.0)
                     .max_height(190.0)
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for d in dirs {
                             let name = d.file_name().and_then(|n| n.to_str()).unwrap_or("dir");

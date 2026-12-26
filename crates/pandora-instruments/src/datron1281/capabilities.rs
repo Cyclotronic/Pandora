@@ -104,12 +104,22 @@ impl Datron1281Function {
         match self {
             Self::DcVolts => "DCV",
             Self::AcVolts => "ACV",
-            Self::Resistance2W | Self::Resistance4W => "OHMS",
-            Self::TrueOhms => "TRUE_OHMS",
-            Self::LowCurrentOhms => "LOI_OHMS",
-            Self::HighVoltageOhms => "HV_OHMS",
+            Self::Resistance2W
+            | Self::Resistance4W
+            | Self::TrueOhms
+            | Self::LowCurrentOhms
+            | Self::HighVoltageOhms => "OHMS",
             Self::DcCurrent => "DCI",
             Self::AcCurrent => "ACI",
+        }
+    }
+
+    pub const fn ohms_mode_modifier(self) -> Option<&'static str> {
+        match self {
+            Self::TrueOhms => Some("TRUE_OHMS"),
+            Self::LowCurrentOhms => Some("LOI_ON"),
+            Self::HighVoltageOhms => Some("HIV_ON"),
+            _ => None,
         }
     }
 
@@ -389,25 +399,25 @@ impl Datron1281AcFilterBand {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Auto => "Auto (By Freq)",
-            Self::Band100Hz => "100 Hz (FILT100)",
-            Self::Band40Hz => "40 Hz (FILT40)",
-            Self::Band10Hz => "10 Hz (FILT10)",
-            Self::Band1Hz => "1 Hz (FILT1)",
+            Self::Band100Hz => "100 Hz (FILT100HZ)",
+            Self::Band40Hz => "40 Hz (FILT40HZ)",
+            Self::Band10Hz => "10 Hz (FILT10HZ)",
+            Self::Band1Hz => "1 Hz (FILT1HZ)",
         }
     }
 
     /// Resolves `Auto` to a concrete Datron 1281 filter token based on signal frequency.
     pub fn resolve_token(self, freq_hz: Option<f64>) -> &'static str {
         match self {
-            Self::Band100Hz => "FILT100",
-            Self::Band40Hz => "FILT40",
-            Self::Band10Hz => "FILT10",
-            Self::Band1Hz => "FILT1",
+            Self::Band100Hz => "FILT100HZ",
+            Self::Band40Hz => "FILT40HZ",
+            Self::Band10Hz => "FILT10HZ",
+            Self::Band1Hz => "FILT1HZ",
             Self::Auto => match freq_hz {
-                Some(f) if f < 10.0 => "FILT1",
-                Some(f) if f < 40.0 => "FILT10",
-                Some(f) if f < 100.0 => "FILT40",
-                _ => "FILT100",
+                Some(f) if f < 10.0 => "FILT1HZ",
+                Some(f) if f < 40.0 => "FILT10HZ",
+                Some(f) if f < 100.0 => "FILT40HZ",
+                _ => "FILT100HZ",
             },
         }
     }

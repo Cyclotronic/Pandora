@@ -1077,13 +1077,23 @@ pub fn write_deep_cal_pdf_report(
             cy0 + (((v - y_min) / (y_max - y_min).max(1e-9)) as f32).clamp(0.0, 1.0) * (cy1 - cy0)
         };
 
+        let y_tick_step = (y_max - y_min).abs() / 4.0;
+        let mut y_dec = if y_tick_step.is_finite() && y_tick_step > 0.0 {
+            (-y_tick_step.log10().floor()).clamp(0.0, 5.0) as usize
+        } else {
+            2
+        };
+        let y_scale = 10.0_f64.powi(y_dec as i32);
+        if ((y_tick_step * y_scale) - (y_tick_step * y_scale).round()).abs() > 0.05 && y_dec < 5 {
+            y_dec += 1;
+        }
         for tick in 0..=4 {
             let frac = tick as f32 / 4.0;
             let ty = cy0 + frac * (cy1 - cy0);
             let val = y_min + f64::from(frac) * (y_max - y_min);
             draw_seg(&layer, cx0, ty, cx1, ty, rgb(0.88, 0.90, 0.93), 0.35);
             layer.set_fill_color(rgb(0.30, 0.34, 0.40));
-            layer.use_text(format!("{val:+.2}"), 7.0, Mm(6.0), Mm(ty - 1.0), &font);
+            layer.use_text(format!("{val:+.y_dec$}"), 7.0, Mm(6.0), Mm(ty - 1.0), &font);
         }
         if y_min < 0.0 && y_max > 0.0 {
             let y0 = map_y(0.0);
@@ -1158,13 +1168,23 @@ pub fn write_deep_cal_pdf_report(
         let map_y =
             |v: f64| cy0 + (((v + max_abs) / (2.0 * max_abs)) as f32).clamp(0.0, 1.0) * (cy1 - cy0);
         let y0 = map_y(0.0);
+        let y_tick_step = (2.0 * max_abs).abs() / 4.0;
+        let mut y_dec = if y_tick_step.is_finite() && y_tick_step > 0.0 {
+            (-y_tick_step.log10().floor()).clamp(0.0, 5.0) as usize
+        } else {
+            2
+        };
+        let y_scale = 10.0_f64.powi(y_dec as i32);
+        if ((y_tick_step * y_scale) - (y_tick_step * y_scale).round()).abs() > 0.05 && y_dec < 5 {
+            y_dec += 1;
+        }
         for tick in 0..=4 {
             let frac = tick as f32 / 4.0;
             let ty = cy0 + frac * (cy1 - cy0);
             let val = -max_abs + f64::from(frac) * (2.0 * max_abs);
             draw_seg(&layer, cx0, ty, cx1, ty, rgb(0.88, 0.90, 0.93), 0.35);
             layer.set_fill_color(rgb(0.30, 0.34, 0.40));
-            layer.use_text(format!("{val:+.2}"), 7.0, Mm(6.0), Mm(ty - 1.0), &font);
+            layer.use_text(format!("{val:+.y_dec$}"), 7.0, Mm(6.0), Mm(ty - 1.0), &font);
         }
         draw_seg(&layer, cx0, y0, cx1, y0, rgb(0.40, 0.44, 0.50), 0.7);
         let n = top.len().max(1) as f32;
