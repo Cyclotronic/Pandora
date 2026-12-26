@@ -725,7 +725,7 @@ fn print_help(flavor: AppFlavor) {
         "  --attach [URL]             With --mcp: bridge stdio to a live GUI/daemon HTTP /mcp (default http://127.0.0.1:{DEFAULT_WEB_PORT})"
     );
     println!(
-        "  --pin <PIN>                With --mcp --attach: supply Web Control PIN for mutating MCP tools"
+        "  --pin <PIN>                With --mcp --attach: supply Web Control PIN for state and control MCP tools"
     );
     println!("  --smoke                    Run headless UI & statistical verification self-test");
     println!(
@@ -791,6 +791,26 @@ fn forward_mcp_over_http(
             }
             let text = resp.into_string().unwrap_or_default();
             serde_json::from_str::<serde_json::Value>(&text).ok()
+        }
+        Err(ureq::Error::Status(_, resp)) => {
+            let text = resp.into_string().unwrap_or_default();
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) {
+                return Some(parsed);
+            }
+            req_id.map(|id| {
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32001,
+                        "message": if text.trim().is_empty() {
+                            format!("HTTP error from Pandora MCP endpoint {endpoint}")
+                        } else {
+                            text
+                        }
+                    }
+                })
+            })
         }
         Err(err) => req_id.map(|id| {
             serde_json::json!({

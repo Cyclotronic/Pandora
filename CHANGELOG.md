@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.135] - 2026-12-26
+
+### Fixed
+- **Web `/mcp` PIN Authentication Enforcement (`pandora-core`, `pandora-gui`)**:
+  - Locked all state-reading MCP tools (`pandora_get_status`, `pandora_get_results`, `pandora_get_bus_events`, `pandora_cal72_get_slots`) behind the configured Web Control PIN on `POST /mcp` (returning HTTP `401` with JSON-RPC error `-32001` when unauthenticated), matching `SECURITY.md` and the page API routes across `Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`.
+  - Preserved PIN-free physical Emergency Standby (`pandora_emergency_standby`, `pandora_reset_all`) and MCP protocol handshake/discovery (`initialize`, `ping`, `tools/list`, `resources/list`, `prompts/list`, `notifications/*`), and updated `forward_mcp_over_http` (`--mcp --attach`) to pass through structured JSON-RPC `-32001` errors on HTTP `401`.
+- **Pandora-PPA Web UI Native LXI Transport Parity (`pandora-gui`)**:
+  - Added `LXI Raw TCP (5025)` (`lxi_raw`) and `LXI VXI-11 Direct (inst0)` (`lxi_vxi11`) transport choices to the `Pandora-PPA` web configuration page (`ppa_web_ui.html`), aligned transport option labels with the desktop UI, and wired form visibility, state sync, and config submission for both LXI backends and VXI-11 LAN Gateway GPIB PAD.
+
 ## [0.6.134] - 2026-12-26
 
 ### Fixed

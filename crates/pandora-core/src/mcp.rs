@@ -399,7 +399,7 @@ impl McpEngineSession {
     }
 
     /// Returns `true` when an MCP JSON-RPC method/tool call is strictly passive / read-only
-    /// (or `pandora_emergency_standby`) and therefore safe without a mutating Control PIN.
+    /// (or `pandora_emergency_standby` / `pandora_reset_all`) and does not mutate bench state.
     pub fn is_readonly_or_emergency_request(req: &Value) -> bool {
         let Some(method) = req.get("method").and_then(Value::as_str) else {
             return false;
@@ -422,6 +422,31 @@ impl McpEngineSession {
                         | "pandora_emergency_standby"
                         | "pandora_reset_all"
                 )
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns `true` only for MCP protocol handshake/discovery methods and physical
+    /// Emergency Standby (`pandora_emergency_standby` / `pandora_reset_all`).
+    ///
+    /// When a Web Control PIN is configured, all state-reading tools (`pandora_get_status`,
+    /// `pandora_get_bus_events`, `pandora_get_results`, `pandora_cal72_get_slots`) and all
+    /// mutating/control tools return `false` and require PIN authentication.
+    pub fn is_handshake_or_emergency_request(req: &Value) -> bool {
+        let Some(method) = req.get("method").and_then(Value::as_str) else {
+            return false;
+        };
+        match method {
+            "initialize" | "ping" | "tools/list" | "resources/list" | "prompts/list" => true,
+            m if m.starts_with("notifications/") => true,
+            "tools/call" => {
+                let tool = req
+                    .get("params")
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                matches!(tool, "pandora_emergency_standby" | "pandora_reset_all")
             }
             _ => false,
         }

@@ -1685,7 +1685,12 @@ mod tests {
         let (st, _) = http_post(addr, "/api/emergency-off", "{}", &[]);
         assert_eq!(st, 200);
 
-        // 7. Config update round-trips native LXI endpoints into /api/state
+        // 7. Web UI HTML exposes both native LXI transport choices and /api/config round-trips them
+        let (st, html) = http_get(addr, "/", &[]);
+        assert_eq!(st, 200);
+        assert!(html.contains(r#"value="lxi_raw">LXI Raw TCP (5025)"#));
+        assert!(html.contains(r#"value="lxi_vxi11">LXI VXI-11 Direct (inst0)"#));
+
         let snap = rt.snapshot();
         let mut lxi_cfg = snap.config;
         lxi_cfg.endpoint = pandora_transport::EndpointConfig::LxiRaw {
@@ -1703,6 +1708,23 @@ mod tests {
         let (st, state_json2) = http_get(addr, "/api/state", &[]);
         assert_eq!(st, 200);
         assert!(state_json2.contains("LXI Raw 192.0.2.40:5025"));
+
+        let snap2 = rt.snapshot();
+        let mut lxi_vxi_cfg = snap2.config;
+        lxi_vxi_cfg.endpoint = pandora_transport::EndpointConfig::LxiVxi11 {
+            host: "192.0.2.41".to_string(),
+            device: "inst0".to_string(),
+        };
+        let body2 = serde_json::json!({
+            "control_seq": snap2.control_seq,
+            "config": lxi_vxi_cfg
+        })
+        .to_string();
+        let (st, _) = http_post(addr, "/api/config", &body2, &[]);
+        assert_eq!(st, 200);
+        let (st, state_json3) = http_get(addr, "/api/state", &[]);
+        assert_eq!(st, 200);
+        assert!(state_json3.contains("LXI VXI-11 192.0.2.41 (inst0)"));
 
         srv.stop();
         let _ = std::fs::remove_file(&tmp_cfg);

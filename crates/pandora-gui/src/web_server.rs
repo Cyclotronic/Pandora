@@ -2184,7 +2184,7 @@ fn handle_http_connection(
             };
             if pin_required
                 && !is_authed
-                && !pandora_core::mcp::McpEngineSession::is_readonly_or_emergency_request(&req_val)
+                && !pandora_core::mcp::McpEngineSession::is_handshake_or_emergency_request(&req_val)
             {
                 let err_body = serde_json::json!({
                     "jsonrpc": "2.0",
@@ -2194,7 +2194,7 @@ fn handle_http_connection(
                         "message": "Control locked — supply configured PIN via X-Pandora-Pin header or `--pin <PIN>`"
                     }
                 });
-                return write_json(&mut stream, 200, &err_body.to_string());
+                return write_json(&mut stream, 401, &err_body.to_string());
             }
             if !pandora_core::mcp::McpEngineSession::is_readonly_or_emergency_request(&req_val) {
                 // An MCP control action changes state under any open browser tab.
@@ -5587,7 +5587,7 @@ mod tests {
     }
 
     #[test]
-    fn post_mcp_http_enforces_pin_on_mutating_tools_and_allows_readonly_and_standby() {
+    fn post_mcp_http_enforces_pin_on_state_and_control_tools_and_allows_standby() {
         let (channels, cmd_rx, _ev_tx) = EngineChannels::dummy();
         let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(
             AppFlavor::Cal57xx,
@@ -5598,21 +5598,27 @@ mod tests {
         let mut srv = spawn_web_server("127.0.0.1:0", shared, channels).expect("spawn web server");
         let url = format!("http://{}/mcp", srv.bound_addr);
 
-        let post_mcp = |pin: Option<&str>, body: serde_json::Value| -> serde_json::Value {
+        let post_mcp = |pin: Option<&str>, body: serde_json::Value| -> (u16, serde_json::Value) {
             let mut req = ureq::post(&url).set("Content-Type", "application/json");
             if let Some(p) = pin {
                 req = req.set("X-Pandora-Pin", p);
             }
-            let text = req
-                .send_string(&body.to_string())
-                .unwrap()
-                .into_string()
-                .unwrap();
-            serde_json::from_str(&text).unwrap()
+            match req.send_string(&body.to_string()) {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let text = resp.into_string().unwrap();
+                    (status, serde_json::from_str(&text).unwrap())
+                }
+                Err(ureq::Error::Status(status, resp)) => {
+                    let text = resp.into_string().unwrap();
+                    (status, serde_json::from_str(&text).unwrap())
+                }
+                Err(e) => panic!("unexpected HTTP transport error: {e}"),
+            }
         };
 
-        // 1. `initialize` and `pandora_get_status` succeed WITHOUT PIN!
-        let init_resp = post_mcp(
+        // 1. Protocol handshake (`initialize`) succeeds WITHOUT PIN!
+        let (status, init_resp) = post_mcp(
             None,
             serde_json::json!({
                 "jsonrpc": "2.0",
@@ -5621,24 +5627,41 @@ mod tests {
                 "params": { "protocolVersion": "2024-11-05" }
             }),
         );
+        assert_eq!(status, 200);
         assert_eq!(
             init_resp["result"]["serverInfo"]["name"],
             serde_json::json!("Pandora-57xx")
         );
 
-        let st_resp = post_mcp(
-            None,
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": { "name": "pandora_get_status", "arguments": {} }
-            }),
-        );
-        assert_eq!(st_resp["result"]["isError"], serde_json::json!(false));
+        // 2. Every state-reading MCP tool WITHOUT PIN returns HTTP 401 and JSON-RPC -32001!
+        for (idx, tool) in [
+            "pandora_get_status",
+            "pandora_get_results",
+            "pandora_get_bus_events",
+            "pandora_cal72_get_slots",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (st, resp) = post_mcp(
+                None,
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 10 + idx,
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": {} }
+                }),
+            );
+            assert_eq!(st, 401, "expected HTTP 401 for unauthenticated {tool}");
+            assert_eq!(
+                resp["error"]["code"],
+                serde_json::json!(-32001),
+                "expected JSON-RPC -32001 for unauthenticated {tool}"
+            );
+        }
 
-        // 2. Mutating tool `pandora_configure_endpoint` WITHOUT PIN returns JSON-RPC error -32001!
-        let locked_resp = post_mcp(
+        // 3. Mutating tool `pandora_configure_endpoint` WITHOUT PIN returns HTTP 401 + -32001!
+        let (st, locked_resp) = post_mcp(
             None,
             serde_json::json!({
                 "jsonrpc": "2.0",
@@ -5650,10 +5673,23 @@ mod tests {
                 }
             }),
         );
+        assert_eq!(st, 401);
         assert_eq!(locked_resp["error"]["code"], serde_json::json!(-32001));
 
-        // 3. Mutating tool WITH `X-Pandora-Pin: 7391` succeeds!
-        let unlocked_resp = post_mcp(
+        // 4. State-reading AND mutating tools WITH `X-Pandora-Pin: 7391` succeed with HTTP 200!
+        let (st, status_authed) = post_mcp(
+            Some("7391"),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 40,
+                "method": "tools/call",
+                "params": { "name": "pandora_get_status", "arguments": {} }
+            }),
+        );
+        assert_eq!(st, 200);
+        assert_eq!(status_authed["result"]["isError"], serde_json::json!(false));
+
+        let (st, unlocked_resp) = post_mcp(
             Some("7391"),
             serde_json::json!({
                 "jsonrpc": "2.0",
@@ -5665,10 +5701,11 @@ mod tests {
                 }
             }),
         );
+        assert_eq!(st, 200);
         assert_eq!(unlocked_resp["result"]["isError"], serde_json::json!(false));
 
-        // 4. `pandora_emergency_standby` ALWAYS succeeds even without PIN!
-        let stby_resp = post_mcp(
+        // 5. `pandora_emergency_standby` ALWAYS succeeds even without PIN!
+        let (st, stby_resp) = post_mcp(
             None,
             serde_json::json!({
                 "jsonrpc": "2.0",
@@ -5677,6 +5714,7 @@ mod tests {
                 "params": { "name": "pandora_emergency_standby", "arguments": {} }
             }),
         );
+        assert_eq!(st, 200);
         assert_eq!(stby_resp["result"]["isError"], serde_json::json!(false));
         let received_cmd = cmd_rx
             .recv_timeout(Duration::from_secs(1))

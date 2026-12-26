@@ -221,19 +221,21 @@
           <div class="field"><label>SMU Family</label><select id="cfgFamily"></select></div>
           <div class="field"><label>Test Topology</label><select id="cfgTopology"></select></div>
           <div class="field"><label>Simulated DUT Profile</label><select id="cfgSimDut"></select></div>
-          <div class="field"><label>Endpoint Mode</label>
+          <div class="field"><label>Transport</label>
             <select id="cfgEpKind" onchange="updateEpVisibility()">
-              <option value="simulated">Simulated</option>
-              <option value="visa">VISA Resource</option>
-              <option value="vxi11">VXI-11 LAN</option>
-              <option value="prologix_eth">Prologix Ethernet</option>
-              <option value="prologix_usb">Prologix USB</option>
+              <option value="simulated">Simulated Bench</option>
+              <option value="visa">Host VISA (GPIB / USBTMC / TCPIP)</option>
+              <option value="vxi11">VXI-11 LAN Gateway</option>
+              <option value="lxi_raw">LXI Raw TCP (5025)</option>
+              <option value="lxi_vxi11">LXI VXI-11 Direct (inst0)</option>
+              <option value="prologix_eth">Prologix GPIB-ETHERNET</option>
+              <option value="prologix_usb">Prologix GPIB-USB</option>
             </select>
           </div>
           <div class="field ep-visa"><label>VISA Resource</label><input id="cfgVisa" value="GPIB0::26::INSTR"></div>
           <div class="field ep-lan"><label>LAN Host</label><input id="cfgLanHost" value="192.0.2.26"></div>
-          <div class="field ep-port"><label>TCP Port</label><input id="cfgLanPort" type="number" value="1234"></div>
-          <div class="field ep-intf"><label>VXI-11 Interface</label><input id="cfgLanIntf" value="gpib0"></div>
+          <div class="field ep-port"><label>TCP Port</label><input id="cfgLanPort" type="number" min="1" max="65535" value="1234"></div>
+          <div class="field ep-intf"><label>VXI-11 Interface / Device</label><input id="cfgLanIntf" value="gpib0"></div>
           <div class="field ep-usb"><label>Serial Port</label><input id="cfgUsbPort" value="COM4"></div>
           <div class="field ep-pad"><label>GPIB PAD</label><input id="cfgGpibPad" type="number" min="1" max="30" value="26"></div>
         </div>
@@ -505,11 +507,17 @@ function populateSelect(id, items, selected) {
 function updateEpVisibility() {
   const k = document.getElementById('cfgEpKind').value;
   document.querySelectorAll('.ep-visa').forEach(e => e.style.display = k === 'visa' ? 'flex' : 'none');
-  document.querySelectorAll('.ep-lan').forEach(e => e.style.display = (k === 'vxi11' || k === 'prologix_eth') ? 'flex' : 'none');
-  document.querySelectorAll('.ep-port').forEach(e => e.style.display = k === 'prologix_eth' ? 'flex' : 'none');
-  document.querySelectorAll('.ep-intf').forEach(e => e.style.display = k === 'vxi11' ? 'flex' : 'none');
+  document.querySelectorAll('.ep-lan').forEach(e => e.style.display = (k === 'vxi11' || k === 'lxi_raw' || k === 'lxi_vxi11' || k === 'prologix_eth') ? 'flex' : 'none');
+  document.querySelectorAll('.ep-port').forEach(e => e.style.display = (k === 'prologix_eth' || k === 'lxi_raw') ? 'flex' : 'none');
+  document.querySelectorAll('.ep-intf').forEach(e => e.style.display = (k === 'vxi11' || k === 'lxi_vxi11') ? 'flex' : 'none');
   document.querySelectorAll('.ep-usb').forEach(e => e.style.display = k === 'prologix_usb' ? 'flex' : 'none');
-  document.querySelectorAll('.ep-pad').forEach(e => e.style.display = (k === 'prologix_eth' || k === 'prologix_usb') ? 'flex' : 'none');
+  document.querySelectorAll('.ep-pad').forEach(e => e.style.display = (k === 'vxi11' || k === 'prologix_eth' || k === 'prologix_usb') ? 'flex' : 'none');
+  const portEl = document.getElementById('cfgLanPort');
+  if (k === 'lxi_raw' && (!portEl.value || portEl.value === '1234')) portEl.value = '5025';
+  if (k === 'prologix_eth' && (!portEl.value || portEl.value === '5025')) portEl.value = '1234';
+  const intfEl = document.getElementById('cfgLanIntf');
+  if (k === 'lxi_vxi11' && (!intfEl.value || intfEl.value === 'gpib0')) intfEl.value = 'inst0';
+  if (k === 'vxi11' && (!intfEl.value || intfEl.value === 'inst0')) intfEl.value = 'gpib0';
 }
 
 function syncFormFromState(s) {
@@ -522,7 +530,7 @@ function syncFormFromState(s) {
   populateSelect('docFamily', s.meta.families, document.getElementById('docFamily').value || c.family);
 
   const ep = c.endpoint || {};
-  const epBackend = ep.backend || (ep.Simulated ? 'simulated' : ep.Visa ? 'visa' : ep.Vxi11Lan ? 'vxi11_lan' : ep.PrologixEthernet ? 'prologix_ethernet' : ep.PrologixUsb ? 'prologix_usb' : 'simulated');
+  const epBackend = ep.backend || (ep.Simulated ? 'simulated' : ep.Visa ? 'visa' : ep.Vxi11Lan ? 'vxi11_lan' : ep.LxiRaw ? 'lxi_raw' : ep.LxiVxi11 ? 'lxi_vxi11' : ep.PrologixEthernet ? 'prologix_ethernet' : ep.PrologixUsb ? 'prologix_usb' : 'simulated');
   if (epBackend === 'simulated') {
     document.getElementById('cfgEpKind').value = 'simulated';
     document.getElementById('cfgGpibPad').value = (ep.pad ?? (ep.Simulated && ep.Simulated.pad) ?? 26);
@@ -534,6 +542,14 @@ function syncFormFromState(s) {
     document.getElementById('cfgLanHost').value = (ep.host ?? (ep.Vxi11Lan && ep.Vxi11Lan.host) ?? '');
     document.getElementById('cfgLanIntf').value = (ep.interface ?? (ep.Vxi11Lan && ep.Vxi11Lan.interface) ?? 'gpib0');
     document.getElementById('cfgGpibPad').value = (ep.pad ?? (ep.Vxi11Lan && ep.Vxi11Lan.pad) ?? 26);
+  } else if (epBackend === 'lxi_raw') {
+    document.getElementById('cfgEpKind').value = 'lxi_raw';
+    document.getElementById('cfgLanHost').value = (ep.host ?? (ep.LxiRaw && ep.LxiRaw.host) ?? '');
+    document.getElementById('cfgLanPort').value = (ep.port ?? (ep.LxiRaw && ep.LxiRaw.port) ?? 5025);
+  } else if (epBackend === 'lxi_vxi11') {
+    document.getElementById('cfgEpKind').value = 'lxi_vxi11';
+    document.getElementById('cfgLanHost').value = (ep.host ?? (ep.LxiVxi11 && ep.LxiVxi11.host) ?? '');
+    document.getElementById('cfgLanIntf').value = (ep.device ?? (ep.LxiVxi11 && ep.LxiVxi11.device) ?? 'inst0');
   } else if (epBackend === 'prologix_ethernet') {
     document.getElementById('cfgEpKind').value = 'prologix_eth';
     document.getElementById('cfgLanHost').value = (ep.host ?? (ep.PrologixEthernet && ep.PrologixEthernet.host) ?? '');
@@ -590,6 +606,8 @@ function buildConfigFromForm() {
   if (k === 'simulated') c.endpoint = { backend: 'simulated', profile: c.family, pad };
   else if (k === 'visa') c.endpoint = { backend: 'visa', resource: document.getElementById('cfgVisa').value };
   else if (k === 'vxi11') c.endpoint = { backend: 'vxi11_lan', host: document.getElementById('cfgLanHost').value, interface: document.getElementById('cfgLanIntf').value || 'gpib0', pad, sad: null };
+  else if (k === 'lxi_raw') c.endpoint = { backend: 'lxi_raw', host: document.getElementById('cfgLanHost').value, port: parseInt(document.getElementById('cfgLanPort').value || '5025', 10), terminator: 'lf' };
+  else if (k === 'lxi_vxi11') c.endpoint = { backend: 'lxi_vxi11', host: document.getElementById('cfgLanHost').value, device: document.getElementById('cfgLanIntf').value || 'inst0' };
   else if (k === 'prologix_eth') c.endpoint = { backend: 'prologix_ethernet', host: document.getElementById('cfgLanHost').value, port: parseInt(document.getElementById('cfgLanPort').value || '1234', 10), pad, sad: null };
   else if (k === 'prologix_usb') c.endpoint = { backend: 'prologix_usb', port_name: document.getElementById('cfgUsbPort').value, baud_rate: 115200, pad, sad: null };
 
