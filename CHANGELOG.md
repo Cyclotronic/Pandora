@@ -4,6 +4,22 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.129] - 2026-12-26
+
+### Fixed
+- **Keithley 2400 Series SourceMeter Conformance (`pandora-instruments`, `pandora-core`, `pandora-transport`)**:
+  - Enforced strict 5-element `:READ?` reply validation (`V,I,R,T,STAT`) in `SmuProtocol::parse_keithley2400_read`, rejecting truncated 2-element replies so compliance status is never silently assumed false while permitting the documented `+9.91E37` unmeasured-function sentinel on the resistance field.
+  - Added deterministic sweep initialization (`*RST`, `:FORM:ELEM VOLT,CURR,RES,TIME,STAT`, `:SENS:FUNC:CONC ON`, `:SENS:FUNC:OFF:ALL`, `:SENS:FUNC:ON "VOLT","CURR"`, and explicit source/measure range setup) before energizing output.
+  - Added post-`:OUTP ON` interlock and output-state verification (`:OUTP:ENAB:TRIP?` and `:OUTP?`) and SCPI error-queue polling (`:SYST:ERR?`) across sweeps, hardware Delta-Mode steps, and emergency resets so refused levels (such as `-222`) or open output-enable interlocks abort immediately.
+  - Emitted documented Keithley 2430 pulse-mode commands (`:SOUR:FUNC:SHAP PULS` and `:SOUR:PULS:WIDT <seconds>`) when pulse mode is enabled.
+  - Routed secondary-unit commands in multi-unit Keithley 2400 stacks to the secondary unit's own GPIB primary address and dedicated guarded session rather than reusing unit 1's session.
+  - Corrected Keithley 2425/2430 power envelope limits to `110 W` and Keithley 2440 to `66 W` (matching Series 2400 Table 3-1), and enforced minimum compliance validation (`>= 0.1%` of measurement range).
+  - Enforced the `> 100 V` high-voltage unlock requirement in `WriteGate` (`SmuCharacterization`) for SCPI voltage compliance commands (`:SENS:VOLT:PROT`, `:SOUR:CURR:VLIM`) and TSP `.source.limitv`.
+- **Keithley 236 / 237 / 238 SMU Conformance (`pandora-instruments`, `pandora-core`)**:
+  - Separated the `G5` source `O` prefix (`compliance_hit`: source in compliance) from the measure `O` prefix (`measure_overflow`: measurement overlimit/overflow) so range overflows are no longer misreported as compliance hits.
+  - Added `U1X` error-status verification after output enable (`N1X`), after each source step in sweeps and hardware Delta-Mode, and during emergency resets so open-interlock / standby / illegal-command conditions abort immediately.
+  - Added 50 Hz mains line-cycle integration support (`S3X`, 20 ms) via `IntegrationTime::from_nplc_with_line_freq` and `line_freq_hz` configuration alongside 60 Hz (`S2X`, 16.67 ms).
+
 ## [0.6.128] - 2026-12-26
 
 ### Added

@@ -27,10 +27,18 @@ impl IntegrationTime {
 
     /// Maps a requested NPLC (assuming 60 Hz default) to the closest Keithley 237 `S` command.
     pub fn from_nplc(nplc: f64) -> Self {
+        Self::from_nplc_with_line_freq(nplc, 60.0)
+    }
+
+    /// Maps a requested NPLC and mains line frequency (50 Hz vs 60 Hz) to the closest
+    /// Keithley 236/237/238 `S` integration time command (`S0`..`S3`, Operator's Manual pp. 3-58, 3-68).
+    pub fn from_nplc_with_line_freq(nplc: f64, line_freq_hz: f64) -> Self {
         if nplc < 0.1 {
             Self::Fast416us
         } else if nplc < 0.5 {
             Self::Medium4ms
+        } else if line_freq_hz.is_finite() && line_freq_hz <= 55.0 {
+            Self::LineCycle50Hz
         } else {
             Self::LineCycle60Hz
         }
@@ -42,7 +50,10 @@ impl IntegrationTime {
 pub struct K237Reading {
     pub voltage_v: f64,
     pub current_a: f64,
+    /// `true` when the **source** prefix is `O` (source in compliance; Figure 3-3, p. 3-29).
     pub compliance_hit: bool,
+    /// `true` when the **measure** prefix is `O` (measurement overlimit, overflow at >112.5% of range, or sweep aborted; pp. 3-29, 3-34).
+    pub measure_overflow: bool,
 }
 
 /// Parses a Keithley 237 `U0X` identification string (e.g. `237A10`).
@@ -116,7 +127,8 @@ pub fn parse_g5_reading(reply: &str, source_mode: SmuSourceMode) -> Result<K237R
     Ok(K237Reading {
         voltage_v,
         current_a,
-        compliance_hit: src_over || meas_over,
+        compliance_hit: src_over,
+        measure_overflow: meas_over,
     })
 }
 

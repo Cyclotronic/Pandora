@@ -622,6 +622,10 @@ impl SmuInterlockState {
     }
 }
 
+fn default_smu_line_freq_hz() -> f64 {
+    60.0
+}
+
 /// Channel configuration issued before sourcing a sweep point.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SmuChannelSetup {
@@ -634,6 +638,9 @@ pub struct SmuChannelSetup {
     pub nplc: f64,
     pub pulse_mode: bool,
     pub pulse_width_ms: f64,
+    /// Mains line frequency in Hz (50.0 or 60.0), used for line-cycle integration selection (e.g. K237 `S3X` vs `S2X`).
+    #[serde(default = "default_smu_line_freq_hz")]
+    pub line_freq_hz: f64,
 }
 
 /// Single measured V/I operating point returned by an SMU channel.
@@ -773,10 +780,100 @@ impl SmuProtocol {
                 }
             }
         }
+        // Drain / verify the instrument error queue or error status word after reset.
+        match family {
+            SmuFamily::Keithley2400 | SmuFamily::Keithley6430 => {
+                let _ = Self::check_keithley2400_error_queue(session);
+            }
+            SmuFamily::Keithley236 | SmuFamily::Keithley237 | SmuFamily::Keithley238 => {
+                let _ = Self::check_keithley237_error_status(session, true);
+            }
+            _ => {}
+        }
         if let Some(err) = first_err {
             return Err(err);
         }
         Ok(())
+    }
+
+    /// Queries the Keithley 2400/6430 SCPI error queue (`:SYST:ERR?`) and returns an error if
+    /// any non-zero error code (e.g. `-222, Data out of range`) was recorded by the instrument.
+    pub fn check_keithley2400_error_queue(session: &mut dyn GpibSession) -> Result<(), String> {
+        let t = Duration::from_secs(3);
+        let mut errors = Vec::new();
+        for _ in 0..16 {
+            let reply = session
+                .query(":SYST:ERR?", t)
+                .map_err(|e| format!("Keithley 2400 :SYST:ERR? query failed: {e}"))?;
+            let trimmed = reply.trim();
+            let code_str = trimmed.split(',').next().unwrap_or(trimmed).trim();
+            let code = code_str
+                .parse::<i32>()
+                .map_err(|_| format!("Unparseable Keithley 2400 :SYST:ERR? reply: {reply:?}"))?;
+            if code == 0 {
+                break;
+            }
+            errors.push(trimmed.to_string());
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Keithley 2400 error queue reported: {}",
+                errors.join("; ")
+            ))
+        }
+    }
+
+    /// Verifies that Keithley 2400/6430 output actually enabled after `:OUTP ON` and that
+    /// the rear-panel output-enable interlock line is not open/tripped (`:OUTP:ENAB:TRIP?`, `:OUTP?`;
+    /// Series 2400 User's Manual pp. 13-6, 18-56).
+    pub fn verify_keithley2400_output_on(session: &mut dyn GpibSession) -> Result<(), String> {
+        let t = Duration::from_secs(3);
+        let trip_reply = session
+            .query(":OUTP:ENAB:TRIP?", t)
+            .map_err(|e| format!("Keithley 2400 :OUTP:ENAB:TRIP? query failed: {e}"))?;
+        let trip_norm = trip_reply.trim().to_ascii_uppercase();
+        if trip_norm == "1" || trip_norm == "+1" || trip_norm == "ON" {
+            return Err(
+                "Keithley 2400 output-enable interlock is open/tripped (:OUTP:ENAB:TRIP? = 1)"
+                    .to_string(),
+            );
+        }
+        let outp_reply = session
+            .query(":OUTP?", t)
+            .map_err(|e| format!("Keithley 2400 :OUTP? query failed: {e}"))?;
+        let outp_norm = outp_reply.trim().to_ascii_uppercase();
+        if outp_norm != "1" && outp_norm != "+1" && outp_norm != "ON" {
+            return Err(format!(
+                "Keithley 2400 output failed to turn ON (:OUTP? returned {outp_reply:?})"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Queries the Keithley 236/237/238 error status word (`U1X`) and returns an error if any
+    /// error bit is set (such as IDDC, IDDCO, Interlock Present, Illegal Range, or In Standby;
+    /// Operator's Manual pp. 3-12, 3-44).
+    pub fn check_keithley237_error_status(
+        session: &mut dyn GpibSession,
+        allow_standby: bool,
+    ) -> Result<(), String> {
+        let reply = session
+            .query("U1X", Duration::from_secs(3))
+            .map_err(|e| format!("Keithley 237 U1X error-status query failed: {e}"))?;
+        let active: Vec<&'static str> = keithley237::parse_u1_error_status(&reply)
+            .into_iter()
+            .filter(|desc| !(allow_standby && *desc == "In Standby"))
+            .collect();
+        if active.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Keithley 237 U1X reported error status: {}",
+                active.join(", ")
+            ))
+        }
     }
 
     /// Generates the OEM-accurate command sequence to configure a channel before output enable.
@@ -784,6 +881,8 @@ impl SmuProtocol {
         let mut cmds = Vec::new();
         match family {
             SmuFamily::Keithley2400 | SmuFamily::Keithley6430 => {
+                // Establish a deterministic known start state (Series 2400 User's Manual pp. 18-58, 18-59).
+                cmds.push("*RST".to_string());
                 let rsen = if cfg.sense_mode == SmuSenseMode::FourWireKelvin {
                     "ON"
                 } else {
@@ -793,24 +892,42 @@ impl SmuProtocol {
                 if family == SmuFamily::Keithley6430 && cfg.guard_enabled {
                     cmds.push(":SYST:GUAR CABL".to_string());
                 }
+                // Explicit 5-element data format and concurrent V+I measurement set.
+                cmds.push(":FORM:ELEM VOLT,CURR,RES,TIME,STAT".to_string());
+                cmds.push(":SENS:FUNC:CONC ON".to_string());
+                cmds.push(":SENS:FUNC:OFF:ALL".to_string());
+                cmds.push(":SENS:FUNC:ON \"VOLT\",\"CURR\"".to_string());
                 match cfg.source_mode {
                     SmuSourceMode::Voltage => {
                         cmds.push(":SOUR:FUNC VOLT".to_string());
                         cmds.push(":SOUR:VOLT:MODE FIXED".to_string());
-                        cmds.push(":SENS:FUNC \"CURR\"".to_string());
+                        cmds.push(":SOUR:VOLT:RANG:AUTO ON".to_string());
+                        cmds.push(":SENS:CURR:RANG:AUTO ON".to_string());
                         cmds.push(format!(
                             ":SENS:CURR:PROT {:.6E}",
                             cfg.compliance_limit.abs()
                         ));
                         cmds.push(format!(":SENS:CURR:NPLC {:.3}", cfg.nplc.clamp(0.01, 10.0)));
+                        if family == SmuFamily::Keithley2400 && cfg.pulse_mode {
+                            // Keithley 2430 Pulse Mode (User's Manual p. 18-69): 0.15 ms .. 5.0 ms.
+                            let width_s = (cfg.pulse_width_ms * 1e-3).clamp(1.5e-4, 5.0e-3);
+                            cmds.push(":SOUR:FUNC:SHAP PULS".to_string());
+                            cmds.push(format!(":SOUR:PULS:WIDT {width_s:.6}"));
+                        }
                         cmds.push(format!(":SOUR:VOLT:LEV {:.6}", cfg.source_level));
                     }
                     SmuSourceMode::Current => {
                         cmds.push(":SOUR:FUNC CURR".to_string());
                         cmds.push(":SOUR:CURR:MODE FIXED".to_string());
-                        cmds.push(":SENS:FUNC \"VOLT\"".to_string());
+                        cmds.push(":SOUR:CURR:RANG:AUTO ON".to_string());
+                        cmds.push(":SENS:VOLT:RANG:AUTO ON".to_string());
                         cmds.push(format!(":SENS:VOLT:PROT {:.4}", cfg.compliance_limit.abs()));
                         cmds.push(format!(":SENS:VOLT:NPLC {:.3}", cfg.nplc.clamp(0.01, 10.0)));
+                        if family == SmuFamily::Keithley2400 && cfg.pulse_mode {
+                            let width_s = (cfg.pulse_width_ms * 1e-3).clamp(1.5e-4, 5.0e-3);
+                            cmds.push(":SOUR:FUNC:SHAP PULS".to_string());
+                            cmds.push(format!(":SOUR:PULS:WIDT {width_s:.6}"));
+                        }
                         cmds.push(format!(":SOUR:CURR:LEV {:.6E}", cfg.source_level));
                     }
                 }
@@ -1091,8 +1208,11 @@ impl SmuProtocol {
             ));
         }
         let parts: Vec<&str> = trimmed.split(',').collect();
-        if parts.len() < 2 {
-            return Err(format!("Unexpected Keithley 2400 :READ? reply: {reply:?}"));
+        if parts.len() != 5 {
+            return Err(format!(
+                "Expected 5-element Keithley 2400 :READ? reply (V,I,R,T,STAT), got {} element(s): {reply:?}",
+                parts.len()
+            ));
         }
         let v = parts[0]
             .trim()
@@ -1102,7 +1222,15 @@ impl SmuProtocol {
             .trim()
             .parse::<f64>()
             .map_err(|e| format!("Invalid K2400 current: {e}"))?;
-        if !v.is_finite() || !i.is_finite() {
+        let r = parts[2]
+            .trim()
+            .parse::<f64>()
+            .map_err(|e| format!("Invalid K2400 resistance field: {e}"))?;
+        let t = parts[3]
+            .trim()
+            .parse::<f64>()
+            .map_err(|e| format!("Invalid K2400 timestamp field: {e}"))?;
+        if !v.is_finite() || !i.is_finite() || !r.is_finite() || !t.is_finite() {
             return Err(format!(
                 "Non-finite Keithley 2400 :READ? measurement: {reply:?}"
             ));
@@ -1115,20 +1243,16 @@ impl SmuProtocol {
         // Bit 3 (0x08) in status word indicates real compliance hit on Keithley 2400.
         // Reject non-finite or overload status words so they cannot saturate to u64::MAX
         // and masquerade as a compliance hit.
-        let compliance = if let Some(stat_raw) = parts.get(4) {
-            let bits = stat_raw
-                .trim()
-                .parse::<f64>()
-                .map_err(|e| format!("Invalid K2400 status word: {e}"))?;
-            if !bits.is_finite() || bits < 0.0 || bits >= SMU_OVERLOAD_THRESHOLD {
-                return Err(format!(
-                    "Invalid or overload K2400 status word in :READ? reply: {reply:?}"
-                ));
-            }
-            ((bits as u64) & 0x08) != 0
-        } else {
-            false
-        };
+        let bits = parts[4]
+            .trim()
+            .parse::<f64>()
+            .map_err(|e| format!("Invalid K2400 status word: {e}"))?;
+        if !bits.is_finite() || bits < 0.0 || bits >= SMU_OVERLOAD_THRESHOLD {
+            return Err(format!(
+                "Invalid or overload K2400 status word in :READ? reply: {reply:?}"
+            ));
+        }
+        let compliance = ((bits as u64) & 0x08) != 0;
         Ok((v, i, compliance))
     }
 
@@ -1402,6 +1526,7 @@ mod tests {
                 nplc: 1.0,
                 pulse_mode: false,
                 pulse_width_ms: 0.0,
+                line_freq_hz: 60.0,
             };
             for fam in [
                 SmuFamily::Keithley2400,
@@ -1435,6 +1560,7 @@ mod tests {
             nplc: 1.0,
             pulse_mode: false,
             pulse_width_ms: 0.0,
+            line_freq_hz: 60.0,
         };
         assert_eq!(
             SmuProtocol::set_source_level_command(SmuFamily::Keithley2400, &k2400_v),
@@ -1477,5 +1603,87 @@ mod tests {
         assert!(SmuProtocol::parse_single_scpi_reading("1.0E").is_err());
         assert!(SmuProtocol::parse_single_scpi_reading("NaN").is_err());
         assert!(SmuProtocol::parse_single_scpi_reading("\x07").is_err());
+    }
+
+    #[test]
+    fn k2400_conformance_start_state_pulse_limits_and_five_field_read() {
+        // 2-element reply must be rejected (never silently assume compliance = false)
+        assert!(SmuProtocol::parse_keithley2400_read("+1.000000E+00,+1.000000E-03").is_err());
+        // 5-element reply with unmeasured resistance sentinel (+9.91E37) on field 2 is valid
+        let (v, i, comp) = SmuProtocol::parse_keithley2400_read(
+            "+1.000000E+00,+1.000000E-03,+9.910000E+37,+0.123,+0.0",
+        )
+        .unwrap();
+        assert!((v - 1.0).abs() < 1e-9);
+        assert!((i - 1e-3).abs() < 1e-9);
+        assert!(!comp);
+
+        // Known start state (*RST, :FORM:ELEM, :SENS:FUNC:CONC, range) + 2430 pulse commands
+        let dc_setup = SmuChannelSetup {
+            channel_id: 1,
+            source_mode: SmuSourceMode::Voltage,
+            source_level: 10.0,
+            compliance_limit: 0.05,
+            sense_mode: SmuSenseMode::FourWireKelvin,
+            guard_enabled: false,
+            nplc: 1.0,
+            pulse_mode: false,
+            pulse_width_ms: 1.0,
+            line_freq_hz: 60.0,
+        };
+        let dc_cmds = SmuProtocol::configure_channel_commands(SmuFamily::Keithley2400, &dc_setup);
+        assert_eq!(dc_cmds[0], "*RST");
+        assert!(dc_cmds
+            .iter()
+            .any(|c| c == ":FORM:ELEM VOLT,CURR,RES,TIME,STAT"));
+        assert!(dc_cmds.iter().any(|c| c == ":SENS:FUNC:CONC ON"));
+        assert!(dc_cmds.iter().any(|c| c == ":SOUR:VOLT:RANG:AUTO ON"));
+        assert!(!dc_cmds.iter().any(|c| c.contains("SHAP PULS")));
+
+        let pulse_setup = SmuChannelSetup {
+            pulse_mode: true,
+            pulse_width_ms: 2.5,
+            ..dc_setup
+        };
+        let pulse_cmds =
+            SmuProtocol::configure_channel_commands(SmuFamily::Keithley2400, &pulse_setup);
+        assert!(pulse_cmds.iter().any(|c| c == ":SOUR:FUNC:SHAP PULS"));
+        assert!(pulse_cmds.iter().any(|c| c == ":SOUR:PULS:WIDT 0.002500"));
+
+        // Documented power envelopes (Table 3-1): 2425/2430 = 110 W, 2440 = 66 W
+        assert_eq!(Keithley2400Model::K2425.envelope().max_power_w, 110.0);
+        assert_eq!(Keithley2400Model::K2430.envelope().max_power_w, 110.0);
+        assert_eq!(Keithley2400Model::K2440.envelope().max_power_w, 66.0);
+        assert!(Keithley2400Model::K2425
+            .envelope()
+            .validate_operating_point(105.0, 1.04)
+            .is_ok());
+        assert!(Keithley2400Model::K2440
+            .envelope()
+            .validate_operating_point(40.0, 1.6)
+            .is_ok());
+
+        // Minimum compliance = 0.1% of active measurement range
+        assert!(
+            (Keithley2400Model::K2400.min_compliance_limit(SmuSourceMode::Voltage, None) - 1e-9)
+                .abs()
+                < 1e-15
+        );
+        assert!(
+            (Keithley2400Model::K2425.min_compliance_limit(SmuSourceMode::Voltage, None) - 1e-8)
+                .abs()
+                < 1e-15
+        );
+        assert!(
+            (Keithley2400Model::K2400.min_compliance_limit(SmuSourceMode::Current, None) - 2e-4)
+                .abs()
+                < 1e-12
+        );
+        assert!(
+            (Keithley2400Model::K2400.min_compliance_limit(SmuSourceMode::Voltage, Some(0.1))
+                - 1e-4)
+                .abs()
+                < 1e-12
+        );
     }
 }

@@ -145,6 +145,10 @@ impl SweepScale {
     }
 }
 
+fn default_sweep_line_freq_hz() -> f64 {
+    60.0
+}
+
 /// Primary sweep channel configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViPrimarySweepConfig {
@@ -161,6 +165,9 @@ pub struct ViPrimarySweepConfig {
     pub settling_ms: u32,
     pub pulse_mode: bool,
     pub pulse_width_ms: f64,
+    /// Mains line frequency in Hz (50.0 or 60.0) for line-cycle integration selection (e.g. K237 `S3X` vs `S2X`).
+    #[serde(default = "default_sweep_line_freq_hz")]
+    pub line_freq_hz: f64,
 }
 
 /// Secondary step/bias channel configuration for 3-terminal transistor families.
@@ -1658,6 +1665,7 @@ impl ViTracerConfig {
                 settling_ms: 5,
                 pulse_mode: false,
                 pulse_width_ms: 1.0,
+                line_freq_hz: 60.0,
             },
             secondary: sec,
             allow_hv_above_100v: false,
@@ -1998,6 +2006,31 @@ impl ViTracerConfig {
                 p_ch.channel_id
             )));
         }
+        // Keithley 2400 series minimum compliance (Series 2400 User's Manual p. 18-68):
+        // compliance cannot be set below 0.1% of the active measurement range.
+        if self.family == SmuFamily::Keithley2400 {
+            let unit_model = self
+                .k2400_series
+                .units
+                .get(self.primary.channel_id.saturating_sub(1) as usize)
+                .map(|u| u.model)
+                .unwrap_or_default();
+            let min_comp = unit_model.min_compliance_limit(self.primary.source_mode, None);
+            if !self.primary.compliance_limit.is_finite()
+                || self.primary.compliance_limit.abs() < min_comp * (1.0 - 1e-9)
+            {
+                let unit_sym = match self.primary.source_mode {
+                    SmuSourceMode::Voltage => "A",
+                    SmuSourceMode::Current => "V",
+                };
+                issues.push(ViValidationIssue::error(format!(
+                    "Primary CH{} (Keithley {}): compliance {:.3E} {unit_sym} is below minimum 0.1% of measurement range ({min_comp:.3E} {unit_sym}).",
+                    p_ch.channel_id,
+                    unit_model.short_code(),
+                    self.primary.compliance_limit
+                )));
+            }
+        }
         if peak_v > 100.0 && !self.allow_hv_above_100v {
             issues.push(ViValidationIssue::error(format!(
                 "Primary sweep reaches {peak_v:.1} V (> 100 V). Enable explicit High-Voltage Unlock before launching."
@@ -2068,6 +2101,29 @@ impl ViTracerConfig {
                         "Secondary CH{}: {msg}",
                         s_ch.channel_id
                     )));
+                }
+                if self.family == SmuFamily::Keithley2400 {
+                    let sec_model = self
+                        .k2400_series
+                        .units
+                        .get(self.secondary.channel_id.saturating_sub(1) as usize)
+                        .map(|u| u.model)
+                        .unwrap_or_default();
+                    let min_comp = sec_model.min_compliance_limit(self.secondary.source_mode, None);
+                    if !self.secondary.compliance_limit.is_finite()
+                        || self.secondary.compliance_limit.abs() < min_comp * (1.0 - 1e-9)
+                    {
+                        let unit_sym = match self.secondary.source_mode {
+                            SmuSourceMode::Voltage => "A",
+                            SmuSourceMode::Current => "V",
+                        };
+                        issues.push(ViValidationIssue::error(format!(
+                            "Secondary CH{} (Keithley {}): compliance {:.3E} {unit_sym} is below minimum 0.1% of measurement range ({min_comp:.3E} {unit_sym}).",
+                            s_ch.channel_id,
+                            sec_model.short_code(),
+                            self.secondary.compliance_limit
+                        )));
+                    }
                 }
             }
         }
@@ -3146,6 +3202,114 @@ fn format_step_label(
     }
 }
 
+/// Derives the endpoint for a secondary Keithley 2400 stack unit using that unit's own
+/// configured GPIB primary address (Series 2400 User's Manual p. 14-3).
+pub fn resolve_secondary_k2400_endpoint(cfg: &ViTracerConfig) -> EndpointConfig {
+    let sec_pad = cfg
+        .k2400_series
+        .units
+        .get(cfg.secondary.channel_id.saturating_sub(1) as usize)
+        .map(|u| u.gpib_pad);
+    // If an explicit SecondaryStep instrument instance is configured, prefer its endpoint.
+    if let Some(inst) = cfg
+        .instruments
+        .iter()
+        .find(|i| i.enabled && i.role == PpaInstrumentRole::SecondaryStep)
+    {
+        return inst.endpoint.clone();
+    }
+    let Some(pad) = sec_pad else {
+        return cfg.endpoint.clone();
+    };
+    endpoint_with_gpib_pad(&cfg.endpoint, pad)
+}
+
+fn endpoint_with_gpib_pad(base: &EndpointConfig, pad: u8) -> EndpointConfig {
+    match base {
+        EndpointConfig::Vxi11Lan {
+            host,
+            interface,
+            sad,
+            ..
+        } => EndpointConfig::Vxi11Lan {
+            host: host.clone(),
+            interface: interface.clone(),
+            pad,
+            sad: *sad,
+        },
+        EndpointConfig::PrologixEthernet {
+            host, port, sad, ..
+        } => EndpointConfig::PrologixEthernet {
+            host: host.clone(),
+            port: *port,
+            pad,
+            sad: *sad,
+        },
+        EndpointConfig::PrologixUsb {
+            port_name,
+            baud_rate,
+            sad,
+            ..
+        } => EndpointConfig::PrologixUsb {
+            port_name: port_name.clone(),
+            baud_rate: *baud_rate,
+            pad,
+            sad: *sad,
+        },
+        EndpointConfig::Visa { resource } => {
+            // Rewrite `GPIB0::<old_pad>::INSTR` or `...::gpib0,<old_pad>::INSTR`
+            let rewritten = if let Some((head, tail)) = resource.split_once("::") {
+                if let Some((_, rest)) = tail.split_once("::") {
+                    format!("{head}::{pad}::{rest}")
+                } else {
+                    format!("GPIB0::{pad}::INSTR")
+                }
+            } else {
+                format!("GPIB0::{pad}::INSTR")
+            };
+            EndpointConfig::Visa {
+                resource: rewritten,
+            }
+        }
+        EndpointConfig::Simulated { profile, .. } => EndpointConfig::Simulated {
+            profile: profile.clone(),
+            pad,
+        },
+        other => other.clone(),
+    }
+}
+
+fn check_smu_post_output_on(
+    family: SmuFamily,
+    guard: &mut SmuOutputGuard<'_>,
+) -> Result<(), String> {
+    match family {
+        SmuFamily::Keithley2400 | SmuFamily::Keithley6430 => {
+            SmuProtocol::verify_keithley2400_output_on(guard.session_mut())?;
+            SmuProtocol::check_keithley2400_error_queue(guard.session_mut())
+        }
+        SmuFamily::Keithley236 | SmuFamily::Keithley237 | SmuFamily::Keithley238 => {
+            SmuProtocol::check_keithley237_error_status(guard.session_mut(), false)
+        }
+        _ => Ok(()),
+    }
+}
+
+fn check_smu_post_step_errors(
+    family: SmuFamily,
+    guard: &mut SmuOutputGuard<'_>,
+) -> Result<(), String> {
+    match family {
+        SmuFamily::Keithley2400 | SmuFamily::Keithley6430 => {
+            SmuProtocol::check_keithley2400_error_queue(guard.session_mut())
+        }
+        SmuFamily::Keithley236 | SmuFamily::Keithley237 | SmuFamily::Keithley238 => {
+            SmuProtocol::check_keithley237_error_status(guard.session_mut(), false)
+        }
+        _ => Ok(()),
+    }
+}
+
 fn execute_sweep(
     run_id: u64,
     cfg: ViTracerConfig,
@@ -3187,6 +3351,39 @@ fn execute_sweep(
         }
     };
 
+    let secondary_uses_separate_unit =
+        cfg.secondary.enabled && cfg.family == SmuFamily::Keithley2400;
+    let secondary_endpoint = if secondary_uses_separate_unit {
+        resolve_secondary_k2400_endpoint(&cfg)
+    } else {
+        cfg.endpoint.clone()
+    };
+    let mut live_secondary_session = if !secondary_uses_separate_unit
+        || matches!(secondary_endpoint, EndpointConfig::Simulated { .. })
+    {
+        None
+    } else {
+        let hub = TransportHub::new();
+        match hub.open_session(
+            &format!(
+                "{} (Unit {})",
+                cfg.family.short_label(),
+                cfg.secondary.channel_id
+            ),
+            secondary_endpoint.clone(),
+            gate_mode,
+        ) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                let _ = ev_tx.send(ViTracerEvent::Error(format!(
+                    "Unable to open secondary SMU unit connection ({}): {e}",
+                    secondary_endpoint.bus_summary()
+                )));
+                return;
+            }
+        }
+    };
+
     let started_at = Utc::now();
     let _ = ev_tx.send(ViTracerEvent::RunStarted {
         run_id,
@@ -3199,8 +3396,10 @@ fn execute_sweep(
     let mut aborted = false;
     let mut sample_counter = 0usize;
 
-    let mut run_inner = |guard: Option<&mut SmuOutputGuard<'_>>| {
+    let mut run_inner = |guard: Option<&mut SmuOutputGuard<'_>>,
+                         sec_guard: Option<&mut SmuOutputGuard<'_>>| {
         let mut guard = guard;
+        let mut sec_guard = sec_guard;
         for (t_idx, &step_v) in step_vals.iter().enumerate() {
             if stop.load(Ordering::SeqCst) {
                 aborted = true;
@@ -3230,22 +3429,28 @@ fn execute_sweep(
                     nplc: cfg.primary.nplc,
                     pulse_mode: false,
                     pulse_width_ms: 1.0,
+                    line_freq_hz: cfg.primary.line_freq_hz,
+                };
+                let sec_ep = if secondary_uses_separate_unit {
+                    &secondary_endpoint
+                } else {
+                    &cfg.endpoint
                 };
                 for c in SmuProtocol::configure_channel_commands(cfg.family, &sec_setup) {
-                    emit_bus(
-                        ev_tx,
-                        bus_seq,
-                        cfg.family,
-                        &cfg.endpoint,
-                        BusDirection::Tx,
-                        &c,
-                    );
-                    if let Some(g) = guard.as_deref_mut() {
-                        if let Err(e) = g.session_mut().write(&c, Duration::from_secs(3)) {
-                            let _ = ev_tx.send(ViTracerEvent::Error(e.to_string()));
-                            aborted = true;
-                            return;
-                        }
+                    emit_bus(ev_tx, bus_seq, cfg.family, sec_ep, BusDirection::Tx, &c);
+                    let write_res = if secondary_uses_separate_unit {
+                        sec_guard
+                            .as_deref_mut()
+                            .map(|g| g.session_mut().write(&c, Duration::from_secs(3)))
+                    } else {
+                        guard
+                            .as_deref_mut()
+                            .map(|g| g.session_mut().write(&c, Duration::from_secs(3)))
+                    };
+                    if let Some(Err(e)) = write_res {
+                        let _ = ev_tx.send(ViTracerEvent::Error(e.to_string()));
+                        aborted = true;
+                        return;
                     }
                 }
                 let on_cmd = SmuProtocol::output_on_command(cfg.family, cfg.secondary.channel_id);
@@ -3253,16 +3458,31 @@ fn execute_sweep(
                     ev_tx,
                     bus_seq,
                     cfg.family,
-                    &cfg.endpoint,
+                    sec_ep,
                     BusDirection::Tx,
                     &on_cmd,
                 );
-                if let Some(g) = guard.as_deref_mut() {
-                    if let Err(e) = g.session_mut().write(&on_cmd, Duration::from_secs(3)) {
-                        let _ = ev_tx.send(ViTracerEvent::Error(e.to_string()));
-                        aborted = true;
-                        return;
-                    }
+                let on_res: Option<Result<(), String>> = if secondary_uses_separate_unit {
+                    sec_guard.as_deref_mut().map(|g| {
+                        g.session_mut()
+                            .write(&on_cmd, Duration::from_secs(3))
+                            .map_err(|e| e.to_string())?;
+                        check_smu_post_output_on(cfg.family, g)
+                    })
+                } else {
+                    guard.as_deref_mut().map(|g| {
+                        g.session_mut()
+                            .write(&on_cmd, Duration::from_secs(3))
+                            .map_err(|e| e.to_string())?;
+                        check_smu_post_output_on(cfg.family, g)
+                    })
+                };
+                if let Some(Err(e)) = on_res {
+                    let _ = ev_tx.send(ViTracerEvent::Error(format!(
+                        "Secondary SMU output verification failed: {e}"
+                    )));
+                    aborted = true;
+                    return;
                 }
             }
 
@@ -3282,6 +3502,7 @@ fn execute_sweep(
                     nplc: cfg.primary.nplc,
                     pulse_mode: cfg.primary.pulse_mode,
                     pulse_width_ms: cfg.primary.pulse_width_ms,
+                    line_freq_hz: cfg.primary.line_freq_hz,
                 };
                 if p_idx == 0 {
                     let init_cmds = if cfg.family == SmuFamily::Keithley2450Series {
@@ -3325,6 +3546,13 @@ fn execute_sweep(
                             aborted = true;
                             return;
                         }
+                        if let Err(e) = check_smu_post_output_on(cfg.family, g) {
+                            let _ = ev_tx.send(ViTracerEvent::Error(format!(
+                                "Primary SMU output verification failed: {e}"
+                            )));
+                            aborted = true;
+                            return;
+                        }
                     }
                 } else {
                     let level_cmd = if cfg.family == SmuFamily::Keithley2450Series {
@@ -3343,6 +3571,21 @@ fn execute_sweep(
                     if let Some(g) = guard.as_deref_mut() {
                         if let Err(e) = g.session_mut().write(&level_cmd, Duration::from_secs(3)) {
                             let _ = ev_tx.send(ViTracerEvent::Error(e.to_string()));
+                            aborted = true;
+                            return;
+                        }
+                        if let Err(e) = check_smu_post_step_errors(cfg.family, g) {
+                            if !points.is_empty() {
+                                traces.push(ViCurveTrace {
+                                    trace_idx: t_idx,
+                                    step_value: step_v,
+                                    label,
+                                    points,
+                                });
+                            }
+                            let _ = ev_tx.send(ViTracerEvent::Error(format!(
+                                "SMU refused source step at trace {t_idx} point {p_idx} (level {level}): {e}"
+                            )));
                             aborted = true;
                             return;
                         }
@@ -3431,6 +3674,21 @@ fn execute_sweep(
                                     g.session_mut().write(&level_cmd, Duration::from_secs(3))
                                 {
                                     let _ = ev_tx.send(ViTracerEvent::Error(e.to_string()));
+                                    aborted = true;
+                                    return;
+                                }
+                                if let Err(e) = check_smu_post_step_errors(cfg.family, g) {
+                                    if !points.is_empty() {
+                                        traces.push(ViCurveTrace {
+                                            trace_idx: t_idx,
+                                            step_value: step_v,
+                                            label,
+                                            points,
+                                        });
+                                    }
+                                    let _ = ev_tx.send(ViTracerEvent::Error(format!(
+                                        "Delta-Mode source error at trace {t_idx} point {p_idx}: {e}"
+                                    )));
                                     aborted = true;
                                     return;
                                 }
@@ -3563,7 +3821,15 @@ fn execute_sweep(
                                 &reply,
                                 cfg.primary.source_mode,
                             )
-                            .map(|r| (r.voltage_v, r.current_a, r.compliance_hit))
+                            .and_then(|r| {
+                                if r.measure_overflow && !r.compliance_hit {
+                                    Err(format!(
+                                        "Keithley 237 measurement overflow/overlimit (measure 'O' prefix, not compliance): {reply:?}"
+                                    ))
+                                } else {
+                                    Ok((r.voltage_v, r.current_a, r.compliance_hit))
+                                }
+                            })
                         }
                         SmuFamily::KeysightU2722A
                         | SmuFamily::Hp4142B
@@ -3636,10 +3902,16 @@ fn execute_sweep(
 
     if let Some(mut sess) = live_session.take() {
         let mut guard = SmuOutputGuard::new(sess.as_mut(), cfg.family);
-        run_inner(Some(&mut guard));
+        if let Some(mut sec_sess) = live_secondary_session.take() {
+            let mut sec_guard = SmuOutputGuard::new(sec_sess.as_mut(), cfg.family);
+            run_inner(Some(&mut guard), Some(&mut sec_guard));
+            let _ = sec_guard.disarm_and_turn_off();
+        } else {
+            run_inner(Some(&mut guard), None);
+        }
         let _ = guard.disarm_and_turn_off();
     } else {
-        run_inner(None);
+        run_inner(None, None);
     }
 
     for c in SmuProtocol::emergency_off_commands(cfg.family) {
@@ -3829,6 +4101,15 @@ mod tests {
                             };
                             let _ = writer.write_all(resp.as_bytes());
                             let _ = writer.flush();
+                        } else if cmd == ":OUTP:ENAB:TRIP?" {
+                            let _ = writer.write_all(b"0\n");
+                            let _ = writer.flush();
+                        } else if cmd == ":OUTP?" {
+                            let _ = writer.write_all(b"1\n");
+                            let _ = writer.flush();
+                        } else if cmd == ":SYST:ERR?" {
+                            let _ = writer.write_all(b"0,\"No error\"\n");
+                            let _ = writer.flush();
                         }
                         line.clear();
                     }
@@ -3892,6 +4173,199 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn k2400_sweep_aborts_on_error_queue_and_interlock_and_validates_min_compliance() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        // 1. Minimum compliance validation rejects 0 and sub-0.1%-of-min-range values
+        let mut cfg_min = ViTracerConfig::preset_for(
+            SmuFamily::Keithley2400,
+            ViTestTopology::TwoTerminalResistor,
+        );
+        cfg_min.primary.compliance_limit = 0.0;
+        assert!(cfg_min
+            .validate()
+            .iter()
+            .any(|i| i.is_error && i.message.contains("0.1%")));
+
+        // 2. Secondary unit in multi-unit K2400 stack resolves to Unit 2's GPIB PAD
+        let mut cfg_stack = ViTracerConfig::preset_for(
+            SmuFamily::Keithley2400,
+            ViTestTopology::ThreeTerminalBjtOutput,
+        );
+        cfg_stack.endpoint = EndpointConfig::Vxi11Lan {
+            host: "192.0.2.10".to_string(),
+            interface: "gpib0".to_string(),
+            pad: 24,
+            sad: None,
+        };
+        cfg_stack.k2400_series.units = vec![
+            pandora_instruments::smu::Keithley2400UnitConfig {
+                unit_index: 1,
+                model: pandora_instruments::smu::Keithley2400Model::K2400,
+                gpib_pad: 24,
+            },
+            pandora_instruments::smu::Keithley2400UnitConfig {
+                unit_index: 2,
+                model: pandora_instruments::smu::Keithley2400Model::K2400,
+                gpib_pad: 25,
+            },
+        ];
+        cfg_stack.secondary.enabled = true;
+        cfg_stack.secondary.channel_id = 2;
+        let sec_ep = resolve_secondary_k2400_endpoint(&cfg_stack);
+        assert!(matches!(sec_ep, EndpointConfig::Vxi11Lan { pad: 25, .. }));
+
+        // 3. Loopback test: K2400 interlock open (:OUTP:ENAB:TRIP? = 1) aborts before :READ?
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let srv = std::thread::spawn(move || {
+                if let Ok((stream, _)) = listener.accept() {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                    let mut writer = stream.try_clone().unwrap();
+                    let mut reader = BufReader::new(stream);
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                        let cmd = line.trim();
+                        if cmd == ":OUTP:ENAB:TRIP?" {
+                            let _ = writer.write_all(b"1\n");
+                            let _ = writer.flush();
+                        }
+                        line.clear();
+                    }
+                }
+            });
+            let mut cfg = ViTracerConfig::preset_for(
+                SmuFamily::Keithley2400,
+                ViTestTopology::TwoTerminalResistor,
+            );
+            cfg.endpoint = EndpointConfig::LxiRaw {
+                host: "127.0.0.1".to_string(),
+                port,
+                terminator: pandora_transport::LxiTerminator::Lf,
+            };
+            cfg.primary.points = 3;
+            let (ev_tx, ev_rx) = unbounded();
+            let stop = AtomicBool::new(false);
+            let mut bus_seq = 1u64;
+            execute_sweep(1, cfg, &ev_tx, &stop, &mut bus_seq);
+            drop(ev_tx);
+            let _ = srv.join();
+            let events: Vec<_> = ev_rx.iter().collect();
+            assert!(events
+                .iter()
+                .any(|e| matches!(e, ViTracerEvent::Error(m) if m.contains("interlock"))));
+            assert!(events.iter().any(|e| matches!(e, ViTracerEvent::RunFinished { aborted: true, family, .. } if family.extracted.total_points == 0)));
+        }
+
+        // 4. Loopback test: K2400 error queue (-222) on step aborts immediately
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let srv = std::thread::spawn(move || {
+                if let Ok((stream, _)) = listener.accept() {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                    let mut writer = stream.try_clone().unwrap();
+                    let mut reader = BufReader::new(stream);
+                    let mut err_queries = 0usize;
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                        let cmd = line.trim();
+                        if cmd == ":OUTP:ENAB:TRIP?" {
+                            let _ = writer.write_all(b"0\n");
+                            let _ = writer.flush();
+                        } else if cmd == ":OUTP?" {
+                            let _ = writer.write_all(b"1\n");
+                            let _ = writer.flush();
+                        } else if cmd == ":SYST:ERR?" {
+                            err_queries += 1;
+                            let resp = if err_queries == 2 {
+                                "-222,\"Parameter data out of range\"\n"
+                            } else {
+                                "0,\"No error\"\n"
+                            };
+                            let _ = writer.write_all(resp.as_bytes());
+                            let _ = writer.flush();
+                        } else if cmd == ":READ?" {
+                            let _ = writer
+                                .write_all(b"+0.100000E+00,+1.000000E-04,+1.000E+03,+1.0,+0.0\n");
+                            let _ = writer.flush();
+                        }
+                        line.clear();
+                    }
+                }
+            });
+            let mut cfg = ViTracerConfig::preset_for(
+                SmuFamily::Keithley2400,
+                ViTestTopology::TwoTerminalResistor,
+            );
+            cfg.endpoint = EndpointConfig::LxiRaw {
+                host: "127.0.0.1".to_string(),
+                port,
+                terminator: pandora_transport::LxiTerminator::Lf,
+            };
+            cfg.primary.points = 4;
+            let (ev_tx, ev_rx) = unbounded();
+            let stop = AtomicBool::new(false);
+            let mut bus_seq = 1u64;
+            execute_sweep(1, cfg, &ev_tx, &stop, &mut bus_seq);
+            drop(ev_tx);
+            let _ = srv.join();
+            let events: Vec<_> = ev_rx.iter().collect();
+            assert!(events
+                .iter()
+                .any(|e| matches!(e, ViTracerEvent::Error(m) if m.contains("-222"))));
+            assert!(events.iter().any(|e| matches!(e, ViTracerEvent::RunFinished { aborted: true, family, .. } if family.extracted.total_points == 1)));
+        }
+    }
+
+    #[test]
+    fn k237_sweep_checks_u1x_interlock_and_distinguishes_measure_overflow() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                let mut writer = stream.try_clone().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let cmd = line.trim();
+                    if cmd == "U1X" {
+                        // Bit 3 = Interlock Present (Open), Bit 10 = In Standby
+                        let _ = writer.write_all(b"ERS00010000001000000000000000\n");
+                        let _ = writer.flush();
+                    }
+                    line.clear();
+                }
+            }
+        });
+        let mut cfg =
+            ViTracerConfig::preset_for(SmuFamily::Keithley237, ViTestTopology::TwoTerminalResistor);
+        cfg.endpoint = EndpointConfig::LxiRaw {
+            host: "127.0.0.1".to_string(),
+            port,
+            terminator: pandora_transport::LxiTerminator::Lf,
+        };
+        cfg.primary.points = 3;
+        let (ev_tx, ev_rx) = unbounded();
+        let stop = AtomicBool::new(false);
+        let mut bus_seq = 1u64;
+        execute_sweep(1, cfg, &ev_tx, &stop, &mut bus_seq);
+        drop(ev_tx);
+        let _ = srv.join();
+        let events: Vec<_> = ev_rx.iter().collect();
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, ViTracerEvent::Error(m) if m.contains("Interlock"))));
+        assert!(events.iter().any(|e| matches!(e, ViTracerEvent::RunFinished { aborted: true, family, .. } if family.extracted.total_points == 0)));
     }
 
     #[test]

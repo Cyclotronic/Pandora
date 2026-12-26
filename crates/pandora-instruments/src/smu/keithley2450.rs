@@ -522,6 +522,7 @@ mod tests {
             nplc: 1.0,
             pulse_mode: false,
             pulse_width_ms: 1.0,
+            line_freq_hz: 60.0,
         };
         let gate_lv = WriteGateMode::SmuCharacterization {
             allow_hv_above_100v: false,

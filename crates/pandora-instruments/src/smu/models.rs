@@ -53,9 +53,9 @@ impl Keithley2400Model {
             Self::K2401 => "2401 LV (±21 V / ±1.05 A, 22 W)",
             Self::K2410 => "2410 HV (±1100 V / ±1.05 A, 22 W)",
             Self::K2420 => "2420 HC (±63 V / ±3.15 A, 66 W)",
-            Self::K2425 => "2425 (±105 V / ±3.15 A, 100 W)",
+            Self::K2425 => "2425 (±105 V / ±3.15 A, 110 W)",
             Self::K2430 => "2430 Pulse (±105 V / ±3.15 A DC / 10.5 A Pulse)",
-            Self::K2440 => "2440 5A (±42 V / ±5.25 A, 50 W)",
+            Self::K2440 => "2440 5A (±42 V / ±5.25 A, 66 W)",
             Self::K2450 => "2450 Touch (±210 V / ±1.05 A, 10 fA)",
             Self::K2460 => "2460 HC Touch (±105 V / ±7.35 A, 100 W)",
             Self::K2461 => "2461 Pulse Touch (±105 V / ±7.35 A DC / 10.5 A Pulse)",
@@ -141,7 +141,7 @@ impl Keithley2400Model {
             Self::K2425 => SmuEnvelope {
                 max_voltage_v: 105.0,
                 max_current_a: 3.15,
-                max_power_w: 100.0,
+                max_power_w: 110.0,
                 min_current_resolution_a: 100e-12,
                 four_quadrant: true,
                 supports_4w_kelvin: true,
@@ -155,7 +155,7 @@ impl Keithley2400Model {
             Self::K2430 => SmuEnvelope {
                 max_voltage_v: 105.0,
                 max_current_a: 3.15,
-                max_power_w: 100.0,
+                max_power_w: 110.0,
                 min_current_resolution_a: 100e-12,
                 four_quadrant: true,
                 supports_4w_kelvin: true,
@@ -169,7 +169,7 @@ impl Keithley2400Model {
             Self::K2440 => SmuEnvelope {
                 max_voltage_v: 42.0,
                 max_current_a: 5.25,
-                max_power_w: 50.0,
+                max_power_w: 66.0,
                 min_current_resolution_a: 100e-12,
                 four_quadrant: true,
                 supports_4w_kelvin: true,
@@ -237,6 +237,41 @@ impl Keithley2400Model {
                 nplc_max: 10.0,
             },
         }
+    }
+
+    /// Returns the minimum documented measurement range (in Amps for Force V / Measure I,
+    /// or Volts for Force I / Measure V) for this model.
+    pub const fn min_measure_range(self, source_mode: crate::smu::SmuSourceMode) -> f64 {
+        match source_mode {
+            crate::smu::SmuSourceMode::Current => 0.2, // 200 mV lowest voltage measurement range
+            crate::smu::SmuSourceMode::Voltage => match self {
+                Self::K2450 | Self::K2470 => 10e-9, // 10 nA lowest current range
+                Self::K2420 | Self::K2425 | Self::K2430 | Self::K2440 => 10e-6, // 10 uA lowest current range
+                Self::K2400
+                | Self::K2400Lv
+                | Self::K2401
+                | Self::K2410
+                | Self::K2460
+                | Self::K2461 => {
+                    1e-6 // 1 uA lowest current range
+                }
+            },
+        }
+    }
+
+    /// Returns the minimum valid compliance limit (0.1% of the active measurement range,
+    /// or 0.1% of the model's lowest measurement range when autoranging; Series 2400 User's Manual p. 18-68).
+    pub fn min_compliance_limit(
+        self,
+        source_mode: crate::smu::SmuSourceMode,
+        fixed_measure_range: Option<f64>,
+    ) -> f64 {
+        let min_hw_range = self.min_measure_range(source_mode);
+        let active_range = fixed_measure_range
+            .filter(|r| r.is_finite() && *r > 0.0)
+            .map(|r| r.max(min_hw_range))
+            .unwrap_or(min_hw_range);
+        0.001 * active_range
     }
 
     /// Best-effort model auto-detection from a `*IDN?` string.

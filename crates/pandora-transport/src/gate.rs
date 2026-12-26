@@ -1067,6 +1067,9 @@ fn is_safe_keithley_dmm_readonly(uc: &str) -> bool {
         ":SYST:FRSW?"
             | ":SYST:LFR?"
             | ":SYST:ERR?"
+            | ":OUTP?"
+            | ":OUTP:STAT?"
+            | ":OUTP:ENAB:TRIP?"
             | ":SENS:FUNC?"
             | ":SENS:VOLT:DC:PRE:STAT?"
             | ":CAL:PROT:SWIT?"
@@ -1406,8 +1409,23 @@ fn is_smu_emergency_off(uc: &str) -> bool {
 /// Keithley 2602/2635A (`smua.source.levelv = val`), and Keysight U2722A (`SOUR:VOLT val`).
 fn smu_commands_high_voltage(uc: &str, tokens: &[&str], raw_tokens: &[&str]) -> bool {
     let base = tokens.first().copied().unwrap_or("");
-    // SCPI voltage source commands (`:SOUR:VOLT:LEV 150`, `SOUR:VOLT 150`, `:SOUR:VOLT:STOP 200`, etc.)
-    if base.starts_with(":SOUR:VOLT") || base.starts_with("SOUR:VOLT") {
+    // SCPI voltage source and voltage compliance commands (`:SOUR:VOLT:LEV 150`, `SOUR:VOLT 150`,
+    // `:SOUR:VOLT:STOP 200`, `:SENS:VOLT:PROT 150`, `:SOUR:CURR:VLIM 150`, etc.)
+    if base.starts_with(":SOUR:VOLT")
+        || base.starts_with("SOUR:VOLT")
+        || base.starts_with(":SOUR1:VOLT")
+        || base.starts_with("SOUR1:VOLT")
+        || base.starts_with(":SENS:VOLT:PROT")
+        || base.starts_with("SENS:VOLT:PROT")
+        || base.starts_with(":SENS1:VOLT:PROT")
+        || base.starts_with("SENS1:VOLT:PROT")
+        || base.starts_with(":VOLT:PROT")
+        || base.starts_with("VOLT:PROT")
+        || base.starts_with(":SOUR:CURR:VLIM")
+        || base.starts_with("SOUR:CURR:VLIM")
+        || base.starts_with(":SOUR1:CURR:VLIM")
+        || base.starts_with("SOUR1:CURR:VLIM")
+    {
         let mut idx = 1usize;
         while idx < raw_tokens.len() {
             let tok = raw_tokens[idx];
@@ -1458,6 +1476,7 @@ fn smu_commands_high_voltage(uc: &str, tokens: &[&str], raw_tokens: &[&str]) -> 
     // and Keithley 2450/2460/2470 TSP Lua `smu.source.level = 150` / `smu.source.range = 200` / `smu.source.vlimit.level = 150`
     if uc.contains(".SOURCE.LEVELV")
         || uc.contains(".SOURCE.RANGEV")
+        || uc.contains(".SOURCE.LIMITV")
         || uc.starts_with("SMU.SOURCE.LEVEL")
         || uc.starts_with("SMU.SOURCE.RANGE")
         || uc.starts_with("SMU.SOURCE.VLIMIT")
@@ -3503,5 +3522,21 @@ mod tests {
         assert!(check_gate("O0F1R8=", verif_no_hv).is_ok());
         assert!(check_gate("O1F0R8=", verif_no_hv).is_err());
         assert!(check_gate("O0F0R8M+1000.0=", verif_no_hv).is_err());
+
+        // Keithley 2400/SMU voltage compliance > 100 V requires HV unlock in SmuCharacterization
+        let smu_no_hv = WriteGateMode::SmuCharacterization {
+            allow_hv_above_100v: false,
+        };
+        let smu_hv = WriteGateMode::SmuCharacterization {
+            allow_hv_above_100v: true,
+        };
+        assert!(check_gate(":SENS:VOLT:PROT 100", smu_no_hv).is_ok());
+        assert!(check_gate(":SENS:VOLT:PROT 150", smu_no_hv).is_err());
+        assert!(check_gate(":SENS:VOLT:PROT 150", smu_hv).is_ok());
+        assert!(check_gate("SENS:VOLT:PROT 200", smu_no_hv).is_err());
+        assert!(check_gate("smua.source.limitv = 150", smu_no_hv).is_err());
+        assert!(check_gate("smua.source.limitv = 150", smu_hv).is_ok());
+        assert!(check_gate(":OUTP?", WriteGateMode::ReadOnly).is_ok());
+        assert!(check_gate(":OUTP:ENAB:TRIP?", WriteGateMode::ReadOnly).is_ok());
     }
 }

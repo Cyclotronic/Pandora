@@ -20,8 +20,12 @@ pub fn build_dc_step_commands(cfg: &SmuChannelSetup) -> Vec<String> {
     } else {
         cmds.push("O0X".to_string());
     }
-    // Integration time (S0X..S3X)
-    cmds.push(IntegrationTime::from_nplc(cfg.nplc).command().to_string());
+    // Integration time (S0X..S3X, selecting S3X for 50 Hz mains and S2X for 60 Hz mains)
+    cmds.push(
+        IntegrationTime::from_nplc_with_line_freq(cfg.nplc, cfg.line_freq_hz)
+            .command()
+            .to_string(),
+    );
     // Output format: G5,0,0X = Source (1) + Measure (4), ASCII with N/O prefix, 1 DC line per talk
     cmds.push("G5,0,0X".to_string());
     // 1100 V Range Control: only enable V1X when > 110 V is requested (safety gate enforces HV unlock)

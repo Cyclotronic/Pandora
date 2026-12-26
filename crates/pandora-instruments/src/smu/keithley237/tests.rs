@@ -22,6 +22,7 @@ fn k237_dc_step_commands_match_oem_ddc_syntax() {
         nplc: 1.0,
         pulse_mode: false,
         pulse_width_ms: 1.0,
+        line_freq_hz: 60.0,
     };
     let cmds = build_dc_step_commands(&cfg);
     assert_eq!(cmds[0], "F0,0X");
@@ -55,6 +56,42 @@ fn k237_parses_g5_normal_and_overlimit_replies() {
     assert!((comp.voltage_v - 500.0).abs() < 1e-6);
     assert!((comp.current_a - 10e-3).abs() < 1e-9);
     assert!(comp.compliance_hit);
+    assert!(comp.measure_overflow);
+
+    // Measure-only 'O' prefix (e.g. >112.5% range overflow) must NOT be misclassified as compliance
+    let meas_ov = parse_g5_reading(
+        "NSDCV+1.0000E+01,OMDCI+1.12500E-02,B0000",
+        SmuSourceMode::Voltage,
+    )
+    .unwrap();
+    assert!(!meas_ov.compliance_hit);
+    assert!(meas_ov.measure_overflow);
+}
+
+#[test]
+fn k237_selects_s3x_for_50hz_mains_and_s2x_for_60hz_mains() {
+    assert_eq!(
+        IntegrationTime::from_nplc_with_line_freq(1.0, 50.0),
+        IntegrationTime::LineCycle50Hz
+    );
+    assert_eq!(
+        IntegrationTime::from_nplc_with_line_freq(1.0, 60.0),
+        IntegrationTime::LineCycle60Hz
+    );
+    let cfg_50 = SmuChannelSetup {
+        channel_id: 1,
+        source_mode: SmuSourceMode::Voltage,
+        source_level: 10.0,
+        compliance_limit: 0.01,
+        sense_mode: SmuSenseMode::TwoWire,
+        guard_enabled: false,
+        nplc: 1.0,
+        pulse_mode: false,
+        pulse_width_ms: 1.0,
+        line_freq_hz: 50.0,
+    };
+    let cmds_50 = build_dc_step_commands(&cfg_50);
+    assert_eq!(cmds_50[2], "S3X");
 }
 
 #[test]
