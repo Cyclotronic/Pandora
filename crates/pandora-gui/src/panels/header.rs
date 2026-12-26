@@ -235,11 +235,21 @@ impl HeaderPanel {
                 }
             }
 
-            // Dedicated clickable application + version badge (opens About & Check for Updates)
-            let brand_lbl = format!("{} {}", app.flavor.header_brand(), APP_VERSION_TAG);
+            // Approved Pandora horizontal logo + clickable version badge (opens About & Updates)
+            if crate::branding::show_horizontal_logo(ui, pal.is_dark, 20.0)
+                .on_hover_text(format!(
+                    "{} {} (git {}) — click for About & Software Info",
+                    app.flavor.bin_name(),
+                    APP_VERSION_TAG,
+                    APP_GIT_HASH
+                ))
+                .clicked()
+            {
+                app.about_modal_open = true;
+            }
             let brand_btn = egui::Button::new(
-                RichText::new(&brand_lbl)
-                    .size(12.2)
+                RichText::new(APP_VERSION_TAG)
+                    .size(11.5)
                     .strong()
                     .color(Color32::WHITE),
             )

@@ -1,3 +1,9 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/branding/color/horizontal-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/branding/color/horizontal-light.svg" />
+  <img alt="Pandora" src="assets/branding/color/horizontal-light.svg" height="64" />
+</picture>
+
 # Pandora
 
 MIT-licensed Rust desktop and headless web electrical metrology suite providing

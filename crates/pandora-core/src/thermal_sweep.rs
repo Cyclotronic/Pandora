@@ -1465,11 +1465,12 @@ pub fn write_thermal_tc_pdf_report(
         Some((0.07, 0.13, 0.22)),
         None,
     );
+    crate::report::draw_pandora_pdf_mark(&layer, 14.5, 188.2, 9.6);
     layer.set_fill_color(Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None)));
     layer.use_text(
         "PANDORA-PPA — THERMAL SWEEP & TEMPERATURE COEFFICIENT (TC) REPORT",
         12.0,
-        Mm(16.0),
+        Mm(26.5),
         Mm(194.2),
         &font_bold,
     );

@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" type="image/svg+xml" href="/assets/icon.svg" />
+<link rel="icon" type="image/png" href="/assets/icon.png" />
 <link rel="icon" href="/favicon.ico" />
 <title>Pandora - Electrical Metrology &amp; 3458A Stability Console</title>
 <style>
@@ -70,6 +72,12 @@
     position: sticky;
     top: 0;
     z-index: 40;
+  }
+  .brand-logo {
+    height: 22px;
+    width: auto;
+    display: block;
+    margin-right: 2px;
   }
   .brand {
     font-weight: 800;
@@ -240,6 +248,7 @@
 <body>
 
 <header class="topbar">
+  <img src="/assets/logo-dark.svg" alt="Pandora" class="brand-logo" />
   <span class="brand" id="app-brand">Pandora</span>
   <button id="btn-version" onclick="openAboutModal()" title="View build revision &amp; check GitHub for updates" style="font-family:ui-monospace,Consolas,monospace;font-size:12px;padding:4px 9px;border-color:#38bdf8;color:#bae6fd">v0.6.0</button>
   <span id="hdr-stale-tab" class="chip chip-bad" style="display:none" role="alert" aria-live="assertive">This tab is out of date — reload</span>

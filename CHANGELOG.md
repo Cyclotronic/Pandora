@@ -4,6 +4,16 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.127] - 2026-12-25
+
+### Added
+- **Official Pandora Branding & Embedded Visual Assets (`assets/branding/`, `pandora-gui`, `pandora-tui`, `pandora-core`)**:
+  - Added canonical color, monochrome, and ASCII branding assets under `assets/branding/` (`color/`, `mono/`, `ascii/`, and multi-resolution Windows `icon.ico`), fully embedded at compile time with zero external URL or filesystem dependencies.
+  - Wired the Pandora window icon (`eframe::ViewportBuilder::with_icon`) and Windows PE `.ico` executable resource across `Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, `Pandora-PPA`, and `Pandora-Gateway`, and rendered theme-appropriate horizontal logos in desktop headers and About dialogs.
+  - Served `/favicon.ico`, `/assets/icon.svg`, `/assets/icon.png`, `/assets/logo-dark.svg`, and `/assets/logo-light.svg` on all embedded web servers (`web_server.rs`, `ppa_web.rs`, `gateway_headless.rs`) and displayed the horizontal logo in web UI headers and offline wiring help.
+  - Integrated the plain-ASCII Pandora mark into `pandora-tui` About & Help views with an automatic compact banner fallback on narrow terminals.
+  - Added the vector Pandora mark (`draw_pandora_pdf_mark`) to generated PDF calibration certificates, PPA VI-Tracer and Thermal Sweep reports, 3458A Datalogger reports, and Uncertainty Budget reports, and updated `README.md` with theme-aware dark/light branding.
+
 ## [0.6.126] - 2026-12-25
 
 ### Fixed

@@ -1012,6 +1012,8 @@ pub fn write_uncertainty_budget_pdf_report(
         };
 
         let mut y = 198.0_f32;
+        crate::report::draw_pandora_pdf_mark(&layer, 275.0, 193.0, 9.0);
+        layer.set_fill_color(Color::Rgb(Rgb::new(0.0, 0.0, 0.0, None)));
         layer.use_text(
             "PANDORA — DETAILED UNCERTAINTY CALCULATION & SPECIFICATION REVIEW REPORT",
             11.0,

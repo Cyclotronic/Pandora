@@ -992,7 +992,49 @@ fn handle_http_connection(
             );
         }
         ("GET", "/favicon.ico") => {
-            return write_response(&mut stream, 204, "image/x-icon", &[], None);
+            return write_response(
+                &mut stream,
+                200,
+                "image/x-icon",
+                crate::branding::ICON_ICO,
+                None,
+            );
+        }
+        ("GET", "/assets/icon.svg") => {
+            return write_response(
+                &mut stream,
+                200,
+                "image/svg+xml",
+                crate::branding::ICON_SVG,
+                None,
+            );
+        }
+        ("GET", "/assets/icon.png") => {
+            return write_response(
+                &mut stream,
+                200,
+                "image/png",
+                crate::branding::ICON_PNG,
+                None,
+            );
+        }
+        ("GET", "/assets/logo-dark.svg") => {
+            return write_response(
+                &mut stream,
+                200,
+                "image/svg+xml",
+                crate::branding::HORIZONTAL_DARK_SVG,
+                None,
+            );
+        }
+        ("GET", "/assets/logo-light.svg") => {
+            return write_response(
+                &mut stream,
+                200,
+                "image/svg+xml",
+                crate::branding::HORIZONTAL_LIGHT_SVG,
+                None,
+            );
         }
         ("POST", "/api/auth") => {
             #[derive(Deserialize)]

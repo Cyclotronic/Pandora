@@ -173,10 +173,12 @@ pub fn run_gateway_entrypoint() -> eframe::Result<()> {
         }
         _ => {
             let options = eframe::NativeOptions {
-                viewport: egui::ViewportBuilder::default()
-                    .with_title(gateway_window_title())
-                    .with_inner_size([1360.0, 860.0])
-                    .with_min_inner_size([960.0, 620.0]),
+                viewport: crate::branding::with_window_icon(
+                    egui::ViewportBuilder::default()
+                        .with_title(gateway_window_title())
+                        .with_inner_size([1360.0, 860.0])
+                        .with_min_inner_size([960.0, 620.0]),
+                ),
                 ..Default::default()
             };
             eframe::run_native(
@@ -378,10 +380,11 @@ impl GatewayWorkbenchApp {
 
         egui::TopBottomPanel::top("gateway_top_bar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
+                crate::branding::show_horizontal_logo(ui, pal.is_dark, 20.0);
                 ui.label(
-                    RichText::new("Pandora Gateway Workbench")
+                    RichText::new("Gateway Workbench")
                         .strong()
-                        .size(16.0)
+                        .size(15.0)
                         .color(pal.table_chart_title),
                 );
                 ui.label(RichText::new(APP_VERSION_TAG).weak());

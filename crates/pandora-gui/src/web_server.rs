@@ -1587,6 +1587,10 @@ fn handle_http_connection(
         ("GET", "/")
             | ("GET", "/index.html")
             | ("GET", "/favicon.ico")
+            | ("GET", "/assets/icon.svg")
+            | ("GET", "/assets/icon.png")
+            | ("GET", "/assets/logo-dark.svg")
+            | ("GET", "/assets/logo-light.svg")
             | ("GET", "/help")
             | ("GET", "/help.html")
             | ("GET", "/api/version")
@@ -1637,7 +1641,27 @@ fn handle_http_connection(
             "text/html; charset=utf-8",
             WEB_UI_HTML.as_bytes(),
         ),
-        ("GET", "/favicon.ico") => write_response(&mut stream, 204, "image/x-icon", &[]),
+        ("GET", "/favicon.ico") => {
+            write_response(&mut stream, 200, "image/x-icon", crate::branding::ICON_ICO)
+        }
+        ("GET", "/assets/icon.svg") => {
+            write_response(&mut stream, 200, "image/svg+xml", crate::branding::ICON_SVG)
+        }
+        ("GET", "/assets/icon.png") => {
+            write_response(&mut stream, 200, "image/png", crate::branding::ICON_PNG)
+        }
+        ("GET", "/assets/logo-dark.svg") => write_response(
+            &mut stream,
+            200,
+            "image/svg+xml",
+            crate::branding::HORIZONTAL_DARK_SVG,
+        ),
+        ("GET", "/assets/logo-light.svg") => write_response(
+            &mut stream,
+            200,
+            "image/svg+xml",
+            crate::branding::HORIZONTAL_LIGHT_SVG,
+        ),
         ("GET", "/help") | ("GET", "/help.html") => write_response(
             &mut stream,
             200,
@@ -4971,8 +4995,9 @@ mod tests {
             body.len()
         );
         stream.write_all(req.as_bytes()).expect("write request");
-        let mut resp = String::new();
-        stream.read_to_string(&mut resp).expect("read response");
+        let mut raw_resp = Vec::new();
+        stream.read_to_end(&mut raw_resp).expect("read response");
+        let resp = String::from_utf8_lossy(&raw_resp);
         let (hdrs, resp_body) = resp.split_once("\r\n\r\n").expect("HTTP CRLF split");
         let status_line = hdrs.lines().next().unwrap_or("");
         let code = status_line
@@ -7221,11 +7246,19 @@ mod tests {
         assert!(WEB_UI_HTML.contains("function sampleCal72(p)"));
         assert!(WEB_UI_HTML.contains("id=\"drift-gate-host\""));
 
-        // 5. Favicon returns 204 (not refused/404) and uses /favicon.ico (no CSP-blocked data:,),
+        // 5. Favicon & branding assets return 200 with embedded ICO/SVG (no CSP-blocked data:,),
         //    refused config saves show an error message (2.13), AC flatness/wideband use 8 decimals, Fluke model not duplicated (3.3, 3.4)
-        let (c_fav, _) = raw_http_call(&addr, "GET", "/favicon.ico", None, "");
-        assert_eq!(c_fav, 204);
+        let (c_fav, fav_body) = raw_http_call(&addr, "GET", "/favicon.ico", None, "");
+        assert_eq!(c_fav, 200);
+        assert!(!fav_body.is_empty());
+        let (c_svg, svg_body) = raw_http_call(&addr, "GET", "/assets/icon.svg", None, "");
+        assert_eq!(c_svg, 200);
+        assert!(svg_body.contains("<svg"));
+        let (c_logo, logo_body) = raw_http_call(&addr, "GET", "/assets/logo-dark.svg", None, "");
+        assert_eq!(c_logo, 200);
+        assert!(logo_body.contains("<svg"));
         assert!(WEB_UI_HTML.contains("link rel=\"icon\" href=\"/favicon.ico\""));
+        assert!(WEB_UI_HTML.contains("href=\"/assets/icon.svg\""));
         assert!(!WEB_UI_HTML.contains("link rel=\"icon\" href=\"data:,\""));
         assert!(WEB_UI_HTML.contains("Save refused: "));
         assert!(WEB_UI_HTML.contains("function formatFlukeModel(raw)"));

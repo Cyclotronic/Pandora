@@ -1946,6 +1946,7 @@ fn write_single_meter_pdf(
         Some((0.10, 0.18, 0.30)),
         None,
     );
+    crate::report::draw_pandora_pdf_mark(&layer, 12.0, 193.5, 8.0);
     layer.set_fill_color(Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None)));
     layer.use_text(
         format!(
@@ -1954,7 +1955,7 @@ fn write_single_meter_pdf(
             cfg.function.label()
         ),
         10.0,
-        Mm(13.0),
+        Mm(22.5),
         Mm(196.2),
         &font,
     );

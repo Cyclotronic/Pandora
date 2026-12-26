@@ -26,6 +26,127 @@ fn load_embedded_mono_font(doc: &PdfDocumentReference) -> Result<IndirectFontRef
     doc.add_external_font(std::io::Cursor::new(DEJAVU_SANS_MONO_TTF))
 }
 
+/// Draws the approved vector Pandora mark ("Eye in the spark") on a `printpdf` layer at
+/// `(x_mm, y_mm)` (bottom-left corner) with square side length `size_mm`.
+pub fn draw_pandora_pdf_mark(layer: &PdfLayerReference, x_mm: f32, y_mm: f32, size_mm: f32) {
+    let s = size_mm / 64.0;
+    let pt = |vx: f32, vy: f32| -> (Point, bool) {
+        (
+            Point::new(Mm(x_mm + vx * s), Mm(y_mm + (64.0 - vy) * s)),
+            false,
+        )
+    };
+    let fill_poly = |rings: Vec<Vec<(Point, bool)>>, r: f32, g: f32, b: f32| {
+        layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
+        layer.add_polygon(Polygon {
+            rings,
+            mode: PaintMode::Fill,
+            winding_order: WindingOrder::EvenOdd,
+        });
+    };
+
+    // Flat gold eye (#E8AF2C) — outer diamond with inner eye aperture + pupil
+    fill_poly(
+        vec![
+            vec![
+                pt(32.0, 0.8),
+                pt(39.1, 6.8),
+                pt(49.5, 12.4),
+                pt(39.1, 18.0),
+                pt(32.0, 24.2),
+                pt(24.9, 18.0),
+                pt(14.5, 12.4),
+                pt(24.9, 6.8),
+            ],
+            vec![
+                pt(21.6, 12.4),
+                pt(28.1, 8.9),
+                pt(35.8, 8.9),
+                pt(42.4, 12.4),
+                pt(35.9, 15.9),
+                pt(28.2, 15.9),
+            ],
+        ],
+        0.910,
+        0.686,
+        0.173,
+    );
+    fill_poly(
+        vec![vec![
+            pt(32.0, 10.3),
+            pt(34.5, 12.4),
+            pt(32.0, 14.5),
+            pt(29.5, 12.4),
+        ]],
+        0.910,
+        0.686,
+        0.173,
+    );
+
+    // Tonal box lids (#76D84A)
+    fill_poly(
+        vec![vec![
+            pt(4.0, 20.0),
+            pt(12.0, 15.7),
+            pt(25.5, 23.0),
+            pt(30.0, 30.0),
+            pt(30.0, 34.0),
+        ]],
+        0.463,
+        0.847,
+        0.290,
+    );
+    fill_poly(
+        vec![vec![
+            pt(60.0, 20.0),
+            pt(52.0, 15.7),
+            pt(38.5, 23.0),
+            pt(34.0, 30.0),
+            pt(34.0, 34.0),
+        ]],
+        0.463,
+        0.847,
+        0.290,
+    );
+
+    // Left face (#43A637)
+    fill_poly(
+        vec![vec![
+            pt(4.0, 25.0),
+            pt(30.0, 39.0),
+            pt(30.0, 62.0),
+            pt(4.0, 48.0),
+        ]],
+        0.263,
+        0.651,
+        0.216,
+    );
+
+    // Right face (#247A3A) with even-odd window cutout
+    fill_poly(
+        vec![
+            vec![
+                pt(34.0, 39.0),
+                pt(60.0, 25.0),
+                pt(60.0, 39.0),
+                pt(56.0, 46.0),
+                pt(43.0, 53.0),
+                pt(43.0, 57.0),
+                pt(34.0, 62.0),
+            ],
+            vec![
+                pt(43.0, 40.0),
+                pt(43.0, 45.0),
+                pt(52.0, 40.0),
+                pt(52.0, 35.0),
+            ],
+        ],
+        0.141,
+        0.478,
+        0.227,
+    );
+}
+
 #[derive(Debug, Error)]
 pub enum ReportError {
     #[error("I/O error: {0}")]
@@ -1416,8 +1537,9 @@ fn generate_stage_pdf_report_inner(
 
         // Dark Navy Banner
         draw_filled_rect(&l, 10.0, 188.0, 277.0, 14.0, rgb(0.08, 0.12, 0.18));
+        draw_pandora_pdf_mark(&l, 12.5, 190.2, 9.6);
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        draw_pdf_text_within(&l, banner_title, 11.8, 14.0, 193.5, 229.0, &font_bold);
+        draw_pdf_text_within(&l, banner_title, 11.5, 24.5, 193.5, 205.0, &font_bold);
 
         let badge_col = match overall_text {
             "OVERALL: PASS" => rgb(0.13, 0.72, 0.36),

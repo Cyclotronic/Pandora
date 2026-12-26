@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" type="image/svg+xml" href="/assets/icon.svg" />
+<link rel="icon" type="image/png" href="/assets/icon.png" />
 <link rel="icon" href="/favicon.ico" />
 <title>Pandora Parametric Analyzer (PPA) — Web Console</title>
 <style>
@@ -26,6 +28,10 @@
     position: sticky; top: 0; z-index: 10;
   }
   .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-logo { height: 22px; width: auto; display: block; }
+  .brand-logo-light { display: none; }
+  html[data-theme="light"] .brand-logo-dark { display: none; }
+  html[data-theme="light"] .brand-logo-light { display: block; }
   .brand h1 { margin: 0; font-size: 16px; letter-spacing: 0.2px; }
   .badge {
     display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px;
@@ -123,7 +129,9 @@
 <body>
 <header>
   <div class="brand">
-    <h1>Pandora Parametric Analyzer (PPA)</h1>
+    <img src="/assets/logo-dark.svg" alt="Pandora" class="brand-logo brand-logo-dark" />
+    <img src="/assets/logo-light.svg" alt="Pandora" class="brand-logo brand-logo-light" />
+    <h1>Parametric Analyzer (PPA)</h1>
     <span id="verBadge" class="badge">v0.0.0</span>
     <span id="runBadge" class="badge ok">STANDBY</span>
     <span id="hwBadge" class="badge ok">HW: Verified</span>

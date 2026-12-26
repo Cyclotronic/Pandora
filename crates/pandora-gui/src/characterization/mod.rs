@@ -889,7 +889,7 @@ impl CharacterizationApp {
                         self.show_panels = !self.show_panels;
                     }
                     ui.separator();
-                    ui.label(RichText::new("Pandora").strong().size(16.0).color(pal.cyan));
+                    crate::branding::show_horizontal_logo(ui, pal.is_dark, 20.0);
                     ui.label(
                         RichText::new(format!("Parametric Analyzer (PPA) ({APP_VERSION_TAG})"))
                             .size(13.5)
@@ -5098,10 +5098,12 @@ pub fn run_characterization_entrypoint() -> eframe::Result<()> {
     };
 
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(characterization_window_title())
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([1024.0, 680.0]),
+        viewport: crate::branding::with_window_icon(
+            egui::ViewportBuilder::default()
+                .with_title(characterization_window_title())
+                .with_inner_size([1440.0, 900.0])
+                .with_min_inner_size([1024.0, 680.0]),
+        ),
         ..Default::default()
     };
 

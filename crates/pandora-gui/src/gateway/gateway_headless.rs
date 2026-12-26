@@ -154,11 +154,23 @@ fn handle_http_connection(
         }
     }
 
-    let (status, content_type, body) = match (method, path) {
+    let (status, content_type, body): (&str, &str, Vec<u8>) = match (method, path) {
         ("GET", "/") => (
             "200 OK",
             "text/html; charset=utf-8",
-            render_gateway_web_html(&shared),
+            render_gateway_web_html(&shared).into_bytes(),
+        ),
+        ("GET", "/favicon.ico") => ("200 OK", "image/x-icon", crate::branding::ICON_ICO.to_vec()),
+        ("GET", "/assets/icon.svg") => (
+            "200 OK",
+            "image/svg+xml",
+            crate::branding::ICON_SVG.to_vec(),
+        ),
+        ("GET", "/assets/icon.png") => ("200 OK", "image/png", crate::branding::ICON_PNG.to_vec()),
+        ("GET", "/assets/logo-dark.svg") => (
+            "200 OK",
+            "image/svg+xml",
+            crate::branding::HORIZONTAL_DARK_SVG.to_vec(),
         ),
         ("GET", "/api/status") => {
             let json = shared
@@ -166,7 +178,7 @@ fn handle_http_connection(
                 .ok()
                 .and_then(|st| serde_json::to_string_pretty(&st.overview).ok())
                 .unwrap_or_else(|| "{}".into());
-            ("200 OK", "application/json", json)
+            ("200 OK", "application/json", json.into_bytes())
         }
         ("GET", "/api/journal") => {
             let json = shared
@@ -177,14 +189,14 @@ fn handle_http_connection(
                     export_journal_json(&entries, &st.overview.host, false).ok()
                 })
                 .unwrap_or_else(|| "[]".into());
-            ("200 OK", "application/json", json)
+            ("200 OK", "application/json", json.into_bytes())
         }
         ("POST", "/api/poll-health") => {
             let _ = cmd_tx.send(GatewayCommand::PollHealth);
             (
                 "202 Accepted",
                 "application/json",
-                "{\"ok\":true,\"queued\":\"poll_health\"}".to_string(),
+                b"{\"ok\":true,\"queued\":\"poll_health\"}".to_vec(),
             )
         }
         ("POST", "/api/io/query") => {
@@ -206,28 +218,29 @@ fn handle_http_connection(
                     (
                         "202 Accepted",
                         "application/json",
-                        "{\"ok\":true,\"queued\":\"io_query\"}".to_string(),
+                        b"{\"ok\":true,\"queued\":\"io_query\"}".to_vec(),
                     )
                 }
                 Err(msg) => (
                     "409 Conflict",
                     "application/json",
-                    format!("{{\"ok\":false,\"error\":{:?}}}", msg),
+                    format!("{{\"ok\":false,\"error\":{:?}}}", msg).into_bytes(),
                 ),
             }
         }
         _ => (
             "404 Not Found",
             "application/json",
-            "{\"error\":\"not_found\"}".to_string(),
+            b"{\"error\":\"not_found\"}".to_vec(),
         ),
     };
 
-    let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(&body);
 }
 
 fn render_gateway_web_html(shared: &Arc<Mutex<SharedGatewayState>>) -> String {
@@ -265,11 +278,16 @@ fn render_gateway_web_html(shared: &Arc<Mutex<SharedGatewayState>>) -> String {
         "<span style='background:#15803d;color:#fff;padding:2px 8px;border-radius:4px'>LIVE HARDWARE</span>"
     };
     format!(
-        "<!doctype html><html><head><meta charset='utf-8'><title>Pandora Gateway Workbench</title>\
+        "<!doctype html><html><head><meta charset='utf-8'>\
+        <link rel='icon' type='image/svg+xml' href='/assets/icon.svg'>\
+        <link rel='icon' href='/favicon.ico'>\
+        <title>Pandora Gateway Workbench</title>\
         <style>body{{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:24px}}\
+        .hdr{{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}}\
         .card{{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:16px;margin-bottom:16px}}\
         code{{background:#0f172a;padding:2px 6px;border-radius:4px}}</style></head><body>\
-        <h1>Pandora Gateway Workbench {APP_VERSION_TAG} {sim_badge}</h1>\
+        <div class='hdr'><img src='/assets/logo-dark.svg' alt='Pandora' style='height:28px;width:auto' />\
+        <h1 style='margin:0'>Gateway Workbench {APP_VERSION_TAG} {sim_badge}</h1></div>\
         <div class='card'><h3>Connection Overview</h3>\
         <p><b>Profile:</b> {profile}</p><p><b>Host:</b> <code>{host}</code> (UPnP not required)</p>\
         <p><b>Firmware:</b> <code>{fw}</code></p><p><b>Status:</b> {status}</p></div>\

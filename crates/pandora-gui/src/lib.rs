@@ -4,6 +4,7 @@
 //! - `Pandora-3458A`: Pandora - 3458A Stability Lab
 
 pub mod app;
+pub mod branding;
 pub mod characterization;
 pub mod cli;
 pub mod file_dialog;
@@ -1172,11 +1173,13 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
 
     let win_title = flavor.window_title();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(win_title)
-            .with_inner_size(capture_size)
-            .with_min_inner_size([960.0, 600.0])
-            .with_fullscreen(initial_fullscreen),
+        viewport: branding::with_window_icon(
+            egui::ViewportBuilder::default()
+                .with_title(win_title)
+                .with_inner_size(capture_size)
+                .with_min_inner_size([960.0, 600.0])
+                .with_fullscreen(initial_fullscreen),
+        ),
         // A capture run must neither read nor overwrite the user's saved window state.
         persistence_path: screenshot_dir.as_ref().map(|d| d.join("capture-state.ron")),
         persist_window: screenshot_dir.is_none(),

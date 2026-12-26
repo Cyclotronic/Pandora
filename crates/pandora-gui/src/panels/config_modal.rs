@@ -828,6 +828,27 @@ impl ConfigModal {
             .show(ctx, |ui| {
                 ui.set_min_width(ABOUT_W);
                 ui.set_max_width(ABOUT_W);
+                ui.horizontal(|ui| {
+                    crate::branding::show_horizontal_logo(ui, pal.is_dark, 34.0);
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(app.flavor.display_name())
+                                .strong()
+                                .size(14.5)
+                                .color(pal.table_chart_title),
+                        );
+                        ui.label(
+                            RichText::new(format!("{} (git {})", APP_VERSION_TAG, APP_GIT_HASH))
+                                .monospace()
+                                .size(11.5)
+                                .color(pal.text_muted),
+                        );
+                    });
+                });
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(4.0);
                 ui.heading(
                     RichText::new("Credits & Acknowledgements").color(pal.table_chart_title),
                 );
