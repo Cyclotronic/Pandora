@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.133] - 2026-12-26
+
+### Fixed
+- **Web Interface High-Voltage Safety Interlock Prompt (`pandora-gui`)**:
+  - Aligned the `ConfirmHighVoltage` web prompt card in `web_ui.html` with the desktop modal (`PROCEED (Unlock > 100 V)`, `Skip > 100 V Points`, `ABORT`) and verified full `/api/gate/resolve` round-trip handling for `proceed`, `skip`, and `abort` decisions on both Fluke 57xx and Datron calibrators.
+- **Web & Desktop Numeric Input Bound Parity (`pandora-gui`)**:
+  - Added desktop-matching `min`/`max` bounds on all AC Flatness / Wideband (`Start A`, `Stop B`, `Step X`, `Start C (Hz)`, `Stop D (Hz)`, `Log Pts`, `Step Y (Hz)`, `Ref Amp`, `Ref Freq (Hz)`, `Soak (s)`, `Samples`, `Reject`, `3458A APER (s)`) and Linearity numeric inputs in `web_ui.html`, and passed calibrator family (`is_datron`) into `validate_ac_flatness_config` so Datron WBV uses the `10 V` ceiling while Fluke WBV uses `3.5 V`.
+  - Aligned all 6 remaining `Pandora-PPA` web page (`ppa_web_ui.html`) and web server (`ppa_web.rs`) bounds with the desktop UI: secondary trace `Count` (`1..=15`), primary `Points` (`2..=1001`), `GPIB PAD` (`1..=30` validated on instrument and detector endpoints), bus-scanner `Start PAD` / `End PAD` (`1..=30` rejected with HTTP 400 when out of range), and delta-mode `Source Delay (ms)` (`0..=5000`).
+
 ## [0.6.132] - 2026-12-26
 
 ### Fixed

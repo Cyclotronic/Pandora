@@ -587,8 +587,8 @@ impl PpaRuntime {
         self.channels.scan_cancel.store(false, Ordering::SeqCst);
         let _ = self.channels.cmd_tx.send(ViTracerCommand::ScanGpibBus {
             base_endpoint: ep,
-            start_pad: start_pad.min(30),
-            end_pad: end_pad.min(30),
+            start_pad: start_pad.clamp(1, 30),
+            end_pad: end_pad.clamp(1, 30),
             probe_scpi_idn,
         });
     }
@@ -1275,6 +1275,19 @@ fn handle_http_connection(
             }
             match serde_json::from_slice::<ScanReq>(&body) {
                 Ok(req) => {
+                    if !(1..=30).contains(&req.start_pad) || !(1..=30).contains(&req.end_pad) {
+                        return write_json(
+                            &mut stream,
+                            400,
+                            &serde_json::json!({
+                                "error": format!(
+                                    "GPIB scan start_pad ({}) and end_pad ({}) must be between 1 and 30.",
+                                    req.start_pad, req.end_pad
+                                )
+                            })
+                            .to_string(),
+                        );
+                    }
                     let Some(seq) = claim_ppa_seq(&mut stream)? else {
                         return Ok(());
                     };
@@ -1347,15 +1360,39 @@ fn handle_http_connection(
     }
 }
 
+fn validate_endpoint_gpib_pad(
+    ep: &pandora_transport::EndpointConfig,
+    label: &str,
+) -> Result<(), String> {
+    use pandora_transport::EndpointConfig;
+    let pad = match ep {
+        EndpointConfig::PrologixEthernet { pad, .. }
+        | EndpointConfig::PrologixUsb { pad, .. }
+        | EndpointConfig::Vxi11Lan { pad, .. }
+        | EndpointConfig::Simulated { pad, .. } => Some(*pad),
+        EndpointConfig::Visa { .. }
+        | EndpointConfig::LxiRaw { .. }
+        | EndpointConfig::LxiVxi11 { .. } => None,
+    };
+    if let Some(p) = pad {
+        if !(1..=30).contains(&p) {
+            return Err(format!("{label} GPIB PAD ({p}) must be between 1 and 30."));
+        }
+    }
+    Ok(())
+}
+
 /// Validates numeric bounds of a PPA configuration against desktop UI limits so
 /// web API updates cannot store out-of-range compliance, NPLC, or sweep parameters.
 pub fn validate_ppa_config_bounds(cfg: &ViTracerConfig) -> Result<(), String> {
+    validate_endpoint_gpib_pad(&cfg.endpoint, "Instrument")?;
+    validate_endpoint_gpib_pad(&cfg.delta_mode.detector_endpoint, "Delta-mode detector")?;
     if !cfg.primary.start.is_finite() || !cfg.primary.stop.is_finite() {
         return Err("Primary sweep start and stop must be finite numbers.".to_string());
     }
-    if !(2..=2001).contains(&cfg.primary.points) {
+    if !(2..=1001).contains(&cfg.primary.points) {
         return Err(format!(
-            "Primary sweep points ({}) must be between 2 and 2001.",
+            "Primary sweep points ({}) must be between 2 and 1001.",
             cfg.primary.points
         ));
     }
@@ -1376,9 +1413,9 @@ pub fn validate_ppa_config_bounds(cfg: &ViTracerConfig) -> Result<(), String> {
     if !cfg.secondary.start.is_finite() || !cfg.secondary.step.is_finite() {
         return Err("Secondary start and step must be finite numbers.".to_string());
     }
-    if !(1..=20).contains(&cfg.secondary.count) {
+    if !(1..=15).contains(&cfg.secondary.count) {
         return Err(format!(
-            "Secondary step count ({}) must be between 1 and 20.",
+            "Secondary step count ({}) must be between 1 and 15.",
             cfg.secondary.count
         ));
     }
@@ -1402,6 +1439,12 @@ pub fn validate_ppa_config_bounds(cfg: &ViTracerConfig) -> Result<(), String> {
         return Err(format!(
             "Delta-mode alternating cycles ({}) must be between 1 and 20.",
             cfg.delta_mode.alternating_cycles
+        ));
+    }
+    if cfg.delta_mode.source_delay_ms > 5000 {
+        return Err(format!(
+            "Delta-mode source delay ({} ms) must be between 0 and 5000 ms.",
+            cfg.delta_mode.source_delay_ms
         ));
     }
     Ok(())
@@ -1709,9 +1752,9 @@ mod tests {
         let mut srv = PpaWebServer::start(Arc::clone(&rt), "127.0.0.1:0").expect("bind PPA");
         let addr = srv.local_addr;
 
-        // Every out-of-range case for the four desktop-bounded fields must return 400 and leave config unchanged
+        // Every out-of-range case for the desktop-bounded fields must return 400 and leave config unchanged
         type Mutator = fn(&mut ViTracerConfig);
-        let cases: [(&str, Mutator); 8] = [
+        let cases: [(&str, Mutator); 15] = [
             ("primary compliance low", |c| {
                 c.primary.compliance_limit = 5e-7
             }),
@@ -1720,6 +1763,10 @@ mod tests {
             }),
             ("primary nplc low", |c| c.primary.nplc = 0.0005),
             ("primary nplc high", |c| c.primary.nplc = 257.55),
+            ("primary points low", |c| c.primary.points = 1),
+            ("primary points high", |c| c.primary.points = 1002),
+            ("secondary count low", |c| c.secondary.count = 0),
+            ("secondary count high", |c| c.secondary.count = 16),
             ("secondary compliance low", |c| {
                 c.secondary.compliance_limit = 5e-7
             }),
@@ -1728,6 +1775,21 @@ mod tests {
             }),
             ("detector nplc low", |c| c.delta_mode.detector_nplc = 0.005),
             ("detector nplc high", |c| c.delta_mode.detector_nplc = 51.0),
+            ("delta source delay high", |c| {
+                c.delta_mode.source_delay_ms = 5001
+            }),
+            ("endpoint gpib pad 0", |c| {
+                c.endpoint = pandora_transport::EndpointConfig::Simulated {
+                    profile: "keithley2600_series".into(),
+                    pad: 0,
+                }
+            }),
+            ("endpoint gpib pad 31", |c| {
+                c.endpoint = pandora_transport::EndpointConfig::Simulated {
+                    profile: "keithley2600_series".into(),
+                    pad: 31,
+                }
+            }),
         ];
         for (label, mutate) in cases {
             let mut bad = cfg.clone();
@@ -1742,6 +1804,38 @@ mod tests {
             assert_eq!(
                 st, 400,
                 "{label} should be rejected with 400, got {st}: {resp}"
+            );
+        }
+
+        // Bus scan rejects out-of-range GPIB PADs (0 or > 30)
+        for (sp, ep) in [(0u8, 30u8), (1, 31), (0, 0)] {
+            let snap = rt.snapshot();
+            let body = serde_json::json!({
+                "control_seq": snap.control_seq,
+                "start_pad": sp,
+                "end_pad": ep,
+                "probe_scpi_idn": false,
+            })
+            .to_string();
+            let (st, resp) = http_post(addr, "/api/bus-scan", &body, &[]);
+            assert_eq!(
+                st, 400,
+                "bus scan ({sp}..={ep}) should be rejected with 400, got {st}: {resp}"
+            );
+        }
+
+        // HTML enforces matching desktop min/max attributes for all 6 PPA boxes
+        for snippet in [
+            r#"id="cfgSCount" type="number" min="1" max="15""#,
+            r#"id="cfgPPts" type="number" min="2" max="1001""#,
+            r#"id="cfgGpibPad" type="number" min="1" max="30""#,
+            r#"id="scanStart" type="number" min="1" max="30""#,
+            r#"id="scanEnd" type="number" min="1" max="30""#,
+            r#"id="cfgDeltaDelay" type="number" min="0" max="5000""#,
+        ] {
+            assert!(
+                PPA_WEB_UI_HTML.contains(snippet),
+                "Missing expected desktop-aligned input bounds in ppa_web_ui.html: {snippet}"
             );
         }
 

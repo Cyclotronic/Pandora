@@ -3507,7 +3507,11 @@ fn handle_http_connection(
                     r#"{"error":"Wideband (WBV) sweep requires Fluke 5790A/B reference meter"}"#,
                 );
             }
-            if let Err(msg) = validate_ac_flatness_config(&sw) {
+            let is_datron = {
+                let g = shared.read().unwrap_or_else(|e| e.into_inner());
+                g.app_flavor == AppFlavor::Datron4708
+            };
+            if let Err(msg) = validate_ac_flatness_config(&sw, is_datron) {
                 return write_json(
                     &mut stream,
                     400,
@@ -3542,7 +3546,11 @@ fn handle_http_connection(
                         r#"{"error":"Wideband (WBV) sweep requires Fluke 5790A/B reference meter"}"#,
                     );
                 }
-                if let Err(msg) = validate_ac_flatness_config(sw) {
+                let is_datron = {
+                    let g = shared.read().unwrap_or_else(|e| e.into_inner());
+                    g.app_flavor == AppFlavor::Datron4708
+                };
+                if let Err(msg) = validate_ac_flatness_config(sw, is_datron) {
                     return write_json(
                         &mut stream,
                         400,
@@ -4409,10 +4417,17 @@ fn validate_config_update_limits(
     Ok(())
 }
 
-fn validate_ac_flatness_config(sw: &pandora_core::AcFlatnessSweepConfig) -> Result<(), String> {
+fn validate_ac_flatness_config(
+    sw: &pandora_core::AcFlatnessSweepConfig,
+    is_datron: bool,
+) -> Result<(), String> {
     let is_wbv = sw.is_wideband();
     let max_amp = if is_wbv {
-        3.5
+        if is_datron {
+            10.0
+        } else {
+            3.5
+        }
     } else if sw.function.eq_ignore_ascii_case("ACI") {
         2.2
     } else if sw.ref_meter == LinearityRefMeter::Fluke5790A {
@@ -7289,6 +7304,130 @@ mod tests {
         sync.pull_into(&mut mcp_state);
         assert_eq!(mcp_state.activity_log.front().unwrap().2, "delta-2");
         assert_eq!(mcp_state.activity_log[1].2, "delta-1");
+
+        srv.stop();
+    }
+
+    #[test]
+    fn hv_prompt_card_and_number_box_limits_match_desktop_on_57xx_and_datron() {
+        let (mut srv, shared, cmd_rx) = spawn_unlocked_test_server();
+        let addr = srv.bound_addr.clone();
+
+        // ConfirmHighVoltage web UI card exposes desktop-matching PROCEED / Skip > 100 V Points / ABORT buttons
+        assert!(WEB_UI_HTML.contains("PROCEED (Unlock &gt; 100 V)"));
+        assert!(WEB_UI_HTML.contains("Skip &gt; 100 V Points"));
+        assert!(WEB_UI_HTML.contains("onclick=\"resolveGate('abort', null)\">ABORT</button>"));
+
+        // Skip > 100 V Points resolves ConfirmHighVoltage with SkipStep without unlocking HV
+        {
+            let mut g = shared.write().unwrap();
+            g.run_config.allow_hv_above_100v = false;
+            g.pending_gate = Some((
+                51,
+                OperatorGate::ConfirmHighVoltage {
+                    max_voltage_v: 1000.0,
+                    function: "DCV".into(),
+                },
+            ));
+        }
+        let seq = seq_of(&shared);
+        let (c_skip, b_skip) = raw_http_call_seq(
+            &addr,
+            "/api/gate/resolve",
+            None,
+            Some(seq),
+            r#"{"gate_id":51,"decision":"skip"}"#,
+        );
+        assert_eq!(c_skip, 200, "{b_skip}");
+        assert!(!shared.read().unwrap().run_config.allow_hv_above_100v);
+        assert!(matches!(
+            cmd_rx(200),
+            Some(EngineCommand::ResolveGate {
+                gate_id: 51,
+                decision: GateDecision::SkipStep
+            })
+        ));
+
+        // ABORT resolves ConfirmHighVoltage with AbortToStandby without requiring control_seq
+        {
+            let mut g = shared.write().unwrap();
+            g.pending_gate = Some((
+                52,
+                OperatorGate::ConfirmHighVoltage {
+                    max_voltage_v: 1000.0,
+                    function: "ACV".into(),
+                },
+            ));
+        }
+        let (c_abort, b_abort) = raw_http_call(
+            &addr,
+            "POST",
+            "/api/gate/resolve",
+            None,
+            r#"{"gate_id":52,"decision":"abort"}"#,
+        );
+        assert_eq!(c_abort, 200, "{b_abort}");
+        assert!(matches!(
+            cmd_rx(200),
+            Some(EngineCommand::ResolveGate {
+                gate_id: 52,
+                decision: GateDecision::AbortToStandby
+            })
+        ));
+
+        // Web UI AC flatness/WBV HTML enforces desktop min/max attributes on all 13 boxes
+        for snippet in [
+            r#"id="${pfx}-a0" type="number" min="0.00001" max="${maxAmp}""#,
+            r#"id="${pfx}-a1" type="number" min="0.00001" max="${maxAmp}""#,
+            r#"id="${pfx}-ax" type="number" min="0.00001" max="${maxAmp}""#,
+            r#"id="${pfx}-f0" type="number" min="10" max="${maxFreq}""#,
+            r#"id="${pfx}-f1" type="number" min="10" max="${maxFreq}""#,
+            r#"id="${pfx}-fpts" type="number" min="2" max="200""#,
+            r#"id="${pfx}-fstep" type="number" min="1" max="${maxFreq}""#,
+            r#"id="${pfx}-refa" type="number" min="0.00001" max="${maxAmp}""#,
+            r#"id="${pfx}-reff" type="number" min="10" max="${maxFreq}""#,
+            r#"id="${pfx}-soak" type="number" min="0" max="600""#,
+            r#"id="${pfx}-samp" type="number" min="1" max="100000""#,
+            r#"id="${pfx}-rej" type="number" min="0" max="99999""#,
+            r#"id="${pfx}-aper" type="number" min="0.0000005" max="1""#,
+        ] {
+            assert!(
+                WEB_UI_HTML.contains(snippet),
+                "Missing expected desktop-aligned input bounds in web_ui.html: {snippet}"
+            );
+        }
+
+        // Server validation matches desktop limits including Datron WBV 10 V vs Fluke WBV 3.5 V
+        let wbv = pandora_core::AcFlatnessSweepConfig {
+            function: "WBV".to_string(),
+            ref_meter: LinearityRefMeter::Fluke5790A,
+            amp_start: 8.0,
+            amp_stop: 8.0,
+            ref_amp: 8.0,
+            ..Default::default()
+        };
+        assert!(validate_ac_flatness_config(&wbv, true).is_ok());
+        assert!(validate_ac_flatness_config(&wbv, false).is_err());
+
+        let mut bad_pts = pandora_core::AcFlatnessSweepConfig {
+            freq_log_points: 201,
+            ..Default::default()
+        };
+        assert!(validate_ac_flatness_config(&bad_pts, false).is_err());
+        bad_pts.freq_log_points = 1;
+        assert!(validate_ac_flatness_config(&bad_pts, false).is_err());
+
+        let bad_samp = pandora_core::AcFlatnessSweepConfig {
+            samples_per_step: 100_001,
+            ..Default::default()
+        };
+        assert!(validate_ac_flatness_config(&bad_samp, false).is_err());
+
+        let bad_soak = pandora_core::AcFlatnessSweepConfig {
+            soak_secs: 601.0,
+            ..Default::default()
+        };
+        assert!(validate_ac_flatness_config(&bad_soak, false).is_err());
 
         srv.stop();
     }

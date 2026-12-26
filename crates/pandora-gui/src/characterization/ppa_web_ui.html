@@ -235,7 +235,7 @@
           <div class="field ep-port"><label>TCP Port</label><input id="cfgLanPort" type="number" value="1234"></div>
           <div class="field ep-intf"><label>VXI-11 Interface</label><input id="cfgLanIntf" value="gpib0"></div>
           <div class="field ep-usb"><label>Serial Port</label><input id="cfgUsbPort" value="COM4"></div>
-          <div class="field ep-pad"><label>GPIB PAD</label><input id="cfgGpibPad" type="number" min="0" max="30" value="26"></div>
+          <div class="field ep-pad"><label>GPIB PAD</label><input id="cfgGpibPad" type="number" min="1" max="30" value="26"></div>
         </div>
         <h3>Safety &amp; Interlock</h3>
         <div class="field-row">
@@ -259,7 +259,7 @@
           </div>
           <div class="field"><label>Start (V or A)</label><input id="cfgPStart" type="number" step="any" value="0"></div>
           <div class="field"><label>Stop (V or A)</label><input id="cfgPStop" type="number" step="any" value="10"></div>
-          <div class="field"><label>Points (2..2001)</label><input id="cfgPPts" type="number" min="2" max="2001" value="51"></div>
+          <div class="field"><label>Points (2..1001)</label><input id="cfgPPts" type="number" min="2" max="1001" value="51"></div>
           <div class="field"><label>Compliance Limit (A or V)</label><input id="cfgPComp" type="number" min="0.000001" max="1000" step="any" value="0.05"></div>
           <div class="field"><label>Sense Mode</label>
             <select id="cfgPSense"><option value="four_wire_kelvin">4-Wire Kelvin</option><option value="two_wire">2-Wire Local</option></select>
@@ -276,7 +276,7 @@
           </div>
           <div class="field"><label>Start</label><input id="cfgSStart" type="number" step="any" value="0.00001"></div>
           <div class="field"><label>Step</label><input id="cfgSStep" type="number" step="any" value="0.00001"></div>
-          <div class="field"><label>Count</label><input id="cfgSCount" type="number" min="1" max="20" value="5"></div>
+          <div class="field"><label>Count</label><input id="cfgSCount" type="number" min="1" max="15" value="5"></div>
           <div class="field"><label>Compliance</label><input id="cfgSComp" type="number" min="0.000001" max="200" step="any" value="5.0"></div>
         </div>
       </div>
@@ -314,7 +314,7 @@
           <div class="field"><label>Detector Channel</label><input id="cfgDeltaCh" type="number" min="1" max="2" value="1"></div>
           <div class="field"><label>Detector NPLC</label><input id="cfgDeltaNplc" type="number" min="0.01" max="50" step="any" value="1.0"></div>
           <div class="field"><label>Alternating Cycles</label><input id="cfgDeltaCycles" type="number" min="1" max="20" value="3"></div>
-          <div class="field"><label>Source Delay (ms)</label><input id="cfgDeltaDelay" type="number" min="0" value="10"></div>
+          <div class="field"><label>Source Delay (ms)</label><input id="cfgDeltaDelay" type="number" min="0" max="5000" value="10"></div>
         </div>
         <div class="field-row" style="margin-top:8px;">
           <label><input type="checkbox" id="cfgDeltaEmf" checked> Cancel Thermal EMF (3-point +I / -I / +I)</label>
@@ -355,8 +355,8 @@
       <div class="card">
         <h2>GPIB Bus Scanner</h2>
         <div class="field-row" style="margin-bottom:8px;">
-          <label>Start PAD <input id="scanStart" type="number" min="0" max="30" value="1" style="width:65px"></label>
-          <label>End PAD <input id="scanEnd" type="number" min="0" max="30" value="30" style="width:65px"></label>
+          <label>Start PAD <input id="scanStart" type="number" min="1" max="30" value="1" style="width:65px"></label>
+          <label>End PAD <input id="scanEnd" type="number" min="1" max="30" value="30" style="width:65px"></label>
           <label><input type="checkbox" id="scanScpi" checked> Probe *IDN?</label>
           <button class="primary" onclick="apiBusScan()">Scan Bus</button>
           <button onclick="apiBusScanCancel()">Cancel</button>

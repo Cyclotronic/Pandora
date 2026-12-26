@@ -1784,12 +1784,12 @@ function renderPendingGateCard(st) {
       <div style="font-size:15px;font-weight:700;margin:6px 0">Authorize High-Voltage ${esc(fnName)} Output (up to ${esc(maxV)} V)</div>
       <div style="background:var(--card-alt);border:1px solid var(--bad);border-radius:6px;padding:10px 12px;font-size:13.5px;margin-bottom:10px">
         <div style="margin:3px 0">${esc(leadNote)}</div>
-        <div style="margin:3px 0;color:var(--muted)">Choose Proceed to authorize &gt; 100 V test points for this run, Skip &gt; 100 V Points to continue at &lt;= 100 V only, or Abort to return to STANDBY.</div>
+        <div style="margin:3px 0;color:var(--muted)">Choose 'PROCEED (Unlock &gt; 100 V)' to authorize high-voltage test points for this run, 'Skip &gt; 100 V Points' to continue at &lt;= 100 V only, or 'ABORT' to return to Standby.</div>
       </div>
       <div class="toolbar">
-        <button class="btn-good" onclick="resolveGate('proceed', null)">Proceed (Unlock &gt; 100 V)</button>
+        <button class="btn-good" onclick="resolveGate('proceed', null)">PROCEED (Unlock &gt; 100 V)</button>
         <button onclick="resolveGate('skip', null)">Skip &gt; 100 V Points</button>
-        <button class="btn-danger" onclick="resolveGate('abort', null)">Abort to STANDBY</button>
+        <button class="btn-danger" onclick="resolveGate('abort', null)">ABORT</button>
       </div>
     </div>`;
   }
@@ -2647,6 +2647,8 @@ function renderAcFlatnessTabHtml(st, isWbv) {
         ? [['','Auto'],['0.001','1 mA'],['0.01','10 mA'],['0.1','100 mA'],['1','1 A']]
         : [['','Auto'],['0.01','10 mV'],['0.1','100 mV'],['1','1 V'],['10','10 V'],['100','100 V'],['1000','1000 V']]);
   const fScale = String(sw.freq_scale || 'logarithmic').toLowerCase();
+  const maxAmp = isWbv ? (isDatron ? 10 : 3.5) : (sw.function === 'ACI' ? 2.2 : (is5790 ? 1000 : 700));
+  const maxFreq = isWbv ? 30000000 : 1200000;
   const rowsHtml = recs.map((r, idx) => `<tr>
     <td>${r.is_reference_point ? '<span class="chip chip-pass">REF</span>' : (idx + 1)}</td>
     <td class="mono">${Number(r.programmed_amplitude||0).toPrecision(5)} ${esc(r.unit||'V')}</td>
@@ -2688,21 +2690,21 @@ function renderAcFlatnessTabHtml(st, isWbv) {
         <label>Scale: <select id="${pfx}-fscale"><option value="logarithmic" ${fScale.includes('log')?'selected':''}>Logarithmic</option><option value="linear_step" ${!fScale.includes('log')?'selected':''}>Linear</option></select></label>
       </div>
       <div class="toolbar" style="font-size:12.5px">
-        <label>Start A: <input id="${pfx}-a0" type="number" step="any" style="width:82px" value="${sw.amp_start ?? 1.0}"/></label>
-        <label>Stop B: <input id="${pfx}-a1" type="number" step="any" style="width:82px" value="${sw.amp_stop ?? 1.0}"/></label>
-        <label>Step X: <input id="${pfx}-ax" type="number" step="any" style="width:74px" value="${sw.amp_step ?? 0.5}"/></label>
-        <label>Start C (Hz): <input id="${pfx}-f0" type="number" step="any" style="width:88px" value="${sw.freq_start_hz ?? 40}"/></label>
-        <label>Stop D (Hz): <input id="${pfx}-f1" type="number" step="any" style="width:96px" value="${sw.freq_stop_hz ?? 100000}"/></label>
-        <label>Log Pts: <input id="${pfx}-fpts" type="number" style="width:62px" value="${sw.freq_log_points ?? 15}"/></label>
-        <label>Step Y (Hz): <input id="${pfx}-fstep" type="number" step="any" style="width:84px" value="${sw.freq_step_hz ?? 1000}"/></label>
+        <label>Start A: <input id="${pfx}-a0" type="number" min="0.00001" max="${maxAmp}" step="any" style="width:82px" value="${sw.amp_start ?? 1.0}"/></label>
+        <label>Stop B: <input id="${pfx}-a1" type="number" min="0.00001" max="${maxAmp}" step="any" style="width:82px" value="${sw.amp_stop ?? 1.0}"/></label>
+        <label>Step X: <input id="${pfx}-ax" type="number" min="0.00001" max="${maxAmp}" step="any" style="width:74px" value="${sw.amp_step ?? 0.5}"/></label>
+        <label>Start C (Hz): <input id="${pfx}-f0" type="number" min="10" max="${maxFreq}" step="any" style="width:88px" value="${sw.freq_start_hz ?? 40}"/></label>
+        <label>Stop D (Hz): <input id="${pfx}-f1" type="number" min="10" max="${maxFreq}" step="any" style="width:96px" value="${sw.freq_stop_hz ?? 100000}"/></label>
+        <label>Log Pts: <input id="${pfx}-fpts" type="number" min="2" max="200" style="width:62px" value="${sw.freq_log_points ?? 15}"/></label>
+        <label>Step Y (Hz): <input id="${pfx}-fstep" type="number" min="1" max="${maxFreq}" step="any" style="width:84px" value="${sw.freq_step_hz ?? 1000}"/></label>
       </div>
       <div class="toolbar" style="font-size:12.5px">
-        <label><strong>Ref Amp:</strong> <input id="${pfx}-refa" type="number" step="any" style="width:82px" value="${sw.ref_amp ?? 1.0}"/></label>
-        <label><strong>Ref Freq (Hz):</strong> <input id="${pfx}-reff" type="number" step="any" style="width:88px" value="${sw.ref_freq_hz ?? 1000}"/></label>
-        <label>Soak (s): <input id="${pfx}-soak" type="number" step="any" style="width:64px" value="${sw.soak_secs ?? 2.0}"/></label>
-        <label>Samples: <input id="${pfx}-samp" type="number" style="width:64px" value="${sw.samples_per_step ?? 5}"/></label>
-        <label>Reject: <input id="${pfx}-rej" type="number" style="width:56px" value="${sw.reject_first_samples ?? 1}"/></label>
-        <label>3458A APER (s): <input id="${pfx}-aper" type="number" step="any" style="width:82px" value="${sw.ac_aperture_secs ?? 0.01}" ${is5790?'disabled':''}/></label>
+        <label><strong>Ref Amp:</strong> <input id="${pfx}-refa" type="number" min="0.00001" max="${maxAmp}" step="any" style="width:82px" value="${sw.ref_amp ?? 1.0}"/></label>
+        <label><strong>Ref Freq (Hz):</strong> <input id="${pfx}-reff" type="number" min="10" max="${maxFreq}" step="any" style="width:88px" value="${sw.ref_freq_hz ?? 1000}"/></label>
+        <label>Soak (s): <input id="${pfx}-soak" type="number" min="0" max="600" step="any" style="width:64px" value="${sw.soak_secs ?? 2.0}"/></label>
+        <label>Samples: <input id="${pfx}-samp" type="number" min="1" max="100000" style="width:64px" value="${sw.samples_per_step ?? 5}"/></label>
+        <label>Reject: <input id="${pfx}-rej" type="number" min="0" max="99999" style="width:56px" value="${sw.reject_first_samples ?? 1}"/></label>
+        <label>3458A APER (s): <input id="${pfx}-aper" type="number" min="0.0000005" max="1" step="any" style="width:82px" value="${sw.ac_aperture_secs ?? 0.01}" ${is5790?'disabled':''}/></label>
         <label><input id="${pfx}-keeplive" type="checkbox" ${sw.keep_source_live?'checked':''}/> Keep source live</label>
         <label><input id="${pfx}-keepdata" type="checkbox" ${sw.keep_data_on_reruns?'checked':''}/> Keep data on reruns</label>
       </div>
@@ -2750,6 +2752,8 @@ function renderLinearityTabHtml(st) {
   const sw = st.linearity_config || {};
   const recs = st.linearity_records || [];
   const is5790 = sw.ref_meter === 'fluke5790_a';
+  const isDatron = st.app_flavor === 'datron4708';
+  const pctLimit = isDatron ? 199.999 : 110;
   const rowsHtml = recs.map((r, idx) => `<tr>
     <td>${idx + 1}</td>
     <td class="mono">${Number(r.pct_full_scale||0).toFixed(1)}%</td>
@@ -2782,19 +2786,19 @@ function renderLinearityTabHtml(st) {
         `}
       </div>
       <div class="toolbar" style="font-size:12.5px">
-        <label>FS: <input id="lin-fs" type="number" step="any" style="width:80px" value="${sw.full_scale_value ?? 10}"/></label>
-        <label>Freq (Hz): <input id="lin-freq" type="number" step="any" style="width:76px" value="${sw.freq_hz ?? 0}"/></label>
-        <label>Start %FS: <input id="lin-p0" type="number" step="any" style="width:70px" value="${sw.start_pct_fs ?? -100}"/></label>
-        <label>Stop %FS: <input id="lin-p1" type="number" step="any" style="width:70px" value="${sw.stop_pct_fs ?? 100}"/></label>
-        <label>Steps: <input id="lin-steps" type="number" style="width:60px" value="${sw.step_count ?? 21}"/></label>
+        <label>FS: <input id="lin-fs" type="number" min="0.000001" step="any" style="width:80px" value="${sw.full_scale_value ?? 10}"/></label>
+        <label>Freq (Hz): <input id="lin-freq" type="number" min="0" max="30000000" step="any" style="width:76px" value="${sw.freq_hz ?? 0}"/></label>
+        <label>Start %FS: <input id="lin-p0" type="number" min="${-pctLimit}" max="${pctLimit}" step="any" style="width:70px" value="${sw.start_pct_fs ?? -100}"/></label>
+        <label>Stop %FS: <input id="lin-p1" type="number" min="${-pctLimit}" max="${pctLimit}" step="any" style="width:70px" value="${sw.stop_pct_fs ?? 100}"/></label>
+        <label>Steps: <input id="lin-steps" type="number" min="3" max="401" style="width:60px" value="${sw.step_count ?? 21}"/></label>
         <label>Digits: <select id="lin-digits">${[4.5,5.5,6.5,7.5,8.5].map(d=>`<option value="${d}" ${Math.abs((sw.source_digits||7.5)-d)<0.1?'selected':''}>${d.toFixed(1)}</option>`).join('')}</select></label>
         <label><input id="lin-rand" type="checkbox" ${sw.randomized_order?'checked':''}/> Randomize</label>
       </div>
       <div class="toolbar" style="font-size:12.5px">
-        <label>Soak (s): <input id="lin-soak" type="number" step="any" style="width:66px" value="${sw.soak_secs ?? 5}"/></label>
-        <label>Samples: <input id="lin-samp" type="number" style="width:64px" value="${sw.samples_per_step ?? 16}"/></label>
-        <label>Reject: <input id="lin-rej" type="number" style="width:56px" value="${sw.reject_first_samples ?? 4}"/></label>
-        <label>NPLC: <input id="lin-nplc" type="number" step="any" style="width:68px" value="${sw.nplc ?? 10}"/></label>
+        <label>Soak (s): <input id="lin-soak" type="number" min="0" max="600" step="any" style="width:66px" value="${sw.soak_secs ?? 5}"/></label>
+        <label>Samples: <input id="lin-samp" type="number" min="1" max="1000000" style="width:64px" value="${sw.samples_per_step ?? 16}"/></label>
+        <label>Reject: <input id="lin-rej" type="number" min="0" max="999999" style="width:56px" value="${sw.reject_first_samples ?? 4}"/></label>
+        <label>NPLC: <input id="lin-nplc" type="number" min="0.001" max="1000" step="any" style="width:68px" value="${sw.nplc ?? 10}"/></label>
         <label><input id="lin-keepdata" type="checkbox" ${sw.keep_data_on_reruns?'checked':''}/> Keep data on reruns</label>
       </div>
       <div class="toolbar" id="lin-actions-bar">${renderLinearityActionsInner(st)}</div>
