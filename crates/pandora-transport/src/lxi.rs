@@ -252,10 +252,10 @@ impl LxiRawSession {
             match connect_with_addrs(&addrs, rem) {
                 Ok((mut stream, peer_addr)) => {
                     // Drain any queued/late bytes that an instrument with a shared cross-connection
-                    // reply queue immediately flushes onto the newly accepted socket.
+                    // reply queue flushes onto the newly accepted socket.
                     let drain_slice = Duration::from_millis(15);
-                    let quiet_target = Duration::from_millis(45);
-                    let max_drain = Duration::from_millis(250);
+                    let quiet_target = Duration::from_millis(150);
+                    let max_drain = Duration::from_millis(750);
                     let _ = stream.set_read_timeout(Some(drain_slice));
                     let mut drain_buf = [0u8; 4096];
                     let drain_start = Instant::now();
@@ -1445,6 +1445,56 @@ mod tests {
         let mut sess = LxiRawSession::new("127.0.0.1", port, LxiTerminator::CrLf, monitor).unwrap();
         let reply = sess.query("*IDN?", Duration::from_millis(500)).unwrap();
         assert_eq!(reply, "BARE_LF_REPLY");
+
+        drop(sess);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn lxi_raw_timeout_refuses_next_query_until_clear_and_drains_delayed_shared_queue_reply() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let handle = thread::spawn(move || {
+            // Connection 1: stay silent so Q1 times out.
+            let (stream1, _) = listener.accept().unwrap();
+            let mut reader1 = BufReader::new(stream1.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader1.read_line(&mut line);
+            line.clear();
+            let _ = reader1.read_line(&mut line);
+            drop(reader1);
+            drop(stream1);
+
+            // Connection 2: shared-queue instrument flushes the late reply 90 ms after accept,
+            // then answers Q2 cleanly.
+            let (mut stream2, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_millis(90));
+            let _ = stream2.write_all(b"DELAYED_LATE_SHARED_REPLY\n");
+            let _ = stream2.flush();
+            let mut reader2 = BufReader::new(stream2.try_clone().unwrap());
+            line.clear();
+            if reader2.read_line(&mut line).unwrap_or(0) > 0 {
+                let _ = stream2.write_all(b"FRESH_Q2_REPLY\n");
+                let _ = stream2.flush();
+            }
+        });
+
+        let monitor = BusMonitor::new();
+        let mut sess = LxiRawSession::new("127.0.0.1", port, LxiTerminator::Lf, monitor).unwrap();
+        let err = sess.query("*IDN?", Duration::from_millis(80)).unwrap_err();
+        assert!(matches!(err, TransportError::Timeout(_)));
+        assert!(sess.is_desync_suspected());
+
+        // Without clear(), the next query MUST be refused.
+        let refused = sess.query("MEAS?", Duration::from_secs(1)).unwrap_err();
+        assert!(matches!(refused, TransportError::DesyncSuspected));
+
+        // clear() reconnects and drains the delayed late reply before returning.
+        sess.clear().unwrap();
+        assert!(!sess.is_desync_suspected());
+        let reply = sess.query("MEAS?", Duration::from_secs(1)).unwrap();
+        assert_eq!(reply, "FRESH_Q2_REPLY");
 
         drop(sess);
         handle.join().unwrap();

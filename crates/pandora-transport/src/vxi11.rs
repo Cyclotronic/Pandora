@@ -2718,6 +2718,9 @@ impl GpibSession for Vxi11Session {
                     self.emit(BusDirection::Error, &detail, elapsed);
                     return Err(TransportError::Timeout(timeout));
                 }
+                if matches!(code, Vxi11ErrorCode::Abort | Vxi11ErrorCode::IoError) {
+                    self.desync_suspected = true;
+                }
                 let detail = format!(
                     "device_read {code} (after TX `{ctx_cmd}`, preserved {partial_len} partial bytes)"
                 );
@@ -4817,5 +4820,98 @@ mod tests {
 
         assert_eq!(*created_lids.lock(), vec![100, 101]);
         assert_eq!(*destroyed_lids.lock(), vec![100, 101]);
+    }
+
+    #[test]
+    fn vxi11_direct_lxi_timeout_refuses_next_query_until_clear() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let srv = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(s.try_clone().unwrap());
+            let mut read_count = 0usize;
+            loop {
+                let mut hdr = [0u8; 4];
+                if reader.read_exact(&mut hdr).is_err() {
+                    break;
+                }
+                let len = (u32::from_be_bytes(hdr) & 0x7FFF_FFFF) as usize;
+                let mut frag = vec![0u8; len];
+                if reader.read_exact(&mut frag).is_err() {
+                    break;
+                }
+                let xid = u32::from_be_bytes(frag[0..4].try_into().unwrap());
+                let proc = u32::from_be_bytes(frag[20..24].try_into().unwrap());
+                match proc {
+                    CREATE_LINK => {
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&42u32.to_be_bytes());
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&1024u32.to_be_bytes());
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DEVICE_WRITE => {
+                        let (data, _) = read_xdr_string(&frag, 56).unwrap();
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&(data.len() as u32).to_be_bytes());
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DEVICE_READ => {
+                        read_count += 1;
+                        let mut p = Vec::new();
+                        if read_count == 1 {
+                            // First read times out with VXI-11 error 15 (IoTimeout).
+                            p.extend_from_slice(&15u32.to_be_bytes());
+                            p.extend_from_slice(&0u32.to_be_bytes());
+                            p.extend_from_slice(&xdr_string(b""));
+                        } else {
+                            p.extend_from_slice(&0u32.to_be_bytes());
+                            p.extend_from_slice(&4u32.to_be_bytes());
+                            p.extend_from_slice(&xdr_string(b"FRESH_LXI_REPLY\n"));
+                        }
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DEVICE_CLEAR | DESTROY_LINK => {
+                        let _ = s.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                        if proc == DESTROY_LINK {
+                            break;
+                        }
+                    }
+                    _ => {
+                        let _ = s.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                    }
+                }
+            }
+        });
+
+        let host_port = format!("127.0.0.1:{port}");
+        let mut sess = Vxi11Session::new_direct_lxi_with_timeout(
+            "TEST_LXI_VXI11",
+            &host_port,
+            "inst0",
+            Duration::from_secs(2),
+            BusMonitor::new(),
+        )
+        .unwrap();
+
+        let err = sess.query("*IDN?", Duration::from_millis(100)).unwrap_err();
+        assert!(matches!(err, TransportError::Timeout(_)));
+        assert!(sess.is_desync_suspected());
+
+        // Subsequent query without clear() MUST be refused with DesyncSuspected.
+        let refused = sess.query("*IDN?", Duration::from_secs(1)).unwrap_err();
+        assert!(matches!(refused, TransportError::DesyncSuspected));
+
+        // Explicit clear() clears desync and allows the next query cleanly.
+        sess.clear().unwrap();
+        assert!(!sess.is_desync_suspected());
+        let reply = sess.query("*IDN?", Duration::from_secs(1)).unwrap();
+        assert_eq!(reply, "FRESH_LXI_REPLY");
+
+        drop(sess);
+        srv.join().unwrap();
     }
 }

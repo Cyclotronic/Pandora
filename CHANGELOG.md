@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.131] - 2026-12-26
+
+### Fixed
+- **Transport Timeout Desync & Late-Reply Protection (`pandora-transport`)**:
+  - Updated `PrologixSession` so read timeouts and I/O errors keep `desync_suspected = true` instead of silently auto-clearing, and enforced `DesyncSuspected` refusal on `write` (except emergency safe commands), `read_bytes_to_eoi`, `read_to_eoi`, and `read_stb` until explicit `clear()` is called (matching `Vxi11Session` and `LxiRawSession`). Extended `PrologixSession::clear_with_ifc` quiet-drain timing (`120 ms` quiet / `750 ms` cap) to discard late bytes arriving shortly after `++clr`.
+  - Marked `Vxi11Session` `desync_suspected = true` on `Vxi11ErrorCode::Abort` and `Vxi11ErrorCode::IoError` read faults in addition to `IoTimeout` and RPC timeouts, and added direct LXI VXI-11 (`inst0`) regression coverage verifying post-timeout query refusal until explicit `clear()`.
+  - Extended `LxiRawSession::reconnect` post-connect quiet-drain window (`150 ms` quiet / `750 ms` cap) so delayed late replies from instruments with a shared cross-connection reply queue are drained before subsequent queries.
+
 ## [0.6.130] - 2026-12-26
 
 ### Fixed

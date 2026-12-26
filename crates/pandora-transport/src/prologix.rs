@@ -520,10 +520,10 @@ impl PrologixSession {
             return Err(TransportError::Io(format!("Clear flush error: {}", e)));
         }
 
-        // Drain stale/late bytes until the bus stays quiet for at least 50 ms (bounded at 500 ms).
+        // Drain stale/late bytes until the bus stays quiet for at least 120 ms (bounded at 750 ms).
         let drain_slice = Duration::from_millis(15);
-        let quiet_target = Duration::from_millis(50);
-        let max_drain = Duration::from_millis(500);
+        let quiet_target = Duration::from_millis(120);
+        let max_drain = Duration::from_millis(750);
         let _ = link
             .handle
             .set_timeouts(drain_slice, Duration::from_secs(2));
@@ -612,6 +612,13 @@ impl GpibSession for PrologixSession {
     }
 
     fn write(&mut self, cmd: &str, _timeout: Duration) -> Result<(), TransportError> {
+        let is_emergency = crate::gate::is_emergency_safe_command(cmd);
+        if self.desync_suspected && !is_emergency {
+            return Err(TransportError::DesyncSuspected);
+        }
+        if self.desync_suspected && is_emergency {
+            let _ = self.clear();
+        }
         if let Err(e) = crate::gate::check_gate(cmd, self.gate_mode) {
             self.monitor.broadcast(BusEvent {
                 seq: 0,
@@ -647,6 +654,7 @@ impl GpibSession for PrologixSession {
 
         let payload = escape_prologix_payload(cmd);
         if let Err(e) = link.handle.write_all(&payload) {
+            self.desync_suspected = true;
             let err = TransportError::Io(format!("Write error: {}", e));
             self.emit_error(
                 format!("write `{}` failed: {err}", cmd.trim()),
@@ -695,7 +703,6 @@ impl GpibSession for PrologixSession {
                     stb: None,
                     elapsed_us: elapsed.as_micros() as u64,
                 });
-                let _ = self.clear();
                 return Err(TransportError::Timeout(timeout));
             }
 
@@ -762,12 +769,12 @@ impl GpibSession for PrologixSession {
                             stb: None,
                             elapsed_us: overall_start.elapsed().as_micros() as u64,
                         });
-                        let _ = self.clear();
                         return Err(TransportError::Timeout(timeout));
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(e) => {
+                    self.desync_suspected = true;
                     self.emit_error(format!("read_to_eoi failed: {e}"), overall_start.elapsed());
                     return Err(e);
                 }
@@ -785,9 +792,13 @@ impl GpibSession for PrologixSession {
     }
 
     fn read_stb(&mut self) -> Result<u8, TransportError> {
+        if self.desync_suspected {
+            return Err(TransportError::DesyncSuspected);
+        }
         let start = Instant::now();
         let mut link = self.link.lock();
         if let Err(e) = link.handle.drain_pending_input() {
+            self.desync_suspected = true;
             self.emit_error(format!("read_stb pre-drain failed: {e}"), start.elapsed());
             return Err(e);
         }
@@ -797,6 +808,7 @@ impl GpibSession for PrologixSession {
         }
 
         if let Err(e) = link.handle.write_all(b"++spoll\n") {
+            self.desync_suspected = true;
             let err = TransportError::Io(format!("Spoll write error: {}", e));
             self.emit_error(format!("read_stb failed: {err}"), start.elapsed());
             return Err(err);
@@ -806,6 +818,7 @@ impl GpibSession for PrologixSession {
         let reply = match self.read_line(&mut link, Duration::from_secs(1)) {
             Ok(r) => r,
             Err(e) => {
+                self.desync_suspected = true;
                 self.emit_error(format!("read_stb failed: {e}"), start.elapsed());
                 return Err(e);
             }
@@ -988,16 +1001,27 @@ mod tests {
         assert_eq!(clst.lines().count(), 2);
         assert!(clst.contains("\"TW1\""));
 
-        // Test timeout -> automatic `++ifc` + `++clr` clear and immediate recovery
+        // Test timeout -> marks desync_suspected and refuses subsequent queries until explicit clear()
         let rx = monitor.subscribe();
         sess9.write("*ESR?", Duration::from_secs(1)).unwrap();
         while rx.try_recv().is_ok() {}
         let err = sess9.read_to_eoi(Duration::from_millis(100));
         assert!(matches!(err, Err(TransportError::Timeout(_))));
         assert!(
-            !sess9.is_desync_suspected(),
-            "Prologix timeout must automatically invoke clear() (++ifc / ++clr)"
+            sess9.is_desync_suspected(),
+            "Prologix timeout must keep desync_suspected until explicit clear()"
         );
+        assert!(matches!(
+            sess9.query("*IDN?", Duration::from_millis(100)),
+            Err(TransportError::DesyncSuspected)
+        ));
+        assert!(matches!(
+            sess9.read_stb(),
+            Err(TransportError::DesyncSuspected)
+        ));
+
+        sess9.clear().unwrap();
+        assert!(!sess9.is_desync_suspected());
 
         let mut dirs = Vec::new();
         while let Ok(ev) = rx.try_recv() {
@@ -1227,6 +1251,79 @@ mod tests {
             reply, "FRESH_REPLY",
             "Late reply sitting on TCP link must be drained before next query"
         );
+
+        drop(sess);
+        drop(pool);
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn prologix_timeout_refuses_next_query_until_clear_and_never_returns_late_reply() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let srv = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            for _ in 0..7 {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+            }
+            let mut saw_clear = false;
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if line.starts_with("++clr") {
+                    saw_clear = true;
+                    // Late reply arrives shortly after clear within the quiet drain window.
+                    thread::sleep(Duration::from_millis(60));
+                    let _ = stream.write_all(b"LATE_STALE_REPLY\r\n\x04");
+                    let _ = stream.flush();
+                } else if line.starts_with("++read eoi") {
+                    if !saw_clear {
+                        // First query times out: stay silent past 80 ms timeout.
+                        thread::sleep(Duration::from_millis(160));
+                    } else {
+                        let _ = stream.write_all(b"FRESH_AFTER_CLEAR\r\n\x04");
+                        let _ = stream.flush();
+                    }
+                }
+            }
+        });
+
+        let pool = SharedPrologixPool::new();
+        let cfg = EndpointConfig::PrologixEthernet {
+            host: "127.0.0.1".into(),
+            port,
+            pad: 9,
+            sad: None,
+        };
+        let link = pool.get_or_connect(&cfg).unwrap();
+        let mut sess = PrologixSession::new(
+            "5720A".into(),
+            cfg,
+            WriteGateMode::ReadOnly,
+            link,
+            BusMonitor::new(),
+        )
+        .unwrap();
+
+        let err = sess.query("*IDN?", Duration::from_millis(80)).unwrap_err();
+        assert!(matches!(err, TransportError::Timeout(_)));
+        assert!(sess.is_desync_suspected());
+
+        // Subsequent query without clear() MUST be refused with DesyncSuspected.
+        let refused = sess.query("*IDN?", Duration::from_secs(1)).unwrap_err();
+        assert!(matches!(refused, TransportError::DesyncSuspected));
+
+        // Explicit clear() drains the late reply and recovers cleanly.
+        sess.clear().unwrap();
+        assert!(!sess.is_desync_suspected());
+        let reply = sess.query("*IDN?", Duration::from_secs(1)).unwrap();
+        assert_eq!(reply, "FRESH_AFTER_CLEAR");
 
         drop(sess);
         drop(pool);
