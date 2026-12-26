@@ -5815,7 +5815,8 @@ impl EngineWorker {
                         let spec_fb = match config.ref_spec_interval {
                             manual_specs::CalInterval::Hours24
                             | manual_specs::CalInterval::Days90 => zp.spec_90d_ppm,
-                            manual_specs::CalInterval::Year1
+                            manual_specs::CalInterval::Days180
+                            | manual_specs::CalInterval::Year1
                             | manual_specs::CalInterval::Years2 => zp.spec_1y_ppm,
                         };
                         DynVerifyRow {
@@ -5912,7 +5913,8 @@ impl EngineWorker {
                         let spec_fb = match config.ref_spec_interval {
                             manual_specs::CalInterval::Hours24
                             | manual_specs::CalInterval::Days90 => ap.spec_90d_ppm,
-                            manual_specs::CalInterval::Year1
+                            manual_specs::CalInterval::Days180
+                            | manual_specs::CalInterval::Year1
                             | manual_specs::CalInterval::Years2 => ap.spec_1y_ppm,
                         };
                         dyn_rows.push(DynVerifyRow {
@@ -11353,9 +11355,9 @@ impl EngineWorker {
             let d_intv = match config.ref_spec_interval {
                 manual_specs::CalInterval::Hours24 => DatronSpecInterval::Hours24,
                 manual_specs::CalInterval::Days90 => DatronSpecInterval::Days90,
-                manual_specs::CalInterval::Year1 | manual_specs::CalInterval::Years2 => {
-                    DatronSpecInterval::Year1
-                }
+                manual_specs::CalInterval::Days180
+                | manual_specs::CalInterval::Year1
+                | manual_specs::CalInterval::Years2 => DatronSpecInterval::Year1,
             };
             let _ = datron.standby();
             for line in config
@@ -12307,9 +12309,9 @@ impl EngineWorker {
         let spec_interval = match config.ref_spec_interval {
             manual_specs::CalInterval::Hours24 => DatronSpecInterval::Hours24,
             manual_specs::CalInterval::Days90 => DatronSpecInterval::Days90,
-            manual_specs::CalInterval::Year1 | manual_specs::CalInterval::Years2 => {
-                DatronSpecInterval::Year1
-            }
+            manual_specs::CalInterval::Days180
+            | manual_specs::CalInterval::Year1
+            | manual_specs::CalInterval::Years2 => DatronSpecInterval::Year1,
         };
         let options = config.effective_datron_options();
 

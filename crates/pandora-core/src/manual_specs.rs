@@ -11,6 +11,8 @@ pub enum CalInterval {
     Hours24,
     #[serde(alias = "days90", alias = "days_90", alias = "90d")]
     Days90,
+    #[serde(alias = "days180", alias = "days_180", alias = "180d")]
+    Days180,
     #[serde(alias = "year1", alias = "year_1", alias = "1y")]
     Year1,
     #[serde(alias = "years2", alias = "years_2", alias = "2y")]
@@ -22,17 +24,19 @@ impl CalInterval {
     pub fn from_days(days: u32) -> Self {
         match days {
             0..=1 => Self::Hours24,
-            2..=180 => Self::Days90,
-            181..=545 => Self::Year1,
+            2..=120 => Self::Days90,
+            121..=270 => Self::Days180,
+            271..=545 => Self::Year1,
             _ => Self::Years2,
         }
     }
 
-    /// Canonical short label (`"24h"`, `"90d"`, `"1y"`, `"2y"`).
+    /// Canonical short label (`"24h"`, `"90d"`, `"180d"`, `"1y"`, `"2y"`).
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Hours24 => "24h",
             Self::Days90 => "90d",
+            Self::Days180 => "180d",
             Self::Year1 => "1y",
             Self::Years2 => "2y",
         }
@@ -1537,7 +1541,7 @@ fn hfl_1281487_terms(
         Some(match interval {
             CalInterval::Hours24 => h24,
             CalInterval::Days90 => d90,
-            CalInterval::Year1 => y1,
+            CalInterval::Days180 | CalInterval::Year1 => y1,
             CalInterval::Years2 => y2,
         })
     } else if canonical_func == "OHM" {
@@ -1569,7 +1573,7 @@ fn hfl_1281487_terms(
         Some(match interval {
             CalInterval::Hours24 => h24,
             CalInterval::Days90 => d90,
-            CalInterval::Year1 => y1,
+            CalInterval::Days180 | CalInterval::Year1 => y1,
             CalInterval::Years2 => y2,
         })
     } else {
@@ -1592,7 +1596,7 @@ impl MeterRangeSpec {
         let (mut rdg, rge) = match interval {
             CalInterval::Hours24 => self.h24,
             CalInterval::Days90 => self.d90,
-            CalInterval::Year1 => self.y1,
+            CalInterval::Days180 | CalInterval::Year1 => self.y1,
             CalInterval::Years2 => self.y2,
         };
         let tier_override = match tier {
@@ -1604,7 +1608,7 @@ impl MeterRangeSpec {
             match interval {
                 CalInterval::Hours24 => {}
                 CalInterval::Days90 => rdg = d90,
-                CalInterval::Year1 => rdg = y1,
+                CalInterval::Days180 | CalInterval::Year1 => rdg = y1,
                 CalInterval::Years2 => rdg = y2,
             }
         }
@@ -2788,7 +2792,7 @@ pub fn meter_3458a_uncertainty_for_tier(
             let lead_offset_ohm = match interval {
                 CalInterval::Hours24 => 0.050,
                 CalInterval::Days90 => 0.150,
-                CalInterval::Year1 => 0.250,
+                CalInterval::Days180 | CalInterval::Year1 => 0.250,
                 CalInterval::Years2 => 0.500,
             };
             (lead_offset_ohm / v_abs) * 1e6
@@ -2831,7 +2835,7 @@ pub fn meter_3458a_zero_uncertainty_ppm_fs(
         let lead_offset_ohm = match interval {
             CalInterval::Hours24 => 0.050,
             CalInterval::Days90 => 0.150,
-            CalInterval::Year1 => 0.250,
+            CalInterval::Days180 | CalInterval::Year1 => 0.250,
             CalInterval::Years2 => 0.500,
         };
         abs_floor += lead_offset_ohm;
@@ -3131,7 +3135,7 @@ pub fn fluke_5790a_acv_uncert_ppm_on_range(
     let b = &rng.bands[band_idx];
     let (ppm, uv) = match interval {
         CalInterval::Hours24 | CalInterval::Days90 => (b.ppm_90d, b.uv_90d),
-        CalInterval::Year1 => (b.ppm_1y, b.uv_1y),
+        CalInterval::Days180 | CalInterval::Year1 => (b.ppm_1y, b.uv_1y),
         CalInterval::Years2 => (b.ppm_2y, b.uv_2y),
     };
     if !ppm.is_finite() {

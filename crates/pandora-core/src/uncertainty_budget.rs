@@ -3,7 +3,7 @@
 //! and detailed multi-page Vector PDF Uncertainty Calculation Report generator.
 
 use crate::datron_specs::{lookup_datron_cal_uncertainty, lookup_datron_spec, DatronSpecInterval};
-use crate::fluke57xx_specs::{lookup_fluke57xx_spec, SpecConfidence};
+use crate::fluke57xx_specs::SpecConfidence;
 use crate::manual_specs::{
     compute_tur, fluke_5790a_acv_uncert_ppm_checked, meter_3458a_uncertainty_for_tier, CalInterval,
 };
@@ -313,7 +313,9 @@ fn map_datron1271_window(interval: CalInterval) -> Datron1271CalWindow {
     match interval {
         CalInterval::Hours24 => Datron1271CalWindow::Hours24,
         CalInterval::Days90 => Datron1271CalWindow::Days90,
-        CalInterval::Year1 | CalInterval::Years2 => Datron1271CalWindow::Year1,
+        CalInterval::Days180 | CalInterval::Year1 | CalInterval::Years2 => {
+            Datron1271CalWindow::Year1
+        }
     }
 }
 
@@ -337,7 +339,9 @@ fn map_datron1281_window(interval: CalInterval) -> Datron1281CalWindow {
     match interval {
         CalInterval::Hours24 => Datron1281CalWindow::Hours24,
         CalInterval::Days90 => Datron1281CalWindow::Days90,
-        CalInterval::Year1 | CalInterval::Years2 => Datron1281CalWindow::Year1,
+        CalInterval::Days180 | CalInterval::Year1 | CalInterval::Years2 => {
+            Datron1281CalWindow::Year1
+        }
     }
 }
 
@@ -361,7 +365,9 @@ fn map_datron4950_window(interval: CalInterval) -> Datron4950CalWindow {
     match interval {
         CalInterval::Hours24 => Datron4950CalWindow::Hours24,
         CalInterval::Days90 => Datron4950CalWindow::Days90,
-        CalInterval::Year1 | CalInterval::Years2 => Datron4950CalWindow::Year1,
+        CalInterval::Days180 | CalInterval::Year1 | CalInterval::Years2 => {
+            Datron4950CalWindow::Year1
+        }
     }
 }
 
@@ -385,7 +391,9 @@ fn map_fluke8508a_window(interval: CalInterval) -> Fluke8508aCalWindow {
     match interval {
         CalInterval::Hours24 => Fluke8508aCalWindow::Hours24,
         CalInterval::Days90 => Fluke8508aCalWindow::Days90,
-        CalInterval::Year1 | CalInterval::Years2 => Fluke8508aCalWindow::Year1,
+        CalInterval::Days180 | CalInterval::Year1 | CalInterval::Years2 => {
+            Fluke8508aCalWindow::Year1
+        }
     }
 }
 
@@ -405,7 +413,9 @@ fn map_k2001_window(interval: CalInterval) -> Keithley2001CalWindow {
     match interval {
         CalInterval::Hours24 => Keithley2001CalWindow::Hours24,
         CalInterval::Days90 => Keithley2001CalWindow::Days90,
-        CalInterval::Year1 | CalInterval::Years2 => Keithley2001CalWindow::Year1,
+        CalInterval::Days180 | CalInterval::Year1 | CalInterval::Years2 => {
+            Keithley2001CalWindow::Year1
+        }
     }
 }
 
@@ -422,7 +432,7 @@ fn map_hp34420a_window(interval: CalInterval) -> Hp34420aCalWindow {
     match interval {
         CalInterval::Hours24 => Hp34420aCalWindow::Hours24,
         CalInterval::Days90 => Hp34420aCalWindow::Days90,
-        CalInterval::Year1 | CalInterval::Years2 => Hp34420aCalWindow::Year1,
+        CalInterval::Days180 | CalInterval::Year1 | CalInterval::Years2 => Hp34420aCalWindow::Year1,
     }
 }
 
@@ -442,7 +452,7 @@ fn map_k2002_window(interval: CalInterval) -> Keithley2002CalWindow {
     match interval {
         CalInterval::Hours24 => Keithley2002CalWindow::Hours24,
         CalInterval::Days90 => Keithley2002CalWindow::Days90,
-        CalInterval::Year1 => Keithley2002CalWindow::Year1,
+        CalInterval::Days180 | CalInterval::Year1 => Keithley2002CalWindow::Year1,
         CalInterval::Years2 => Keithley2002CalWindow::Year2,
     }
 }
@@ -451,7 +461,9 @@ fn map_datron_interval(interval: CalInterval) -> DatronSpecInterval {
     match interval {
         CalInterval::Hours24 => DatronSpecInterval::Hours24,
         CalInterval::Days90 => DatronSpecInterval::Days90,
-        CalInterval::Year1 | CalInterval::Years2 => DatronSpecInterval::Year1,
+        CalInterval::Days180 | CalInterval::Year1 | CalInterval::Years2 => {
+            DatronSpecInterval::Year1
+        }
     }
 }
 
@@ -538,13 +550,15 @@ pub fn evaluate_point_uncertainty(
             }
         }
         _ => {
-            if let Some(res) = lookup_fluke57xx_spec(
+            let use_5725a = cfg.current_post == crate::protocol::CurrentPostChoice::Boost5725A;
+            if let Some(res) = crate::fluke57xx_specs::lookup_fluke57xx_spec_with_booster(
                 cfg.calibrator_family,
                 &fc,
                 pt.value,
                 pt.freq_hz,
                 interval,
                 conf,
+                use_5725a,
             ) {
                 let basis = if res.is_relative_to_standards {
                     format!(
@@ -717,7 +731,9 @@ pub fn evaluate_point_uncertainty(
                 let win = match interval {
                     CalInterval::Hours24 => Keithley182CalWindow::Hours24,
                     CalInterval::Days90 => Keithley182CalWindow::Days90,
-                    CalInterval::Year1 | CalInterval::Years2 => Keithley182CalWindow::Year1,
+                    CalInterval::Days180 | CalInterval::Year1 | CalInterval::Years2 => {
+                        Keithley182CalWindow::Year1
+                    }
                 };
                 keithley182_uncertainty_for_value(pt.value, win).map(|u| u.total_ppm)
             } else {
@@ -738,7 +754,9 @@ pub fn evaluate_point_uncertainty(
                 let win = match interval {
                     CalInterval::Hours24 => Keithley2182CalWindow::Hours24,
                     CalInterval::Days90 => Keithley2182CalWindow::Days90,
-                    CalInterval::Year1 | CalInterval::Years2 => Keithley2182CalWindow::Year1,
+                    CalInterval::Days180 | CalInterval::Year1 | CalInterval::Years2 => {
+                        Keithley2182CalWindow::Year1
+                    }
                 };
                 keithley2182_uncertainty_for_value(
                     variant,

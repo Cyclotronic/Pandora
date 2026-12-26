@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.137] - 2026-12-26
+
+### Added
+- **Fluke 5700A / 5720A / 5730A 180-Day Specification Interval (`pandora-core`, `pandora-gui`)**:
+  - Added `CalInterval::Days180` (`"180d"`, mapped from `121..=270` days via `CalInterval::from_days`) and wired it directly to the printed `abs_180d` specification columns across all Fluke `5700A`, `5700A-EP`, `5720A`, and `5730A` tables (DCV, DCI, Resistance, ACV, and ACI at both 95% and 99% confidence).
+  - Exposed the `180 Days` (`180d (Absolute)`) interval option in both desktop (`sequencer.rs`) and web (`web_ui.html`) specification controls while preserving conservative 1-year fallback mapping for instruments without a printed 180-day column.
+- **Fluke 5725A Amplifier Specification Lookup (`pandora-core`)**:
+  - Added `lookup_fluke57xx_spec_with_booster(..., use_5725a: bool)` in `fluke57xx_specs.rs` and wired `CurrentPostChoice::Boost5725A` in `uncertainty_budget.rs` so high-voltage ACV (`> 220 V`, e.g., `1100 V @ 40 Hz..1 kHz`) and high-current DCI/ACI (`> 2.2 A`) evaluations select the printed Fluke 5725A amplifier specification row when the booster is active.
+
 ## [0.6.136] - 2026-12-26
 
 ### Fixed

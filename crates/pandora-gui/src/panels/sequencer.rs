@@ -2045,6 +2045,11 @@ impl SequencerPanel {
                                             );
                                             ui.selectable_value(
                                                 &mut app.config.ref_spec_interval,
+                                                CalInterval::Days180,
+                                                "180 Days",
+                                            );
+                                            ui.selectable_value(
+                                                &mut app.config.ref_spec_interval,
                                                 CalInterval::Year1,
                                                 "1 Year",
                                             );
@@ -2367,7 +2372,7 @@ impl SequencerPanel {
         let d_intv = match app.config.ref_spec_interval {
             CalInterval::Hours24 => pandora_core::datron_specs::DatronSpecInterval::Hours24,
             CalInterval::Days90 => pandora_core::datron_specs::DatronSpecInterval::Days90,
-            CalInterval::Year1 | CalInterval::Years2 => {
+            CalInterval::Days180 | CalInterval::Year1 | CalInterval::Years2 => {
                 pandora_core::datron_specs::DatronSpecInterval::Year1
             }
         };
@@ -5192,6 +5197,7 @@ impl SequencerPanel {
                 for (intv, lbl) in [
                     (CalInterval::Hours24, "24h (Rel. to Stds)"),
                     (CalInterval::Days90, "90d (Absolute)"),
+                    (CalInterval::Days180, "180d (Absolute)"),
                     (CalInterval::Year1, "1y (Absolute)"),
                     (CalInterval::Years2, "2y (Absolute)"),
                 ] {
