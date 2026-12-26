@@ -1280,6 +1280,21 @@ struct WebRunConfigView<'a> {
 }
 
 #[derive(Serialize)]
+struct ApiBusEventRow<'a>(
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    u64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+);
+
+#[derive(Serialize)]
 struct ApiStateResponse<'a> {
     app_flavor: AppFlavor,
     app_version: &'static str,
@@ -1322,7 +1337,7 @@ struct ApiStateResponse<'a> {
     linearity_config: &'a LinearitySweepConfig,
     linearity_records: &'a [LinearityPointRecord],
     linearity_running: bool,
-    bus_events_tail: Vec<(&'a str, &'a str, &'a str, &'a str)>,
+    bus_events_tail: Vec<ApiBusEventRow<'a>>,
     bus_events_total: usize,
     bus_events_seq: u64,
     bus_events_delta: bool,
@@ -1334,6 +1349,7 @@ struct ApiStateResponse<'a> {
     cal72_status_text: &'a str,
     cal72_next_due_secs: Option<i64>,
     cal72_interval_minutes: u32,
+    cal72_drift_limit_ppm_per_day: f64,
     graph_time_axis_mode: pandora_core::GraphTimeAxisMode,
     cal72_slots: Vec<ApiSlotResponse<'a>>,
 }
@@ -1784,16 +1800,33 @@ fn handle_http_connection(
                 }
                 _ => (false, io_limit, io_offset.unwrap_or(0)),
             };
-            fn map_bus(b: &BusEvent) -> (&str, &str, &str, &str) {
-                (
+            fn format_web_elapsed_us(us: u64) -> String {
+                if us >= 1_000_000 {
+                    format!("{:.2} s", us as f64 / 1_000_000.0)
+                } else if us >= 1_000 {
+                    format!("{:.2} ms", us as f64 / 1_000.0)
+                } else {
+                    format!("{us} µs")
+                }
+            }
+            fn map_bus(b: &BusEvent) -> ApiBusEventRow<'_> {
+                let (inst, gw, bus, pad) = b.display_address_columns();
+                ApiBusEventRow(
                     b.target.as_str(),
                     bus_dir_label(b.direction),
                     b.payload.as_str(),
                     b.backend.as_str(),
+                    b.seq,
+                    b.timestamp.format("%H:%M:%S%.3f").to_string(),
+                    inst,
+                    gw,
+                    bus,
+                    pad,
+                    format_web_elapsed_us(b.elapsed_us),
                 )
             }
             let bus_iter = g.bus_events.iter().skip(io_skip);
-            let bus_events_tail: Vec<(&str, &str, &str, &str)> = match io_take_limit {
+            let bus_events_tail = match io_take_limit {
                 Some(lim) => bus_iter.take(lim).map(map_bus).collect(),
                 None => bus_iter.map(map_bus).collect(),
             };
@@ -1917,6 +1950,7 @@ fn handle_http_connection(
                 cal72_status_text: &g.cal72_status_text,
                 cal72_next_due_secs: next_secs,
                 cal72_interval_minutes: g.cal72_config.interval_minutes,
+                cal72_drift_limit_ppm_per_day: g.cal72_config.drift_limit_ppm_per_day,
                 graph_time_axis_mode: g.graph_time_axis_mode,
                 cal72_slots,
             };
@@ -7613,5 +7647,68 @@ mod tests {
 
         srv.stop();
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn web_ui_table_columns_and_captions_match_desktop_parity() {
+        // 1. Desktop-matching table headers in web_ui.html
+        for expected in [
+            "<th>Function</th><th>Test Point</th><th>Cal Range</th><th>Error</th><th>DMM Uncert.</th><th>UUT Spec</th><th>Verdict</th><th>% Total</th><th>Total Uncertainty</th><th>TUR</th><th>Calibrator Output</th><th>Standard Reading</th><th>Temp (°C)</th><th>RH (%)</th><th>Press (hPa)</th><th>Flags / Notes</th><th>Annotation</th>",
+            "<th>Value</th><th>Unit</th><th>Freq (Hz)</th><th>Detector</th><th>Sense</th><th>NPLC / APER(s)</th><th>Soak (s)</th><th>Ref Unc (ppm)</th><th>DMM Range</th><th>Samples</th><th>Reject</th><th>Retries</th><th>Gate</th><th>Action</th>",
+            "<th>Seq #</th><th>Timestamp</th><th>Instrument</th><th>Gateway / Host</th><th>Interface / Bus</th><th>PAD</th><th>Direction</th><th>Duration</th><th>Payload</th>",
+            "<th>UTC Timestamp</th><th>Hours</th><th>Event</th><th>TEMP?</th><th>Lab THP</th><th>CAL? 72</th><th>Δ (ppm)</th><th>CAL? 1,1 (40kΩ)</th><th>CAL? 2,1 (7V)</th><th>Noise RMS</th><th>NPLC 1-100</th><th>CALSTR?</th><th>Errors</th><th>Annotation</th>",
+        ] {
+            assert!(
+                WEB_UI_HTML.contains(expected),
+                "web_ui.html missing desktop-parity table headers: {expected}"
+            );
+        }
+
+        // 2. Desktop-matching captions in web_ui.html
+        for caption in [
+            "Connect &amp; Verify All Instruments",
+            "Release Instruments to Local Control",
+            "Archive Current Results &amp; Start Fresh Session",
+            "Unlock High-Voltage Output (&gt; 100 V up to 1100 V)",
+            "Open Help Manual",
+            "ppm/d Limit Cone",
+            "id=\"cfg-reads\"",
+            "/> reads</label>",
+        ] {
+            assert!(
+                WEB_UI_HTML.contains(caption),
+                "web_ui.html missing desktop-parity caption: {caption}"
+            );
+        }
+
+        // 3. /api/state exposes cal72_drift_limit_ppm_per_day and 11-column bus_events_tail rows
+        let (mut srv, shared, _cmd_rx) = spawn_unlocked_test_server();
+        let addr = srv.bound_addr.clone();
+        {
+            let mut g = shared.write().unwrap();
+            g.apply_engine_event(&EngineEvent::Bus(BusEvent {
+                seq: 42,
+                timestamp: Utc::now(),
+                backend: "vxi11:192.0.2.10/gpib0:22".to_string(),
+                target: "HP3458A".to_string(),
+                direction: pandora_transport::BusDirection::Tx,
+                payload: "TEMP?".to_string(),
+                eoi: true,
+                stb: None,
+                elapsed_us: 1250,
+            }));
+        }
+        let (code, body) = raw_http_call(&addr, "GET", "/api/state", None, "");
+        assert_eq!(code, 200);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(v["cal72_drift_limit_ppm_per_day"].as_f64().is_some());
+        let row = v["bus_events_tail"][0].as_array().unwrap();
+        assert_eq!(row.len(), 11);
+        assert_eq!(row[0], "HP3458A");
+        assert_eq!(row[1], "TX");
+        assert_eq!(row[2], "TEMP?");
+        assert_eq!(row[4], 42);
+        assert_eq!(row[10], "1.25 ms");
+        srv.stop();
     }
 }

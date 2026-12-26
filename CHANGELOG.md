@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.136] - 2026-12-26
+
+### Fixed
+- **Web & Desktop Table Column Parity (`pandora-gui`)**:
+  - Aligned the `Pandora-57xx` and `Pandora-Datron` web Results table (`#tbl-cal-results`) with all 18 desktop columns (`#`, `Function`, `Test Point`, `Cal Range`, `Error`, `DMM Uncert.`, `UUT Spec`, `Verdict`, `% Total`, `Total Uncertainty`, `TUR`, `Calibrator Output`, `Standard Reading`, `Temp (°C)`, `RH (%)`, `Press (hPa)`, `Flags / Notes`, `Annotation`).
+  - Aligned the `Pandora-57xx` and `Pandora-Datron` web Test Points Editor protocol table (`#tbl-cal-proto`) with the desktop columns (`Value`, `Unit`, `Sense`, `Ref Unc (ppm)`, `DMM Range`, `Samples`, `Reject`, `Retries`, `Gate`, `Action`).
+  - Extended `/api/state` `bus_events_tail` entries with sequence number, timestamp, instrument, gateway/host, interface/bus, GPIB PAD, and duration while preserving existing tuple indices `0..3`, and updated the web I/O Stream Log table (`#tbl-cal-iolog`) to match all 9 desktop columns (`Seq #`, `Timestamp`, `Instrument`, `Gateway / Host`, `Interface / Bus`, `PAD`, `Direction`, `Duration`, `Payload`).
+  - Aligned the `Pandora-3458A` web Sample Log table (`#tbl-sample-log`) with all 14 desktop columns (`UTC Timestamp`, `Hours`, `Event`, `TEMP?`, `Lab THP`, `CAL? 72`, `Δ (ppm)`, `CAL? 1,1 (40kΩ)`, `CAL? 2,1 (7V)`, `Noise RMS`, `NPLC 1-100`, `CALSTR?`, `Errors`, `Annotation`).
+- **Web & Desktop Control Caption Parity (`pandora-gui`)**:
+  - Aligned control captions across `Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A` web UI (`Connect & Verify All Instruments`, `Release Instruments to Local Control`, `Archive Current Results & Start Fresh Session`, `Unlock High-Voltage Output (> 100 V up to 1100 V)`, `Open Help Manual`, `Samples` unit `reads`, and `±<limit> ppm/d Limit Cone` powered by `cal72_drift_limit_ppm_per_day` in `/api/state`).
+  - Aligned `Pandora-PPA` web UI captions with the desktop UI (`Reset All (Esc)`, `HV >100V Unlock`, `Traces`, `Step Limit`, `Save CSV`, `Save JSON`, `Channel Mapping & Rewiring`, `I/O Stream Log`).
+
 ## [0.6.135] - 2026-12-26
 
 ### Fixed

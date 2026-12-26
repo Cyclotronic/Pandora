@@ -1726,6 +1726,26 @@ mod tests {
         assert_eq!(st, 200);
         assert!(state_json3.contains("LXI VXI-11 192.0.2.41 (inst0)"));
 
+        // Verify desktop-matching captions in PPA web UI HTML
+        let (st, html_check) = http_get(addr, "/", &[]);
+        assert_eq!(st, 200);
+        for caption in [
+            "Reset All (Esc)",
+            "HV &gt;100V Unlock",
+            "<label>Traces</label>",
+            "<label>Step Limit</label>",
+            "<label>Transport</label>",
+            "Save CSV",
+            "Save JSON",
+            "Channel Mapping &amp; Rewiring",
+            "I/O Stream Log",
+        ] {
+            assert!(
+                html_check.contains(caption),
+                "PPA web UI missing desktop-parity caption: {caption}"
+            );
+        }
+
         srv.stop();
         let _ = std::fs::remove_file(&tmp_cfg);
     }

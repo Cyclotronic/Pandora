@@ -259,7 +259,7 @@
   <button id="btn-lab-config" onclick="openLabConfigModal()">Lab Config</button>
   <button onclick="exportConfigBundle()" id="btn-exp-cfg">Export Config</button>
   <button id="btn-fresh-session" class="btn-warn" onclick="openFreshModal()">New Fresh Session...</button>
-  <button id="btn-wiring-help" onclick="window.open('/help','_blank')">Help &amp; Wiring ↗</button>
+  <button id="btn-wiring-help" onclick="window.open('/help','_blank')">Open Help Manual</button>
   <div class="spacer"></div>
   <button id="btn-mon-toggle" class="btn-good" onclick="toggleMonitor()">Start New Session</button>
   <button id="btn-poll-now" onclick="pollMonitorNow()">Capture Now</button>
@@ -283,7 +283,7 @@
     <div class="toolbar" style="margin-bottom:10px">
       <button class="btn-accent" id="btn-run-upd-check" onclick="runWebUpdateCheck(true)">Check GitHub for Updates</button>
       <button onclick="window.open('https://github.com/Cyclotronic/Pandora/releases','_blank')">Open Releases Page ↗</button>
-      <button id="btn-about-help" onclick="window.open('/help','_blank')">Wiring &amp; Procedure Help ↗</button>
+      <button id="btn-about-help" onclick="window.open('/help','_blank')">Open Help Manual</button>
     </div>
     <div id="about-upd-result" class="card" style="padding:12px;background:var(--card-alt);font-size:13px;color:var(--fg-sec)">
       On-demand update check (no background telemetry). Click <strong>Check GitHub for Updates</strong> to compare this build against the latest published release.
@@ -1222,9 +1222,9 @@ function renderRail() {
         <div style="color:var(--fg-sec);margin-top:3px;word-break:break-word">${esc(st.phase_title || 'Ready')}</div>
       </div>
       <button onclick="openLabConfigModal()" style="padding:7px;margin-bottom:4px">Lab Config</button>
-      <button onclick="benchConnect()" class="btn-accent" style="padding:8px">Connect &amp; Poll Bench</button>
+      <button onclick="benchConnect()" class="btn-accent" style="padding:8px">Connect &amp; Verify All Instruments</button>
       ${st.phase_running ? `<button onclick="toggleCampaignPause()" class="btn-warn" style="padding:8px;margin-top:4px">${st.campaign_paused ? 'Resume Run' : 'Pause Run'}</button>` : ''}
-      <button onclick="benchDisconnect()" style="padding:8px;margin-top:4px">Disconnect (GTL Local)</button>
+      <button onclick="benchDisconnect()" style="padding:8px;margin-top:4px">Release Instruments to Local Control</button>
     `;
   }
 }
@@ -1315,7 +1315,7 @@ function renderStackedMonitor(main, st) {
         </div>
         <div class="toolbar" style="font-size:12.5px;color:var(--fg-sec)">
           <label><input type="checkbox" ${S.showTempComp?'checked':''} onchange="S.showTempComp=this.checked;drawStackedPlots()" /> Temp-Normalized (dashed)</label>
-          <label><input type="checkbox" ${S.showCone?'checked':''} onchange="S.showCone=this.checked;drawStackedPlots()" /> Show ±Limit Cone</label>
+          <label><input type="checkbox" ${S.showCone?'checked':''} onchange="S.showCone=this.checked;drawStackedPlots()" /> ±${Number(st.cal72_drift_limit_ppm_per_day ?? 0.43).toFixed(3)} ppm/d Limit Cone</label>
           ${timeAxisToggleHtml()}
           <span style="margin-left:6px">Global Epoch (UTC):</span>
           <input id="inp-global-epoch" type="text" value="${esc(formatEpochUtcDisplay(S.epochOriginUtc || ''))}" placeholder="YYYY-MM-DD HH:MM:SS UTC" style="width:170px;padding:2px 6px;font-size:11.5px" onkeydown="if(event.key==='Enter')setGlobalEpochOriginUtc(this.value)" />
@@ -1350,7 +1350,7 @@ function renderStackedMonitor(main, st) {
         <div class="tbl-wrap" id="sample-log-wrap">
           <table id="tbl-sample-log">
             <thead><tr>
-              <th>#</th><th>UTC Timestamp</th><th>Elapsed</th><th>TEMP?</th><th>CAL? 72</th><th>Δ ppm</th><th>Noise RMS</th><th>Annotation</th>
+              <th>UTC Timestamp</th><th>Hours</th><th>Event</th><th>TEMP?</th><th>Lab THP</th><th>CAL? 72</th><th>Δ (ppm)</th><th>CAL? 1,1 (40kΩ)</th><th>CAL? 2,1 (7V)</th><th>Noise RMS</th><th>NPLC 1-100</th><th>CALSTR?</th><th>Errors</th><th>Annotation</th>
             </tr></thead>
             <tbody id="tbl-sample-log-body"></tbody>
           </table>
@@ -2860,7 +2860,27 @@ function filterIoRows(rows) {
 }
 
 function buildIoRowsHtml(filtered) {
-  return filtered.map(([ep,dir,pay,err]) => `<tr><td class="mono">${esc(ep)}</td><td><span class="chip ${dir==='ERR'?'chip-bad':(dir==='TX'?'chip-pass':'chip-muted')}">${esc(dir)}</span></td><td class="mono">${esc(pay)}</td><td style="color:var(--bad)">${esc(err)}</td></tr>`).join('');
+  return filtered.map((row) => {
+    const [ep, dir, pay, backend, seq, ts, inst, gw, bus, pad, dur] = row;
+    const seqTxt = seq != null ? `#${seq}` : '—';
+    const tsTxt = ts || '—';
+    const instTxt = inst || ep || '—';
+    const gwTxt = gw || backend || '—';
+    const busTxt = bus || '—';
+    const padTxt = pad || '—';
+    const durTxt = dur || '—';
+    return `<tr>
+      <td class="mono">${esc(seqTxt)}</td>
+      <td class="mono">${esc(tsTxt)}</td>
+      <td class="mono">${esc(instTxt)}</td>
+      <td class="mono">${esc(gwTxt)}</td>
+      <td class="mono">${esc(busTxt)}</td>
+      <td class="mono">${esc(padTxt)}</td>
+      <td><span class="chip ${dir==='ERR'?'chip-bad':(dir==='TX'?'chip-pass':'chip-muted')}">${esc(dir)}</span></td>
+      <td class="mono">${esc(durTxt)}</td>
+      <td class="mono">${esc(pay)}</td>
+    </tr>`;
+  }).join('');
 }
 
 function refreshIoLogRows() {
@@ -3006,11 +3026,11 @@ function renderBenchConnectionHtml(st) {
       </div>
       <div class="toolbar" style="margin-top:10px">
         <button class="btn-good" onclick="saveWebBenchConfig()">Save Bench Config</button>
-        <button class="btn-accent" onclick="benchConnect()">Connect &amp; Poll Bench</button>
+        <button class="btn-accent" onclick="benchConnect()">Connect &amp; Verify All Instruments</button>
         <button onclick="runWebPrecheck()">Run Bench Precheck</button>
         <button onclick="scanWebVisa()">Scan Host VISA</button>
         <button onclick="openLabConfigModal()">Lab Config...</button>
-        <button onclick="benchDisconnect()">Disconnect (GTL Local)</button>
+        <button onclick="benchDisconnect()">Release Instruments to Local Control</button>
       </div>
       ${pre ? `<div class="card" style="margin-top:8px;padding:9px;background:var(--card-alt)">
         <strong>Precheck Result:</strong> <span class="chip ${pre[0]?'chip-good':'chip-bad'}">${pre[0]?'PASS':'ISSUES FOUND'}</span>
@@ -3204,7 +3224,7 @@ function renderCalArea(main, st) {
       <div class="toolbar" style="font-size:13px">
         <strong>Functions:</strong>
         ${['DCV','ACV','OHM','OHM2W','DCI','ACI'].map(f => `<label><input id="cfg-fn-${f}" type="checkbox" ${fns.includes(f)?'checked':''}/> ${f}</label>`).join(' ')}
-        <label style="margin-left:10px;color:var(--bad);font-weight:700"><input id="cfg-hv" type="checkbox" ${rc.allow_hv_above_100v?'checked':''}/> Unlock HV (&gt;100 V)</label>
+        <label style="margin-left:10px;color:var(--bad);font-weight:700"><input id="cfg-hv" type="checkbox" ${rc.allow_hv_above_100v?'checked':''}/> Unlock High-Voltage Output (&gt; 100 V up to 1100 V)</label>
       </div>
       <div class="toolbar" style="font-size:12.5px">
         <label>Calibrator Family: <select id="cfg-cal-fam">${famOpts.map(([k,l])=>`<option value="${k}" ${rc.calibrator_family===k?'selected':''}>${l}</option>`).join('')}</select></label>
@@ -3216,7 +3236,7 @@ function renderCalArea(main, st) {
       <div class="toolbar" style="font-size:13px">
         <label>DC / Ohms NPLC: <input id="cfg-nplc" type="number" min="0.001" max="1000" step="any" style="width:86px" value="${rc.nplc ?? 10}"/></label>
         <label>3458A AC Aperture (APER s): <input id="cfg-aper" type="number" min="0.0000005" max="1" step="any" style="width:94px" value="${rc.ac_aperture_secs ?? 0.01}"/></label>
-        <label>Samples: <input id="cfg-reads" type="number" min="1" max="1000000" style="width:72px" value="${rc.readings_per_point ?? 10}"/></label>
+        <label>Samples: <input id="cfg-reads" type="number" min="1" max="1000000" style="width:72px" value="${rc.readings_per_point ?? 10}"/> reads</label>
         <label>Reject First: <input id="cfg-rej" type="number" min="0" max="999999" style="width:68px" value="${rc.discard_first_readings ?? 2}"/></label>
       </div>
       <div class="toolbar" style="font-size:13px">
@@ -3262,7 +3282,7 @@ function renderCalArea(main, st) {
           <td class="mono">${i+1}</td>
           <td><input type="checkbox" ${p.enabled?'checked':''} ${dis} onchange="tpEditField(${i},'enabled',this.checked)"/></td>
           <td><select ${dis} onchange="tpEditField(${i},'function',this.value)">${['DCV','ACV','OHM','OHM2W','DCI','ACI','GATE'].map(f=>`<option value="${f}" ${fnUp===f?'selected':''}>${f}</option>`).join('')}</select></td>
-          <td colspan="7"><input type="text" style="width:100%" ${dis} value="${esc(p.gate_before || '')}" placeholder="Operator Gate prompt..." onchange="tpEditField(${i},'gate_before',this.value)"/></td>
+          <td colspan="14"><input type="text" style="width:100%" ${dis} value="${esc(p.gate_before || '')}" placeholder="Operator Gate prompt..." onchange="tpEditField(${i},'gate_before',this.value)"/></td>
           <td>
             <button class="pill-btn" ${dis} onclick="tpMoveRow(${i},-1)" title="Move up">↑</button>
             <button class="pill-btn" ${dis} onclick="tpMoveRow(${i},1)" title="Move down">↓</button>
@@ -3273,17 +3293,25 @@ function renderCalArea(main, st) {
       const isAc = fnUp === 'ACV' || fnUp === 'ACI' || fnUp === 'WBV';
       const intVal = isAc ? (p.aper_override ?? '') : (p.nplc_override ?? '');
       const intField = isAc ? 'aper_override' : 'nplc_override';
+      const senseVal = String(p.sense_mode || 'Auto');
       return `<tr>
         <td class="mono">${i+1}</td>
         <td><input type="checkbox" ${p.enabled?'checked':''} ${dis} onchange="tpEditField(${i},'enabled',this.checked)"/></td>
         <td><select ${dis} onchange="tpEditField(${i},'function',this.value)">${['DCV','ACV','OHM','OHM2W','DCI','ACI','GATE'].map(f=>`<option value="${f}" ${fnUp===f?'selected':''}>${f}</option>`).join('')}</select></td>
-        <td><input type="text" style="width:78px" ${dis} value="${esc(p.range_token || 'AUTO')}" onchange="tpEditField(${i},'range_token',this.value)"/></td>
-        <td><input type="number" step="any" style="width:84px" ${dis} value="${p.value ?? 0}" onchange="tpEditField(${i},'value',parseFloat(this.value)||0)"/> <span class="mono">${esc(p.unit||'V')}</span></td>
-        <td><input type="number" step="any" style="width:74px" ${dis} value="${p.freq_hz || 0}" onchange="tpEditField(${i},'freq_hz',parseFloat(this.value)||0)"/></td>
+        <td><input type="text" style="width:74px" ${dis} value="${esc(p.range_token || 'AUTO')}" onchange="tpEditField(${i},'range_token',this.value)"/></td>
+        <td><input type="number" step="any" style="width:80px" ${dis} value="${p.value ?? 0}" onchange="tpEditField(${i},'value',parseFloat(this.value)||0)"/></td>
+        <td><input type="text" style="width:44px" ${dis} value="${esc(p.unit||'V')}" onchange="tpEditField(${i},'unit',this.value)"/></td>
+        <td><input type="number" step="any" style="width:70px" ${dis} value="${p.freq_hz || 0}" onchange="tpEditField(${i},'freq_hz',parseFloat(this.value)||0)"/></td>
         <td><select ${dis} onchange="tpEditField(${i},'detector_override',this.value)">${detChoices.map(([k,l])=>`<option value="${k}" ${detVal===k?'selected':''}>${l}</option>`).join('')}</select></td>
-        <td><input type="number" step="any" style="width:70px" ${dis} placeholder="${isAc ? (rc.ac_aperture_secs??0.01)+'s' : (rc.nplc??10)}" value="${intVal}" onchange="tpEditField(${i},'${intField}',this.value===''?null:parseFloat(this.value))"/></td>
-        <td><input type="number" step="any" style="width:62px" ${dis} placeholder="auto" value="${p.soak_delay_secs ?? ''}" onchange="tpEditField(${i},'soak_delay_secs',this.value===''?null:parseFloat(this.value))"/></td>
-        <td><input type="number" step="any" style="width:68px" ${dis} placeholder="auto" value="${p.custom_ref_uncert_ppm ?? ''}" onchange="tpEditField(${i},'custom_ref_uncert_ppm',this.value===''?null:parseFloat(this.value))"/></td>
+        <td><select ${dis} onchange="tpEditField(${i},'sense_mode',this.value)">${[['Auto','Auto'],['TwoWire','2W'],['FourWire','4W']].map(([k,l])=>`<option value="${k}" ${senseVal===k?'selected':''}>${l}</option>`).join('')}</select></td>
+        <td><input type="number" step="any" style="width:68px" ${dis} placeholder="${isAc ? (rc.ac_aperture_secs??0.01)+'s' : (rc.nplc??10)}" value="${intVal}" onchange="tpEditField(${i},'${intField}',this.value===''?null:parseFloat(this.value))"/></td>
+        <td><input type="number" step="any" style="width:58px" ${dis} placeholder="auto" value="${p.soak_delay_secs ?? ''}" onchange="tpEditField(${i},'soak_delay_secs',this.value===''?null:parseFloat(this.value))"/></td>
+        <td><input type="number" step="any" style="width:66px" ${dis} placeholder="auto" value="${p.custom_ref_uncert_ppm ?? ''}" onchange="tpEditField(${i},'custom_ref_uncert_ppm',this.value===''?null:parseFloat(this.value))"/></td>
+        <td><input type="number" step="any" style="width:68px" ${dis} placeholder="auto" value="${p.dmm_range_override ?? ''}" onchange="tpEditField(${i},'dmm_range_override',this.value===''?null:parseFloat(this.value))"/></td>
+        <td><input type="number" min="1" max="100000" style="width:58px" ${dis} placeholder="${rc.readings_per_point ?? 10}" value="${p.samples_override ?? ''}" onchange="tpEditField(${i},'samples_override',this.value===''?null:parseInt(this.value,10))"/></td>
+        <td><input type="number" min="0" max="99999" style="width:54px" ${dis} placeholder="${rc.discard_first_readings ?? 2}" value="${p.reject_override ?? ''}" onchange="tpEditField(${i},'reject_override',this.value===''?null:parseInt(this.value,10))"/></td>
+        <td><input type="number" min="0" max="20" style="width:48px" ${dis} value="${p.max_retries ?? 2}" onchange="tpEditField(${i},'max_retries',parseInt(this.value,10)||0)"/></td>
+        <td><input type="text" style="width:110px" ${dis} value="${esc(p.gate_before || '')}" placeholder="none" onchange="tpEditField(${i},'gate_before',this.value||null)"/></td>
         <td>
           <button class="pill-btn" ${dis} onclick="tpMoveRow(${i},-1)" title="Move up">↑</button>
           <button class="pill-btn" ${dis} onclick="tpMoveRow(${i},1)" title="Move down">↓</button>
@@ -3303,7 +3331,7 @@ function renderCalArea(main, st) {
         <button class="btn-warn" ${dis} onclick="tpAddRow(true)">+ Add Gate</button>
         <button ${dis} onclick="tpBulkToggle('all')">Enable All</button>
         <button ${dis} onclick="tpBulkToggle('no_hv')">Disable &gt;100 V</button>
-        <label><input type="checkbox" ${rc.allow_hv_above_100v?'checked':''} ${dis} onchange="tpToggleHv(this.checked)"/> Unlock HV (&gt;100 V)</label>
+        <label><input type="checkbox" ${rc.allow_hv_above_100v?'checked':''} ${dis} onchange="tpToggleHv(this.checked)"/> Unlock High-Voltage Output (&gt; 100 V up to 1100 V)</label>
         <select id="tp-load-prof" ${dis} onchange="if(this.value){tpLoadProfile(this.value);this.value='';}">
           <option value="">Load Preset Profile...</option>
           <option value="service_manual">Service Manual Tables</option>
@@ -3317,7 +3345,7 @@ function renderCalArea(main, st) {
         <button id="tp-discard-btn" ${!S.tpDirty?'disabled':''} onclick="tpDiscardDraft()">Discard</button>
         <button class="btn-good" ${dis} onclick="tpSaveToHost()">Save / Apply to Host</button>
       </div>
-      <div class="tbl-wrap" style="max-height:460px"><table id="tbl-cal-proto"><thead><tr><th>#</th><th>On</th><th>Func</th><th>Range</th><th>Setpoint</th><th>Freq (Hz)</th><th>Detector</th><th>NPLC / APER</th><th>Soak (s)</th><th>Limit / Unc (ppm)</th><th>Actions</th></tr></thead><tbody id="tbl-cal-proto-body">${newRowsHtml}</tbody></table></div>
+      <div class="tbl-wrap" style="max-height:460px"><table id="tbl-cal-proto"><thead><tr><th>#</th><th>On</th><th>Func</th><th>Range</th><th>Value</th><th>Unit</th><th>Freq (Hz)</th><th>Detector</th><th>Sense</th><th>NPLC / APER(s)</th><th>Soak (s)</th><th>Ref Unc (ppm)</th><th>DMM Range</th><th>Samples</th><th>Reject</th><th>Retries</th><th>Gate</th><th>Action</th></tr></thead><tbody id="tbl-cal-proto-body">${newRowsHtml}</tbody></table></div>
     </div>`;
   } else if (S.calSub === 'ac_flatness' || S.calSub === 'wbv') {
     const isWbv = S.calSub === 'wbv';
@@ -3354,27 +3382,62 @@ function renderCalArea(main, st) {
     activeBodyId = 'tbl-cal-results-body';
     const hasPost = st.completed_results.some(r => r.post_stats != null);
     newRowsHtml = st.completed_results.map(r => {
+      const refUnc = r.ref_uncert_ppm != null ? Number(r.ref_uncert_ppm) : null;
+      const specPpm = Number(r.spec_ppm || 0);
+      const totalUnc = refUnc != null ? Math.hypot(specPpm, refUnc) : specPpm;
+      const turTxt = r.tur != null && Number.isFinite(Number(r.tur)) ? `${Number(r.tur).toFixed(2)}:1` : '—';
+      const envT = r.env_temp_c != null ? Number(r.env_temp_c).toFixed(2) : '—';
+      const envRh = r.env_rh_pct != null ? Number(r.env_rh_pct).toFixed(1) : '—';
+      const envP = r.env_pressure_hpa != null ? Number(r.env_pressure_hpa).toFixed(1) : '—';
       if (isResultSkipped(r)) {
         const reason = resultSkipReason(r);
         return `<tr>
-      <td>${r.index + 1}</td><td><strong>${esc(r.point_label)}</strong></td>
+      <td>${r.index + 1}</td>
+      <td class="mono">${esc(r.function || '—')}</td>
+      <td><strong>${esc(r.point_label)}</strong></td>
+      <td class="mono">${esc(r.range_token || '—')}</td>
       <td class="mono">—</td>
-      <td class="mono">±${r.spec_ppm.toFixed(2)} ppm</td>
-      <td>—</td>
+      <td class="mono">${refUnc != null ? '±'+refUnc.toFixed(2)+' ppm' : '—'}</td>
+      <td class="mono">±${specPpm.toFixed(2)} ppm</td>
       <td><span class="chip chip-muted">SKIP</span></td>
+      <td class="mono">—</td>
+      <td class="mono">±${totalUnc.toFixed(2)} ppm</td>
+      <td class="mono">${turTxt}</td>
+      <td class="mono">—</td>
+      <td class="mono">—</td>
+      <td class="mono">${envT}</td>
+      <td class="mono">${envRh}</td>
+      <td class="mono">${envP}</td>
       <td>${esc(reason)}</td>
+      <td>${esc(r.annotation || '')}</td>
     </tr>`;
       }
-      const pct = (r.pct_of_spec_post != null ? r.pct_of_spec_post : r.pct_of_spec_pre);
-      const ok = pct != null && pct <= 100;
-      const noteTxt = [r.notes, r.annotation].filter(Boolean).join(' · ');
+      const stats = r.post_stats || r.pre_stats;
+      const errPpm = stats ? Number(stats.mean_ppm || 0) : 0;
+      const pctTotal = totalUnc > 0 ? (Math.abs(errPpm) / totalUnc) * 100.0 : null;
+      const pctSpec = (r.pct_of_spec_post != null ? r.pct_of_spec_post : r.pct_of_spec_pre);
+      const ok = pctSpec != null && pctSpec <= 100;
+      const calOut = Number.isFinite(Number(r.nominal)) ? `${Number(r.nominal).toPrecision(7)} ${esc(r.unit || '')}` : '—';
+      const stdRead = (stats && Number.isFinite(Number(stats.mean))) ? `${Number(stats.mean).toPrecision(8)} ${esc(r.unit || '')}` : '—';
       return `<tr>
-      <td>${r.index + 1}</td><td><strong>${esc(r.point_label)}</strong></td>
-      <td class="mono">${r.pre_stats.mean_ppm.toFixed(2)} ppm</td>
-      <td class="mono">±${r.spec_ppm.toFixed(2)} ppm</td>
-      <td><span class="chip ${ok?'chip-good':'chip-bad'}">${pct != null ? pct.toFixed(1)+'%' : '—'}</span></td>
-      <td><span class="chip ${ok?'chip-good':'chip-bad'}">${pct != null ? (ok ? 'PASS' : 'FAIL') : '—'}</span></td>
-      <td>${esc(noteTxt)}</td>
+      <td>${r.index + 1}</td>
+      <td class="mono">${esc(r.function || '—')}</td>
+      <td><strong>${esc(r.point_label)}</strong></td>
+      <td class="mono">${esc(r.range_token || '—')}</td>
+      <td class="mono">${fmtSigned(errPpm, 2)} ppm</td>
+      <td class="mono">${refUnc != null ? '±'+refUnc.toFixed(2)+' ppm' : '—'}</td>
+      <td class="mono">±${specPpm.toFixed(2)} ppm</td>
+      <td><span class="chip ${ok?'chip-good':'chip-bad'}">${pctSpec != null ? (ok ? 'PASS' : 'FAIL') : '—'}</span></td>
+      <td><span class="chip ${ok?'chip-good':'chip-bad'}">${pctTotal != null ? pctTotal.toFixed(1)+'%' : '—'}</span></td>
+      <td class="mono">±${totalUnc.toFixed(2)} ppm</td>
+      <td class="mono">${turTxt}</td>
+      <td class="mono">${calOut}</td>
+      <td class="mono">${stdRead}</td>
+      <td class="mono">${envT}</td>
+      <td class="mono">${envRh}</td>
+      <td class="mono">${envP}</td>
+      <td>${esc(r.notes || '')}</td>
+      <td>${esc(r.annotation || '')}</td>
     </tr>`;
     }).join('');
     subHtml = `<div class="card">
@@ -3386,7 +3449,7 @@ function renderCalArea(main, st) {
           <button class="pill-btn copy-tsv-btn" onclick="copyTableWithHeadersTSV(this.closest('.card').querySelector('table'), this)">Copy TSV</button>
         </div>
       </div>
-      <div class="tbl-wrap"><table id="tbl-cal-results"><thead><tr><th>#</th><th>Point</th><th>Pre Error</th><th>Spec</th><th>% Spec</th><th>Verdict</th><th>Reason / Notes</th></tr></thead><tbody id="tbl-cal-results-body">${newRowsHtml}</tbody></table></div></div>`;
+      <div class="tbl-wrap"><table id="tbl-cal-results"><thead><tr><th>#</th><th>Function</th><th>Test Point</th><th>Cal Range</th><th>Error</th><th>DMM Uncert.</th><th>UUT Spec</th><th>Verdict</th><th>% Total</th><th>Total Uncertainty</th><th>TUR</th><th>Calibrator Output</th><th>Standard Reading</th><th>Temp (°C)</th><th>RH (%)</th><th>Press (hPa)</th><th>Flags / Notes</th><th>Annotation</th></tr></thead><tbody id="tbl-cal-results-body">${newRowsHtml}</tbody></table></div></div>`;
   } else if (S.calSub === 'io_log') {
     activeTableId = 'tbl-cal-iolog';
     activeBodyId = 'tbl-cal-iolog-body';
@@ -3409,7 +3472,7 @@ function renderCalArea(main, st) {
           <button class="pill-btn" onclick="downloadAuthFile('/api/io-log/export','pandora_io_stream.log')">Export .log</button>
         </div>
       </div>
-      <div class="tbl-wrap" style="max-height:460px"><table id="tbl-cal-iolog"><thead><tr><th>Endpoint</th><th>Dir</th><th>Payload</th><th>Backend</th></tr></thead><tbody id="tbl-cal-iolog-body">${newRowsHtml}</tbody></table></div></div>`;
+      <div class="tbl-wrap" style="max-height:460px"><table id="tbl-cal-iolog"><thead><tr><th>Seq #</th><th>Timestamp</th><th>Instrument</th><th>Gateway / Host</th><th>Interface / Bus</th><th>PAD</th><th>Direction</th><th>Duration</th><th>Payload</th></tr></thead><tbody id="tbl-cal-iolog-body">${newRowsHtml}</tbody></table></div></div>`;
   } else if (S.calSub === 'log') {
     activeTableId = 'tbl-cal-log';
     activeBodyId = 'tbl-cal-log-body';
@@ -4045,7 +4108,7 @@ function openFreshModal() {
     descEl.textContent = 'All existing CSV logs on disk are safely archived into a timestamped archive_<UTC>/ folder before resetting all meters to a clean Day-0 baseline.';
     actEl.innerHTML = `
       <button class="btn-good" onclick="submitFreshSession(true)">Archive &amp; Start Polling Day-0</button>
-      <button class="btn-warn" onclick="submitFreshSession(false)">Archive &amp; Reset to Idle</button>
+      <button class="btn-warn" onclick="submitFreshSession(false)">Archive Current Results &amp; Start Fresh Session</button>
       <button onclick="closeModals()">Cancel</button>`;
   } else {
     titleEl.textContent = 'Start New Fresh Calibration Session';
@@ -4320,14 +4383,25 @@ function showSampleInWebTable(slotIdx, sampleIdx, focusAnnotation) {
     const dispPpm = origSample
       ? ((origC0 != null && pv != null) ? ((pv - origC0) / origC0) * 1e6 : (p.cal72_ppm - origSample.cal72_ppm))
       : p.cal72_ppm;
+    const thpParts = [];
+    if (p.env_temp_c != null && Number.isFinite(p.env_temp_c)) thpParts.push(`${p.env_temp_c.toFixed(1)}°C`);
+    if (p.env_rh_pct != null && Number.isFinite(p.env_rh_pct)) thpParts.push(`${p.env_rh_pct.toFixed(0)}%`);
+    if (p.env_pressure_hpa != null && Number.isFinite(p.env_pressure_hpa)) thpParts.push(`${p.env_pressure_hpa.toFixed(0)}hPa`);
+    const thpTxt = thpParts.length ? thpParts.join(' / ') : '—';
     return `<tr${hl}${rowStyle} data-sample-idx="${origIdx}">
-      <td class="mono">${origIdx + 1}</td>
       <td class="mono">${esc(ts)}</td>
-      <td class="mono">${(dispHours / 24).toFixed(3)} d</td>
-      <td class="mono">${p.temp_c.toFixed(2)} °C</td>
+      <td class="mono">${Number.isFinite(dispHours) ? dispHours.toFixed(2)+' h' : '—'}</td>
+      <td class="mono">${esc(p.event_kind || '—')}</td>
+      <td class="mono">${Number.isFinite(p.temp_c) ? p.temp_c.toFixed(2)+' °C' : '—'}</td>
+      <td class="mono">${esc(thpTxt)}</td>
       <td class="mono">${pv != null && Number.isFinite(pv) ? pv.toFixed(8) : '—'}</td>
-      <td class="mono">${fmtSigned(dispPpm, 4)}</td>
+      <td class="mono">${Number.isFinite(dispPpm) ? fmtSigned(dispPpm, 4) : '—'}</td>
+      <td class="mono">${p.cal_40k_ohm != null && Number.isFinite(p.cal_40k_ohm) ? p.cal_40k_ohm.toFixed(4) : '—'}</td>
+      <td class="mono">${p.cal_7v_ref != null && Number.isFinite(p.cal_7v_ref) ? p.cal_7v_ref.toFixed(7) : '—'}</td>
       <td class="mono">${p.rms_noise_ppm != null ? p.rms_noise_ppm.toFixed(4) : '—'}</td>
+      <td class="mono">${p.nplc1_vs_100_ppm != null && Number.isFinite(p.nplc1_vs_100_ppm) ? fmtSigned(p.nplc1_vs_100_ppm, 3) : '—'}</td>
+      <td class="mono">${esc(p.calstr || '—')}</td>
+      <td class="mono" style="${p.err_codes ? 'color:var(--bad)' : ''}">${esc(p.err_codes || '—')}</td>
       <td><input type="text" class="ann-input" data-slot-idx="${slotIdx}" data-sample-idx="${origIdx}" value="${esc(p.annotation || '')}" placeholder="Add note…" style="width:100%;min-width:140px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:2px 6px;font-size:12px" /></td>
     </tr>`;
   }).join('');

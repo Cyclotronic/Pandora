@@ -140,7 +140,7 @@
   <div class="controls">
     <button id="btnRun" class="primary" onclick="apiRun()">Run Sweep</button>
     <button id="btnStop" onclick="apiStop()" disabled>Stop</button>
-    <button id="btnEstop" class="danger" onclick="apiEmergencyOff()">EMERGENCY OUTPUTS OFF</button>
+    <button id="btnEstop" class="danger" onclick="apiEmergencyOff()">Reset All (Esc)</button>
     <button onclick="apiIdn()">Query *IDN?</button>
     <button onclick="toggleTheme()">Theme</button>
     <button id="btnAuth" onclick="openAuthModal()" style="display:none">Unlock PIN</button>
@@ -155,9 +155,9 @@
 <nav class="tabs">
   <button class="active" data-tab="tracer" onclick="switchTab('tracer')">1. VI-Tracer</button>
   <button data-tab="config" onclick="switchTab('config')">2. Instrument &amp; Sweep</button>
-  <button data-tab="mapping" onclick="switchTab('mapping')">3. Channel Map &amp; Delta-Mode</button>
+  <button data-tab="mapping" onclick="switchTab('mapping')">Channel Mapping &amp; Rewiring</button>
   <button data-tab="data" onclick="switchTab('data')">4. Data Table &amp; Export</button>
-  <button data-tab="io" onclick="switchTab('io')">5. I/O Stream &amp; Bus Scanner</button>
+  <button data-tab="io" onclick="switchTab('io')">I/O Stream Log</button>
   <button data-tab="docs" onclick="switchTab('docs')">6. Reference Docs</button>
 </nav>
 
@@ -241,7 +241,7 @@
         </div>
         <h3>Safety &amp; Interlock</h3>
         <div class="field-row">
-          <label><input type="checkbox" id="cfgHvAck"> Allow HV &gt; 100 V (Operator Interlock Ack)</label>
+          <label><input type="checkbox" id="cfgHvAck"> HV &gt;100V Unlock</label>
         </div>
         <div class="field-row" style="margin-top:12px;">
           <button class="primary" onclick="saveConfig()">Apply &amp; Save Config</button>
@@ -278,8 +278,8 @@
           </div>
           <div class="field"><label>Start</label><input id="cfgSStart" type="number" step="any" value="0.00001"></div>
           <div class="field"><label>Step</label><input id="cfgSStep" type="number" step="any" value="0.00001"></div>
-          <div class="field"><label>Count</label><input id="cfgSCount" type="number" min="1" max="15" value="5"></div>
-          <div class="field"><label>Compliance</label><input id="cfgSComp" type="number" min="0.000001" max="200" step="any" value="5.0"></div>
+          <div class="field"><label>Traces</label><input id="cfgSCount" type="number" min="1" max="15" value="5"></div>
+          <div class="field"><label>Step Limit</label><input id="cfgSComp" type="number" min="0.000001" max="200" step="any" value="5.0"></div>
         </div>
       </div>
     </div>
@@ -335,8 +335,8 @@
         <h2 style="margin:0">Captured Measurements &amp; Export</h2>
         <div class="field-row">
           <select id="traceFilter" onchange="renderDataTable()"><option value="all">All Traces</option></select>
-          <button onclick="downloadExport('csv')">Export CSV</button>
-          <button onclick="downloadExport('json')">Export JSON</button>
+          <button onclick="downloadExport('csv')">Save CSV</button>
+          <button onclick="downloadExport('json')">Save JSON</button>
           <button onclick="downloadExport('pdf')">Export PDF</button>
           <button onclick="downloadExport('xlsx')">Export Excel (.xlsx)</button>
           <button class="danger" onclick="apiClearData()">Clear All Data</button>
