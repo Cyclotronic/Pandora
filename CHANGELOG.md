@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.8] - 2026-12-27
+
+### Fixed
+- **Web Results Table Authoritative Verdict Display (`pandora-gui`)**:
+  - Exposed each completed point's authoritative ILAC-G8 conformance `verdict` and `verdict_label` (`PASS`, `PASS*`, `INDET`, `FAIL*`, `FAIL`, `SKIP`) directly from `RangePointResult::stage_verdict` in `/api/state`.
+  - Updated `web_ui.html` to render the server-computed verdict and chip color directly instead of comparing signed `pct_of_spec <= 100`, fixing a bug where negative out-of-specification errors displayed `PASS`.
+- **Web Fresh Session & Help Caption Parity (`pandora-gui`)**:
+  - Aligned calibration and study Fresh Session / Help captions in `web_ui.html` with the desktop UI (`Archive Current Results & Start Fresh Session` for calibration sessions, `Archive & Reset to Idle Day-0` and `Wiring & Procedure Help` for 3458A study sessions).
+
 ## [0.7.7] - 2026-12-27
 
 ### Added

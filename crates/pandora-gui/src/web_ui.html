@@ -1102,6 +1102,7 @@ function updateHeader() {
   const btnMon = document.getElementById('btn-mon-toggle');
   const btnPoll = document.getElementById('btn-poll-now');
   const btnFresh = document.getElementById('btn-fresh-session');
+  const btnHelp = document.getElementById('btn-wiring-help');
   const btnEmg = document.getElementById('btn-emg-stby');
   const conflictBanner = document.getElementById('hdr-endpoint-conflict');
   const conflicts = Array.isArray(st.endpoint_conflicts) ? st.endpoint_conflicts : [];
@@ -1128,6 +1129,7 @@ function updateHeader() {
     if (btnMon) btnMon.style.display = '';
     if (btnPoll) btnPoll.style.display = '';
     if (btnFresh) btnFresh.style.display = '';
+    if (btnHelp) btnHelp.textContent = 'Wiring & Procedure Help';
   } else if (st.app_flavor === 'cal57xx' || st.app_flavor === 'datron4708') {
     const subTitle = st.app_flavor === 'datron4708'
       ? 'Pandora - Datron 4708 / 4808 Metrology'
@@ -1141,6 +1143,7 @@ function updateHeader() {
     if (btnMon) btnMon.style.display = 'none';
     if (btnPoll) btnPoll.style.display = 'none';
     if (btnFresh) btnFresh.style.display = '';
+    if (btnHelp) btnHelp.textContent = 'Open Help Manual';
     if (btnEmg) btnEmg.style.display = '';
   }
 
@@ -3417,8 +3420,20 @@ function renderCalArea(main, st) {
       const stats = r.post_stats || r.pre_stats;
       const errPpm = stats ? Number(stats.mean_ppm || 0) : 0;
       const pctTotal = totalUnc > 0 ? (Math.abs(errPpm) / totalUnc) * 100.0 : null;
-      const pctSpec = (r.pct_of_spec_post != null ? r.pct_of_spec_post : r.pct_of_spec_pre);
-      const ok = pctSpec != null && pctSpec <= 100;
+      const verdict = r.verdict || null;
+      const verdictLabelTxt = r.verdict_label || (verdict ? ({
+        Pass: 'PASS',
+        ConditionalPass: 'PASS*',
+        IndeterminateLowTur: 'INDET',
+        ConditionalFail: 'FAIL*',
+        Fail: 'FAIL',
+        NotTested: 'SKIP',
+      })[verdict] || verdict : '—');
+      const verdictChip = verdict === 'Pass' ? 'chip-good'
+        : verdict === 'ConditionalPass' ? 'chip-pass'
+        : verdict === 'IndeterminateLowTur' ? 'chip-warn'
+        : (verdict === 'ConditionalFail' || verdict === 'Fail') ? 'chip-bad'
+        : 'chip-muted';
       const calOut = Number.isFinite(Number(r.nominal)) ? `${Number(r.nominal).toPrecision(7)} ${esc(r.unit || '')}` : '—';
       const stdRead = (stats && Number.isFinite(Number(stats.mean))) ? `${Number(stats.mean).toPrecision(8)} ${esc(r.unit || '')}` : '—';
       return `<tr>
@@ -3429,8 +3444,8 @@ function renderCalArea(main, st) {
       <td class="mono">${fmtSigned(errPpm, 2)} ppm</td>
       <td class="mono">${refUnc != null ? '±'+refUnc.toFixed(2)+' ppm' : '—'}</td>
       <td class="mono">±${specPpm.toFixed(2)} ppm</td>
-      <td><span class="chip ${ok?'chip-good':'chip-bad'}">${pctSpec != null ? (ok ? 'PASS' : 'FAIL') : '—'}</span></td>
-      <td><span class="chip ${ok?'chip-good':'chip-bad'}">${pctTotal != null ? pctTotal.toFixed(1)+'%' : '—'}</span></td>
+      <td><span class="chip ${verdictChip}">${esc(verdictLabelTxt)}</span></td>
+      <td><span class="chip ${verdictChip}">${pctTotal != null ? pctTotal.toFixed(1)+'%' : '—'}</span></td>
       <td class="mono">±${totalUnc.toFixed(2)} ppm</td>
       <td class="mono">${turTxt}</td>
       <td class="mono">${calOut}</td>
@@ -4110,13 +4125,13 @@ function openFreshModal() {
     descEl.textContent = 'All existing CSV logs on disk are safely archived into a timestamped archive_<UTC>/ folder before resetting all meters to a clean Day-0 baseline.';
     actEl.innerHTML = `
       <button class="btn-good" onclick="submitFreshSession(true)">Archive &amp; Start Polling Day-0</button>
-      <button class="btn-warn" onclick="submitFreshSession(false)">Archive Current Results &amp; Start Fresh Session</button>
+      <button class="btn-warn" onclick="submitFreshSession(false)">Archive &amp; Reset to Idle Day-0</button>
       <button onclick="closeModals()">Cancel</button>`;
   } else {
     titleEl.textContent = 'Start New Fresh Calibration Session';
     descEl.textContent = 'Completed points are archived to disk (CSV + JSON) before clearing in-memory results and placing the calibrator in STANDBY.';
     actEl.innerHTML = `
-      <button class="btn-good" onclick="submitFreshSession(false)">Archive &amp; Start Fresh Session</button>
+      <button class="btn-good" onclick="submitFreshSession(false)">Archive Current Results &amp; Start Fresh Session</button>
       <button onclick="closeModals()">Cancel</button>`;
   }
   document.getElementById('fresh-modal').classList.add('open');

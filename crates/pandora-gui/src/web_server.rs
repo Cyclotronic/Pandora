@@ -1297,6 +1297,30 @@ struct ApiBusEventRow<'a>(
 );
 
 #[derive(Serialize)]
+struct ApiRangePointResult<'a> {
+    #[serde(flatten)]
+    inner: &'a RangePointResult,
+    verdict: pandora_core::ConformanceVerdict,
+    verdict_label: &'static str,
+}
+
+impl<'a> ApiRangePointResult<'a> {
+    fn from_result(r: &'a RangePointResult) -> Self {
+        let verdict = if r.is_skipped() {
+            pandora_core::ConformanceVerdict::NotTested
+        } else {
+            let stats = r.post_stats.as_ref().unwrap_or(&r.pre_stats);
+            r.stage_verdict(stats)
+        };
+        Self {
+            inner: r,
+            verdict,
+            verdict_label: verdict.short_label(),
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct ApiStateResponse<'a> {
     app_flavor: AppFlavor,
     app_version: &'static str,
@@ -1326,7 +1350,7 @@ struct ApiStateResponse<'a> {
     pending_gate_context: pandora_core::GateContext,
     cable_harness: CableHarnessMode,
     run_config: WebRunConfigView<'a>,
-    completed_results: &'a [RangePointResult],
+    completed_results: Vec<ApiRangePointResult<'a>>,
     completed_results_delta: bool,
     completed_results_epoch: u64,
     completed_results_total: usize,
@@ -1928,7 +1952,10 @@ fn handle_http_connection(
                     global_soak_delay_secs: g.run_config.global_soak_delay_secs,
                     adjustments_unlocked: g.run_config.adjustments_unlocked,
                 },
-                completed_results: completed_results_slice,
+                completed_results: completed_results_slice
+                    .iter()
+                    .map(ApiRangePointResult::from_result)
+                    .collect(),
                 completed_results_delta,
                 completed_results_epoch: g.completed_results_epoch,
                 completed_results_total: g.completed_results.len(),
@@ -7685,6 +7712,8 @@ mod tests {
             "Connect &amp; Verify All Instruments",
             "Release Instruments to Local Control",
             "Archive Current Results &amp; Start Fresh Session",
+            "Archive &amp; Reset to Idle Day-0",
+            "Wiring & Procedure Help",
             "Unlock High-Voltage Output (&gt; 42 V up to 1100 V)",
             "Open Help Manual",
             "ppm/d Limit Cone",
@@ -7697,11 +7726,72 @@ mod tests {
             );
         }
 
-        // 3. /api/state exposes cal72_drift_limit_ppm_per_day and 11-column bus_events_tail rows
+        // 2b. Web results table uses authoritative r.verdict / r.verdict_label, never signed pctSpec <= 100
+        assert!(!WEB_UI_HTML.contains("pctSpec <= 100"));
+        assert!(WEB_UI_HTML.contains("r.verdict_label"));
+
+        // 3. /api/state exposes cal72_drift_limit_ppm_per_day, authoritative point verdicts (including negative errors), and 11-column bus_events_tail rows
         let (mut srv, shared, _cmd_rx) = spawn_unlocked_test_server();
         let addr = srv.bound_addr.clone();
         {
             let mut g = shared.write().unwrap();
+            let neg_fail_stats = pandora_core::SampleBurstStats::compute_with_discard(
+                -0.1,
+                vec![-0.099_997_758; 3],
+                0,
+                Some(0.5),
+            );
+            g.completed_results.push(RangePointResult {
+                index: 0,
+                completed_at: Utc::now(),
+                phase: CalibrationPhase::PerformanceVerification,
+                function: "DCV".into(),
+                range_token: "DC220MV".into(),
+                point_label: "DCV -0.1 V".into(),
+                nominal_setpoint: Some(-0.1),
+                nominal: -0.1,
+                unit: "V".into(),
+                freq_hz: 0.0,
+                measured_freq_hz: None,
+                spec_ppm: 3.5,
+                ref_uncert_ppm: Some(0.5),
+                tur: Some(7.0),
+                pre_stats: neg_fail_stats,
+                post_stats: None,
+                applied_adjustment: None,
+                pre_grade: pandora_core::SpecGrade::Bad,
+                post_grade: None,
+                pct_of_spec_pre: -640.6,
+                pct_of_spec_post: None,
+                notes: String::new(),
+                spec_source: "90d".into(),
+                skipped_reason: None,
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
+                env_temp_std_c: None,
+                env_rh_std_pct: None,
+                env_pressure_std_hpa: None,
+                env_sample_count: 0,
+                env_temp_samples_c: Vec::new(),
+                env_rh_samples_pct: Vec::new(),
+                env_pressure_samples_hpa: Vec::new(),
+                annotation: None,
+                dmm_range_label: None,
+                run_id: None,
+                attempt: None,
+                capture_stage: None,
+                units_basis: None,
+                readback_source: None,
+                instrument_roles: None,
+                post_run_id: None,
+                post_attempt: None,
+                superseded_post: Vec::new(),
+                point_id: String::new(),
+                readback_at: None,
+                failed_attempts: Vec::new(),
+                env_age_secs: None,
+            });
             g.apply_engine_event(&EngineEvent::Bus(BusEvent {
                 seq: 42,
                 timestamp: Utc::now(),
@@ -7718,6 +7808,8 @@ mod tests {
         assert_eq!(code, 200);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert!(v["cal72_drift_limit_ppm_per_day"].as_f64().is_some());
+        assert_eq!(v["completed_results"][0]["verdict"], "Fail");
+        assert_eq!(v["completed_results"][0]["verdict_label"], "FAIL");
         let row = v["bus_events_tail"][0].as_array().unwrap();
         assert_eq!(row.len(), 11);
         assert_eq!(row[0], "HP3458A");
