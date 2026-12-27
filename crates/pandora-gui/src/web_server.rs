@@ -1185,9 +1185,9 @@ pub fn run_headless_web_daemon_until_stop(
     println!("{}", flavor.window_title());
     println!("{}", crate::CLI_CREDITS_LINE);
     println!(
-        "{} headless server listening on http://{} (PIN required: {})",
+        "{} headless server listening on {} (PIN required: {})",
         flavor.bin_name(),
-        srv.bound_addr,
+        crate::service_manager::format_reachable_web_url(&srv.bound_addr),
         has_pin
     );
 

@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.11] - 2026-12-27
+
+### Added
+- **Full Interactive `5:Config` Tab in `--tui` Across `Pandora-Calibration` and All Companion Apps (`pandora-tui`, `pandora-gui`)**:
+  - Added a reusable schema-driven `ConfigFormState` / `ConfigField` widget (`crates/pandora-tui/src/config_form.rs`) and a fifth `5:Config` workspace tab supporting section grouping, boolean toggles, enumerated choice cycling, bounded numeric stepping, inline text/numeric editing (without colliding with global TUI hotkeys while preserving `Ctrl+E` Emergency Standby), and `Ctrl+S` persistence.
+  - Wired full live configuration and local JSON persistence (`*.local.json`) into `Pandora-Calibration --tui` (all five Fluke 57xx / Datron 4708/4808 calibrators, calibrator/meter/5790A endpoints, current post / 5725A booster, Datron Opt 20..70 options, primary Reference DMM selector, split Calibrator & Reference Spec Limits intervals, operation mode, NPLC, readings/discard counts, I/O timeout, >42 V HV authorization, adjustment mode, sim options, output directory, and web bind/PIN) as well as `Pandora-3458A`, `Pandora-PPA`, and `Pandora-Gateway`.
+
+### Fixed
+- **Headless & `--tui` Web Server Reachability and LAN URL Reporting (`pandora-gui`)**:
+  - Updated `resolve_web_launch_policy` so legacy saved loopback bind addresses (`127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>`) in existing `*.local.json` files automatically upgrade to `0.0.0.0:<port>` in `--headless`, `--run-service`, and `--tui` modes unless the operator explicitly passes `--web 127.0.0.1:<port>` on the command line.
+  - Replaced misleading `http://127.0.0.1:<port>` startup and TUI header URLs with `format_reachable_web_url` / `format_compact_web_url` using `detect_primary_lan_ipv4()`, displaying the host's reachable LAN IPv4 address (`http://<lan-ip>:<port>`) whenever bound to `0.0.0.0:<port>`.
+
 ## [0.7.10] - 2026-12-27
 
 ### Fixed

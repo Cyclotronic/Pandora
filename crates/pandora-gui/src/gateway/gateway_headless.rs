@@ -7,8 +7,8 @@
 
 use crate::updater::{APP_GIT_HASH, APP_VERSION_TAG, GATEWAY_BIN_NAME};
 use pandora_core::gateway::{
-    export_journal_json, record_health_sample, spawn_gateway_worker, GatewayCommand,
-    GatewayCommandTx, GatewayConnectionOverview, GatewayEvent, GatewayJournalEntry,
+    export_journal_json, record_health_sample, save_gateway_config, spawn_gateway_worker,
+    GatewayCommand, GatewayCommandTx, GatewayConnectionOverview, GatewayEvent, GatewayJournalEntry,
     GatewayProfileConfig, GatewayWorkbenchConfig, GpibAddress, GpibBusSnapshot,
     HealthHistorySample, InstrumentIoOp, IoTermination, WriteIdempotencyGuard,
     MAX_GATEWAY_JOURNAL_ENTRIES,
@@ -17,9 +17,10 @@ use pandora_core::LogLevel;
 use pandora_datavisualization::Cell;
 use pandora_transport::{E5810AHealthSnapshot, GatewayProfileKind};
 use pandora_tui::{
-    is_interactive_tty, map_key_event, poll_key_event, render_app_frame, HardwareBadgeKind,
-    HeaderStatus, LogEntryView, ReadoutCard, ReadoutRole, SparklineSeries, TerminalSession,
-    TuiAction, TuiFrameModel, TuiPalette, TuiShellState, TuiTableColumn, TuiTableModel,
+    is_interactive_tty, map_key_event, poll_key_event, render_app_frame, ConfigField,
+    ConfigFormEvent, HardwareBadgeKind, HeaderStatus, LogEntryView, ReadoutCard, ReadoutRole,
+    SparklineSeries, TerminalSession, TuiAction, TuiFrameModel, TuiPalette, TuiShellState, TuiTab,
+    TuiTableColumn, TuiTableModel,
 };
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -112,8 +113,13 @@ pub fn run_gateway_headless_web(
 
     let listener = TcpListener::bind(bind_addr)
         .map_err(|e| format!("Failed to bind Pandora-Gateway Web UI on {bind_addr}: {e}"))?;
+    let actual_addr = listener
+        .local_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_else(|_| bind_addr.to_string());
     println!(
-        "{GATEWAY_BIN_NAME} {APP_VERSION_TAG} ({APP_GIT_HASH}) headless Web UI listening on http://{bind_addr}"
+        "{GATEWAY_BIN_NAME} {APP_VERSION_TAG} ({APP_GIT_HASH}) headless Web UI listening on {}",
+        crate::service_manager::format_reachable_web_url(&actual_addr)
     );
     println!("Press Ctrl+C to stop.");
 
@@ -281,8 +287,116 @@ fn render_gateway_web_html(shared: &Arc<Mutex<SharedGatewayState>>) -> String {
     )
 }
 
+fn build_gateway_config_fields(profile: &GatewayProfileConfig) -> Vec<ConfigField> {
+    let kind_idx = GatewayProfileKind::ALL
+        .iter()
+        .position(|k| *k == profile.profile_kind)
+        .unwrap_or(0);
+    vec![
+        ConfigField::section("Gateway Connection Profile"),
+        ConfigField::text(
+            "gw.name",
+            "Profile Name",
+            profile.name.clone(),
+            "Human-readable profile label",
+        ),
+        ConfigField::choice(
+            "gw.kind",
+            "Gateway Kind",
+            kind_idx,
+            GatewayProfileKind::ALL
+                .iter()
+                .map(|k| k.display_name().to_string())
+                .collect(),
+            "Select VXI-11 / Agilent E5810A gateway profile type",
+        ),
+        ConfigField::toggle(
+            "gw.simulated",
+            "Simulated Mode",
+            profile.simulated,
+            "Run against simulated E5810A gateway instead of live hardware",
+        ),
+        ConfigField::text(
+            "gw.host",
+            "Gateway Host / IP",
+            profile.host.clone(),
+            "IPv4 address or hostname of GPIB LAN gateway",
+        ),
+        ConfigField::number(
+            "gw.http_port",
+            "HTTP Status Port",
+            profile.http_port as f64,
+            "",
+            1.0,
+            65535.0,
+            1.0,
+            0,
+            "HTTP port for read-only E5810A health/XML status",
+        ),
+        ConfigField::text(
+            "gw.gpib_intf",
+            "GPIB Interface",
+            profile.gpib_interface.clone(),
+            "VXI-11 GPIB interface name (default gpib0)",
+        ),
+        ConfigField::text(
+            "gw.serial_intf",
+            "Serial Interface",
+            profile.serial_interface.clone(),
+            "Serial port name (e.g. COM1)",
+        ),
+        ConfigField::number(
+            "gw.timeout_ms",
+            "I/O Timeout",
+            profile.timeout_ms as f64,
+            "ms",
+            250.0,
+            60000.0,
+            500.0,
+            0,
+            "Per-operation gateway timeout in milliseconds",
+        ),
+        ConfigField::toggle(
+            "gw.e5810a_ext",
+            "E5810A Extensions",
+            profile.opt_in_e5810a_extensions,
+            "Enable opt-in Agilent E5810A HTTP/XML diagnostics",
+        ),
+        ConfigField::toggle(
+            "gw.sicl_lan",
+            "SICL-LAN Enabled",
+            profile.opt_in_sicl_lan,
+            "Enable opt-in SICL-LAN extension layer",
+        ),
+        ConfigField::number(
+            "gw.poll_s",
+            "Health Poll Interval",
+            profile.health_poll_interval_s as f64,
+            "s",
+            1.0,
+            3600.0,
+            5.0,
+            0,
+            "Seconds between gateway health polls",
+        ),
+        ConfigField::section("Actions"),
+        ConfigField::action(
+            "action.reconnect",
+            "Apply & Reconnect",
+            "Reconnect Gateway",
+            "Reconnect gateway worker using updated profile settings",
+        ),
+        ConfigField::action(
+            "action.save",
+            "Persist Configuration",
+            "Save Gateway Config (Ctrl+S)",
+            "Save gateway profiles to local JSON config file",
+        ),
+    ]
+}
+
 /// Runs the interactive headless CLI-TUI for `Pandora-Gateway --tui`.
-pub fn run_gateway_tui(config: GatewayWorkbenchConfig) -> Result<(), String> {
+pub fn run_gateway_tui(mut config: GatewayWorkbenchConfig) -> Result<(), String> {
     if !is_interactive_tty() {
         return Err(
             "Pandora-Gateway --tui requires an interactive terminal (TTY). Use --headless for background daemon mode."
@@ -294,7 +408,7 @@ pub fn run_gateway_tui(config: GatewayWorkbenchConfig) -> Result<(), String> {
     let _ = channels.tx.send(GatewayCommand::Connect(profile.clone()));
     let mut state = SharedGatewayState::new(profile);
     let mut shell = TuiShellState::new();
-    shell.last_feedback = "Ready ([r] Poll Health, [q] Quit)".to_string();
+    shell.last_feedback = "Ready ([r] Poll Health, [5] Config, [q] Quit)".to_string();
     let palette = TuiPalette::METRIC_DARK;
     let mut session = TerminalSession::enter().map_err(|e| e.to_string())?;
     let mut last_render = Instant::now() - Duration::from_secs(10);
@@ -308,18 +422,115 @@ pub fn run_gateway_tui(config: GatewayWorkbenchConfig) -> Result<(), String> {
 
         match poll_key_event(Duration::from_millis(50)) {
             Ok(Some(key)) => {
-                let action = map_key_event(key);
-                if !shell.apply_action(action) {
-                    match action {
-                        TuiAction::Quit => break,
-                        TuiAction::StartOrRun => {
-                            let _ = channels.tx.send(GatewayCommand::PollHealth);
-                            shell.last_feedback = "Polled non-mutating gateway health".to_string();
+                if shell.active_tab == TuiTab::Config && !shell.show_help {
+                    let fields = build_gateway_config_fields(&state.active_profile);
+                    let (consumed, ev) = shell.config_state.handle_key(key, &fields);
+                    if let Some(cfg_ev) = ev {
+                        match cfg_ev {
+                            ConfigFormEvent::Action { id } => match id.as_str() {
+                                "action.reconnect" => {
+                                    let _ = channels.tx.send(GatewayCommand::Connect(
+                                        state.active_profile.clone(),
+                                    ));
+                                    shell.config_state.status_msg =
+                                        "Reconnecting gateway...".to_string();
+                                    shell.last_feedback = shell.config_state.status_msg.clone();
+                                }
+                                "action.save" => {
+                                    if let Some(p) =
+                                        config.profiles.get_mut(config.active_profile_idx)
+                                    {
+                                        *p = state.active_profile.clone();
+                                    }
+                                    match save_gateway_config(&config, None) {
+                                        Ok(path) => {
+                                            shell.config_state.dirty = false;
+                                            shell.config_state.status_msg =
+                                                format!("Saved {}", path.display());
+                                            shell.last_feedback =
+                                                shell.config_state.status_msg.clone();
+                                        }
+                                        Err(e) => {
+                                            shell.config_state.status_msg =
+                                                format!("Save failed: {e}");
+                                            shell.last_feedback =
+                                                shell.config_state.status_msg.clone();
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            },
+                            ConfigFormEvent::Toggle { id, value } => match id.as_str() {
+                                "gw.simulated" => state.active_profile.simulated = value,
+                                "gw.e5810a_ext" => {
+                                    state.active_profile.opt_in_e5810a_extensions = value
+                                }
+                                "gw.sicl_lan" => state.active_profile.opt_in_sicl_lan = value,
+                                _ => {}
+                            },
+                            ConfigFormEvent::Choice { id, index, .. } => {
+                                if id == "gw.kind" {
+                                    if let Some(&k) = GatewayProfileKind::ALL.get(index) {
+                                        state.active_profile.profile_kind = k;
+                                    }
+                                }
+                            }
+                            ConfigFormEvent::Number { id, value } => match id.as_str() {
+                                "gw.http_port" => {
+                                    state.active_profile.http_port =
+                                        value.round().clamp(1.0, 65535.0) as u16;
+                                }
+                                "gw.timeout_ms" => {
+                                    state.active_profile.timeout_ms =
+                                        value.round().clamp(250.0, 60000.0) as u64;
+                                }
+                                "gw.poll_s" => {
+                                    state.active_profile.health_poll_interval_s =
+                                        value.round().clamp(1.0, 3600.0) as u32;
+                                }
+                                _ => {}
+                            },
+                            ConfigFormEvent::Text { id, value } => match id.as_str() {
+                                "gw.name" => state.active_profile.name = value,
+                                "gw.host" => state.active_profile.host = value,
+                                "gw.gpib_intf" => state.active_profile.gpib_interface = value,
+                                "gw.serial_intf" => state.active_profile.serial_interface = value,
+                                _ => {}
+                            },
                         }
-                        _ => {}
                     }
+                    if consumed {
+                        need_redraw = true;
+                    } else {
+                        let action = map_key_event(key);
+                        if !shell.apply_action(action) {
+                            match action {
+                                TuiAction::Quit => break,
+                                TuiAction::StartOrRun => {
+                                    let _ = channels.tx.send(GatewayCommand::PollHealth);
+                                    shell.last_feedback =
+                                        "Polled non-mutating gateway health".to_string();
+                                }
+                                _ => {}
+                            }
+                        }
+                        need_redraw = true;
+                    }
+                } else {
+                    let action = map_key_event(key);
+                    if !shell.apply_action(action) {
+                        match action {
+                            TuiAction::Quit => break,
+                            TuiAction::StartOrRun => {
+                                let _ = channels.tx.send(GatewayCommand::PollHealth);
+                                shell.last_feedback =
+                                    "Polled non-mutating gateway health".to_string();
+                            }
+                            _ => {}
+                        }
+                    }
+                    need_redraw = true;
                 }
-                need_redraw = true;
             }
             Ok(None) => {}
             Err(_) => break,
@@ -431,6 +642,7 @@ pub fn run_gateway_tui(config: GatewayWorkbenchConfig) -> Result<(), String> {
                 sparklines,
                 table,
                 logs,
+                config_fields: build_gateway_config_fields(&state.active_profile),
                 extra_footer_hint: Some("[r] Poll Health  [q] Quit".to_string()),
             };
             session

@@ -3,6 +3,7 @@
 //! Used by all four standalone Pandora executables (`Pandora-57xx`, `Pandora-Datron`,
 //! `Pandora-3458A`, and `Pandora-PPA`).
 
+use crate::config_form::{render_config_form, ConfigField, ConfigFormState};
 use crate::logs::{render_log_pane, LogEntryView, LogPaneState};
 use crate::readouts::{render_readout_deck, ReadoutCard};
 use crate::sparkline::{render_sparkline, SparklineSeries};
@@ -29,10 +30,17 @@ pub enum TuiTab {
     Table,
     Logs,
     Plots,
+    Config,
 }
 
 impl TuiTab {
-    pub const ALL: [Self; 4] = [Self::Overview, Self::Table, Self::Logs, Self::Plots];
+    pub const ALL: [Self; 5] = [
+        Self::Overview,
+        Self::Table,
+        Self::Logs,
+        Self::Plots,
+        Self::Config,
+    ];
 
     pub const fn index(self) -> usize {
         match self {
@@ -40,14 +48,16 @@ impl TuiTab {
             Self::Table => 1,
             Self::Logs => 2,
             Self::Plots => 3,
+            Self::Config => 4,
         }
     }
 
     pub const fn from_index(idx: usize) -> Self {
-        match idx % 4 {
+        match idx % 5 {
             1 => Self::Table,
             2 => Self::Logs,
             3 => Self::Plots,
+            4 => Self::Config,
             _ => Self::Overview,
         }
     }
@@ -62,6 +72,7 @@ impl TuiTab {
             Self::Table => "2:Table",
             Self::Logs => "3:Logs",
             Self::Plots => "4:Plots",
+            Self::Config => "5:Config",
         }
     }
 }
@@ -112,6 +123,7 @@ pub fn map_key_event(key: KeyEvent) -> TuiAction {
         KeyCode::Char('2') => TuiAction::SwitchTab(1),
         KeyCode::Char('3') => TuiAction::SwitchTab(2),
         KeyCode::Char('4') => TuiAction::SwitchTab(3),
+        KeyCode::Char('5') => TuiAction::SwitchTab(4),
         KeyCode::Tab => TuiAction::SwitchTab(TAB_CYCLE_NEXT),
         KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('K') => TuiAction::NavUp,
         KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('J') => TuiAction::NavDown,
@@ -135,6 +147,7 @@ pub struct TuiFrameModel {
     pub sparklines: Vec<SparklineSeries>,
     pub table: TuiTableModel,
     pub logs: Vec<LogEntryView>,
+    pub config_fields: Vec<ConfigField>,
     pub extra_footer_hint: Option<String>,
 }
 
@@ -144,6 +157,7 @@ pub struct TuiShellState {
     pub active_tab: TuiTab,
     pub table_state: TuiTableState,
     pub log_state: LogPaneState,
+    pub config_state: ConfigFormState,
     pub show_help: bool,
     pub last_feedback: String,
 }
@@ -259,7 +273,10 @@ fn render_help_view(frame: &mut Frame<'_>, area: Rect, palette: TuiPalette) {
         Line::from("  s / r            Start campaign / Run sweep or monitor"),
         Line::from("  p                Pause or Resume active campaign"),
         Line::from("  x                Stop active operation"),
-        Line::from("  1..4 / Tab       Switch workspace tab (Overview / Table / Logs / Plots)"),
+        Line::from(
+            "  1..5 / Tab       Switch workspace tab (Overview / Table / Logs / Plots / Config)",
+        ),
+        Line::from("  Left/Right/Enter Edit settings in 5:Config (Ctrl+S saves to disk)"),
         Line::from("  Up / Down / j/k  Navigate table rows or scroll logs"),
         Line::from("  PgUp / PgDn      Page up / down"),
         Line::from("  f                Toggle log tail-follow"),
@@ -439,7 +456,7 @@ fn render_footer(
     if area.width < 4 || area.height == 0 {
         return;
     }
-    let legend = "[Esc] STBY  [s/r] Start  [p] Pause  [x] Stop  [1-4/Tab] Tabs  [f] Follow  [?] Help  [q] Quit";
+    let legend = "[Esc] STBY  [s/r] Start  [p] Pause  [x] Stop  [1-5/Tab] Tabs  [f] Follow  [?] Help  [q] Quit";
     let mut text = legend.to_string();
     if let Some(ref extra) = model.extra_footer_hint {
         text.push_str("  |  ");
@@ -505,6 +522,15 @@ pub fn render_app_frame(
             }
             TuiTab::Plots => {
                 render_plots_grid(frame, chunks[2], &model.sparklines, palette);
+            }
+            TuiTab::Config => {
+                render_config_form(
+                    frame,
+                    chunks[2],
+                    &model.config_fields,
+                    &mut state.config_state,
+                    palette,
+                );
             }
         }
     }
@@ -575,6 +601,10 @@ mod tests {
                 "TX",
                 "OUT 10 V",
             )],
+            config_fields: vec![
+                ConfigField::section("Bench"),
+                ConfigField::toggle("sim", "Simulated", true, "Simulation mode"),
+            ],
             extra_footer_hint: None,
         }
     }

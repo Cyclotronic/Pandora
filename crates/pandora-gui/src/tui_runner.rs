@@ -5,15 +5,24 @@
 //! concurrent embedded HTTP/JSON Web UI (`WebServerHandle`, enabled by default with `--no-web`
 //! opt-out) as `--headless`.
 
-use crate::cli::{resolve_web_launch_policy, LaunchMode, MetrologyCliArgs};
+use crate::app::EndpointFormState;
+use crate::cli::{
+    format_endpoint_spec, parse_endpoint_spec, resolve_web_launch_policy, LaunchMode,
+    MetrologyCliArgs,
+};
 use crate::formatting::format_metrology_reading;
+use crate::presets::{LastSessionSnapshot, UserProfilesStore};
+use crate::service_manager::format_compact_web_url;
 use crate::web_server::{
     prepare_headless_engine_snapshot, spawn_web_server_with_port_fallback, SharedWebSnapshot,
     WebServerHandle,
 };
 use crate::AppFlavor;
+use pandora_core::manual_specs::CalInterval;
+use pandora_core::protocol::CalibratorFamily;
 use pandora_core::{
-    model_display_str, CalibrationPhase, EngineChannels, EngineCommand, LogLevel, SpecGrade,
+    model_display_str, Cal72PollMode, CalibrationPhase, CurrentPostChoice, EngineChannels,
+    EngineCommand, LogLevel, OperationMode, PrimaryReferenceDmm, SpecGrade,
 };
 use pandora_datavisualization::Cell;
 use pandora_instruments::{
@@ -23,9 +32,9 @@ use pandora_transport::BusDirection;
 use pandora_tui::crossterm::event::KeyEvent;
 use pandora_tui::{
     format_utc_hms, is_interactive_tty, map_key_event, poll_key_event, render_app_frame,
-    HardwareBadgeKind, HeaderStatus, LogEntryView, ReadoutCard, ReadoutRole, SparklineSeries,
-    TerminalSession, TuiAction, TuiFrameModel, TuiPalette, TuiShellState, TuiTableColumn,
-    TuiTableModel,
+    ConfigField, ConfigFormEvent, HardwareBadgeKind, HeaderStatus, LogEntryView, ReadoutCard,
+    ReadoutRole, SparklineSeries, TerminalSession, TuiAction, TuiFrameModel, TuiPalette,
+    TuiShellState, TuiTab, TuiTableColumn, TuiTableModel,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -541,6 +550,7 @@ pub fn build_metrology_tui_frame(
     };
 
     let logs = build_logs_from_snapshot(snap);
+    let config_fields = build_metrology_config_fields(flavor, snap);
 
     TuiFrameModel {
         header,
@@ -550,7 +560,911 @@ pub fn build_metrology_tui_frame(
         sparklines,
         table,
         logs,
+        config_fields,
         extra_footer_hint: None,
+    }
+}
+
+const CAL_FAMILIES_ALL: [CalibratorFamily; 6] = [
+    CalibratorFamily::Fluke5700A,
+    CalibratorFamily::Fluke5700Aep,
+    CalibratorFamily::Fluke5720A,
+    CalibratorFamily::Fluke5730A,
+    CalibratorFamily::Datron4708,
+    CalibratorFamily::Datron4808,
+];
+
+const CAL_INTERVALS_ALL: [CalInterval; 5] = [
+    CalInterval::Hours24,
+    CalInterval::Days90,
+    CalInterval::Days180,
+    CalInterval::Year1,
+    CalInterval::Years2,
+];
+
+fn cal_interval_label(ci: CalInterval) -> &'static str {
+    match ci {
+        CalInterval::Hours24 => "24 Hours",
+        CalInterval::Days90 => "90 Days",
+        CalInterval::Days180 => "180 Days",
+        CalInterval::Year1 => "1 Year",
+        CalInterval::Years2 => "2 Years",
+    }
+}
+
+const CURRENT_POSTS_ALL: [CurrentPostChoice; 4] = [
+    CurrentPostChoice::Normal,
+    CurrentPostChoice::Aux,
+    CurrentPostChoice::Boost5725A,
+    CurrentPostChoice::Datron4600Solo,
+];
+
+fn current_post_label(p: CurrentPostChoice) -> &'static str {
+    match p {
+        CurrentPostChoice::Normal => "Normal (2.2 A)",
+        CurrentPostChoice::Aux => "AUX Current",
+        CurrentPostChoice::Boost5725A => "Fluke 5725A Booster",
+        CurrentPostChoice::Datron4600Solo => "Datron 4600 Solo (100 A)",
+    }
+}
+
+const CAL72_POLL_MODES: [Cal72PollMode; 3] = [
+    Cal72PollMode::AcalDcvAndQuery,
+    Cal72PollMode::AcalAllAndQuery,
+    Cal72PollMode::PassiveReadOnly,
+];
+
+/// Builds the full interactive `5:Config` form for `Pandora-3458A` or Calibrator TUI apps.
+pub fn build_metrology_config_fields(
+    flavor: AppFlavor,
+    snap: &SharedWebSnapshot,
+) -> Vec<ConfigField> {
+    let mut fields = Vec::new();
+    if flavor == AppFlavor::Study3458a {
+        let cfg = &snap.cal72_config;
+        fields.push(ConfigField::section("3458A Monitor & Schedule"));
+        let poll_idx = CAL72_POLL_MODES
+            .iter()
+            .position(|m| *m == cfg.poll_mode)
+            .unwrap_or(0);
+        fields.push(ConfigField::choice(
+            "cal72.poll_mode",
+            "Poll Mode",
+            poll_idx,
+            vec![
+                "ACAL DCV + CAL? 72".into(),
+                "ACAL ALL + CAL? 72".into(),
+                "Passive Read-Only".into(),
+            ],
+            "Select ACAL DCV, full ACAL ALL, or passive read-only query mode",
+        ));
+        fields.push(ConfigField::number(
+            "cal72.interval_minutes",
+            "Poll Interval",
+            cfg.interval_minutes as f64,
+            "min",
+            1.0,
+            10080.0,
+            15.0,
+            0,
+            "Scheduled minutes between ACAL + CAL? 72 captures (default 240)",
+        ));
+        fields.push(ConfigField::number(
+            "cal72.sim_accel_secs",
+            "Sim Accelerated Tick",
+            cfg.sim_accelerated_secs as f64,
+            "s",
+            0.0,
+            3600.0,
+            1.0,
+            0,
+            "Wall-clock seconds per simulated cycle (0 = real-time)",
+        ));
+        fields.push(ConfigField::toggle(
+            "cal72.auto_resume",
+            "Auto-Resume on Launch",
+            cfg.auto_resume_on_launch,
+            "Reload CSV history and resume polling on restart",
+        ));
+        fields.push(ConfigField::toggle(
+            "cal72.save_253",
+            "Save All 253 CAL? Constants",
+            cfg.save_all_253_constants,
+            "Dump all 253 CAL? constants into .dsv history after each ACAL",
+        ));
+        fields.push(ConfigField::number(
+            "cal72.drift_limit",
+            "Drift Watch Limit",
+            cfg.drift_limit_ppm_per_day,
+            "ppm/day",
+            0.001,
+            10.0,
+            0.01,
+            3,
+            "Daily drift watch threshold for U180 health verdict",
+        ));
+        fields.push(ConfigField::text(
+            "cal72.log_dir",
+            "Log Directory",
+            cfg.log_dir.display().to_string(),
+            "Directory where slot_*_cal72.csv and .dsv files are written",
+        ));
+
+        fields.push(ConfigField::section("Probes & I/O Timeouts"));
+        fields.push(ConfigField::toggle(
+            "cal72.noise_probe",
+            "10V Noise Probe",
+            cfg.run_noise_probe,
+            "Capture short-term 10 V RMS noise & Allan deviation per cycle",
+        ));
+        fields.push(ConfigField::number(
+            "cal72.noise_nplc",
+            "Noise Probe NPLC",
+            cfg.noise_nplc,
+            "PLC",
+            0.1,
+            1000.0,
+            1.0,
+            1,
+            "Integration aperture (NPLC) for 10 V noise probe",
+        ));
+        fields.push(ConfigField::number(
+            "cal72.noise_samples",
+            "Noise Probe Samples",
+            cfg.noise_samples as f64,
+            "pts",
+            4.0,
+            500.0,
+            5.0,
+            0,
+            "Number of readings per noise probe burst",
+        ));
+        fields.push(ConfigField::toggle(
+            "cal72.linearity_probe",
+            "NPLC 1 vs 100 Linearity Probe",
+            cfg.run_aperture_linearity_probe,
+            "Check U180 switch charge-injection offset between NPLC 1 and 100",
+        ));
+        fields.push(ConfigField::number(
+            "cal72.io_timeout",
+            "I/O Timeout",
+            cfg.io_timeout_secs as f64,
+            "s",
+            1.0,
+            120.0,
+            1.0,
+            0,
+            "Per-command GPIB/VXI-11/VISA timeout",
+        ));
+        fields.push(ConfigField::number(
+            "cal72.acal_dcv_wait",
+            "ACAL DCV Wait",
+            cfg.acal_dcv_wait_secs as f64,
+            "s",
+            10.0,
+            600.0,
+            10.0,
+            0,
+            "Wait time after broadcasting ACAL DCV before querying results",
+        ));
+        fields.push(ConfigField::number(
+            "cal72.acal_all_wait",
+            "ACAL ALL Wait",
+            cfg.acal_all_wait_secs as f64,
+            "s",
+            60.0,
+            2400.0,
+            30.0,
+            0,
+            "Wait time after broadcasting ACAL ALL before querying results",
+        ));
+
+        for (idx, slot) in cfg.slots.iter().enumerate() {
+            let n = idx + 1;
+            fields.push(ConfigField::section(format!(
+                "3458A Slot #{n} ({})",
+                slot.slot_id
+            )));
+            fields.push(ConfigField::toggle(
+                format!("slot.{idx}.enabled"),
+                format!("Slot #{n} Enabled"),
+                slot.enabled,
+                "Include this 3458A slot in scheduled monitoring",
+            ));
+            fields.push(ConfigField::text(
+                format!("slot.{idx}.label"),
+                format!("Slot #{n} Label"),
+                slot.label.clone(),
+                "Human-readable meter label shown in tables, plots, and optional VFD",
+            ));
+            fields.push(ConfigField::text(
+                format!("slot.{idx}.endpoint"),
+                format!("Slot #{n} Endpoint"),
+                format_endpoint_spec(&slot.endpoint),
+                "sim | visa:<RES> | vxi11:<HOST>[:INTF[:PAD]] | lxi-raw:<HOST>[:PORT] | prologix-eth:<HOST>:<PORT>:<PAD>",
+            ));
+            fields.push(ConfigField::toggle(
+                format!("slot.{idx}.blank_vfd"),
+                format!("Slot #{n} Blank VFD"),
+                slot.blank_display,
+                "Blank 3458A VFD (DISP OFF) during monitoring to save phosphor",
+            ));
+            fields.push(ConfigField::toggle(
+                format!("slot.{idx}.keep_vfd_label"),
+                format!("Slot #{n} Keep Label on VFD"),
+                slot.keep_display_name,
+                "Display configured slot label on 3458A front panel while active",
+            ));
+        }
+
+        fields.push(ConfigField::section("THP Environmental Sensor"));
+        fields.push(ConfigField::toggle(
+            "thp.enabled",
+            "THP Sensor Enabled",
+            cfg.thp_sensor.enabled,
+            "Poll LAN THP environmental sensor (DewK / BME280 TCP) during cycles",
+        ));
+        fields.push(ConfigField::text(
+            "thp.host",
+            "THP Sensor Host",
+            cfg.thp_sensor.host.clone(),
+            "Hostname or IPv4 address of LAN THP sensor",
+        ));
+        fields.push(ConfigField::number(
+            "thp.port",
+            "THP Sensor Port",
+            cfg.thp_sensor.port as f64,
+            "",
+            1.0,
+            65535.0,
+            1.0,
+            0,
+            "TCP port of LAN THP sensor",
+        ));
+    } else {
+        let cfg = &snap.run_config;
+        fields.push(ConfigField::section("Calibrator & Hardware"));
+        let fam_idx = CAL_FAMILIES_ALL
+            .iter()
+            .position(|f| *f == cfg.calibrator_family)
+            .unwrap_or(0);
+        fields.push(ConfigField::choice(
+            "cal.family",
+            "Calibrator Model",
+            fam_idx,
+            CAL_FAMILIES_ALL
+                .iter()
+                .map(|f| f.label().to_string())
+                .collect(),
+            "Select Fluke 5700A/5720A/5730A or Datron 4708/4808 calibrator",
+        ));
+        fields.push(ConfigField::text(
+            "cal.endpoint",
+            "Calibrator Endpoint",
+            format_endpoint_spec(&cfg.calibrator_endpoint),
+            "sim | visa:<RES> | vxi11:<HOST>[:INTF[:PAD]] | lxi-raw:<HOST>[:PORT] | prologix-eth:<HOST>:<PORT>:<PAD>",
+        ));
+        let post_idx = CURRENT_POSTS_ALL
+            .iter()
+            .position(|p| *p == cfg.current_post)
+            .unwrap_or(0);
+        fields.push(ConfigField::choice(
+            "cal.current_post",
+            "Current Output Post",
+            post_idx,
+            CURRENT_POSTS_ALL
+                .iter()
+                .map(|p| current_post_label(*p).to_string())
+                .collect(),
+            "Select Normal, AUX, or Fluke 5725A high-current booster post",
+        ));
+        fields.push(ConfigField::toggle(
+            "cal.ext_guard",
+            "External Guard",
+            cfg.ext_guard_enabled,
+            "Enable external guard routing on calibrator",
+        ));
+        if cfg.calibrator_family.is_datron() {
+            fields.push(ConfigField::toggle(
+                "cal.datron_opt20",
+                "Datron Opt 20 (ACV)",
+                cfg.datron_opt_20_acv,
+                "Datron 4708/4808 AC Voltage option installed",
+            ));
+            fields.push(ConfigField::toggle(
+                "cal.datron_opt30",
+                "Datron Opt 30 (HV 1000V)",
+                cfg.datron_opt_30_hv_1000v,
+                "Datron 1000 V high-voltage option installed",
+            ));
+            fields.push(ConfigField::toggle(
+                "cal.datron_opt40",
+                "Datron Opt 40 (Current)",
+                cfg.datron_opt_40_current,
+                "Datron DC/AC current option installed",
+            ));
+            fields.push(ConfigField::toggle(
+                "cal.datron_opt50",
+                "Datron Opt 50 (Resistance)",
+                cfg.datron_opt_50_resistance,
+                "Datron resistance option installed",
+            ));
+            fields.push(ConfigField::toggle(
+                "cal.datron_opt60",
+                "Datron Opt 60 (10 A Current)",
+                cfg.datron_opt_60_current_10a,
+                "Datron 10 A high-current option installed",
+            ));
+            fields.push(ConfigField::toggle(
+                "cal.datron_opt70",
+                "Datron Opt 70 (Wideband)",
+                cfg.datron_opt_70_wideband,
+                "Datron Wideband AC option installed",
+            ));
+        }
+
+        fields.push(ConfigField::section("Reference Meter"));
+        fields.push(ConfigField::toggle(
+            "meter.enabled",
+            "Reference DMM Enabled",
+            cfg.meter_3458a_enabled,
+            "Enable primary Reference DMM (disable only when 5790A is sole reference)",
+        ));
+        let dmm_idx = PrimaryReferenceDmm::ALL
+            .iter()
+            .position(|d| *d == cfg.primary_dmm)
+            .unwrap_or(0);
+        fields.push(ConfigField::choice(
+            "meter.primary_dmm",
+            "Primary Reference DMM",
+            dmm_idx,
+            PrimaryReferenceDmm::ALL
+                .iter()
+                .map(|d| d.label().to_string())
+                .collect(),
+            "Select Reference DMM family attached to Meter Endpoint",
+        ));
+        fields.push(ConfigField::text(
+            "meter.endpoint",
+            "Meter Endpoint",
+            format_endpoint_spec(&cfg.meter_endpoint),
+            "sim | visa:<RES> | vxi11:<HOST>[:INTF[:PAD]] | lxi-raw:<HOST>[:PORT] | prologix-eth:<HOST>:<PORT>:<PAD>",
+        ));
+        fields.push(ConfigField::toggle(
+            "meter.opt002",
+            "3458A Opt 002 (4 ppm/yr)",
+            cfg.meter_has_opt002,
+            "Reference 3458A has High-Stability Option 002 A9 reference",
+        ));
+        fields.push(ConfigField::toggle(
+            "meter.blank_vfd",
+            "Blank 3458A VFD During Run",
+            cfg.meter_3458a_blank_display,
+            "Blank 3458A VFD during active runs and restore DISP ON at stop",
+        ));
+        let ep_5790 = cfg
+            .meter_5790a_endpoint
+            .as_ref()
+            .map(format_endpoint_spec)
+            .unwrap_or_default();
+        fields.push(ConfigField::text(
+            "meter.5790a_endpoint",
+            "5790A/B AC Std Endpoint",
+            ep_5790,
+            "Optional Fluke 5790A/B endpoint (leave blank to disable)",
+        ));
+        fields.push(ConfigField::toggle(
+            "meter.use_5790a_acv",
+            "Use 5790A/B for ACV",
+            cfg.use_5790a_for_acv,
+            "Route AC Voltage verification points to Fluke 5790A/B",
+        ));
+        fields.push(ConfigField::toggle(
+            "meter.use_5790a_aci",
+            "Use 5790A/B for ACI",
+            cfg.use_5790a_for_aci,
+            "Route AC Current verification points to Fluke 5790A/B",
+        ));
+
+        fields.push(ConfigField::section("Calibration & Measurement Parameters"));
+        let op_idx = OperationMode::ALL
+            .iter()
+            .position(|m| *m == cfg.operation_mode)
+            .unwrap_or(0);
+        fields.push(ConfigField::choice(
+            "run.op_mode",
+            "Operation Mode",
+            op_idx,
+            OperationMode::ALL
+                .iter()
+                .map(|m| m.title().to_string())
+                .collect(),
+            "Verification, Extended Calibration, or Artifact/Range Adjustment",
+        ));
+        let cal_int_idx = CAL_INTERVALS_ALL
+            .iter()
+            .position(|i| *i == cfg.cal_spec_interval)
+            .unwrap_or(1);
+        fields.push(ConfigField::choice(
+            "run.cal_spec_interval",
+            "Calibrator Spec Limits",
+            cal_int_idx,
+            CAL_INTERVALS_ALL
+                .iter()
+                .map(|i| cal_interval_label(*i).to_string())
+                .collect(),
+            "Calibrator (UUT) tolerance interval (24h / 90d / 180d / 1y / 2y)",
+        ));
+        let int_idx = CAL_INTERVALS_ALL
+            .iter()
+            .position(|i| *i == cfg.ref_spec_interval)
+            .unwrap_or(1);
+        fields.push(ConfigField::choice(
+            "run.spec_interval",
+            "Reference Spec Limits",
+            int_idx,
+            CAL_INTERVALS_ALL
+                .iter()
+                .map(|i| cal_interval_label(*i).to_string())
+                .collect(),
+            "Reference DMM / 5790A uncertainty interval (24h / 90d / 180d / 1y / 2y)",
+        ));
+        fields.push(ConfigField::number(
+            "run.nplc",
+            "Integration NPLC",
+            cfg.nplc,
+            "PLC",
+            0.1,
+            1000.0,
+            1.0,
+            1,
+            "Power-line cycles per DMM reading (e.g. 10 or 100)",
+        ));
+        fields.push(ConfigField::number(
+            "run.readings_per_point",
+            "Readings per Point",
+            cfg.readings_per_point as f64,
+            "pts",
+            1.0,
+            200.0,
+            1.0,
+            0,
+            "Number of retained readings averaged at each test point",
+        ));
+        fields.push(ConfigField::number(
+            "run.discard_first",
+            "Discard First Readings",
+            cfg.discard_first_readings as f64,
+            "pts",
+            0.0,
+            50.0,
+            1.0,
+            0,
+            "Initial readings discarded per point to reject soak transients",
+        ));
+        fields.push(ConfigField::number(
+            "run.io_timeout",
+            "I/O Timeout",
+            cfg.io_timeout_secs as f64,
+            "s",
+            1.0,
+            120.0,
+            1.0,
+            0,
+            "Per-command bus timeout in seconds",
+        ));
+        fields.push(ConfigField::toggle(
+            "run.allow_hv",
+            "Allow HV Output (>42 V)",
+            cfg.allow_hv_above_100v,
+            "Authorize high-voltage points above 42 V safety interlock threshold",
+        ));
+        fields.push(ConfigField::toggle(
+            "run.perform_adjustment",
+            "Perform Adjustment (Write)",
+            cfg.perform_adjustment,
+            "When OFF, range adjustment runs Read-Only As-Found without storing",
+        ));
+        fields.push(ConfigField::toggle(
+            "run.sim_fast_settle",
+            "Sim Fast Settle",
+            cfg.sim_fast_settle,
+            "Shorten multi-second settling delays when using simulated endpoints",
+        ));
+        fields.push(ConfigField::toggle(
+            "run.sim_auto_gates",
+            "Sim Auto-Confirm Gates",
+            cfg.auto_confirm_gates_in_sim,
+            "Auto-confirm operator wiring gates during simulated runs",
+        ));
+        fields.push(ConfigField::text(
+            "run.output_dir",
+            "Output Directory",
+            cfg.output_dir.display().to_string(),
+            "Directory for backups, journals, CSV exports, and PDF reports",
+        ));
+    }
+
+    fields.push(ConfigField::section("Web Server & Security"));
+    fields.push(ConfigField::text(
+        "web.bind_addr",
+        "Web Bind Address",
+        snap.security.bind_addr.clone(),
+        "ADDR:PORT for embedded Web UI (e.g. 0.0.0.0:6380 for LAN, 127.0.0.1:6380 local)",
+    ));
+    fields.push(ConfigField::text(
+        "web.set_pin",
+        "Set Web Control PIN",
+        if snap.security.has_pin() {
+            "(PIN configured — Enter to change)"
+        } else {
+            "(no PIN — Enter to set)"
+        },
+        "Optional salted SHA-256 PIN protecting mutating Web/MCP actions",
+    ));
+    fields.push(ConfigField::action(
+        "web.clear_pin",
+        "Clear Web Control PIN",
+        "Clear PIN",
+        "Remove configured Web Control PIN (allows unrestricted LAN control)",
+    ));
+
+    fields.push(ConfigField::section("Actions"));
+    fields.push(ConfigField::action(
+        "action.save",
+        "Persist Configuration",
+        "Save to Local JSON (Ctrl+S)",
+        "Write current bench, instrument, and web settings to *.local.json",
+    ));
+    if flavor == AppFlavor::Study3458a {
+        fields.push(ConfigField::action(
+            "action.start_monitor",
+            "3458A Monitor",
+            "Start / Apply Monitor Config",
+            "Start 3458A stability monitor with updated slot & schedule settings",
+        ));
+    } else {
+        fields.push(ConfigField::action(
+            "action.poll_bench",
+            "Bench Hardware",
+            "Poll / Refresh Bench State",
+            "Connect to configured calibrator & meter endpoints and query live state",
+        ));
+    }
+    fields
+}
+
+fn persist_metrology_config(
+    flavor: AppFlavor,
+    shared: &Arc<RwLock<SharedWebSnapshot>>,
+    store_path: &std::path::Path,
+) -> Result<(), String> {
+    let mut store = UserProfilesStore::load_for_flavor(store_path, flavor);
+    let g = shared.read().unwrap_or_else(|e| e.into_inner());
+    let cal_form = EndpointFormState::from_endpoint(&g.run_config.calibrator_endpoint);
+    let meter_form = EndpointFormState::from_endpoint(&g.run_config.meter_endpoint);
+    let mut snap = match store.last_session.take() {
+        Some(existing) => existing,
+        None => serde_json::from_value::<LastSessionSnapshot>(serde_json::json!({
+            "calibrator": &cal_form,
+            "meter": &meter_form,
+            "meter_has_opt002": g.run_config.meter_has_opt002,
+            "shunt_enabled": g.run_config.external_shunt_ohms.is_some(),
+            "shunt_ohms_val": g.run_config.external_shunt_ohms.unwrap_or(0.1),
+            "artifact_10v_pos": g.run_config.artifact_10v_pos,
+            "artifact_10v_neg": g.run_config.artifact_10v_neg,
+            "artifact_10k_ohm": g.run_config.artifact_10k_ohm,
+            "artifact_1_ohm": g.run_config.artifact_1_ohm,
+            "fn_dcv": g.run_config.enabled_functions.iter().any(|f| f == "DCV"),
+            "fn_acv": g.run_config.enabled_functions.iter().any(|f| f == "ACV"),
+            "fn_ohm": g.run_config.enabled_functions.iter().any(|f| f == "OHM"),
+            "fn_dci": g.run_config.enabled_functions.iter().any(|f| f == "DCI"),
+            "fn_aci": g.run_config.enabled_functions.iter().any(|f| f == "ACI"),
+            "nplc": g.run_config.nplc,
+            "readings_per_point": g.run_config.readings_per_point,
+            "ambient_temp_c": g.run_config.ambient_temp_c,
+            "ref_spec_interval": g.run_config.ref_spec_interval,
+            "output_dir_text": g.run_config.output_dir.display().to_string(),
+        }))
+        .map_err(|e| format!("Failed building session snapshot: {e}"))?,
+    };
+    snap.web_security = g.security.clone();
+    snap.calibrator = cal_form;
+    snap.meter = meter_form;
+    snap.meter_3458a_enabled = g.run_config.meter_3458a_enabled;
+    snap.calibrator_family = Some(g.run_config.calibrator_family);
+    snap.datron_opt_20_acv = g.run_config.datron_opt_20_acv;
+    snap.datron_opt_30_hv_1000v = g.run_config.datron_opt_30_hv_1000v;
+    snap.datron_opt_40_current = g.run_config.datron_opt_40_current;
+    snap.datron_opt_50_resistance = g.run_config.datron_opt_50_resistance;
+    snap.datron_opt_60_current_10a = g.run_config.datron_opt_60_current_10a;
+    snap.datron_opt_70_wideband = g.run_config.datron_opt_70_wideband;
+    snap.meter_has_opt002 = g.run_config.meter_has_opt002;
+    snap.meter_3458a_blank_display = g.run_config.meter_3458a_blank_display;
+    snap.use_5790a_for_acv = g.run_config.use_5790a_for_acv;
+    snap.use_5790a_for_aci = g.run_config.use_5790a_for_aci;
+    snap.operation_mode = g.run_config.operation_mode;
+    snap.io_timeout_secs = g.run_config.io_timeout_secs;
+    snap.nplc = g.run_config.nplc;
+    snap.readings_per_point = g.run_config.readings_per_point;
+    snap.discard_first_readings = g.run_config.discard_first_readings;
+    snap.cal_spec_interval = g.run_config.cal_spec_interval;
+    snap.ref_spec_interval = g.run_config.ref_spec_interval;
+    snap.output_dir_text = g.run_config.output_dir.display().to_string();
+    snap.cal72_monitor = Some(g.cal72_config.clone());
+    snap.cal72_log_dir_text = g.cal72_config.log_dir.display().to_string();
+    store.last_session = Some(snap);
+    drop(g);
+    store.save_to(store_path)
+}
+
+/// Applies a [`ConfigFormEvent`] emitted by `5:Config` to the live `SharedWebSnapshot` and engine.
+pub fn apply_metrology_config_event(
+    flavor: AppFlavor,
+    ev: ConfigFormEvent,
+    channels: &EngineChannels,
+    shared: &Arc<RwLock<SharedWebSnapshot>>,
+    store_path: &std::path::Path,
+    shell_state: &mut TuiShellState,
+) {
+    match ev {
+        ConfigFormEvent::Action { id } => match id.as_str() {
+            "action.save" => match persist_metrology_config(flavor, shared, store_path) {
+                Ok(()) => {
+                    shell_state.config_state.dirty = false;
+                    let msg = format!("Saved config to {}", store_path.display());
+                    shell_state.config_state.status_msg = msg.clone();
+                    shell_state.last_feedback = msg;
+                }
+                Err(e) => {
+                    let msg = format!("Save failed: {e}");
+                    shell_state.config_state.status_msg = msg.clone();
+                    shell_state.last_feedback = msg;
+                }
+            },
+            "web.clear_pin" => {
+                let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+                g.security.clear_pin();
+                g.bump_control_seq();
+                shell_state.config_state.dirty = true;
+                shell_state.config_state.status_msg =
+                    "Cleared Web Control PIN (Ctrl+S to save)".to_string();
+                shell_state.last_feedback = shell_state.config_state.status_msg.clone();
+            }
+            "action.start_monitor" => {
+                let cfg = shared
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .cal72_config
+                    .clone();
+                if let Err(reason) = cfg.validate_unique_endpoints() {
+                    shell_state.config_state.status_msg = format!("Blocked: {reason}");
+                    shell_state.last_feedback = shell_state.config_state.status_msg.clone();
+                } else {
+                    let _ = channels.cmd_tx.send(EngineCommand::StartCal72Monitor {
+                        config: cfg,
+                        capture_immediately: true,
+                    });
+                    shell_state.config_state.status_msg =
+                        "Started 3458A monitor with updated config".to_string();
+                    shell_state.last_feedback = shell_state.config_state.status_msg.clone();
+                }
+            }
+            "action.poll_bench" => {
+                let cfg = shared
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .run_config
+                    .clone();
+                let _ = channels
+                    .cmd_tx
+                    .send(EngineCommand::ConnectAndPoll { config: cfg });
+                shell_state.config_state.status_msg =
+                    "Polling calibrator & meter endpoints...".to_string();
+                shell_state.last_feedback = shell_state.config_state.status_msg.clone();
+            }
+            _ => {}
+        },
+        ConfigFormEvent::Toggle { id, value } => {
+            let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(rest) = id.strip_prefix("slot.") {
+                if let Some((idx_s, field)) = rest.split_once('.') {
+                    if let Ok(idx) = idx_s.parse::<usize>() {
+                        if let Some(slot) = g.cal72_config.slots.get_mut(idx) {
+                            match field {
+                                "enabled" => slot.enabled = value,
+                                "blank_vfd" => slot.blank_display = value,
+                                "keep_vfd_label" => slot.keep_display_name = value,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            } else {
+                match id.as_str() {
+                    "cal72.auto_resume" => g.cal72_config.auto_resume_on_launch = value,
+                    "cal72.save_253" => g.cal72_config.save_all_253_constants = value,
+                    "cal72.noise_probe" => g.cal72_config.run_noise_probe = value,
+                    "cal72.linearity_probe" => g.cal72_config.run_aperture_linearity_probe = value,
+                    "thp.enabled" => g.cal72_config.thp_sensor.enabled = value,
+                    "cal.ext_guard" => g.run_config.ext_guard_enabled = value,
+                    "cal.datron_opt20" => g.run_config.datron_opt_20_acv = value,
+                    "cal.datron_opt30" => g.run_config.datron_opt_30_hv_1000v = value,
+                    "cal.datron_opt40" => g.run_config.datron_opt_40_current = value,
+                    "cal.datron_opt50" => g.run_config.datron_opt_50_resistance = value,
+                    "cal.datron_opt60" => g.run_config.datron_opt_60_current_10a = value,
+                    "cal.datron_opt70" => g.run_config.datron_opt_70_wideband = value,
+                    "meter.enabled" => g.run_config.meter_3458a_enabled = value,
+                    "meter.opt002" => g.run_config.meter_has_opt002 = value,
+                    "meter.blank_vfd" => g.run_config.meter_3458a_blank_display = value,
+                    "meter.use_5790a_acv" => g.run_config.use_5790a_for_acv = value,
+                    "meter.use_5790a_aci" => g.run_config.use_5790a_for_aci = value,
+                    "run.allow_hv" => g.run_config.allow_hv_above_100v = value,
+                    "run.perform_adjustment" => g.run_config.perform_adjustment = value,
+                    "run.sim_fast_settle" => g.run_config.sim_fast_settle = value,
+                    "run.sim_auto_gates" => g.run_config.auto_confirm_gates_in_sim = value,
+                    _ => {}
+                }
+            }
+            g.bump_control_seq();
+            shell_state.last_feedback = format!("Updated {id}");
+        }
+        ConfigFormEvent::Choice { id, index, .. } => {
+            let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+            match id.as_str() {
+                "cal72.poll_mode" => {
+                    if let Some(&m) = CAL72_POLL_MODES.get(index) {
+                        g.cal72_config.poll_mode = m;
+                    }
+                }
+                "cal.family" => {
+                    if let Some(&f) = CAL_FAMILIES_ALL.get(index) {
+                        g.run_config.calibrator_family = f;
+                    }
+                }
+                "cal.current_post" => {
+                    if let Some(&p) = CURRENT_POSTS_ALL.get(index) {
+                        g.run_config.current_post = p;
+                    }
+                }
+                "meter.primary_dmm" => {
+                    if let Some(&d) = PrimaryReferenceDmm::ALL.get(index) {
+                        g.run_config.primary_dmm = d;
+                    }
+                }
+                "run.op_mode" => {
+                    if let Some(&m) = OperationMode::ALL.get(index) {
+                        g.run_config.operation_mode = m;
+                    }
+                }
+                "run.cal_spec_interval" => {
+                    if let Some(&ci) = CAL_INTERVALS_ALL.get(index) {
+                        g.run_config.cal_spec_interval = ci;
+                    }
+                }
+                "run.spec_interval" => {
+                    if let Some(&ci) = CAL_INTERVALS_ALL.get(index) {
+                        g.run_config.ref_spec_interval = ci;
+                    }
+                }
+                _ => {}
+            }
+            g.bump_control_seq();
+            shell_state.last_feedback = format!("Updated {id}");
+        }
+        ConfigFormEvent::Number { id, value } => {
+            let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+            match id.as_str() {
+                "cal72.interval_minutes" => {
+                    g.cal72_config.interval_minutes = value.round().clamp(1.0, 10080.0) as u32;
+                }
+                "cal72.sim_accel_secs" => {
+                    g.cal72_config.sim_accelerated_secs = value.round().clamp(0.0, 3600.0) as u32;
+                }
+                "cal72.drift_limit" => g.cal72_config.drift_limit_ppm_per_day = value,
+                "cal72.noise_nplc" => g.cal72_config.noise_nplc = value,
+                "cal72.noise_samples" => {
+                    g.cal72_config.noise_samples = value.round().clamp(4.0, 500.0) as usize;
+                }
+                "cal72.io_timeout" => {
+                    g.cal72_config.io_timeout_secs = value.round().clamp(1.0, 120.0) as u32;
+                }
+                "cal72.acal_dcv_wait" => {
+                    g.cal72_config.acal_dcv_wait_secs = value.round().clamp(10.0, 600.0) as u32;
+                }
+                "cal72.acal_all_wait" => {
+                    g.cal72_config.acal_all_wait_secs = value.round().clamp(60.0, 2400.0) as u32;
+                }
+                "thp.port" => {
+                    g.cal72_config.thp_sensor.port = value.round().clamp(1.0, 65535.0) as u16;
+                }
+                "run.nplc" => g.run_config.nplc = value,
+                "run.readings_per_point" => {
+                    g.run_config.readings_per_point = value.round().clamp(1.0, 200.0) as usize;
+                }
+                "run.discard_first" => {
+                    g.run_config.discard_first_readings = value.round().clamp(0.0, 50.0) as usize;
+                }
+                "run.io_timeout" => {
+                    g.run_config.io_timeout_secs = value.round().clamp(1.0, 120.0) as u64;
+                }
+                _ => {}
+            }
+            g.bump_control_seq();
+            shell_state.last_feedback = format!("Updated {id}");
+        }
+        ConfigFormEvent::Text { id, value } => {
+            let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(rest) = id.strip_prefix("slot.") {
+                if let Some((idx_s, field)) = rest.split_once('.') {
+                    if let Ok(idx) = idx_s.parse::<usize>() {
+                        if let Some(slot) = g.cal72_config.slots.get_mut(idx) {
+                            match field {
+                                "label" => slot.label = value,
+                                "endpoint" => match parse_endpoint_spec(&value) {
+                                    Ok(ep) => slot.endpoint = ep,
+                                    Err(e) => {
+                                        shell_state.config_state.status_msg = e.clone();
+                                        shell_state.last_feedback = e;
+                                        return;
+                                    }
+                                },
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            } else {
+                match id.as_str() {
+                    "cal72.log_dir" => g.cal72_config.log_dir = PathBuf::from(value),
+                    "thp.host" => g.cal72_config.thp_sensor.host = value,
+                    "cal.endpoint" => match parse_endpoint_spec(&value) {
+                        Ok(ep) => g.run_config.calibrator_endpoint = ep,
+                        Err(e) => {
+                            shell_state.config_state.status_msg = e.clone();
+                            shell_state.last_feedback = e;
+                            return;
+                        }
+                    },
+                    "meter.endpoint" => match parse_endpoint_spec(&value) {
+                        Ok(ep) => g.run_config.meter_endpoint = ep,
+                        Err(e) => {
+                            shell_state.config_state.status_msg = e.clone();
+                            shell_state.last_feedback = e;
+                            return;
+                        }
+                    },
+                    "meter.5790a_endpoint" => {
+                        if value.trim().is_empty() {
+                            g.run_config.meter_5790a_endpoint = None;
+                        } else {
+                            match parse_endpoint_spec(&value) {
+                                Ok(ep) => g.run_config.meter_5790a_endpoint = Some(ep),
+                                Err(e) => {
+                                    shell_state.config_state.status_msg = e.clone();
+                                    shell_state.last_feedback = e;
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    "run.output_dir" => g.run_config.output_dir = PathBuf::from(value),
+                    "web.bind_addr" if !value.is_empty() => {
+                        g.security.bind_addr = value;
+                        shell_state.config_state.status_msg =
+                            "Updated Web Bind (Ctrl+S & restart to rebind)".to_string();
+                    }
+                    "web.set_pin" if !value.is_empty() && !value.starts_with('(') => {
+                        g.security.set_pin(&value);
+                        shell_state.config_state.status_msg =
+                            "Updated Web Control PIN (Ctrl+S to save)".to_string();
+                    }
+                    _ => {}
+                }
+            }
+            g.bump_control_seq();
+            shell_state.last_feedback = format!("Updated {id}");
+        }
     }
 }
 
@@ -704,7 +1618,7 @@ pub fn run_metrology_tui(
     };
     let web_url = web_server
         .as_ref()
-        .map(|s| format!("http://{}", s.bound_addr));
+        .map(|s| format_compact_web_url(&s.bound_addr));
 
     let _guard = TuiSafetyGuard {
         flavor,
@@ -732,16 +1646,37 @@ pub fn run_metrology_tui(
 
         match poll_key_event(Duration::from_millis(40)) {
             Ok(Some(key)) => {
-                let action = map_key_event(key);
-                if dispatch_metrology_action(
-                    flavor,
-                    action,
-                    Some(key),
-                    &channels,
-                    &shared,
-                    &mut shell_state,
-                ) {
-                    break;
+                let mut consumed = false;
+                if shell_state.active_tab == TuiTab::Config && !shell_state.show_help {
+                    let fields = {
+                        let snap = shared.read().unwrap_or_else(|e| e.into_inner());
+                        build_metrology_config_fields(flavor, &snap)
+                    };
+                    let (c, ev) = shell_state.config_state.handle_key(key, &fields);
+                    consumed = c;
+                    if let Some(cfg_ev) = ev {
+                        apply_metrology_config_event(
+                            flavor,
+                            cfg_ev,
+                            &channels,
+                            &shared,
+                            &store_path,
+                            &mut shell_state,
+                        );
+                    }
+                }
+                if !consumed {
+                    let action = map_key_event(key);
+                    if dispatch_metrology_action(
+                        flavor,
+                        action,
+                        Some(key),
+                        &channels,
+                        &shared,
+                        &mut shell_state,
+                    ) {
+                        break;
+                    }
                 }
                 dirty = true;
             }
@@ -996,5 +1931,69 @@ mod tests {
             cmd_rx.try_recv().unwrap(),
             EngineCommand::EmergencyStandby
         ));
+    }
+
+    #[test]
+    fn tui_config_tab_edits_and_persists_3458a_and_calibrator_settings() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(
+            AppFlavor::Study3458a,
+            true,
+        )));
+        let mut shell = TuiShellState::new();
+        let tmp = std::env::temp_dir().join("pandora_tui_cfg_test_3458a.json");
+        let _ = std::fs::remove_file(&tmp);
+
+        let fields = build_metrology_config_fields(AppFlavor::Study3458a, &shared.read().unwrap());
+        assert!(fields.iter().any(|f| f.id == "cal72.interval_minutes"));
+        assert!(fields.iter().any(|f| f.id == "slot.0.endpoint"));
+        assert!(fields.iter().any(|f| f.id == "web.bind_addr"));
+
+        apply_metrology_config_event(
+            AppFlavor::Study3458a,
+            ConfigFormEvent::Number {
+                id: "cal72.interval_minutes".into(),
+                value: 120.0,
+            },
+            &channels,
+            &shared,
+            &tmp,
+            &mut shell,
+        );
+        apply_metrology_config_event(
+            AppFlavor::Study3458a,
+            ConfigFormEvent::Text {
+                id: "slot.0.endpoint".into(),
+                value: "vxi11:192.0.2.10:gpib0:22".into(),
+            },
+            &channels,
+            &shared,
+            &tmp,
+            &mut shell,
+        );
+        apply_metrology_config_event(
+            AppFlavor::Study3458a,
+            ConfigFormEvent::Action {
+                id: "action.save".into(),
+            },
+            &channels,
+            &shared,
+            &tmp,
+            &mut shell,
+        );
+        assert!(!shell.config_state.dirty);
+        assert_eq!(shared.read().unwrap().cal72_config.interval_minutes, 120);
+        let reloaded = UserProfilesStore::load_for_flavor(&tmp, AppFlavor::Study3458a);
+        let saved_c72 = reloaded
+            .last_session
+            .expect("saved session")
+            .cal72_monitor
+            .expect("saved cal72");
+        assert_eq!(saved_c72.interval_minutes, 120);
+        assert_eq!(
+            format_endpoint_spec(&saved_c72.slots[0].endpoint),
+            "vxi11:192.0.2.10:gpib0:22"
+        );
+        let _ = std::fs::remove_file(&tmp);
     }
 }

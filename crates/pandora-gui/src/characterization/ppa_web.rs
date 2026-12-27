@@ -766,14 +766,7 @@ impl PpaWebServer {
     }
 
     pub fn display_url(&self) -> String {
-        if self.local_addr.ip().is_unspecified() {
-            format!(
-                "http://127.0.0.1:{} (all interfaces)",
-                self.local_addr.port()
-            )
-        } else {
-            format!("http://{}", self.local_addr)
-        }
+        crate::service_manager::format_reachable_web_url(&self.local_addr.to_string())
     }
 
     pub fn stop(&mut self) {
