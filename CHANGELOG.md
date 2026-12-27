@@ -4,6 +4,13 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.139] - 2026-12-27
+
+### Removed
+- **Retired Separate `Pandora-57xx` and `Pandora-Datron` Builds from `0.6.x` (`pandora-gui`, CI, Release Workflows)**:
+  - Removed the legacy separate `Pandora-57xx` and `Pandora-Datron` binary targets (`src/bin/57xx_cal.rs`, `src/bin/datron_cal.rs`) from `crates/pandora-gui/Cargo.toml`, `.github/workflows/ci.yml`, `.github/workflows/publish-release.yml`, and `CONTRIBUTING.md`.
+  - The `0.6.x` (`main`) release line now builds and publishes `Pandora-3458A` and `Pandora-PPA` (plus `Pandora-Gateway`), while all Fluke 57xx and Datron 4708/4808/4600 calibrator development and releases continue in the unified `Pandora-Calibration` application on the `0.7.x` (`release/0.7.x`) branch.
+
 ## [0.6.138] - 2026-12-26
 
 ### Added
