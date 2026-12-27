@@ -4,6 +4,16 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.140] - 2026-12-27
+
+### Fixed
+- **Web Results Table Authoritative Verdict Display (`pandora-gui`)**:
+  - Exposed each completed point's authoritative ILAC-G8 conformance `verdict` and `verdict_label` (`PASS`, `PASS*`, `INDET`, `FAIL*`, `FAIL`, `SKIP`) directly from `RangePointResult::stage_verdict` in `/api/state`.
+  - Updated `web_ui.html` to render the server-computed verdict and chip color directly instead of comparing signed `pct_of_spec <= 100`, fixing a bug where negative out-of-specification errors displayed `PASS`.
+- **Web & Desktop Control Parity (`pandora-gui`)**:
+  - Clamped the `Pandora-PPA` desktop Prologix Ethernet TCP Port control to `1..=65535` to match the web UI bounds.
+  - Aligned `Pandora-3458A` web UI button captions with the desktop UI (`Archive & Reset to Idle Day-0` in the Fresh Session modal and `Wiring & Procedure Help` in the header) while keeping `Archive Current Results & Start Fresh Session` on calibration sessions.
+
 ## [0.6.139] - 2026-12-27
 
 ### Removed

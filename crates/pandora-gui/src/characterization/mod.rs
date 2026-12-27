@@ -2174,7 +2174,7 @@ impl CharacterizationApp {
                                 ui.label("Host:");
                                 ui.text_edit_singleline(&mut self.lan_host);
                                 ui.label("Port:");
-                                ui.add(egui::DragValue::new(&mut self.lan_port));
+                                ui.add(egui::DragValue::new(&mut self.lan_port).range(1..=65535));
                                 ui.label("PAD:");
                                 ui.add(egui::DragValue::new(&mut self.gpib_pad).range(1..=30));
                             }
