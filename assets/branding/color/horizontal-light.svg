@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 64" width="1280" height="256" role="img" aria-labelledby="title">
+  <title id="title">Pandora</title>
+  <path fill="#E8AF2C" fill-rule="evenodd" d="M32 .8L39.1 6.8L49.5 12.4L39.1 18L32 24.2L24.9 18L14.5 12.4L24.9 6.8Z M21.6 12.4L28.1 8.9H35.8L42.4 12.4L35.9 15.9H28.2Z"/>
+  <path fill="#E8AF2C" fill-rule="evenodd" d="M32 .8L39.1 6.8L35.9 8.9H28.2L24.9 6.8Z"/>
+  <path fill="#E8AF2C" fill-rule="evenodd" d="M32 24.2L24.9 18L28.1 15.9H35.8L39.1 18Z"/>
+  <path fill="#E8AF2C" fill-rule="evenodd" d="M32 10.3L34.5 12.4L32 14.5L29.5 12.4Z"/>
+  <path fill="#76D84A" d="M4 20L12 15.7L25.5 23L30 30V34Z"/>
+  <path fill="#43A637" d="M4 25L30 39V62L4 48Z"/>
+  <path fill="#247A3A" fill-rule="evenodd" d="M34 39L60 25V39L56 46L43 53V57L34 62ZM43 40V45L52 40V35Z"/>
+  <path fill="#76D84A" d="M60 20L52 15.7L38.5 23L34 30V34Z"/>
+  <g fill="#121417" fill-rule="evenodd" transform="translate(78 16) scale(2)"><path transform="translate(0 0)" d="M0 16V0H10L13 3V8L10 11H3V16ZM3 3V8H9L10 7V4L9 3Z"/><path transform="translate(17 0)" d="M0 16V4L4 0H9L13 4V16H10V11H3V16ZM3 8H10V5L8 3H5L3 5Z"/><path transform="translate(34 0)" d="M0 16V0H3L10 10V0H13V16H10L3 6V16Z"/><path transform="translate(51 0)" d="M0 16V0H9L13 4V12L9 16ZM3 3V13H8L10 11V5L8 3Z"/><path transform="translate(68 0)" d="M0 13V3L3 0H10L13 3V13L10 16H3ZM3 12L4 13H9L10 12V4L9 3H4L3 4Z"/><path transform="translate(85 0)" d="M0 16V0H10L13 3V8L10 11H9L13 16H9L5 11H3V16ZM3 3V8H9L10 7V4L9 3Z"/><path transform="translate(102 0)" d="M0 16V4L4 0H9L13 4V16H10V11H3V16ZM3 8H10V5L8 3H5L3 5Z"/></g>
+</svg>

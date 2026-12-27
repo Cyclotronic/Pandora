@@ -1,30 +1,37 @@
-# Pandora
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/color/horizontal-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/color/horizontal-light.svg">
+    <img alt="Pandora" src="assets/branding/color/horizontal-light.svg" height="72">
+  </picture>
+</p>
 
-MIT-licensed Rust desktop and headless web electrical metrology suite providing
-four standalone tools:
+# Pandora (`0.7.x` — Calibration Suite)
 
-- `Pandora - 5700A / 5720A / 5730A Metrology` (`Pandora-57xx`): closed-loop range
-  trimming, artifact transfer, multi-point verification (`Service Manual` or
-  `3458A 10%/50%/100%` aligned), `CAL_CHK` long-term internal drift tracking,
-  DAC linearity and AC flatness sweeps, `SHA-256` calibration EEPROM vault,
-  vector PDF certificates, and GPIB bus monitoring for Fluke 5700A, 5700A/EP,
-  5720A, and 5730A calibrators (plus 5725A, 5790A, and 752A) against an HP,
-  Agilent, or Keysight 3458A (`Std`, `Opt 002`, or `HFL`).
-- `Pandora - Datron 4708 / 4808 Metrology` (`Pandora-Datron`): non-SCPI IEEE-488
-  ("R2D2") Section 7 multi-range verification (including `100 µV`, `1 mV`, and
-  `10 mV` low DCV ranges `R1..R3`), Section 8 range-by-range autocalibration
-  (`W1`, `C0..C5`, `I`), `X0..X8` calibration store vault, two-step high-voltage
-  (`O1=`) sequencing, installed-option gating (`Opt 20..70`), and source-digit
-  truncated DAC linearity sweeps for Datron / Wavetek 4708 and 4808 Autocal
-  Multifunction Standards.
-- `Pandora - 3458A Stability Lab` (`Pandora-3458A`): continuous multi-unit HP,
-  Agilent, and Keysight 3458A `CAL? 72` and `U180` stability, full
-  `CAL? 1,1..253,1` constant snapshots, temperature coefficient, short-term
-  noise, `NPLC` aperture linearity, external log ingestion, and `2x2` per-unit
-  stability lab.
-- `Pandora Parametric Analyzer` (`Pandora-PPA`): source-measure unit I-V sweeps and
-  device characterization with Keithley 2400 Series and 2600 Series SMUs (up to
-  four stacked units), virtual channel mapping, and PDF and Excel export.
+MIT-licensed Rust desktop and headless web electrical metrology suite. The
+`0.7.x` (`release/0.7.x`) release line ships the unified calibrator application
+(`Pandora-Calibration`, superseding the legacy separate `Pandora-57xx` and
+`Pandora-Datron` apps from `0.6.x`), while `Pandora-3458A` and `Pandora-PPA`
+continue on the `0.6.x` (`main`) release line:
+
+- `Pandora - Calibration Suite` (`Pandora-Calibration`): unified closed-loop
+  range trimming, artifact transfer, multi-point verification (`Service Manual`
+  or `3458A 10%/50%/100%` aligned), `CAL_CHK` & Datron `X0..X8` Deep Cal
+  Analyzer, DAC linearity and AC flatness sweeps, `SHA-256` calibration EEPROM
+  vault, vector PDF certificates, and GPIB bus monitoring for Fluke 5700A,
+  5700A/EP, 5720A, and 5730A (plus 5725A, 5790A, 752A) and Datron / Wavetek
+  4708, 4808, and 4600 calibrators against multi-vendor reference DMMs (HP
+  3458A, Datron 1271/1281/4950, Fluke 8508A, Keithley 2001/2002/2182, HP
+  34420A, and Siglent SDM3065X).
+- `Pandora - 3458A Stability Lab` (`Pandora-3458A`, shipped on `0.6.x` `main`):
+  continuous multi-unit HP, Agilent, and Keysight 3458A `CAL? 72` and `U180`
+  stability, full `CAL? 1,1..253,1` constant snapshots, temperature coefficient,
+  short-term noise, `NPLC` aperture linearity, external log ingestion, and `2x2`
+  per-unit stability lab.
+- `Pandora Parametric Analyzer` (`Pandora-PPA`, shipped on `0.6.x` `main`):
+  source-measure unit I-V sweeps and device characterization with Keithley 2400
+  Series, 2600 Series, and 236/237/238 SMUs, virtual channel mapping, and PDF
+  and Excel export.
 
 See [PANDORA.md](PANDORA.md) for the story behind the name (and the Greek and
 Ukrainian folklore of lifting the lid on the seventh and eighth digits).

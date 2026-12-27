@@ -2,7 +2,7 @@ name: Continuous Integration
 
 on:
   push:
-    branches: [main]
+    branches: [main, release/0.7.x]
   pull_request:
   workflow_dispatch:
 
@@ -77,8 +77,7 @@ jobs:
 
       - name: Run headless UI smoke check
         run: |
-          cargo run -p pandora-gui --bin Pandora-57xx --locked -- --smoke
-          cargo run -p pandora-gui --bin Pandora-Datron --locked -- --smoke
+          cargo run -p pandora-gui --bin Pandora-Calibration --locked -- --smoke
           cargo run -p pandora-gui --bin Pandora-3458A --locked -- --smoke
           cargo run -p pandora-gui --bin Pandora-PPA --locked -- --smoke
           cargo run -p pandora-gui --bin Pandora-Gateway --locked -- --smoke

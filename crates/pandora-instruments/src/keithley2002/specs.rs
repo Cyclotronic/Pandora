@@ -19,6 +19,17 @@ use serde::{Deserialize, Serialize};
 /// (`SPEC-2002` Rev. I pp. 4–5, 14).
 pub const KEITHLEY2002_MAX_ACV_VOLT_HZ: f64 = 2.0e7;
 
+/// AC voltage RMS measurement mode for Keithley Model 2002 accuracy lookup.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Keithley2002AcvMode {
+    /// Normal Mode RMS (`20 Hz..2 MHz`, Calibration Manual p. A-5).
+    #[default]
+    NormalRms,
+    /// Low Frequency Mode RMS (`1 Hz..2 MHz`, Calibration Manual p. A-5).
+    LowFrequencyRms,
+}
+
 /// Calibration interval window for Keithley Model 2002 accuracy specifications.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -280,6 +291,102 @@ pub const KEITHLEY2002_ACV_SPECS: &[Keithley2002AcRangeSpec] = &[
         range: 750.0,
         label: "750 V",
         bands: ACV_BANDS_750V,
+    },
+];
+
+const ACV_LFRMS_BANDS_200MV: &[Keithley2002FreqBandSpec] = &[
+    band(1.0, 10.0, 900.0, 150.0),
+    band(10.0, 50.0, 600.0, 150.0),
+    band(50.0, 100.0, 350.0, 150.0),
+    band(100.0, 2_000.0, 300.0, 100.0),
+    band(2_000.0, 10_000.0, 200.0, 100.0),
+    band(10_000.0, 30_000.0, 250.0, 100.0),
+    band(30_000.0, 50_000.0, 500.0, 100.0),
+    band(50_000.0, 100_000.0, 3000.0, 150.0),
+    band(100_000.0, 200_000.0, 7500.0, 250.0),
+    band(200_000.0, 1_000_000.0, 20000.0, 1000.0),
+    band(1_000_000.0, 2_000_000.0, 50000.0, 2000.0),
+];
+
+const ACV_LFRMS_BANDS_2V: &[Keithley2002FreqBandSpec] = &[
+    band(1.0, 10.0, 900.0, 150.0),
+    band(10.0, 50.0, 400.0, 150.0),
+    band(50.0, 100.0, 250.0, 150.0),
+    band(100.0, 2_000.0, 200.0, 100.0),
+    band(2_000.0, 10_000.0, 200.0, 100.0),
+    band(10_000.0, 30_000.0, 250.0, 100.0),
+    band(30_000.0, 50_000.0, 500.0, 100.0),
+    band(50_000.0, 100_000.0, 3000.0, 150.0),
+    band(100_000.0, 200_000.0, 7500.0, 250.0),
+    band(200_000.0, 1_000_000.0, 20000.0, 1000.0),
+    band(1_000_000.0, 2_000_000.0, 50000.0, 2000.0),
+];
+
+const ACV_LFRMS_BANDS_20V: &[Keithley2002FreqBandSpec] = &[
+    band(1.0, 10.0, 1000.0, 150.0),
+    band(10.0, 50.0, 600.0, 150.0),
+    band(50.0, 100.0, 350.0, 150.0),
+    band(100.0, 2_000.0, 300.0, 150.0),
+    band(2_000.0, 10_000.0, 400.0, 150.0),
+    band(10_000.0, 30_000.0, 500.0, 150.0),
+    band(30_000.0, 50_000.0, 700.0, 150.0),
+    band(50_000.0, 100_000.0, 3000.0, 150.0),
+    band(100_000.0, 200_000.0, 7500.0, 250.0),
+    band(200_000.0, 1_000_000.0, 40000.0, 2000.0),
+    band(1_000_000.0, 2_000_000.0, 70000.0, 2000.0),
+];
+
+const ACV_LFRMS_BANDS_200V: &[Keithley2002FreqBandSpec] = &[
+    band(1.0, 10.0, 1000.0, 150.0),
+    band(10.0, 50.0, 500.0, 150.0),
+    band(50.0, 100.0, 300.0, 150.0),
+    band(100.0, 2_000.0, 300.0, 150.0),
+    band(2_000.0, 10_000.0, 400.0, 150.0),
+    band(10_000.0, 30_000.0, 500.0, 150.0),
+    band(30_000.0, 50_000.0, 700.0, 150.0),
+    band(50_000.0, 100_000.0, 3000.0, 150.0),
+    band(100_000.0, 200_000.0, 7500.0, 250.0),
+    band(200_000.0, 1_000_000.0, 40000.0, 2000.0),
+];
+
+const ACV_LFRMS_BANDS_750V: &[Keithley2002FreqBandSpec] = &[
+    band(1.0, 10.0, 1300.0, 150.0),
+    band(10.0, 50.0, 900.0, 150.0),
+    band(50.0, 100.0, 500.0, 150.0),
+    band(100.0, 2_000.0, 500.0, 150.0),
+    band(2_000.0, 10_000.0, 600.0, 150.0),
+    band(10_000.0, 30_000.0, 800.0, 150.0),
+    band(30_000.0, 50_000.0, 1000.0, 150.0),
+    band(50_000.0, 100_000.0, 5000.0, 150.0),
+];
+
+/// Keithley 2002 ACV Low Frequency Mode RMS accuracy specifications (`1 Hz..2 MHz`, `90d/1y/2y`,
+/// Calibration Manual `2002-905-01` Rev. D, p. A-5).
+pub const KEITHLEY2002_ACV_LFRMS_SPECS: &[Keithley2002AcRangeSpec] = &[
+    Keithley2002AcRangeSpec {
+        range: 0.2,
+        label: "200 mV",
+        bands: ACV_LFRMS_BANDS_200MV,
+    },
+    Keithley2002AcRangeSpec {
+        range: 2.0,
+        label: "2 V",
+        bands: ACV_LFRMS_BANDS_2V,
+    },
+    Keithley2002AcRangeSpec {
+        range: 20.0,
+        label: "20 V",
+        bands: ACV_LFRMS_BANDS_20V,
+    },
+    Keithley2002AcRangeSpec {
+        range: 200.0,
+        label: "200 V",
+        bands: ACV_LFRMS_BANDS_200V,
+    },
+    Keithley2002AcRangeSpec {
+        range: 750.0,
+        label: "750 V",
+        bands: ACV_LFRMS_BANDS_750V,
     },
 ];
 
@@ -665,6 +772,65 @@ pub fn keithley2002_uncertainty(
         range: canonical_range,
         window,
         term,
+        abs_uncertainty,
+        ppm_uncertainty,
+    })
+}
+
+/// Looks up the OEM `±(ppm_reading, ppm_range)` AC voltage accuracy term for an explicit
+/// `mode` (`NormalRms` or `LowFrequencyRms`), canonical `range`, `freq_hz`, and `window`.
+pub fn keithley2002_acv_accuracy_term_for_mode(
+    mode: Keithley2002AcvMode,
+    range: f64,
+    freq_hz: f64,
+    _window: Keithley2002CalWindow,
+) -> Option<Keithley2002AccuracyTerm> {
+    let table = match mode {
+        Keithley2002AcvMode::NormalRms => KEITHLEY2002_ACV_SPECS,
+        Keithley2002AcvMode::LowFrequencyRms => KEITHLEY2002_ACV_LFRMS_SPECS,
+    };
+    let spec = find_ac_spec(table, range)?;
+    let band = find_freq_band(spec.bands, freq_hz)?;
+    Some(band.term)
+}
+
+/// Computes Keithley 2002 AC voltage uncertainty for an explicit RMS `mode`
+/// (`NormalRms` `20 Hz..2 MHz` or `LowFrequencyRms` `1 Hz..2 MHz`), canonical `range`,
+/// `reading`, `freq_hz`, and `window`.
+pub fn keithley2002_acv_uncertainty_for_mode(
+    mode: Keithley2002AcvMode,
+    range: f64,
+    reading: f64,
+    freq_hz: f64,
+    window: Keithley2002CalWindow,
+) -> Option<Keithley2002Uncertainty> {
+    if !reading.is_finite() || !range.is_finite() || range <= 0.0 || reading < 0.0 {
+        return None;
+    }
+    let table = match mode {
+        Keithley2002AcvMode::NormalRms => KEITHLEY2002_ACV_SPECS,
+        Keithley2002AcvMode::LowFrequencyRms => KEITHLEY2002_ACV_LFRMS_SPECS,
+    };
+    let spec = find_ac_spec(table, range)?;
+    let band = find_freq_band(spec.bands, freq_hz)?;
+    let canonical_range = spec.range;
+    let max_reading = max_reading_for_range(Keithley2002Function::AcVolts, canonical_range);
+    if reading.abs() > max_reading * (1.0 + 1e-12) {
+        return None;
+    }
+    if canonical_range > 20.0
+        && reading.abs() > 20.0
+        && reading.abs() * freq_hz > KEITHLEY2002_MAX_ACV_VOLT_HZ * (1.0 + 1e-12)
+    {
+        return None;
+    }
+    let abs_uncertainty = band.term.uncertainty_abs(reading, canonical_range);
+    let ppm_uncertainty = band.term.uncertainty_ppm(reading, canonical_range);
+    Some(Keithley2002Uncertainty {
+        function: Keithley2002Function::AcVolts,
+        range: canonical_range,
+        window,
+        term: band.term,
         abs_uncertainty,
         ppm_uncertainty,
     })

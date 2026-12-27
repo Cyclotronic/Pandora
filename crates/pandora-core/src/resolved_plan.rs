@@ -513,7 +513,9 @@ fn resolve_fluke_verification_points(
                     |out: &mut Vec<ResolvedTestPoint>, zp: manual_specs::AlignedVerifyPoint| {
                         let spec_fb = match config.cal_spec_interval {
                             CalInterval::Hours24 | CalInterval::Days90 => zp.spec_90d_ppm,
-                            CalInterval::Year1 | CalInterval::Years2 => zp.spec_1y_ppm,
+                            CalInterval::Days180 | CalInterval::Year1 | CalInterval::Years2 => {
+                                zp.spec_1y_ppm
+                            }
                         };
                         let idx = start_index + out.len();
                         out.push(make_resolved_point(
@@ -610,7 +612,9 @@ fn resolve_fluke_verification_points(
                 for ap in manual_specs::dmm_3458a_aligned_verify_points_for_function(&fc) {
                     let spec_fb = match config.cal_spec_interval {
                         CalInterval::Hours24 | CalInterval::Days90 => ap.spec_90d_ppm,
-                        CalInterval::Year1 | CalInterval::Years2 => ap.spec_1y_ppm,
+                        CalInterval::Days180 | CalInterval::Year1 | CalInterval::Years2 => {
+                            ap.spec_1y_ppm
+                        }
                     };
                     let idx = start_index + out.len();
                     out.push(make_resolved_point(
@@ -941,7 +945,9 @@ fn resolve_datron_verification_points(
     let spec_interval = match config.cal_spec_interval {
         CalInterval::Hours24 => DatronSpecInterval::Hours24,
         CalInterval::Days90 => DatronSpecInterval::Days90,
-        CalInterval::Year1 | CalInterval::Years2 => DatronSpecInterval::Year1,
+        CalInterval::Days180 | CalInterval::Year1 | CalInterval::Years2 => {
+            DatronSpecInterval::Year1
+        }
     };
     let options = config.effective_datron_options();
     let res_base = DatronResistanceRangeBase::R2ToR9;

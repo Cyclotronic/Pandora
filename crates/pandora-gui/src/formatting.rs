@@ -55,7 +55,7 @@ pub fn format_metrology_reading(
 
     let abs_v = value.abs();
     let is_ohm = u == "Ω";
-    let (scaled, prefix) = if abs_v == 0.0 {
+    let (mut scaled, mut prefix) = if abs_v == 0.0 {
         (0.0, "")
     } else if abs_v >= 1e6 {
         (value * 1e-6, "M")
@@ -72,16 +72,37 @@ pub fn format_metrology_reading(
         (value * 1e9, "n")
     };
 
-    let int_digits = if scaled.abs() >= 1000.0 {
-        4
-    } else if scaled.abs() >= 100.0 {
-        3
-    } else if scaled.abs() >= 10.0 {
-        2
-    } else {
-        1
+    let calc_frac_digits = |s: f64| -> usize {
+        let int_digits = if s.abs() >= 1000.0 {
+            4
+        } else if s.abs() >= 100.0 {
+            3
+        } else if s.abs() >= 10.0 {
+            2
+        } else {
+            1
+        };
+        sig_digits.saturating_sub(int_digits).clamp(2, 8)
     };
-    let frac_digits = sig_digits.saturating_sub(int_digits).clamp(2, 8);
+    let mut frac_digits = calc_frac_digits(scaled);
+    // If rounding at `frac_digits` carries across a 1000x prefix boundary, promote to the next
+    // SI prefix so values like `999.99995 Ω` render as `1.000 000 kΩ` instead of `1000.000 0 Ω`.
+    let round_scale = 10.0_f64.powi(frac_digits as i32);
+    if (scaled.abs() * round_scale).round() / round_scale >= 1000.0 {
+        let next_prefix = match prefix {
+            "n" => Some("µ"),
+            "µ" => Some("m"),
+            "m" => Some(""),
+            "" if is_ohm => Some("k"),
+            "k" => Some("M"),
+            _ => None,
+        };
+        if let Some(np) = next_prefix {
+            scaled *= 1e-3;
+            prefix = np;
+            frac_digits = calc_frac_digits(scaled);
+        }
+    }
     let scaled_clean = if scaled.abs() < 0.5 * 10.0_f64.powi(-(frac_digits as i32)) {
         0.0
     } else {
@@ -134,7 +155,7 @@ pub fn format_setpoint(value: f64, base_unit: &str) -> String {
 pub fn format_frequency(freq_hz: f64) -> String {
     if freq_hz <= 0.0 {
         "DC".to_string()
-    } else if freq_hz >= 1e6 {
+    } else if freq_hz >= 1e6 || (freq_hz * 1e-3 * 1_000.0).round() / 1_000.0 >= 1_000.0 {
         let m = freq_hz * 1e-6;
         format!(
             "{} MHz",
@@ -142,7 +163,7 @@ pub fn format_frequency(freq_hz: f64) -> String {
                 .trim_end_matches('0')
                 .trim_end_matches('.')
         )
-    } else if freq_hz >= 1e3 {
+    } else if freq_hz >= 1e3 || (freq_hz * 100.0).round() / 100.0 >= 1_000.0 {
         let k = freq_hz * 1e-3;
         format!(
             "{} kHz",
@@ -223,5 +244,24 @@ mod tests {
         assert!(!format_metrology_reading(-0.0, "V", 7, false, false).starts_with('-'));
         assert!(!format_metrology_reading(-1e-16, "V", 7, false, false).starts_with('-'));
         assert_eq!(format_setpoint(-1e-15, "V"), "0 µV");
+    }
+
+    #[test]
+    fn formatters_promote_prefix_at_rounding_boundaries() {
+        assert_eq!(format_frequency(999.995), "1 kHz");
+        assert_eq!(format_frequency(999_999.5), "1 MHz");
+        assert_eq!(
+            format_metrology_reading(999.999_95, "OHM", 7, false, false),
+            "1.000 000 kΩ"
+        );
+        assert_eq!(
+            format_metrology_reading(999_999.95, "OHM", 7, false, false),
+            "1.000 000 MΩ"
+        );
+        // Voltage keeps 1000 V bench convention (no kV prefix)
+        assert_eq!(
+            format_metrology_reading(1000.0, "V", 8, true, false),
+            "+1000.000 0 V"
+        );
     }
 }

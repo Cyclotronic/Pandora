@@ -963,6 +963,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         last_cycle_utc: None,
         next_due_utc: None,
         histories: std::collections::BTreeMap::new(),
+        total_sample_counts: std::collections::BTreeMap::new(),
         consecutive_comm_failures: 0,
         deferred_cmds: std::collections::VecDeque::new(),
         datalog_active: false,
@@ -1064,6 +1065,14 @@ struct EngineWorker {
     deferred_cmds: std::collections::VecDeque<EngineCommand>,
 }
 
+/// Maximum number of `Cal72Sample` entries held in RAM per 3458A stability slot.
+///
+/// Full lossless history is always appended to the per-slot CSV (and 253-constant `.dsv`)
+/// on disk. Keeping the in-memory ring bounded at 128 samples per slot guarantees flat
+/// memory over multi-month continuous sessions while preserving Day-1 baseline (`index 0`),
+/// evenly spaced full-span historical points, and the newest 64 full-resolution polls.
+pub const MAX_IN_MEMORY_CAL72_SAMPLES: usize = 128;
+
 struct Cal72MonitorWorker {
     hub: TransportHub,
     cmd_rx: Receiver<EngineCommand>,
@@ -1082,6 +1091,7 @@ struct Cal72MonitorWorker {
     last_cycle_utc: Option<chrono::DateTime<Utc>>,
     next_due_utc: Option<chrono::DateTime<Utc>>,
     histories: std::collections::BTreeMap<String, Vec<Cal72Sample>>,
+    total_sample_counts: std::collections::BTreeMap<String, usize>,
     consecutive_comm_failures: u32,
     deferred_cmds: std::collections::VecDeque<EngineCommand>,
     datalog_active: bool,
@@ -4618,6 +4628,11 @@ impl EngineWorker {
         let resolved_plan = crate::resolved_plan::resolve_test_plan(&config, &phases, &run_id);
         self.resolved_plans.retain(|p| p.run_id != run_id);
         self.resolved_plans.push(resolved_plan.clone());
+        const MAX_IN_MEMORY_RESOLVED_PLANS: usize = 32;
+        if self.resolved_plans.len() > MAX_IN_MEMORY_RESOLVED_PLANS {
+            let excess = self.resolved_plans.len() - MAX_IN_MEMORY_RESOLVED_PLANS;
+            self.resolved_plans.drain(..excess);
+        }
         let _ = self
             .ev_tx
             .send(EngineEvent::RunPlanResolved(resolved_plan.clone()));
@@ -5948,7 +5963,8 @@ impl EngineWorker {
                         let spec_fb = match config.cal_spec_interval {
                             manual_specs::CalInterval::Hours24
                             | manual_specs::CalInterval::Days90 => zp.spec_90d_ppm,
-                            manual_specs::CalInterval::Year1
+                            manual_specs::CalInterval::Days180
+                            | manual_specs::CalInterval::Year1
                             | manual_specs::CalInterval::Years2 => zp.spec_1y_ppm,
                         };
                         DynVerifyRow {
@@ -6047,7 +6063,8 @@ impl EngineWorker {
                         let spec_fb = match config.cal_spec_interval {
                             manual_specs::CalInterval::Hours24
                             | manual_specs::CalInterval::Days90 => ap.spec_90d_ppm,
-                            manual_specs::CalInterval::Year1
+                            manual_specs::CalInterval::Days180
+                            | manual_specs::CalInterval::Year1
                             | manual_specs::CalInterval::Years2 => ap.spec_1y_ppm,
                         };
                         dyn_rows.push(DynVerifyRow {
@@ -11590,9 +11607,9 @@ impl EngineWorker {
             let d_intv = match config.cal_spec_interval {
                 manual_specs::CalInterval::Hours24 => DatronSpecInterval::Hours24,
                 manual_specs::CalInterval::Days90 => DatronSpecInterval::Days90,
-                manual_specs::CalInterval::Year1 | manual_specs::CalInterval::Years2 => {
-                    DatronSpecInterval::Year1
-                }
+                manual_specs::CalInterval::Days180
+                | manual_specs::CalInterval::Year1
+                | manual_specs::CalInterval::Years2 => DatronSpecInterval::Year1,
             };
             let _ = datron.standby();
             for line in config
@@ -12546,9 +12563,9 @@ impl EngineWorker {
         let spec_interval = match config.cal_spec_interval {
             manual_specs::CalInterval::Hours24 => DatronSpecInterval::Hours24,
             manual_specs::CalInterval::Days90 => DatronSpecInterval::Days90,
-            manual_specs::CalInterval::Year1 | manual_specs::CalInterval::Years2 => {
-                DatronSpecInterval::Year1
-            }
+            manual_specs::CalInterval::Days180
+            | manual_specs::CalInterval::Year1
+            | manual_specs::CalInterval::Years2 => DatronSpecInterval::Year1,
         };
         let options = config.effective_datron_options();
 
@@ -14641,7 +14658,7 @@ impl Cal72MonitorWorker {
                     });
                     return;
                 }
-                self.reload_slot_histories(&config);
+                self.reload_slot_histories_if_needed(&config);
                 self.config = config;
                 self.execute_cycle();
             }
@@ -14713,6 +14730,60 @@ impl Cal72MonitorWorker {
         }
     }
 
+    /// Bounds in-memory 3458A sample history to `max_len` samples using time-span-preserving
+    /// two-tier compaction, and compacts older samples' 253-constant maps while preserving
+    /// baseline index `0`, an evenly spaced historical overview across the full session span,
+    /// the newest full-resolution tail, and full `extra_constants` on index `0` and the newest
+    /// `KEEP_FULL_253_IN_RAM` cycles. Full lossless history always remains on disk in the
+    /// per-slot CSV and `.dsv` logs.
+    fn compact_cal72_history_to(hist: &mut Vec<Cal72Sample>, max_len: usize) {
+        const KEEP_RECENT_FULL_RES: usize = 64;
+        let max_len = max_len.max(2);
+        while hist.len() > max_len {
+            let tail_keep = KEEP_RECENT_FULL_RES.min(max_len.saturating_sub(2));
+            let hist_end = hist.len().saturating_sub(tail_keep);
+            if hist_end <= 2 {
+                hist.remove(1);
+                continue;
+            }
+            // Pick the interior historical sample in `1..hist_end` whose removal produces the
+            // smallest neighboring time gap, preferring to retain annotated or error-bearing rows.
+            let mut best_plain: Option<(usize, f64)> = None;
+            let mut best_any: Option<(usize, f64)> = None;
+            for i in 1..hist_end {
+                let gap = (hist[i + 1].elapsed_hours - hist[i - 1].elapsed_hours).abs();
+                let gap = if gap.is_finite() { gap } else { f64::MAX };
+                if best_any.map_or(true, |(_, g)| gap < g) {
+                    best_any = Some((i, gap));
+                }
+                if hist[i].annotation.is_none()
+                    && hist[i].err_codes.is_empty()
+                    && best_plain.map_or(true, |(_, g)| gap < g)
+                {
+                    best_plain = Some((i, gap));
+                }
+            }
+            let remove_idx = best_plain.or(best_any).map(|(i, _)| i).unwrap_or(1);
+            hist.remove(remove_idx);
+        }
+        const KEEP_FULL_253_IN_RAM: usize = 4;
+        if hist.len() > KEEP_FULL_253_IN_RAM + 1 {
+            let compact_end = hist.len() - KEEP_FULL_253_IN_RAM;
+            for item in &mut hist[1..compact_end] {
+                if !item.extra_constants.is_empty() {
+                    item.extra_constants = std::collections::BTreeMap::new();
+                }
+            }
+        }
+        if hist.capacity() > MAX_IN_MEMORY_CAL72_SAMPLES {
+            hist.shrink_to(MAX_IN_MEMORY_CAL72_SAMPLES);
+        }
+    }
+
+    fn compact_cal72_history(hist: &mut Vec<Cal72Sample>) {
+        Self::compact_cal72_history_to(hist, MAX_IN_MEMORY_CAL72_SAMPLES);
+    }
+
     fn reload_slot_histories(&mut self, config: &Cal72MonitorConfig) {
         for slot in &config.slots {
             let csv_path = slot.resolved_csv_path(&config.log_dir);
@@ -14721,11 +14792,15 @@ impl Cal72MonitorWorker {
                     for w in warnings {
                         self.log(LogLevel::Warn, w);
                     }
+                    let total_count = samples.len();
                     cal72_monitor::merge_slot_253_constants_dsv(
                         &mut samples,
                         &config.log_dir,
                         &slot.label,
                     );
+                    Self::compact_cal72_history(&mut samples);
+                    self.total_sample_counts
+                        .insert(slot.slot_id.clone(), total_count);
                     self.histories.insert(slot.slot_id.clone(), samples);
                 }
                 Err(e) => {
@@ -14734,6 +14809,53 @@ impl Cal72MonitorWorker {
                         format!(
                             "Failed to load {} ({e}); preserving existing in-memory history",
                             csv_path.display()
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Loads only slots that are not yet cached in memory or whose backing CSV path changed.
+    /// Avoids re-reading and re-parsing the full CSV + 253-constant DSV on every poll cycle.
+    fn reload_slot_histories_if_needed(&mut self, config: &Cal72MonitorConfig) {
+        let log_dir_changed = self.config.log_dir != config.log_dir;
+        for slot in &config.slots {
+            let prev_csv = self
+                .config
+                .slots
+                .iter()
+                .find(|s| s.slot_id == slot.slot_id)
+                .map(|s| s.resolved_csv_path(&self.config.log_dir));
+            let new_csv = slot.resolved_csv_path(&config.log_dir);
+            if !log_dir_changed
+                && prev_csv.as_ref() == Some(&new_csv)
+                && self.histories.contains_key(&slot.slot_id)
+            {
+                continue;
+            }
+            match cal72_monitor::load_slot_csv_with_diagnostics(&new_csv, &slot.slot_id) {
+                Ok((mut samples, warnings)) => {
+                    for w in warnings {
+                        self.log(LogLevel::Warn, w);
+                    }
+                    let total_count = samples.len();
+                    cal72_monitor::merge_slot_253_constants_dsv(
+                        &mut samples,
+                        &config.log_dir,
+                        &slot.label,
+                    );
+                    Self::compact_cal72_history(&mut samples);
+                    self.total_sample_counts
+                        .insert(slot.slot_id.clone(), total_count);
+                    self.histories.insert(slot.slot_id.clone(), samples);
+                }
+                Err(e) => {
+                    self.emit_error(
+                        &format!("{} CSV load", slot.label),
+                        format!(
+                            "Failed to load {} ({e}); preserving existing in-memory history",
+                            new_csv.display()
                         ),
                     );
                 }
@@ -15141,17 +15263,19 @@ impl Cal72MonitorWorker {
         self.config = effective_cfg.clone();
         self.consecutive_comm_failures = 0;
         let prev_histories = std::mem::take(&mut self.histories);
+        let prev_totals = std::mem::take(&mut self.total_sample_counts);
 
         let mut slot_data = Vec::new();
         for slot in &effective_cfg.slots {
             let csv_path = slot.resolved_csv_path(&effective_cfg.log_dir);
-            let mut samples =
+            let (mut samples, total_count) =
                 match cal72_monitor::load_slot_csv_with_diagnostics(&csv_path, &slot.slot_id) {
                     Ok((rows, warnings)) => {
                         for w in warnings {
                             self.log(LogLevel::Warn, w);
                         }
-                        rows
+                        let n = rows.len();
+                        (rows, n)
                     }
                     Err(e) => {
                         self.emit_error(
@@ -15161,10 +15285,15 @@ impl Cal72MonitorWorker {
                                 csv_path.display()
                             ),
                         );
-                        prev_histories
+                        let fallback = prev_histories
                             .get(&slot.slot_id)
                             .cloned()
-                            .unwrap_or_default()
+                            .unwrap_or_default();
+                        let n = prev_totals
+                            .get(&slot.slot_id)
+                            .copied()
+                            .unwrap_or(fallback.len());
+                        (fallback, n)
                     }
                 };
             cal72_monitor::merge_slot_253_constants_dsv(
@@ -15172,11 +15301,15 @@ impl Cal72MonitorWorker {
                 &effective_cfg.log_dir,
                 &slot.label,
             );
-            let analysis = cal72_monitor::analyze_slot_with_limit(
+            Self::compact_cal72_history(&mut samples);
+            let mut analysis = cal72_monitor::analyze_slot_with_limit(
                 &slot.slot_id,
                 &samples,
                 effective_cfg.drift_limit_ppm_per_day,
             );
+            analysis.sample_count = total_count.max(analysis.sample_count);
+            self.total_sample_counts
+                .insert(slot.slot_id.clone(), total_count);
             self.histories.insert(slot.slot_id.clone(), samples.clone());
             slot_data.push((slot.slot_id.clone(), csv_path, samples, analysis));
         }
@@ -15386,11 +15519,14 @@ impl Cal72MonitorWorker {
                 .get(&slot.slot_id)
                 .cloned()
                 .unwrap_or_default();
-            let analysis = cal72_monitor::analyze_slot_with_limit(
+            let mut analysis = cal72_monitor::analyze_slot_with_limit(
                 &slot.slot_id,
                 &samples,
                 self.config.drift_limit_ppm_per_day,
             );
+            if let Some(&total) = self.total_sample_counts.get(&slot.slot_id) {
+                analysis.sample_count = total.max(analysis.sample_count);
+            }
             let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
                 slot_id: slot.slot_id.clone(),
                 csv_path,
@@ -15438,10 +15574,14 @@ impl Cal72MonitorWorker {
             self.histories.get(&slot_id).map_or(true, Vec::is_empty) && csv_path.exists();
         if needs_load {
             match cal72_monitor::load_slot_csv_with_diagnostics(&csv_path, &slot_id) {
-                Ok((loaded, warnings)) => {
+                Ok((mut loaded, warnings)) => {
                     for w in warnings {
                         self.log(LogLevel::Warn, w);
                     }
+                    let total_count = loaded.len();
+                    Self::compact_cal72_history(&mut loaded);
+                    self.total_sample_counts
+                        .insert(slot_id.clone(), total_count);
                     self.histories.insert(slot_id.clone(), loaded);
                 }
                 Err(e) => {
@@ -15460,9 +15600,32 @@ impl Cal72MonitorWorker {
         if sample.annotation == cleaned {
             return;
         }
-        sample.annotation = cleaned;
+        let target_ts = sample.timestamp_utc;
+        sample.annotation = cleaned.clone();
         let samples_snapshot = hist.clone();
-        if let Err(e) = cal72_monitor::write_all_samples_csv(&csv_path, &samples_snapshot) {
+        let write_res = if csv_path.exists()
+            && self
+                .total_sample_counts
+                .get(&slot_id)
+                .copied()
+                .unwrap_or(samples_snapshot.len())
+                > samples_snapshot.len()
+        {
+            match cal72_monitor::load_slot_csv_with_diagnostics(&csv_path, &slot_id) {
+                Ok((mut full_rows, _)) => {
+                    if let Some(row) = full_rows.iter_mut().find(|r| r.timestamp_utc == target_ts) {
+                        row.annotation = cleaned;
+                    } else if let Some(row) = full_rows.get_mut(sample_index) {
+                        row.annotation = cleaned;
+                    }
+                    cal72_monitor::write_all_samples_csv(&csv_path, &full_rows)
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            cal72_monitor::write_all_samples_csv(&csv_path, &samples_snapshot)
+        };
+        if let Err(e) = write_res {
             self.emit_error(
                 &format!("{} annotation save", slot.label),
                 format!(
@@ -15472,11 +15635,14 @@ impl Cal72MonitorWorker {
             );
             return;
         }
-        let analysis = cal72_monitor::analyze_slot_with_limit(
+        let mut analysis = cal72_monitor::analyze_slot_with_limit(
             &slot_id,
             &samples_snapshot,
             self.config.drift_limit_ppm_per_day,
         );
+        if let Some(&total) = self.total_sample_counts.get(&slot_id) {
+            analysis.sample_count = total.max(analysis.sample_count);
+        }
         let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
             slot_id,
             csv_path,
@@ -15966,7 +16132,18 @@ impl Cal72MonitorWorker {
                     }
                 }
                 if merge_with_existing {
-                    if let Some(existing) = self.histories.get(&slot.slot_id) {
+                    if target_csv.exists() {
+                        if let Ok((existing_full, _)) =
+                            cal72_monitor::load_slot_csv_with_diagnostics(
+                                &target_csv,
+                                &slot.slot_id,
+                            )
+                        {
+                            imported.extend(existing_full);
+                        } else if let Some(existing) = self.histories.get(&slot.slot_id) {
+                            imported.extend(existing.iter().cloned());
+                        }
+                    } else if let Some(existing) = self.histories.get(&slot.slot_id) {
                         imported.extend(existing.iter().cloned());
                     }
                     let removed_dups = cal72_monitor::deduplicate_samples(&mut imported);
@@ -15985,12 +16162,17 @@ impl Cal72MonitorWorker {
                     self.emit_error("CAL72 CSV write", e.to_string());
                     return;
                 }
+                let total_count = imported.len();
                 let last_imported_ts = imported.last().map(|s| s.timestamp_utc);
-                let analysis = cal72_monitor::analyze_slot_with_limit(
+                Self::compact_cal72_history(&mut imported);
+                let mut analysis = cal72_monitor::analyze_slot_with_limit(
                     &slot.slot_id,
                     &imported,
                     self.config.drift_limit_ppm_per_day,
                 );
+                analysis.sample_count = total_count.max(analysis.sample_count);
+                self.total_sample_counts
+                    .insert(slot.slot_id.clone(), total_count);
                 self.histories
                     .insert(slot.slot_id.clone(), imported.clone());
                 if start_session_after_import {
@@ -16110,6 +16292,7 @@ impl Cal72MonitorWorker {
             );
         }
         self.histories.insert(slot.slot_id.clone(), Vec::new());
+        self.total_sample_counts.insert(slot.slot_id.clone(), 0);
         self.save_checkpoint();
         let analysis = cal72_monitor::analyze_slot(&slot.slot_id, &[]);
         let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
@@ -16179,6 +16362,7 @@ impl Cal72MonitorWorker {
         }
 
         self.histories.clear();
+        self.total_sample_counts.clear();
         self.last_cycle_utc = None;
         self.active = start_immediately;
         self.next_due_utc = start_immediately.then(Utc::now);
@@ -16847,26 +17031,17 @@ impl Cal72MonitorWorker {
                 let mut csv_notes = Vec::new();
                 let csv_res =
                     cal72_monitor::append_sample_csv_noted(&csv_path, &sample, &mut csv_notes);
+                let total_count = self
+                    .total_sample_counts
+                    .entry(slot.slot_id.clone())
+                    .or_insert_with(|| hist.len());
+                *total_count = total_count.saturating_add(1);
+                let total_count = *total_count;
+                if hist.len() >= MAX_IN_MEMORY_CAL72_SAMPLES {
+                    Self::compact_cal72_history_to(hist, MAX_IN_MEMORY_CAL72_SAMPLES - 1);
+                }
                 hist.push(sample);
-                // Keep in-memory history bounded for multi-day 3458A sessions while preserving
-                // index 0 (initial baseline) and all samples losslessly in the on-disk CSV.
-                const MAX_IN_MEMORY_CAL72_SAMPLES: usize = 4_096;
-                if hist.len() > MAX_IN_MEMORY_CAL72_SAMPLES {
-                    let excess = hist.len() - MAX_IN_MEMORY_CAL72_SAMPLES;
-                    hist.drain(1..=excess);
-                }
-                // Compact older samples' 253-constant maps in RAM beyond the newest 4 cycles
-                // while preserving baseline index 0 (full 253-constant snapshots remain on disk
-                // in the per-meter `.dsv` & CSV logs).
-                const KEEP_FULL_253_IN_RAM: usize = 4;
-                if hist.len() > KEEP_FULL_253_IN_RAM + 1 {
-                    let compact_end = hist.len() - KEEP_FULL_253_IN_RAM;
-                    for item in &mut hist[1..compact_end] {
-                        if !item.extra_constants.is_empty() {
-                            item.extra_constants = std::collections::BTreeMap::new();
-                        }
-                    }
-                }
+                Self::compact_cal72_history(hist);
                 let samples_snapshot = hist.clone();
                 if let Err(e) = csv_res {
                     self.emit_error(&format!("{} CSV append", slot.label), e.to_string());
@@ -16876,11 +17051,12 @@ impl Cal72MonitorWorker {
                 }
 
                 polled_count += 1;
-                let analysis = cal72_monitor::analyze_slot_with_limit(
+                let mut analysis = cal72_monitor::analyze_slot_with_limit(
                     &slot.slot_id,
                     &samples_snapshot,
                     drift_limit,
                 );
+                analysis.sample_count = total_count.max(analysis.sample_count);
                 let _ = self.ev_tx.send(EngineEvent::Cal72SlotUpdated {
                     slot_id: slot.slot_id.clone(),
                     csv_path,
@@ -21822,6 +21998,7 @@ mod tests {
             last_cycle_utc: None,
             next_due_utc: None,
             histories: std::collections::BTreeMap::new(),
+            total_sample_counts: std::collections::BTreeMap::new(),
             consecutive_comm_failures: 0,
             deferred_cmds: std::collections::VecDeque::new(),
             datalog_active: false,
@@ -22115,5 +22292,153 @@ mod tests {
             msg.contains("5790A") && msg.contains("Wideband"),
             "expected clear 5790A-only Wideband error, got: {msg}"
         );
+    }
+
+    #[test]
+    fn cal72_history_compaction_caps_memory_flat_and_preserves_full_span_and_lossless_disk_count() {
+        let base_ts = Utc::now() - chrono::Duration::hours(1000);
+        let mut hist: Vec<Cal72Sample> = Vec::new();
+        for i in 0..1_000usize {
+            let mut extra = std::collections::BTreeMap::new();
+            extra.insert("CAL78_R10k".to_string(), 10_000.0 + i as f64 * 1e-6);
+            if hist.len() >= MAX_IN_MEMORY_CAL72_SAMPLES {
+                Cal72MonitorWorker::compact_cal72_history_to(
+                    &mut hist,
+                    MAX_IN_MEMORY_CAL72_SAMPLES - 1,
+                );
+            }
+            hist.push(Cal72Sample {
+                timestamp_utc: base_ts + chrono::Duration::hours(i as i64),
+                elapsed_hours: i as f64,
+                slot_id: "slot_1".into(),
+                meter_id: "HP3458A".into(),
+                event_kind: "PASSIVE".into(),
+                temp_c: 35.0,
+                temp_imputed: false,
+                cal72: 0.9977 + (i as f64) * 1e-9,
+                cal72_ppm: (i as f64) * 0.001,
+                cal73: None,
+                cal_40k_ohm: None,
+                cal_7v_ref: None,
+                calnum: Some(42),
+                dcv_mean_v: None,
+                rms_noise_ppm: None,
+                allan_dev_ppm: None,
+                nplc1_vs_100_ppm: None,
+                err_codes: String::new(),
+                extra_constants: extra,
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
+                calstr: String::new(),
+                annotation: None,
+            });
+            Cal72MonitorWorker::compact_cal72_history(&mut hist);
+            assert!(
+                hist.len() <= MAX_IN_MEMORY_CAL72_SAMPLES,
+                "len {} exceeded cap {}",
+                hist.len(),
+                MAX_IN_MEMORY_CAL72_SAMPLES
+            );
+            assert!(
+                hist.capacity() <= MAX_IN_MEMORY_CAL72_SAMPLES,
+                "capacity {} exceeded cap {}",
+                hist.capacity(),
+                MAX_IN_MEMORY_CAL72_SAMPLES
+            );
+        }
+
+        assert_eq!(hist.len(), MAX_IN_MEMORY_CAL72_SAMPLES);
+        assert_eq!(
+            hist[0].elapsed_hours, 0.0,
+            "Day-1 baseline must stay at index 0"
+        );
+        assert!(
+            !hist[0].extra_constants.is_empty(),
+            "Day-1 baseline must retain extra_constants"
+        );
+        // Newest 64 samples preserved at 1:1 full resolution
+        for (offset, item) in hist[hist.len() - 64..].iter().enumerate() {
+            assert_eq!(item.elapsed_hours, (1_000 - 64 + offset) as f64);
+        }
+        // Historical interior covers the full span (midpoint sample is well inside 100..850 h)
+        let mid_h = hist[32].elapsed_hours;
+        assert!(
+            mid_h > 100.0 && mid_h < 850.0,
+            "expected evenly spread historical overview, got mid={mid_h}"
+        );
+        // Older interior extra_constants cleared; newest 4 retained
+        for item in &hist[1..hist.len() - 4] {
+            assert!(item.extra_constants.is_empty());
+        }
+        for item in &hist[hist.len() - 4..] {
+            assert!(!item.extra_constants.is_empty());
+        }
+
+        // End-to-end 150-poll simulated worker check: RAM stays flat at 128 while total_count & CSV reach 150
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pandora_cal72_memcap_test_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let mut cfg = Cal72MonitorConfig::new_with_mode(true);
+        cfg.log_dir = tmp_dir.clone();
+        cfg.poll_mode = Cal72PollMode::PassiveReadOnly;
+        for (idx, s) in cfg.slots.iter_mut().enumerate() {
+            s.enabled = idx == 0;
+        }
+        let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
+        let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
+        let hub = TransportHub::new();
+        let mut worker = Cal72MonitorWorker {
+            hub,
+            cmd_rx,
+            ev_tx,
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            emergency_flag: Arc::new(AtomicBool::new(false)),
+            shutdown_flag: Arc::new(AtomicBool::new(false)),
+            leased_campaign_meter: Arc::new(std::sync::Mutex::new(None)),
+            active: false,
+            cycle_in_progress: false,
+            config: cfg.clone(),
+            last_cycle_utc: None,
+            next_due_utc: None,
+            histories: std::collections::BTreeMap::new(),
+            total_sample_counts: std::collections::BTreeMap::new(),
+            consecutive_comm_failures: 0,
+            deferred_cmds: std::collections::VecDeque::new(),
+            datalog_active: false,
+            datalog_config: None,
+            datalog_started_utc: None,
+            datalog_next_tick: None,
+            datalog_needs_reconfigure: false,
+            datalog_just_resumed_after_acal: false,
+            datalog_gaps: crate::datalogger::DatalogGapTracker::default(),
+        };
+        drop(cmd_tx);
+
+        let polls = MAX_IN_MEMORY_CAL72_SAMPLES + 22;
+        let mut last_mem_len = 0usize;
+        let mut last_total_count = 0usize;
+        for poll_i in 1..=polls {
+            worker.execute_cycle();
+            while let Ok(ev) = ev_rx.try_recv() {
+                if let EngineEvent::Cal72SlotUpdated {
+                    samples, analysis, ..
+                } = ev
+                {
+                    last_mem_len = samples.len();
+                    last_total_count = analysis.sample_count;
+                }
+            }
+            assert_eq!(last_total_count, poll_i);
+            assert_eq!(last_mem_len, poll_i.min(MAX_IN_MEMORY_CAL72_SAMPLES));
+        }
+
+        let csv_path = cfg.slots[0].resolved_csv_path(&tmp_dir);
+        let disk_rows = cal72_monitor::load_slot_csv(&csv_path, &cfg.slots[0].slot_id).unwrap();
+        assert_eq!(disk_rows.len(), polls);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

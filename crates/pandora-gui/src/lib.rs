@@ -4,6 +4,7 @@
 //! - `Pandora-3458A`: Pandora - 3458A Stability Lab
 
 pub mod app;
+pub mod branding;
 pub mod characterization;
 pub mod cli;
 pub mod file_dialog;
@@ -30,7 +31,7 @@ use crate::service_manager::{
 };
 use crate::theme::{DisplayTheme, ThemeMode};
 use eframe::egui;
-use pandora_core::{EngineChannels, DEFAULT_WEB_PIN, DEFAULT_WEB_PORT};
+use pandora_core::{EngineChannels, DEFAULT_WEB_PORT};
 use serde::{Deserialize, Serialize};
 
 /// Identifies which dedicated standalone application binary is running.
@@ -735,7 +736,7 @@ fn print_help(flavor: AppFlavor) {
         "  --tui                      Run interactive terminal UI over SSH/console (Web UI ON by default; --no-web opts out)"
     );
     println!(
-        "  --headless                 Run without desktop GUI/OpenGL with Web UI ON by default (default PIN: {DEFAULT_WEB_PIN})"
+        "  --headless                 Run without desktop GUI/OpenGL with Web UI ON by default (no PIN by default)"
     );
     println!(
         "  --run-service              Windows Service Control Manager (SCM) worker entrypoint"
@@ -751,7 +752,7 @@ fn print_help(flavor: AppFlavor) {
         flavor.default_store_filename()
     );
     println!(
-        "  --set-pin <PIN>            Configure salted SHA-256 Web Control PIN in config store"
+        "  --set-pin <PIN>            Configure optional salted SHA-256 Web Control PIN in config store"
     );
     println!("  --clear-pin                Clear Web Control PIN in config store");
     println!(
@@ -761,7 +762,7 @@ fn print_help(flavor: AppFlavor) {
         "  --attach [URL]             With --mcp: bridge stdio to a live GUI/daemon HTTP /mcp (default http://127.0.0.1:{DEFAULT_WEB_PORT})"
     );
     println!(
-        "  --pin <PIN>                With --mcp --attach: supply Web Control PIN for mutating MCP tools"
+        "  --pin <PIN>                With --mcp --attach: supply Web Control PIN for state and control MCP tools"
     );
     println!("  --smoke                    Run headless UI & statistical verification self-test");
     println!(
@@ -827,6 +828,26 @@ fn forward_mcp_over_http(
             }
             let text = resp.into_string().unwrap_or_default();
             serde_json::from_str::<serde_json::Value>(&text).ok()
+        }
+        Err(ureq::Error::Status(_, resp)) => {
+            let text = resp.into_string().unwrap_or_default();
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) {
+                return Some(parsed);
+            }
+            req_id.map(|id| {
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32001,
+                        "message": if text.trim().is_empty() {
+                            format!("HTTP error from Pandora MCP endpoint {endpoint}")
+                        } else {
+                            text
+                        }
+                    }
+                })
+            })
         }
         Err(err) => req_id.map(|id| {
             serde_json::json!({
@@ -1209,11 +1230,13 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
 
     let win_title = flavor.window_title();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(win_title)
-            .with_inner_size(capture_size)
-            .with_min_inner_size([960.0, 600.0])
-            .with_fullscreen(initial_fullscreen),
+        viewport: branding::with_window_icon(
+            egui::ViewportBuilder::default()
+                .with_title(win_title)
+                .with_inner_size(capture_size)
+                .with_min_inner_size([960.0, 600.0])
+                .with_fullscreen(initial_fullscreen),
+        ),
         // A capture run must neither read nor overwrite the user's saved window state.
         persistence_path: screenshot_dir.as_ref().map(|d| d.join("capture-state.ron")),
         persist_window: screenshot_dir.is_none(),

@@ -126,7 +126,10 @@ impl DatronStatusWord {
                     autorange = false;
                     range_code = Some(d);
                 }
-                'F' | 'f' => func = DatronFunction::from_code(d),
+                'F' | 'f' => {
+                    func = DatronFunction::from_code(d)
+                        .or((d == 5).then_some(DatronFunction::AcVolts));
+                }
                 'O' | 'o' => operate = Some(d != 0),
                 'G' | 'g' => remote_guard = d != 0,
                 'S' | 's' => remote_sense = d != 0,
@@ -444,6 +447,13 @@ pub fn parse_datron_value_and_legend(raw: &str) -> Result<(f64, String), DatronE
     if !val.is_finite() {
         return Err(DatronError::Protocol(format!(
             "non-finite Datron numeric reply {trimmed:?}"
+        )));
+    }
+    // Reject overload sentinels (e.g. `1e+38`) and physically impossible values (`7e+300`).
+    // Maximum legitimate Datron 4708/4808 numeric value is on the 100 MOhm range (~2e8).
+    if val.abs() >= 1.0e12 {
+        return Err(DatronError::Protocol(format!(
+            "out-of-range/overload Datron numeric reply {trimmed:?} ({val:E})"
         )));
     }
     Ok((val, unit_slice.to_string()))

@@ -399,10 +399,11 @@ pub fn human_calibrator_range_label(range_token: &str) -> String {
 }
 
 pub fn format_trimmed_value(val: f64, max_decimals: usize) -> String {
-    let s = format!("{:.*}", max_decimals, val);
+    let clean = if val == 0.0 { 0.0 } else { val };
+    let s = format!("{:.*}", max_decimals, clean);
     if s.contains('.') {
         let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-        if trimmed.is_empty() || trimmed == "-" {
+        if trimmed.is_empty() || trimmed == "-" || trimmed == "-0" {
             "0".to_string()
         } else {
             trimmed.to_string()
@@ -633,5 +634,13 @@ mod tests {
         assert_eq!(format_out(10.0, "kOHM", 0.0), "OUT 1.00000000E+04 OHM");
         // Uppercase `MV` is Megavolts (1e6 V), never millivolts.
         assert_eq!(format_out(1.0, "MV", 0.0), "OUT 1.00000000E+06 V, 0 HZ");
+    }
+
+    #[test]
+    fn test_format_trimmed_value_never_emits_negative_zero() {
+        assert_eq!(format_trimmed_value(-0.0, 3), "0");
+        assert_eq!(format_trimmed_value(-0.0, 0), "0");
+        assert_eq!(format_trimmed_value(-1e-9, 3), "0");
+        assert_eq!(format_trimmed_value(-0.125, 4), "-0.125");
     }
 }

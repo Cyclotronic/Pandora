@@ -271,6 +271,11 @@ fn global_flight_log() -> &'static Mutex<Option<PathBuf>> {
     FLIGHT.get_or_init(|| Mutex::new(None))
 }
 
+fn global_flight_log_seq() -> &'static AtomicU64 {
+    static FLIGHT_SEQ: OnceLock<AtomicU64> = OnceLock::new();
+    FLIGHT_SEQ.get_or_init(|| AtomicU64::new(0))
+}
+
 fn global_activity_log() -> &'static Mutex<Option<PathBuf>> {
     static ACTIVITY: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
     ACTIVITY.get_or_init(|| Mutex::new(None))
@@ -647,6 +652,7 @@ impl BusMonitor {
         started: chrono::DateTime<chrono::Utc>,
     ) -> PathBuf {
         let path = reserve_flight_log_file(dir, app, started);
+        global_flight_log_seq().store(0, Ordering::SeqCst);
         *global_flight_log().lock() = Some(path.clone());
         path
     }
@@ -666,9 +672,11 @@ impl BusMonitor {
     /// Records a standalone bus event directly to the process-wide rotating flight log
     /// (used by apps such as Pandora-PPA whose instrument loop emits `BusEvent`s directly).
     pub fn record_global_flight_event(event: &BusEvent) {
-        let target = global_flight_log().lock().clone();
-        if let Some(ref path) = target {
-            let line = format_bus_event_pipe_line(event);
+        let guard = global_flight_log().lock();
+        if let Some(ref path) = *guard {
+            let mut stamped = event.clone();
+            stamped.seq = global_flight_log_seq().fetch_add(1, Ordering::SeqCst);
+            let line = format_bus_event_pipe_line(&stamped);
             if !line.is_empty() {
                 append_journal_line(
                     "Flight log",
@@ -749,13 +757,25 @@ impl BusMonitor {
             append_journal_line("Bus journal", path, &line, max_bytes, headers.clone());
         }
 
-        let flight_target = self
-            .flight_log_path
-            .lock()
-            .clone()
-            .or_else(|| global_flight_log().lock().clone());
-        if let Some(ref path) = flight_target {
+        let local_flight = self.flight_log_path.lock().clone();
+        if let Some(ref path) = local_flight {
             append_journal_line("Flight log", path, &line, max_bytes, headers.clone());
+        } else {
+            let guard = global_flight_log().lock();
+            if let Some(ref path) = *guard {
+                let mut stamped = event.clone();
+                stamped.seq = global_flight_log_seq().fetch_add(1, Ordering::SeqCst);
+                let flight_line = format_bus_event_pipe_line(&stamped);
+                if !flight_line.is_empty() {
+                    append_journal_line(
+                        "Flight log",
+                        path,
+                        &flight_line,
+                        max_bytes,
+                        headers.clone(),
+                    );
+                }
+            }
         }
 
         if let Some(session) = &mut *global_active_session().lock() {
@@ -1106,6 +1126,58 @@ mod tests {
 
         let on_disk = BusMonitor::load_recorded_events(&journal).unwrap();
         assert_eq!(on_disk.len(), total);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn global_flight_log_assigns_monotonic_seq_across_monitors_and_direct_events() {
+        let dir = test_dir("monotonic_flight_seq");
+        let path = BusMonitor::start_flight_log_session(&dir, "Pandora-PPA", Utc::now());
+
+        // Simulate two separate console operations (two fresh BusMonitor instances)
+        // plus a direct global flight event — seq must never reset to 0 mid-file.
+        let m1 = BusMonitor::new();
+        let m2 = BusMonitor::new();
+        let mk_ev = |payload: &str| BusEvent {
+            seq: 0,
+            timestamp: Utc::now(),
+            backend: "sim".to_string(),
+            target: "SMU".to_string(),
+            direction: BusDirection::Tx,
+            payload: payload.to_string(),
+            eoi: true,
+            stb: None,
+            elapsed_us: 10,
+        };
+        m1.broadcast(mk_ev("OP1_A"));
+        m1.broadcast(mk_ev("OP1_B"));
+        m2.broadcast(mk_ev("OP2_A"));
+        m2.broadcast(mk_ev("OP2_B"));
+        BusMonitor::record_global_flight_event(&mk_ev("DIRECT_1"));
+
+        let events = BusMonitor::load_recorded_events(&path).unwrap();
+        let all_seqs: Vec<u64> = events.iter().map(|e| e.seq).collect();
+        assert!(
+            all_seqs.windows(2).all(|w| w[1] > w[0]),
+            "flight log seqs must be strictly monotonic: {all_seqs:?}"
+        );
+        let ours: Vec<u64> = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.payload.as_str(),
+                    "OP1_A" | "OP1_B" | "OP2_A" | "OP2_B" | "DIRECT_1"
+                )
+            })
+            .map(|e| e.seq)
+            .collect();
+        assert_eq!(ours.len(), 5, "expected all 5 test events, got {events:?}");
+        assert!(
+            ours.windows(2).all(|w| w[1] > w[0]),
+            "test event seqs must never reset across monitors: {ours:?}"
+        );
+
+        BusMonitor::set_global_flight_log_path(None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

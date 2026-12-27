@@ -899,6 +899,102 @@ fn keithley2002_specs_cover_all_functions_and_compute_uncertainty() {
 }
 
 #[test]
+fn keithley2002_acv_low_frequency_rms_specs_match_printed_table() {
+    let approx = |a: f64, b: f64| (a - b).abs() <= 1e-6;
+
+    // 51 printed cells across 5 ranges (11 + 11 + 11 + 10 + 8 = 51)
+    assert_eq!(KEITHLEY2002_ACV_LFRMS_SPECS.len(), 5);
+    let total_cells: usize = KEITHLEY2002_ACV_LFRMS_SPECS
+        .iter()
+        .map(|s| s.bands.len())
+        .sum();
+    assert_eq!(total_cells, 51);
+
+    // 1-10 Hz & 10-50 Hz bands unavailable in NormalRms, present in LowFrequencyRms
+    assert!(keithley2002_acv_accuracy_term_for_mode(
+        Keithley2002AcvMode::NormalRms,
+        2.0,
+        5.0,
+        Keithley2002CalWindow::Year1
+    )
+    .is_none());
+
+    let lf_200mv_5hz = keithley2002_acv_uncertainty_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        0.2,
+        0.2,
+        5.0,
+        Keithley2002CalWindow::Year1,
+    )
+    .expect("200 mV @ 5 Hz LFRMS");
+    assert!(approx(lf_200mv_5hz.term.ppm_reading, 900.0));
+    assert!(approx(lf_200mv_5hz.term.ppm_range, 150.0));
+    assert!(approx(lf_200mv_5hz.ppm_uncertainty.unwrap(), 1050.0));
+
+    let lf_2v_20hz = keithley2002_acv_accuracy_term_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        2.0,
+        20.0,
+        Keithley2002CalWindow::Days90,
+    )
+    .expect("2 V @ 20 Hz LFRMS");
+    assert!(approx(lf_2v_20hz.ppm_reading, 400.0));
+    assert!(approx(lf_2v_20hz.ppm_range, 150.0));
+
+    let lf_200mv_1khz = keithley2002_acv_accuracy_term_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        0.2,
+        1_000.0,
+        Keithley2002CalWindow::Year1,
+    )
+    .expect("200 mV @ 1 kHz LFRMS");
+    assert!(approx(lf_200mv_1khz.ppm_reading, 300.0));
+    assert!(approx(lf_200mv_1khz.ppm_range, 100.0));
+
+    let lf_750v_5hz = keithley2002_acv_uncertainty_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        750.0,
+        700.0,
+        5.0,
+        Keithley2002CalWindow::Year1,
+    )
+    .expect("750 V @ 5 Hz LFRMS");
+    assert!(approx(lf_750v_5hz.term.ppm_reading, 1300.0));
+    assert!(approx(lf_750v_5hz.term.ppm_range, 150.0));
+
+    // Boundary rejections: < 1 Hz, > 1 MHz on 200 V, > 100 kHz on 750 V, and V*Hz > 2e7
+    assert!(keithley2002_acv_accuracy_term_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        2.0,
+        0.5,
+        Keithley2002CalWindow::Year1
+    )
+    .is_none());
+    assert!(keithley2002_acv_accuracy_term_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        200.0,
+        1_500_000.0,
+        Keithley2002CalWindow::Year1
+    )
+    .is_none());
+    assert!(keithley2002_acv_accuracy_term_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        750.0,
+        150_000.0,
+        Keithley2002CalWindow::Year1
+    )
+    .is_none());
+    assert!(keithley2002_acv_uncertainty_for_mode(
+        Keithley2002AcvMode::LowFrequencyRms,
+        750.0,
+        700.0,
+        50_000.0,
+        Keithley2002CalWindow::Year1
+    )
+    .is_none());
+}
+
+#[test]
 fn simulator_end_to_end_identify_configure_read_and_cal_status_through_write_gate() {
     use pandora_transport::{EndpointConfig, TransportHub, WriteGateMode};
 
@@ -952,4 +1048,77 @@ fn simulator_end_to_end_identify_configure_read_and_cal_status_through_write_gat
     assert_eq!(cal.cal_date, "2026,12,01");
 
     drv.park_safe_1000v().expect("park simulated K2002 safely");
+}
+
+#[test]
+fn keithley2002_enforces_manual_cal_windows_digits_trace_points_and_ac_detectors() {
+    // 1. Calibration step windows (2002-905-01 Table 3-2 p. 3-6 & p. 3-11)
+    assert!(Keithley2002CalStep::V2(2.0).scpi_command().is_ok());
+    assert!(Keithley2002CalStep::V2(0.5).scpi_command().is_err());
+    assert!(Keithley2002CalStep::V2(2.5).scpi_command().is_err());
+
+    assert!(Keithley2002CalStep::V20(20.0).scpi_command().is_ok());
+    assert!(Keithley2002CalStep::V20(5.0).scpi_command().is_err());
+
+    assert!(Keithley2002CalStep::Ohm1M(1.0e6).scpi_command().is_ok());
+    assert!(Keithley2002CalStep::Ohm1M(1.5e6).scpi_command().is_err());
+    assert!(Keithley2002CalStep::Ohm20(10.0).scpi_command().is_ok());
+    assert!(Keithley2002CalStep::Ohm20(50.0).scpi_command().is_err());
+
+    assert!(Keithley2002CalStep::A200u(200e-6).scpi_command().is_ok());
+    assert!(Keithley2002CalStep::A200u(500e-6).scpi_command().is_err());
+    assert!(Keithley2002CalStep::A2(1.0).scpi_command().is_ok());
+    assert!(Keithley2002CalStep::A2(0.5).scpi_command().is_err());
+    assert!(Keithley2002CalStep::A2(2.5).scpi_command().is_err());
+
+    // 2. Per-function DIGits limits: FREQ 4..=5, TEMP 4..=7, DCV 4..=9
+    assert!(build_digits_cmd(Keithley2002Function::Frequency, 5).is_ok());
+    assert!(build_digits_cmd(Keithley2002Function::Frequency, 6).is_err());
+    assert!(build_digits_cmd(Keithley2002Function::Temperature, 7).is_ok());
+    assert!(build_digits_cmd(Keithley2002Function::Temperature, 8).is_err());
+    assert!(build_digits_cmd(Keithley2002Function::DcVolts, 9).is_ok());
+
+    // 3. AC detector keywords: PEAK and LFRMS valid for VOLT:AC, rejected for CURR:AC
+    assert!(build_ac_detector_func_cmd(
+        Keithley2002Function::AcVolts,
+        Keithley2002AcDetector::Peak
+    )
+    .is_ok());
+    assert!(build_ac_detector_func_cmd(
+        Keithley2002Function::AcVolts,
+        Keithley2002AcDetector::Lfrms
+    )
+    .is_ok());
+    assert!(build_ac_detector_func_cmd(
+        Keithley2002Function::AcCurrent,
+        Keithley2002AcDetector::Rms
+    )
+    .is_ok());
+    assert!(build_ac_detector_func_cmd(
+        Keithley2002Function::AcCurrent,
+        Keithley2002AcDetector::Average
+    )
+    .is_ok());
+    assert!(build_ac_detector_func_cmd(
+        Keithley2002Function::AcCurrent,
+        Keithley2002AcDetector::Peak
+    )
+    .is_err());
+    assert!(build_ac_detector_func_cmd(
+        Keithley2002Function::AcCurrent,
+        Keithley2002AcDetector::Lfrms
+    )
+    .is_err());
+
+    // 4. Trace buffer point limits by memory option (2..=404 / 2..=1381 / 2..=5980)
+    assert_eq!(Keithley2002MemoryOption::Standard8k.max_trace_points(), 404);
+    assert_eq!(Keithley2002MemoryOption::Mem1_32k.max_trace_points(), 1381);
+    assert_eq!(Keithley2002MemoryOption::Mem2_128k.max_trace_points(), 5980);
+
+    let mock = MockGpibSession::new(&[]);
+    let mut drv = Keithley2002Driver::new(Box::new(mock));
+    assert!(drv.trace_configure_points(1).is_err());
+    assert!(drv.trace_configure_points(405).is_err());
+    assert!(drv.trace_configure_points(2).is_ok());
+    assert!(drv.trace_configure_points(404).is_ok());
 }

@@ -2423,14 +2423,6 @@ impl Cal5700App {
 
     pub fn sync_shared_web_security(&mut self) {
         self.sync_from_shared_web();
-        if let Some(bound) = self.web_running_bind() {
-            if let Err(err) =
-                crate::web_server::validate_lan_bind_security(&self.web_security, &bound)
-            {
-                self.stop_web_server();
-                self.web_last_error = Some(err);
-            }
-        }
         let snap = self.build_snapshot_for_store();
         self.profiles_store.last_session = Some(snap);
         let mut redacted_store = self.profiles_store.clone();
@@ -2643,19 +2635,7 @@ impl Cal5700App {
                         .collect();
                 }
             }
-            if snap.web_security.has_pin() {
-                self.web_security = snap.web_security.clone();
-            } else {
-                self.web_security.enabled = snap.web_security.enabled;
-                if snap
-                    .web_security
-                    .bind_addr
-                    .parse::<std::net::SocketAddr>()
-                    .is_ok_and(|sa| sa.ip().is_loopback())
-                {
-                    self.web_security.bind_addr = snap.web_security.bind_addr.clone();
-                }
-            }
+            self.web_security = snap.web_security.clone();
             self.web_server_user_opt_in = snap.web_server_user_opt_in;
             if self.web_security.enabled && !self.web_server_user_opt_in {
                 self.web_security.enabled = false;
@@ -4907,6 +4887,7 @@ impl Cal5700App {
                     slot_id: s.slot_id.clone(),
                     label: s.label.clone(),
                     enabled: s.enabled,
+                    csv_path: s.csv_path.clone(),
                     samples: s.samples.clone(),
                     samples_epoch: 1,
                     analysis: s.analysis.clone(),
@@ -7714,11 +7695,9 @@ mod tests {
         assert_eq!(app2.cal_ep_form.prologix_pad, 7);
         assert_eq!(app2.cal72_interval_minutes, 240);
         assert_eq!(app2.cal72_slots[0].label, "3458A Primary Lab Ref");
-        // Importing a portable bundle preserves local Web bind & Control PIN ("0901")!
+        // Importing a portable bundle preserves local Web bind & Control PIN posture!
         assert_eq!(app2.web_security.bind_addr, "127.0.0.1:6380");
-        assert!(app2.web_security.verify_pin("0901"));
-        assert!(!app2.web_security.verify_pin("8462"));
-        assert!(!app2.web_security.verify_pin("0000"));
+        assert!(!app2.web_security.has_pin());
 
         let _ = std::fs::remove_file(&tmp);
     }
@@ -7924,6 +7903,60 @@ mod tests {
                 app.cal72_file_browser_open = false;
             }
         }
+    }
+
+    /// Regression test: concurrent file creation in `cal72_browser_dir` while the `config_bundle`
+    /// modal is open must not cause per-frame directory re-reads or vertical modal creep.
+    #[test]
+    fn config_bundle_modal_rect_stays_stable_when_browser_dir_changes_mid_render() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 960.0));
+        let ctx = egui::Context::default();
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pandora_config_bundle_modal_stable_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp browser dir");
+        app.cal72_browser_dir = temp_dir.clone();
+        app.ui_zoom = 1.15;
+        app.style_dirty = true;
+        app.config_bundle_modal_open = true;
+
+        let mut baseline = None;
+        for frame_idx in 0..32 {
+            if frame_idx == 10 {
+                // Simulate concurrent `.json` files appearing in the browsed directory.
+                std::fs::write(temp_dir.join("concurrent_a.json"), "{}").expect("write a.json");
+                std::fs::write(temp_dir.join("concurrent_b.json"), "{}").expect("write b.json");
+            }
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                app.update_ui(ctx);
+            });
+            if frame_idx == 3 {
+                baseline = app.last_modal_rects.get("config_bundle").copied();
+                assert!(baseline.is_some(), "config_bundle rect must be recorded");
+            } else if frame_idx >= 4 {
+                let base_r = baseline.unwrap();
+                let cur_r = *app
+                    .last_modal_rects
+                    .get("config_bundle")
+                    .expect("config_bundle rect must remain recorded");
+                assert!(
+                    (cur_r.min.x - base_r.min.x).abs() < 0.05
+                        && (cur_r.max.x - base_r.max.x).abs() < 0.05
+                        && (cur_r.min.y - base_r.min.y).abs() < 0.05
+                        && (cur_r.max.y - base_r.max.y).abs() < 0.05,
+                    "config_bundle modal drifted at frame {frame_idx}: baseline={base_r:?} vs current={cur_r:?}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     /// Collects the visible text rectangles drawn by `shape` (clipped to `clip`), recursing into
@@ -10458,7 +10491,7 @@ mod tests {
     }
 
     #[test]
-    fn clearing_pin_on_running_lan_server_stops_server_and_records_error() {
+    fn clearing_pin_on_running_lan_server_keeps_server_running() {
         let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
         let mut app = Cal5700App::new_for_flavor(AppFlavor::Study3458a, channels, true);
         app.web_security.bind_addr = "0.0.0.0:0".to_string();
@@ -10471,18 +10504,15 @@ mod tests {
             app.web_last_error
         );
 
-        // Clearing the PIN while bound to 0.0.0.0 must immediately stop the LAN server
+        // Clearing the PIN while bound to 0.0.0.0 must keep the LAN server running
         app.web_security.clear_pin();
         app.sync_shared_web_security();
         assert!(
-            app.web_running_bind().is_none(),
-            "LAN server must stop when PIN is cleared"
+            app.web_running_bind().is_some(),
+            "LAN server must stay running when PIN is cleared"
         );
-        assert!(app
-            .web_last_error
-            .as_deref()
-            .unwrap_or("")
-            .contains("custom PIN"));
+        assert!(app.web_last_error.is_none());
+        app.stop_web_server();
     }
 
     #[test]

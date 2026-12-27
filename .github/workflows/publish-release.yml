@@ -212,16 +212,16 @@ jobs:
           if [ -n "$ZIGBUILD_TARGET" ]; then
             zig version
             cargo-zigbuild --version
-            cargo zigbuild --release --locked -p pandora-gui --bins --target "$ZIGBUILD_TARGET"
+            cargo zigbuild --release --locked -p pandora-gui --bin Pandora-Calibration --target "$ZIGBUILD_TARGET"
             out="target/$BUILD_TARGET/release"
           elif [ -n "$BUILD_TARGET" ]; then
-            cargo build --release --locked -p pandora-gui --bins --target "$BUILD_TARGET"
+            cargo build --release --locked -p pandora-gui --bin Pandora-Calibration --target "$BUILD_TARGET"
             out="target/$BUILD_TARGET/release"
           else
-            cargo build --release --locked -p pandora-gui --bins
+            cargo build --release --locked -p pandora-gui --bin Pandora-Calibration
             out="target/release"
           fi
-          for bin in "Pandora-Calibration" "Pandora-3458A" "Pandora-PPA"; do
+          for bin in "Pandora-Calibration"; do
             src="$out/${bin}${{ matrix.ext }}"
             if [ -n "${{ matrix.file_match }}" ]; then
               file "$src"
@@ -281,8 +281,6 @@ jobs:
             fi
           done
           $EMULATOR "./$out/Pandora-Calibration${{ matrix.ext }}" --smoke
-          $EMULATOR "./$out/Pandora-3458A${{ matrix.ext }}" --smoke
-          $EMULATOR "./$out/Pandora-PPA${{ matrix.ext }}" --smoke
 
       - name: Run Linux LTS Docker container smoke tests
         if: matrix.artifact_name == 'pandora-linux-amd64'
@@ -297,7 +295,7 @@ jobs:
               "$img" \
               sh -eu -c '
                 ldd --version | head -n 1
-                for bin in Pandora-Calibration Pandora-3458A Pandora-PPA; do
+                for bin in Pandora-Calibration; do
                   if ldd "/pandora/$bin" | grep -qi "not found"; then
                     ldd "/pandora/$bin"
                     exit 1
@@ -305,9 +303,6 @@ jobs:
                   "/pandora/$bin" --version
                   "/pandora/$bin" --smoke
                 done
-                /pandora/Pandora-PPA --help >/dev/null
-                /pandora/Pandora-PPA status --json --config /tmp/ppa-smoke.json >/dev/null
-                /pandora/Pandora-PPA presets --json --config /tmp/ppa-smoke.json >/dev/null
               '
           done
 
@@ -342,7 +337,7 @@ jobs:
           if [ -n "${{ matrix.target }}" ]; then
             out="target/${{ matrix.target }}/release"
           fi
-          for bin in "Pandora-Calibration" "Pandora-3458A" "Pandora-PPA"; do
+          for bin in "Pandora-Calibration"; do
             src="$out/${bin}${{ matrix.ext }}"
             stage_one "$src" "${bin}-${{ matrix.platform_suffix }}"
           done
@@ -403,41 +398,31 @@ jobs:
           notes = m.group(1).strip()
           footer = """## Verifying your download
 
-          Each Pandora tool ships with a `.sha256` checksum file:
-          - `Pandora-Calibration` — **Pandora - Calibration Suite (Fluke 5700A / 5720A / 5730A & Datron 4708 / 4808)**
-          - `Pandora-3458A` — **Pandora - 3458A Stability Lab**
-          - `Pandora-PPA` — **Pandora Parametric Analyzer (PPA)**
+          Each `0.7.x` release ships the unified calibrator suite with a `.sha256` checksum file (`Pandora-3458A` and `Pandora-PPA` continue to be published on the `0.6.x` release line):
+          - `Pandora-Calibration` — **Pandora - Calibration Suite (Fluke 5700A / 5720A / 5730A & Datron 4708 / 4808 / 4600)**
 
           ```powershell
           # Windows (x86-64, statically linked MSVC CRT — no VC++ Redistributable required)
           Get-FileHash Pandora-Calibration-windows-amd64.exe -Algorithm SHA256
-          Get-FileHash Pandora-3458A-windows-amd64.exe -Algorithm SHA256
-          Get-FileHash Pandora-PPA-windows-amd64.exe -Algorithm SHA256
           ```
 
           ```sh
           # macOS (Apple Silicon ARM64, macOS 11+ — no Homebrew or Xcode packages required)
           shasum -a 256 -c Pandora-Calibration-macos-arm64.sha256
-          shasum -a 256 -c Pandora-3458A-macos-arm64.sha256
-          shasum -a 256 -c Pandora-PPA-macos-arm64.sha256
-          chmod +x Pandora-Calibration-macos-arm64 Pandora-3458A-macos-arm64 Pandora-PPA-macos-arm64
-          xattr -cr Pandora-Calibration-macos-arm64 Pandora-3458A-macos-arm64 Pandora-PPA-macos-arm64
+          chmod +x Pandora-Calibration-macos-arm64
+          xattr -cr Pandora-Calibration-macos-arm64
           ```
 
           ```sh
           # Linux (x86-64, glibc 2.28+ — Ubuntu 20.04+, Debian 10+, RHEL/Rocky/Alma 8+, no VISA/udev/SSL required)
           sha256sum -c Pandora-Calibration-linux-amd64.sha256
-          sha256sum -c Pandora-3458A-linux-amd64.sha256
-          sha256sum -c Pandora-PPA-linux-amd64.sha256
-          chmod +x Pandora-Calibration-linux-amd64 Pandora-3458A-linux-amd64 Pandora-PPA-linux-amd64
+          chmod +x Pandora-Calibration-linux-amd64
           ```
 
           ```sh
           # Linux ARM64 (Raspberry Pi 4 / 5 with a 64-bit OS; glibc 2.28+ — Raspberry Pi OS Bullseye/Bookworm/Trixie, Debian 10+, Ubuntu 20.04+)
           sha256sum -c Pandora-Calibration-linux-arm64.sha256
-          sha256sum -c Pandora-3458A-linux-arm64.sha256
-          sha256sum -c Pandora-PPA-linux-arm64.sha256
-          chmod +x Pandora-Calibration-linux-arm64 Pandora-3458A-linux-arm64 Pandora-PPA-linux-arm64
+          chmod +x Pandora-Calibration-linux-arm64
           ```
 
           32-bit files for legacy hosts are named `*-windows-i386.exe`, `*-linux-i386` and
@@ -449,7 +434,7 @@ jobs:
           SmartScreen or macOS Gatekeeper may warn on first run. Verify the SHA-256
           checksum above (and clear `com.apple.quarantine` via `xattr -cr` on macOS
           if downloaded in a browser), or build from source with
-          `cargo build --release --locked -p pandora-gui --bins`.
+          `cargo build --release --locked -p pandora-gui --bin Pandora-Calibration`.
           """
           footer = "\n".join(ln[10:] if ln.startswith("          ") else ln for ln in footer.splitlines())
           pathlib.Path("release_body.md").write_text(

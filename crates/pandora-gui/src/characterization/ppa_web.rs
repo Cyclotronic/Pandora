@@ -1561,14 +1561,14 @@ mod tests {
     }
 
     #[test]
-    fn ppa_web_server_rejects_lan_bind_with_default_pin() {
+    fn ppa_web_server_allows_lan_bind_when_pin_is_optional() {
         let cfg = ViTracerConfig::default();
         let tmp_cfg = std::env::temp_dir().join("pandora_ppa_lan_test.json");
-        let rt = Arc::new(PpaRuntime::spawn(cfg, tmp_cfg));
-        let err = PpaWebServer::start(rt, "0.0.0.0:0")
-            .err()
-            .expect("0.0.0.0 bind with default PIN must be refused");
-        assert!(err.contains("Refusing non-loopback bind"));
+        let rt = Arc::new(PpaRuntime::spawn(cfg, tmp_cfg.clone()));
+        let mut srv = PpaWebServer::start(rt, "0.0.0.0:0")
+            .expect("0.0.0.0 bind should succeed with optional Web Control PIN");
+        srv.stop();
+        let _ = std::fs::remove_file(&tmp_cfg);
     }
 
     #[test]

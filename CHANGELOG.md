@@ -4,6 +4,33 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.7] - 2026-12-27
+
+### Added
+- **Keithley 2002 Low-Frequency Mode RMS ACV Specifications (`pandora-instruments`)**:
+  - Ported `Keithley2002AcvMode`, the 51-cell `KEITHLEY2002_ACV_LFRMS_SPECS` table (`1 Hz..2 MHz`), and mode-aware lookup helpers into `0.7.x`.
+- **Fluke 57xx 180-Day Specification Interval & 5725A Booster Spec Lookup (`pandora-core`, `pandora-gui`)**:
+  - Ported `CalInterval::Days180` across Fluke 5700A / 5700A-EP / 5720A / 5730A (desktop and web UI, plus conservative `1y` fallback on DMMs without a 180-day table) and `lookup_fluke57xx_spec_with_booster` wired to `CurrentPostChoice::Boost5725A`.
+- **Approved Pandora Branding Assets (`pandora-gui`, `pandora-core`, `pandora-tui`)**:
+  - Ported approved Pandora color/mono/ASCII branding assets, Windows executable icon embedding (`build.rs`), desktop header/modal/window icons, web UI `/favicon.ico` & banner, TUI header, PDF report branding, and README header.
+- **Complete Instrument Protocol & Command Conformance (`pandora-instruments`, `pandora-transport`)**:
+  - Ported complete Datron 4708/4808 IEEE-488 R2D2 command set (`datron4708/commands.rs`), HP 3458A documented command set & `ACAL` security code support (`hp3458a/commands.rs`), and Keithley 2002 memory-option trace limits, calibration acceptance windows, and AC detector function validation (`build_ac_detector_func_cmd`).
+
+### Changed
+- **Calibrator-Only `0.7.x` Release Line & Legacy Obsoletion Cleanup**:
+  - Scoped `.github/workflows/publish-release.yml` on `release/0.7.x` to build, smoke-check, and publish `Pandora-Calibration` only (`Pandora-3458A` and `Pandora-PPA` remain on the `0.6.x` `main` release line).
+  - Removed orphaned legacy binary entrypoints (`crates/pandora-gui/src/bin/57xx_cal.rs` and `crates/pandora-gui/src/bin/datron_cal.rs`) and updated `.github/workflows/ci.yml`, `CONTRIBUTING.md`, and `README.md` to reference `Pandora-Calibration`.
+- **Web UI, `/mcp`, & Security Hardening (`pandora-gui`, `pandora-core`)**:
+  - Ported optional Web Control PIN with unrestricted LAN binding, `/mcp` PIN enforcement on state-reading tools, CSP-clean `/favicon.ico`, web/desktop table column and caption alignment, and desktop-matching numeric input bounds (preserving `0.7.6`'s `> 42 V` HV gate and split Cal/Ref spec controls).
+
+### Fixed
+- **Transport Conformance & Timeout Desync Recovery (`pandora-transport`)**:
+  - Ported LXI raw socket IEEE 488.2 definite-length binary block framing, bare-LF response framing, VXI-11 link cleanup & `device_local` errors, Prologix SAD validation & pre-command drain, and post-timeout desync refusal with extended post-clear/reconnect late-reply draining.
+- **Datron 4708/4808 Specs, Limits, & Fluke `RCOMP OFF` Scoping (`pandora-core`, `pandora-instruments`)**:
+  - Ported tightened Datron 4708 24-hour specification tables, Datron R2 ACI `5 kHz` cap, 4808 R6 `10.99999 A` cap, and scoped Fluke 57xx `RCOMP OFF` handling.
+- **Core, Formatting, & Modal Stability (`pandora-core`, `pandora-gui`, `pandora-datavisualization`, `pandora-instruments`)**:
+  - Ported `config_bundle` modal directory caching & fixed scroll area height, MCP stdio framing recovery & long-session campaign scaling, non-positive AC flatness ppm guard, SI prefix rounding & `-0` formatting fixes, and monotonic transport journal sequence numbers.
+
 ## [0.7.6] - 2026-12-26
 
 ### Added

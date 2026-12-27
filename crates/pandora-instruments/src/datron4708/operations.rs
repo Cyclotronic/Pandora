@@ -2,8 +2,8 @@
 
 use super::{
     datron_range_lsb_exp10, format_datron_m_for_range, parse_datron_value_and_legend,
-    Datron4708Driver, DatronError, DatronFunction, DatronLiveState, DatronStatusWord,
-    DatronStbDecoded,
+    validate_datron_output_limits, Datron4708Driver, DatronError, DatronFunction, DatronLiveState,
+    DatronStatusWord, DatronStbDecoded,
 };
 use chrono::Utc;
 use pandora_transport::GpibSession;
@@ -231,6 +231,13 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         &mut self,
         req: &DatronOutputRequest,
     ) -> Result<DatronVerifiedOutput, DatronError> {
+        validate_datron_output_limits(
+            self.detected_model,
+            req.function,
+            req.range_code,
+            req.amplitude,
+            req.frequency_hz,
+        )?;
         let pre_status = self.query_status_v2()?;
         let eff_sense = req.remote_sense && Self::datron_s1_allowed(req.function, req.range_code);
         let can_stay_live = req.engage_output
@@ -289,6 +296,11 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         let frequency_hz = {
             let v1_raw = self.session.query("V1=", self.timeout)?;
             let (f_val, _) = parse_datron_value_and_legend(&v1_raw)?;
+            if !(0.0..=1.1e6).contains(&f_val) || f_val == 0.0 {
+                return Err(DatronError::Protocol(format!(
+                    "Datron V1= frequency readback out of range: {f_val} Hz ({v1_raw:?})"
+                )));
+            }
             Some(f_val)
         };
         Ok(DatronVerifiedOutput {
@@ -325,6 +337,13 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         &mut self,
         req: &DatronOutputRequest,
     ) -> Result<DatronVerifiedOutput, DatronError> {
+        validate_datron_output_limits(
+            self.detected_model,
+            req.function,
+            req.range_code,
+            req.amplitude,
+            req.frequency_hz,
+        )?;
         let two_step_hv = req.engage_output && req.requires_two_step_hv();
 
         // Pre-validate the full logical state against WriteGate safety envelopes BEFORE touching the bus!
@@ -476,6 +495,11 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         ) {
             let v1_raw = self.session.query("V1=", self.timeout)?;
             let (f_val, _) = parse_datron_value_and_legend(&v1_raw)?;
+            if !(0.0..=1.1e6).contains(&f_val) || f_val == 0.0 {
+                return Err(DatronError::Protocol(format!(
+                    "Datron V1= frequency readback out of range: {f_val} Hz ({v1_raw:?})"
+                )));
+            }
             Some(f_val)
         } else {
             None
@@ -511,6 +535,17 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         let (rel_pu, _) = parse_datron_value_and_legend(&p_raw)?;
         let (lo, _) = parse_datron_value_and_legend(&u_lo_raw)?;
         let (hi, _) = parse_datron_value_and_legend(&u_hi_raw)?;
+        if !(0.0..=1.0).contains(&rel_pu) {
+            return Err(DatronError::Protocol(format!(
+                "Datron P{interval_idx}= relative uncertainty out of range [0, 1]: {rel_pu:E}"
+            )));
+        }
+        if lo.abs() > 1.0e10 || hi.abs() > 1.0e10 || lo > hi {
+            return Err(DatronError::Protocol(format!(
+                "Datron U{interval_idx}/U{} limit readback out of range: [{lo:E}, {hi:E}]",
+                interval_idx + 3
+            )));
+        }
         Ok((rel_pu, lo, hi))
     }
 

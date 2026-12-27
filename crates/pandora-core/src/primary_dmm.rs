@@ -2153,7 +2153,8 @@ pub fn primary_dmm_uncertainty_ppm(
                 crate::manual_specs::CalInterval::Days90 => {
                     pandora_instruments::Keithley2002CalWindow::Days90
                 }
-                crate::manual_specs::CalInterval::Year1 => {
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1 => {
                     pandora_instruments::Keithley2002CalWindow::Year1
                 }
                 crate::manual_specs::CalInterval::Years2 => {
@@ -2192,7 +2193,8 @@ pub fn primary_dmm_uncertainty_ppm(
                 crate::manual_specs::CalInterval::Days90 => {
                     pandora_instruments::Keithley2001CalWindow::Days90
                 }
-                crate::manual_specs::CalInterval::Year1
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
                 | crate::manual_specs::CalInterval::Years2 => {
                     pandora_instruments::Keithley2001CalWindow::Year1
                 }
@@ -2220,7 +2222,8 @@ pub fn primary_dmm_uncertainty_ppm(
             let win = match interval {
                 crate::manual_specs::CalInterval::Hours24 => SiglentSdm3065xCalWindow::Hours24,
                 crate::manual_specs::CalInterval::Days90 => SiglentSdm3065xCalWindow::Days90,
-                crate::manual_specs::CalInterval::Year1
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
                 | crate::manual_specs::CalInterval::Years2 => SiglentSdm3065xCalWindow::Year1,
             };
             sdm3065x_uncertainty_for_value(sf, value, freq_opt, win, fixed_range)
@@ -2268,7 +2271,8 @@ pub fn primary_dmm_zero_uncertainty_ppm_fs(
                 crate::manual_specs::CalInterval::Days90 => {
                     pandora_instruments::Keithley2002CalWindow::Days90
                 }
-                crate::manual_specs::CalInterval::Year1 => {
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1 => {
                     pandora_instruments::Keithley2002CalWindow::Year1
                 }
                 crate::manual_specs::CalInterval::Years2 => {
@@ -2299,7 +2303,8 @@ pub fn primary_dmm_zero_uncertainty_ppm_fs(
                 crate::manual_specs::CalInterval::Days90 => {
                     pandora_instruments::Keithley2001CalWindow::Days90
                 }
-                crate::manual_specs::CalInterval::Year1
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
                 | crate::manual_specs::CalInterval::Years2 => {
                     pandora_instruments::Keithley2001CalWindow::Year1
                 }
@@ -2325,7 +2330,8 @@ pub fn primary_dmm_zero_uncertainty_ppm_fs(
             let win = match interval {
                 crate::manual_specs::CalInterval::Hours24 => SiglentSdm3065xCalWindow::Hours24,
                 crate::manual_specs::CalInterval::Days90 => SiglentSdm3065xCalWindow::Days90,
-                crate::manual_specs::CalInterval::Year1
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
                 | crate::manual_specs::CalInterval::Years2 => SiglentSdm3065xCalWindow::Year1,
             };
             let u = sdm3065x_uncertainty_for_value(

@@ -18,6 +18,7 @@ use std::fmt;
 use std::time::Duration;
 
 mod capabilities;
+mod commands;
 mod operations;
 mod protocol;
 mod service;
@@ -25,6 +26,7 @@ mod service;
 mod tests;
 
 pub use capabilities::*;
+pub use commands::*;
 pub use operations::*;
 pub use protocol::*;
 pub use service::*;

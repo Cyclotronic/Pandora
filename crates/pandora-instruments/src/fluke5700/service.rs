@@ -1410,7 +1410,7 @@ impl Fluke5700Driver {
         self.unlock_5730a_if_needed()?;
 
         self.sess_mut()?.write("RANGELCK OFF; *WAI", t)?;
-        self.sess_mut()?.write("RCOMP OFF; *WAI", t)?;
+        self.disable_rcomp_if_applicable(t)?;
         self.sess_mut()?.write("EXTSENSE OFF; *WAI", t)?;
 
         let si_exp = crate::units::format_nr3(si_value, 8);

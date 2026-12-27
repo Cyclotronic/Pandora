@@ -40,14 +40,17 @@ enabled.
 When `--web` is enabled:
 
 - Default bind addresses are loopback-only (`127.0.0.1:6380`, automatically stepping across `6381..=6389` when sibling Pandora tools run concurrently).
-- Operators binding beyond loopback (`0.0.0.0`) should configure a Control PIN
-  (`--set-pin` or `Configuration -> Web & Security`). PINs are stored only as
-  salted `SHA-256` digests.
-- When a PIN is configured, unauthenticated browsers are restricted to read-only
-  telemetry, plotting, and CSV downloads; all mutating endpoints require a valid
-  session token, except physical Emergency Standby (`POST /api/emergency-standby`),
-  which remains available at all times so an energized calibrator can always be
-  returned to `STBY`.
+- As installed, no Control PIN is set: state and control routes work without
+  sign-in, and operators may bind beyond loopback (`0.0.0.0`) with or without a
+  PIN (note that on a LAN without a PIN, any host that can reach the port can
+  start a run or change calibrator outputs).
+- An optional Control PIN can be configured (`--set-pin` or `Web & OS Service`)
+  and is stored only as a salted `SHA-256` digest. Once a Control PIN is
+  configured, every state and control route refuses unauthenticated requests
+  (`401`), except physical Emergency Standby (`POST /api/emergency-standby`),
+  which remains available at all times without a PIN so an energized calibrator
+  can always be returned to `STBY`. Cross-origin `POST` requests are refused by
+  `Origin` and `Host` header checks regardless of PIN configuration.
 
 Instrument write safety is enforced at the session layer before bytes reach a
 transport backend:

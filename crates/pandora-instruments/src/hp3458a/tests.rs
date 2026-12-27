@@ -1009,3 +1009,100 @@ fn artifact_cal_zero_uses_inbuf_on_and_waits_for_stb_ready_before_errstr() {
         "INBUF OFF and ERRSTR? must run only after STB Ready: {seq:?}"
     );
 }
+
+#[test]
+fn acal_supports_security_code_and_reports_immediate_refusal() {
+    use std::collections::VecDeque;
+
+    assert_eq!(
+        build_acal_command(AcalKind::DcVolts, None).unwrap(),
+        "ACAL DCV"
+    );
+    assert_eq!(
+        build_acal_command(AcalKind::All, Some("3458")).unwrap(),
+        "ACAL ALL,3458"
+    );
+    assert!(build_acal_command(AcalKind::Ohms, Some("bad;cmd")).is_err());
+
+    struct AcalMockSession {
+        cmds: Arc<Mutex<Vec<String>>>,
+        stb_replies: VecDeque<u8>,
+        read_replies: VecDeque<String>,
+    }
+    impl GpibSession for AcalMockSession {
+        fn target_name(&self) -> &str {
+            "HP3458A"
+        }
+        fn endpoint(&self) -> &EndpointConfig {
+            static EP: std::sync::OnceLock<EndpointConfig> = std::sync::OnceLock::new();
+            EP.get_or_init(|| EndpointConfig::Simulated {
+                profile: "hp3458a".into(),
+                pad: 22,
+            })
+        }
+        fn gate_mode(&self) -> WriteGateMode {
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: false,
+            }
+        }
+        fn set_gate_mode(&mut self, _mode: WriteGateMode) {}
+        fn is_desync_suspected(&self) -> bool {
+            false
+        }
+        fn write(
+            &mut self,
+            cmd: &str,
+            _timeout: Duration,
+        ) -> Result<(), pandora_transport::TransportError> {
+            self.cmds.lock().unwrap().push(cmd.to_string());
+            Ok(())
+        }
+        fn read_to_eoi(
+            &mut self,
+            _timeout: Duration,
+        ) -> Result<String, pandora_transport::TransportError> {
+            Ok(self
+                .read_replies
+                .pop_front()
+                .unwrap_or_else(|| "0,\"NO ERROR\"".into()))
+        }
+        fn read_stb(&mut self) -> Result<u8, pandora_transport::TransportError> {
+            Ok(self.stb_replies.pop_front().unwrap_or(0x10))
+        }
+        fn clear(&mut self) -> Result<(), pandora_transport::TransportError> {
+            Ok(())
+        }
+    }
+
+    // 1. Secured ACAL with code succeeds and sends `ACAL DCV,3458`
+    let cmds = Arc::new(Mutex::new(Vec::new()));
+    let sess = AcalMockSession {
+        cmds: cmds.clone(),
+        stb_replies: VecDeque::from([0x10, 0x10]),
+        read_replies: VecDeque::from(["0,\"NO ERROR\"".into(), "35.4".into()]),
+    };
+    let mut dmm = Hp3458ADriver::new(Box::new(sess));
+    dmm.set_acal_security_code(Some("3458".into()));
+    let temp = dmm.run_acal(AcalKind::DcVolts).unwrap();
+    assert!((temp - 35.4).abs() < 1e-6);
+    assert!(cmds.lock().unwrap().iter().any(|c| c == "ACAL DCV,3458"));
+
+    // 2. Refused ACAL (STB bit 5 = 0x20 Error set) immediately reports MeterError::Errors
+    let cmds_ref = Arc::new(Mutex::new(Vec::new()));
+    let sess_ref = AcalMockSession {
+        cmds: cmds_ref,
+        stb_replies: VecDeque::from([0x30]), // Ready (0x10) | Error (0x20)
+        read_replies: VecDeque::from([
+            "106,\"INVALID SECURITY CODE\"".into(),
+            "0,\"NO ERROR\"".into(),
+        ]),
+    };
+    let mut dmm_ref = Hp3458ADriver::new(Box::new(sess_ref));
+    let err = dmm_ref
+        .start_acal_nonblocking_with_code(AcalKind::All, None, Duration::from_secs(5))
+        .unwrap_err();
+    assert!(
+        matches!(err, MeterError::Errors(ref e) if e.iter().any(|(code, _)| *code == 106)),
+        "expected error 106 on refused ACAL, got {err:?}"
+    );
+}

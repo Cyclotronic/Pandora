@@ -43,21 +43,71 @@ pub struct Meter3458ABackup {
     pub nvram_u132_sha256: Option<String>,
 }
 
+/// Builds an HP 3458A `ACAL` command with an optional security code (`ACAL <type>[,<code>]`).
+pub fn build_acal_command(
+    kind: AcalKind,
+    security_code: Option<&str>,
+) -> Result<String, MeterError> {
+    let base = match kind {
+        AcalKind::DcVolts => "ACAL DCV",
+        AcalKind::Ohms => "ACAL OHMS",
+        AcalKind::Ac => "ACAL AC",
+        AcalKind::All => "ACAL ALL",
+    };
+    match security_code.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(base.to_string()),
+        Some(code) => {
+            if !code.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return Err(MeterError::Parse(format!(
+                    "Invalid 3458A ACAL security code {code:?} (expected ASCII alphanumeric characters)"
+                )));
+            }
+            Ok(format!("{base},{code}"))
+        }
+    }
+}
+
 impl Hp3458ADriver {
     pub fn run_acal(&mut self, kind: AcalKind) -> Result<f64, MeterError> {
-        self.run_acal_cancellable(kind, || false)
+        let code = self.acal_security_code.clone();
+        self.run_acal_cancellable_with_code(kind, code.as_deref(), || false)
+    }
+
+    pub fn run_acal_with_code(
+        &mut self,
+        kind: AcalKind,
+        security_code: Option<&str>,
+    ) -> Result<f64, MeterError> {
+        self.run_acal_cancellable_with_code(kind, security_code, || false)
     }
 
     pub fn run_acal_cancellable<S>(
         &mut self,
         kind: AcalKind,
+        should_abort: S,
+    ) -> Result<f64, MeterError>
+    where
+        S: FnMut() -> bool,
+    {
+        let code = self.acal_security_code.clone();
+        self.run_acal_cancellable_with_code(kind, code.as_deref(), should_abort)
+    }
+
+    pub fn run_acal_cancellable_with_code<S>(
+        &mut self,
+        kind: AcalKind,
+        security_code: Option<&str>,
         mut should_abort: S,
     ) -> Result<f64, MeterError>
     where
         S: FnMut() -> bool,
     {
         let timeout_secs = kind.timeout_secs();
-        self.start_acal_nonblocking(kind, self.io_timeout.max(Duration::from_secs(15)))?;
+        self.start_acal_nonblocking_with_code(
+            kind,
+            security_code,
+            self.io_timeout.max(Duration::from_secs(15)),
+        )?;
 
         let start = std::time::Instant::now();
         let timeout = Duration::from_secs(timeout_secs);
@@ -331,21 +381,40 @@ impl Hp3458ADriver {
     /// Starts `ACAL` asynchronously via `INBUF ON` (`03458-90014`) so the 3458A immediately
     /// releases the GPIB handshake and multiple 3458As on the same gateway can run `ACAL` in
     /// parallel without tying up the bus or holding a 14-minute VXI-11 RPC call open.
+    /// Uses `self.acal_security_code` when configured.
     pub fn start_acal_nonblocking(
         &mut self,
         kind: AcalKind,
         io_timeout: Duration,
     ) -> Result<(), MeterError> {
+        let code = self.acal_security_code.clone();
+        self.start_acal_nonblocking_with_code(kind, code.as_deref(), io_timeout)
+    }
+
+    /// Starts `ACAL <type>[,<code>]` asynchronously via `INBUF ON` and immediately reports
+    /// an error if the 3458A refuses `ACAL` (e.g. missing/wrong security code setting STB bit 5).
+    pub fn start_acal_nonblocking_with_code(
+        &mut self,
+        kind: AcalKind,
+        security_code: Option<&str>,
+        io_timeout: Duration,
+    ) -> Result<(), MeterError> {
         let t = io_timeout.max(Duration::from_secs(2));
         self.prepare_for_queries_with_timeout(t)?;
-        let cmd = match kind {
-            AcalKind::DcVolts => "ACAL DCV",
-            AcalKind::Ohms => "ACAL OHMS",
-            AcalKind::Ac => "ACAL AC",
-            AcalKind::All => "ACAL ALL",
-        };
+        let cmd = build_acal_command(kind, security_code)?;
         self.session.write("INBUF ON", t)?;
-        self.session.write(cmd, t)?;
+        self.session.write(&cmd, t)?;
+        // If the 3458A immediately refused ACAL (e.g. secured without valid code), STB bit 5
+        // (`0x20` Error) is asserted while STB bit 4 (`0x10` Ready) remains set; surface it now.
+        if let Ok(stb) = self.session.read_stb() {
+            if (stb & 0x20) != 0 {
+                let _ = self.session.write("INBUF OFF", t);
+                let errs = self.drain_errors()?;
+                if !errs.is_empty() {
+                    return Err(MeterError::Errors(errs));
+                }
+            }
+        }
         Ok(())
     }
 

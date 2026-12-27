@@ -249,7 +249,7 @@ fn render_tab_bar(
 }
 
 fn render_help_view(frame: &mut Frame<'_>, area: Rect, palette: TuiPalette) {
-    let lines = vec![
+    let keymap_lines = vec![
         Line::from(Span::styled(
             "Pandora Terminal UI Keymap",
             palette.reference_style().add_modifier(Modifier::BOLD),
@@ -267,11 +267,36 @@ fn render_help_view(frame: &mut Frame<'_>, area: Rect, palette: TuiPalette) {
         Line::from("  q / Ctrl+C       Quit TUI cleanly (stops Web UI & parks hardware)"),
     ];
     let block = Block::default()
-        .title(" Help ")
+        .title(" About & Help ")
         .borders(Borders::ALL)
         .border_style(palette.active_border_style())
         .style(palette.panel_style());
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let full_logo = crate::ascii_logo_lines(inner.width.saturating_sub(62), inner.height);
+    if full_logo.len() > 1 && inner.width >= 120 {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Min(58), Constraint::Length(60)])
+            .split(inner);
+        frame.render_widget(Paragraph::new(keymap_lines), cols[0]);
+        let logo_lines: Vec<Line<'_>> = full_logo
+            .into_iter()
+            .map(|l| Line::from(Span::styled(l, palette.source_style())))
+            .collect();
+        frame.render_widget(Paragraph::new(logo_lines), cols[1]);
+    } else {
+        let mut lines = vec![
+            Line::from(Span::styled(
+                crate::PANDORA_COMPACT_BANNER,
+                palette.source_style().add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+        ];
+        lines.extend(keymap_lines);
+        frame.render_widget(Paragraph::new(lines), inner);
+    }
 }
 
 fn render_plots_grid(

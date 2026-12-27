@@ -12,11 +12,8 @@ Run the same checks as CI before opening a pull request:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo run -p pandora-gui --bin Pandora-57xx --locked -- --smoke
-cargo run -p pandora-gui --bin Pandora-Datron --locked -- --smoke
-cargo run -p pandora-gui --bin Pandora-3458A --locked -- --smoke
-cargo run -p pandora-gui --bin Pandora-PPA --locked -- --smoke
-cargo build --release --locked -p pandora-gui --bins
+cargo run -p pandora-gui --bin Pandora-Calibration --locked -- --smoke
+cargo build --release --locked -p pandora-gui --bin Pandora-Calibration
 ```
 
 Do not commit build output, runtime logs or data dumps, credentials, private
@@ -25,7 +22,7 @@ examples), local paths, real equipment serial numbers, or private issue
 tracking system names or hostnames (refer only to a generic "issue tracking
 system"). Preserve third-party license notices when dependencies change.
 
-The transport write gate (`WriteGateMode`), high-voltage interlock (`> 100 V`),
+The transport write gate (`WriteGateMode`), high-voltage interlock (`> 42 V`),
 mandatory pre-calibration backup, and standby-on-drop guards are part of the
 instrument safety boundary. Changes touching those paths must keep unit tests
 covering both accepted and refused commands.

@@ -82,6 +82,8 @@ pub struct WebSlotView {
     pub slot_id: String,
     pub label: String,
     pub enabled: bool,
+    #[serde(skip)]
+    pub csv_path: Option<PathBuf>,
     pub samples: Vec<Cal72Sample>,
     pub samples_epoch: u64,
     pub analysis: Cal72SlotAnalysis,
@@ -102,13 +104,14 @@ fn samples_prefix_unchanged(old: &[Cal72Sample], new: &[Cal72Sample]) -> bool {
     })
 }
 
-/// Ensures non-loopback binds always require a custom (non-empty, non-factory-default) Control PIN.
-pub fn validate_lan_bind_security(sec: &WebSecurityConfig, bind_addr: &str) -> Result<(), String> {
-    let mut check_sec = sec.clone();
-    check_sec.bind_addr = bind_addr.to_string();
-    if !check_sec.is_localhost() && (!check_sec.has_pin() || check_sec.is_using_default_pin()) {
-        return Err("Refusing non-loopback bind while Control PIN is unset or at factory default (901). Set a custom PIN first.".to_string());
-    }
+/// Validates LAN bind security settings.
+///
+/// The Web Control PIN is optional and disabled by default. Listening beyond loopback
+/// (e.g. `0.0.0.0`) is permitted with no PIN or with any configured PIN.
+pub fn validate_lan_bind_security(
+    _sec: &WebSecurityConfig,
+    _bind_addr: &str,
+) -> Result<(), String> {
     Ok(())
 }
 
@@ -273,6 +276,7 @@ impl SharedWebSnapshot {
                 slot_id: s.slot_id.clone(),
                 label: s.label.clone(),
                 enabled: s.enabled,
+                csv_path: None,
                 samples: Vec::new(),
                 samples_epoch: 1,
                 analysis: analyze_slot_with_limit(&s.slot_id, &[], lim),
@@ -667,6 +671,7 @@ impl SharedWebSnapshot {
                                 slot_id: s.slot_id.clone(),
                                 label: s.label.clone(),
                                 enabled: s.enabled,
+                                csv_path: None,
                                 samples: Vec::new(),
                                 samples_epoch: next_epoch,
                                 analysis: analyze_slot_with_limit(&s.slot_id, &[], lim),
@@ -674,11 +679,12 @@ impl SharedWebSnapshot {
                         })
                         .collect();
                 }
-                for (sid, _, samples, analysis) in slot_data {
+                for (sid, csv_path, samples, analysis) in slot_data {
                     if let Some(slot) = self.cal72_slots.iter_mut().find(|x| &x.slot_id == sid) {
                         if !samples_prefix_unchanged(&slot.samples, samples) {
                             slot.samples_epoch = slot.samples_epoch.wrapping_add(1).max(1);
                         }
+                        slot.csv_path = Some(csv_path.clone());
                         slot.samples = samples.clone();
                         slot.analysis = analysis.clone();
                     }
@@ -688,14 +694,15 @@ impl SharedWebSnapshot {
             }
             EngineEvent::Cal72SlotUpdated {
                 slot_id,
+                csv_path,
                 samples,
                 analysis,
-                ..
             } => {
                 if let Some(slot) = self.cal72_slots.iter_mut().find(|x| &x.slot_id == slot_id) {
                     if !samples_prefix_unchanged(&slot.samples, samples) {
                         slot.samples_epoch = slot.samples_epoch.wrapping_add(1).max(1);
                     }
+                    slot.csv_path = Some(csv_path.clone());
                     slot.samples = samples.clone();
                     slot.analysis = analysis.clone();
                 }
@@ -829,7 +836,7 @@ impl pandora_core::mcp::McpStateSync for WebMcpSync {
                 label: v.label.clone(),
                 enabled: v.enabled,
                 endpoint: cfg_s.endpoint.clone(),
-                sample_count: v.samples.len(),
+                sample_count: v.analysis.sample_count.max(v.samples.len()),
                 latest_sample: v.samples.last().cloned(),
                 analysis: v.analysis.clone(),
             })
@@ -1275,6 +1282,21 @@ struct WebRunConfigView<'a> {
 }
 
 #[derive(Serialize)]
+struct ApiBusEventRow<'a>(
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    u64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+);
+
+#[derive(Serialize)]
 struct ApiStateResponse<'a> {
     app_flavor: AppFlavor,
     app_version: &'static str,
@@ -1317,7 +1339,7 @@ struct ApiStateResponse<'a> {
     linearity_config: &'a LinearitySweepConfig,
     linearity_records: &'a [LinearityPointRecord],
     linearity_running: bool,
-    bus_events_tail: Vec<(&'a str, &'a str, &'a str, &'a str)>,
+    bus_events_tail: Vec<ApiBusEventRow<'a>>,
     bus_events_total: usize,
     bus_events_seq: u64,
     bus_events_delta: bool,
@@ -1329,6 +1351,7 @@ struct ApiStateResponse<'a> {
     cal72_status_text: &'a str,
     cal72_next_due_secs: Option<i64>,
     cal72_interval_minutes: u32,
+    cal72_drift_limit_ppm_per_day: f64,
     graph_time_axis_mode: pandora_core::GraphTimeAxisMode,
     cal72_slots: Vec<ApiSlotResponse<'a>>,
 }
@@ -1588,6 +1611,10 @@ fn handle_http_connection(
         ("GET", "/")
             | ("GET", "/index.html")
             | ("GET", "/favicon.ico")
+            | ("GET", "/assets/icon.svg")
+            | ("GET", "/assets/icon.png")
+            | ("GET", "/assets/logo-dark.svg")
+            | ("GET", "/assets/logo-light.svg")
             | ("GET", "/help")
             | ("GET", "/help.html")
             | ("GET", "/api/version")
@@ -1638,7 +1665,27 @@ fn handle_http_connection(
             "text/html; charset=utf-8",
             WEB_UI_HTML.as_bytes(),
         ),
-        ("GET", "/favicon.ico") => write_response(&mut stream, 204, "image/x-icon", &[]),
+        ("GET", "/favicon.ico") => {
+            write_response(&mut stream, 200, "image/x-icon", crate::branding::ICON_ICO)
+        }
+        ("GET", "/assets/icon.svg") => {
+            write_response(&mut stream, 200, "image/svg+xml", crate::branding::ICON_SVG)
+        }
+        ("GET", "/assets/icon.png") => {
+            write_response(&mut stream, 200, "image/png", crate::branding::ICON_PNG)
+        }
+        ("GET", "/assets/logo-dark.svg") => write_response(
+            &mut stream,
+            200,
+            "image/svg+xml",
+            crate::branding::HORIZONTAL_DARK_SVG,
+        ),
+        ("GET", "/assets/logo-light.svg") => write_response(
+            &mut stream,
+            200,
+            "image/svg+xml",
+            crate::branding::HORIZONTAL_LIGHT_SVG,
+        ),
         ("GET", "/help") | ("GET", "/help.html") => write_response(
             &mut stream,
             200,
@@ -1755,16 +1802,33 @@ fn handle_http_connection(
                 }
                 _ => (false, io_limit, io_offset.unwrap_or(0)),
             };
-            fn map_bus(b: &BusEvent) -> (&str, &str, &str, &str) {
-                (
+            fn format_web_elapsed_us(us: u64) -> String {
+                if us >= 1_000_000 {
+                    format!("{:.2} s", us as f64 / 1_000_000.0)
+                } else if us >= 1_000 {
+                    format!("{:.2} ms", us as f64 / 1_000.0)
+                } else {
+                    format!("{us} µs")
+                }
+            }
+            fn map_bus(b: &BusEvent) -> ApiBusEventRow<'_> {
+                let (inst, gw, bus, pad) = b.display_address_columns();
+                ApiBusEventRow(
                     b.target.as_str(),
                     bus_dir_label(b.direction),
                     b.payload.as_str(),
                     b.backend.as_str(),
+                    b.seq,
+                    b.timestamp.format("%H:%M:%S%.3f").to_string(),
+                    inst,
+                    gw,
+                    bus,
+                    pad,
+                    format_web_elapsed_us(b.elapsed_us),
                 )
             }
             let bus_iter = g.bus_events.iter().skip(io_skip);
-            let bus_events_tail: Vec<(&str, &str, &str, &str)> = match io_take_limit {
+            let bus_events_tail = match io_take_limit {
                 Some(lim) => bus_iter.take(lim).map(map_bus).collect(),
                 None => bus_iter.map(map_bus).collect(),
             };
@@ -1889,6 +1953,7 @@ fn handle_http_connection(
                 cal72_status_text: &g.cal72_status_text,
                 cal72_next_due_secs: next_secs,
                 cal72_interval_minutes: g.cal72_config.interval_minutes,
+                cal72_drift_limit_ppm_per_day: g.cal72_config.drift_limit_ppm_per_day,
                 graph_time_axis_mode: g.graph_time_axis_mode,
                 cal72_slots,
             };
@@ -1965,41 +2030,60 @@ fn handle_http_connection(
             let Ok(req) = serde_json::from_slice::<DeepReq>(body_bytes) else {
                 return write_json(&mut stream, 400, r#"{"error":"Invalid deep request JSON"}"#);
             };
-            let g = shared.read().unwrap_or_else(|e| e.into_inner());
-            let Some(slot) = g.cal72_slots.get(req.slot_idx) else {
-                return write_json(&mut stream, 404, r#"{"error":"Slot not found"}"#);
+            let (slot_id, csv_path, in_mem_samples, total_count, spec) = {
+                let g = shared.read().unwrap_or_else(|e| e.into_inner());
+                let Some(slot) = g.cal72_slots.get(req.slot_idx) else {
+                    return write_json(&mut stream, 404, r#"{"error":"Slot not found"}"#);
+                };
+                let win_mode = match req.mode.as_str() {
+                    "skip_h" => AnalysisWindowMode::SkipInitialHours(req.param_a),
+                    "trail_h" => AnalysisWindowMode::TrailingHours(req.param_a),
+                    "custom_d" => AnalysisWindowMode::ElapsedHoursRange {
+                        start_h: req.param_a * 24.0,
+                        end_h: req.param_b * 24.0,
+                    },
+                    _ => AnalysisWindowMode::FullSession,
+                };
+                let spec = AnalysisWindowSpec {
+                    mode: win_mode,
+                    rezero_to_window_start: req.rezero,
+                    reference_temp_c: req.ref_temp_c,
+                    iso_target_temp_c: req.iso_target_c,
+                    iso_tolerance_c: req.iso_tol_c.clamp(0.01, 2.0),
+                    lab_temp_guard_plus_minus_c: 1.0,
+                    constant_key: req.constant_key,
+                    compensate_ltz_steps: req.compensate_ltz_steps,
+                    drift_limit_ppm_per_day: g.cal72_config.drift_limit_ppm_per_day,
+                    ..AnalysisWindowSpec::default()
+                };
+                (
+                    slot.slot_id.clone(),
+                    slot.csv_path.clone(),
+                    slot.samples.clone(),
+                    slot.analysis.sample_count,
+                    spec,
+                )
             };
-            let win_mode = match req.mode.as_str() {
-                "skip_h" => AnalysisWindowMode::SkipInitialHours(req.param_a),
-                "trail_h" => AnalysisWindowMode::TrailingHours(req.param_a),
-                "custom_d" => AnalysisWindowMode::ElapsedHoursRange {
-                    start_h: req.param_a * 24.0,
-                    end_h: req.param_b * 24.0,
-                },
-                _ => AnalysisWindowMode::FullSession,
-            };
-            let spec = AnalysisWindowSpec {
-                mode: win_mode,
-                rezero_to_window_start: req.rezero,
-                reference_temp_c: req.ref_temp_c,
-                iso_target_temp_c: req.iso_target_c,
-                iso_tolerance_c: req.iso_tol_c.clamp(0.01, 2.0),
-                lab_temp_guard_plus_minus_c: 1.0,
-                constant_key: req.constant_key,
-                compensate_ltz_steps: req.compensate_ltz_steps,
-                drift_limit_ppm_per_day: g.cal72_config.drift_limit_ppm_per_day,
-                ..AnalysisWindowSpec::default()
+            let full_samples = if total_count > in_mem_samples.len() {
+                csv_path
+                    .as_deref()
+                    .filter(|p| p.exists())
+                    .and_then(|p| pandora_core::load_slot_csv(p, &slot_id).ok())
+                    .filter(|rows| !rows.is_empty())
+                    .unwrap_or(in_mem_samples)
+            } else {
+                in_mem_samples
             };
             let eff_samples = if let Some(parsed_utc) = req
                 .epoch_origin_utc
                 .as_deref()
                 .and_then(pandora_core::parse_epoch_utc_input)
             {
-                pandora_core::reanchor_samples_at_epoch_utc(&slot.samples, Some(parsed_utc))
+                pandora_core::reanchor_samples_at_epoch_utc(&full_samples, Some(parsed_utc))
             } else {
-                pandora_core::reanchor_samples_at_epoch(&slot.samples, req.epoch_origin_idx)
+                pandora_core::reanchor_samples_at_epoch(&full_samples, req.epoch_origin_idx)
             };
-            let deep = analyze_slot_deep(&slot.slot_id, &eff_samples, &spec);
+            let deep = analyze_slot_deep(&slot_id, &eff_samples, &spec);
             let js = serde_json::to_string(&deep).unwrap_or_else(|_| "{}".into());
             write_json(&mut stream, 200, &js)
         }
@@ -2008,14 +2092,28 @@ fn handle_http_connection(
             let Ok(idx) = idx_str.parse::<usize>() else {
                 return write_json(&mut stream, 400, r#"{"error":"Invalid slot index"}"#);
             };
-            let (slot_id, samples) = {
+            let (slot_id, csv_path, samples) = {
                 let g = shared.read().unwrap_or_else(|e| e.into_inner());
                 let Some(s) = g.cal72_slots.get(idx) else {
                     return write_json(&mut stream, 404, r#"{"error":"Slot not found"}"#);
                 };
-                (s.slot_id.clone(), s.samples.clone())
+                (s.slot_id.clone(), s.csv_path.clone(), s.samples.clone())
             };
             let safe_slot_id = sanitize_slot_id(&slot_id);
+            let filename = format!("{safe_slot_id}_cal72.csv");
+            if let Some(bytes) = csv_path
+                .as_deref()
+                .filter(|p| p.exists())
+                .and_then(|p| std::fs::read(p).ok())
+                .filter(|b| !b.is_empty())
+            {
+                return write_download_response(
+                    &mut stream,
+                    "text/csv; charset=utf-8",
+                    &filename,
+                    &bytes,
+                );
+            }
             let mut csv = String::with_capacity(CAL72_CSV_HEADER.len() + samples.len() * 120 + 2);
             csv.push_str(CAL72_CSV_HEADER);
             csv.push('\n');
@@ -2023,7 +2121,6 @@ fn handle_http_connection(
                 csv.push_str(&s.to_csv_line());
                 csv.push('\n');
             }
-            let filename = format!("{safe_slot_id}_cal72.csv");
             write_download_response(
                 &mut stream,
                 "text/csv; charset=utf-8",
@@ -2124,7 +2221,7 @@ fn handle_http_connection(
             };
             if pin_required
                 && !is_authed
-                && !pandora_core::mcp::McpEngineSession::is_readonly_or_emergency_request(&req_val)
+                && !pandora_core::mcp::McpEngineSession::is_handshake_or_emergency_request(&req_val)
             {
                 let err_body = serde_json::json!({
                     "jsonrpc": "2.0",
@@ -2134,7 +2231,7 @@ fn handle_http_connection(
                         "message": "Control locked — supply configured PIN via X-Pandora-Pin header or `--pin <PIN>`"
                     }
                 });
-                return write_json(&mut stream, 200, &err_body.to_string());
+                return write_json(&mut stream, 401, &err_body.to_string());
             }
             if !pandora_core::mcp::McpEngineSession::is_readonly_or_emergency_request(&req_val) {
                 // An MCP control action changes state under any open browser tab.
@@ -3492,7 +3589,11 @@ fn handle_http_connection(
                     r#"{"error":"Wideband (WBV) sweep requires Fluke 5790A/B reference meter"}"#,
                 );
             }
-            if let Err(msg) = validate_ac_flatness_config(&sw) {
+            let is_datron = {
+                let g = shared.read().unwrap_or_else(|e| e.into_inner());
+                g.app_flavor == AppFlavor::Datron4708
+            };
+            if let Err(msg) = validate_ac_flatness_config(&sw, is_datron) {
                 return write_json(
                     &mut stream,
                     400,
@@ -3527,7 +3628,11 @@ fn handle_http_connection(
                         r#"{"error":"Wideband (WBV) sweep requires Fluke 5790A/B reference meter"}"#,
                     );
                 }
-                if let Err(msg) = validate_ac_flatness_config(sw) {
+                let is_datron = {
+                    let g = shared.read().unwrap_or_else(|e| e.into_inner());
+                    g.app_flavor == AppFlavor::Datron4708
+                };
+                if let Err(msg) = validate_ac_flatness_config(sw, is_datron) {
                     return write_json(
                         &mut stream,
                         400,
@@ -4397,10 +4502,17 @@ fn validate_config_update_limits(
     Ok(())
 }
 
-fn validate_ac_flatness_config(sw: &pandora_core::AcFlatnessSweepConfig) -> Result<(), String> {
+fn validate_ac_flatness_config(
+    sw: &pandora_core::AcFlatnessSweepConfig,
+    is_datron: bool,
+) -> Result<(), String> {
     let is_wbv = sw.is_wideband();
     let max_amp = if is_wbv {
-        3.5
+        if is_datron {
+            10.0
+        } else {
+            3.5
+        }
     } else if sw.function.eq_ignore_ascii_case("ACI") {
         2.2
     } else if sw.ref_meter == LinearityRefMeter::Fluke5790A {
@@ -4983,8 +5095,9 @@ mod tests {
             body.len()
         );
         stream.write_all(req.as_bytes()).expect("write request");
-        let mut resp = String::new();
-        stream.read_to_string(&mut resp).expect("read response");
+        let mut raw_resp = Vec::new();
+        stream.read_to_end(&mut raw_resp).expect("read response");
+        let resp = String::from_utf8_lossy(&raw_resp);
         let (hdrs, resp_body) = resp.split_once("\r\n\r\n").expect("HTTP CRLF split");
         let status_line = hdrs.lines().next().unwrap_or("");
         let code = status_line
@@ -4998,9 +5111,14 @@ mod tests {
     #[test]
     fn web_security_salted_sha256_pin_hash_verify_and_clear() {
         let mut sec = WebSecurityConfig::default();
-        // Default port 6380, auto-start OFF by default on launch, with factory-default PIN "901" (and "0901" alias)
+        // Default port 6380, auto-start OFF by default on launch, and no PIN set by default
         assert!(!sec.enabled);
         assert_eq!(sec.bind_addr, "127.0.0.1:6380");
+        assert!(!sec.has_pin());
+        assert!(!sec.is_using_default_pin());
+        assert!(sec.verify_pin(""));
+
+        sec.reset_default_pin();
         assert!(sec.has_pin());
         assert!(sec.is_using_default_pin());
         assert!(sec.verify_pin("901"));
@@ -5387,25 +5505,45 @@ mod tests {
     }
 
     #[test]
-    fn non_loopback_bind_refused_with_default_or_unset_pin() {
+    fn non_loopback_bind_allowed_with_unset_or_default_pin() {
         let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
         let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(
             AppFlavor::Study3458a,
             true,
         )));
 
-        // Default PIN (901) must refuse non-loopback bind
-        let err = spawn_web_server("0.0.0.0:6380", shared.clone(), channels.clone())
-            .err()
-            .expect("should refuse 0.0.0.0 with default PIN");
-        assert!(err.contains("Refusing non-loopback bind"));
+        // As installed (no PIN): 0.0.0.0 bind succeeds and state/control routes work without sign-in
+        assert!(!shared.read().unwrap().security.has_pin());
+        let mut srv = spawn_web_server("0.0.0.0:0", shared.clone(), channels.clone())
+            .expect("0.0.0.0 bind with unset PIN must succeed");
+        let port = srv
+            .bound_addr
+            .rsplit_once(':')
+            .expect("bound port")
+            .1
+            .to_string();
+        let local_addr = format!("127.0.0.1:{port}");
+        let (c_state, st_json) = raw_http_call(&local_addr, "GET", "/api/state", None, "");
+        assert_eq!(c_state, 200);
+        assert!(st_json.contains(r#""pin_required":false"#));
+        srv.stop();
 
-        // Unset PIN must also refuse non-loopback bind
-        shared.write().unwrap().security.clear_pin();
-        let err2 = spawn_web_server("0.0.0.0:6380", shared, channels)
-            .err()
-            .expect("should refuse 0.0.0.0 with unset PIN");
-        assert!(err2.contains("Refusing non-loopback bind"));
+        // Factory PIN (901) also allows 0.0.0.0 bind, and enforces PIN on state/control routes
+        shared.write().unwrap().security.reset_default_pin();
+        let mut srv2 = spawn_web_server("0.0.0.0:0", shared.clone(), channels)
+            .expect("0.0.0.0 bind with factory PIN must succeed");
+        let port2 = srv2
+            .bound_addr
+            .rsplit_once(':')
+            .expect("bound port")
+            .1
+            .to_string();
+        let local_addr2 = format!("127.0.0.1:{port2}");
+        let (c_unauth, _) = raw_http_call(&local_addr2, "GET", "/api/state", None, "");
+        assert_eq!(c_unauth, 401, "configured PIN must lock /api/state");
+        let (c_emg, _) = raw_http_call(&local_addr2, "POST", "/api/emergency-standby", None, "{}");
+        assert_eq!(c_emg, 200, "emergency standby remains PIN-free");
+        srv2.stop();
     }
 
     #[test]
@@ -5496,7 +5634,7 @@ mod tests {
     }
 
     #[test]
-    fn post_mcp_http_enforces_pin_on_mutating_tools_and_allows_readonly_and_standby() {
+    fn post_mcp_http_enforces_pin_on_state_and_control_tools_and_allows_standby() {
         let (channels, cmd_rx, _ev_tx) = EngineChannels::dummy();
         let shared = Arc::new(RwLock::new(SharedWebSnapshot::new(
             AppFlavor::Cal57xx,
@@ -5507,21 +5645,27 @@ mod tests {
         let mut srv = spawn_web_server("127.0.0.1:0", shared, channels).expect("spawn web server");
         let url = format!("http://{}/mcp", srv.bound_addr);
 
-        let post_mcp = |pin: Option<&str>, body: serde_json::Value| -> serde_json::Value {
+        let post_mcp = |pin: Option<&str>, body: serde_json::Value| -> (u16, serde_json::Value) {
             let mut req = ureq::post(&url).set("Content-Type", "application/json");
             if let Some(p) = pin {
                 req = req.set("X-Pandora-Pin", p);
             }
-            let text = req
-                .send_string(&body.to_string())
-                .unwrap()
-                .into_string()
-                .unwrap();
-            serde_json::from_str(&text).unwrap()
+            match req.send_string(&body.to_string()) {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let text = resp.into_string().unwrap();
+                    (status, serde_json::from_str(&text).unwrap())
+                }
+                Err(ureq::Error::Status(status, resp)) => {
+                    let text = resp.into_string().unwrap();
+                    (status, serde_json::from_str(&text).unwrap())
+                }
+                Err(e) => panic!("unexpected HTTP transport error: {e}"),
+            }
         };
 
-        // 1. `initialize` and `pandora_get_status` succeed WITHOUT PIN!
-        let init_resp = post_mcp(
+        // 1. Protocol handshake (`initialize`) succeeds WITHOUT PIN!
+        let (status, init_resp) = post_mcp(
             None,
             serde_json::json!({
                 "jsonrpc": "2.0",
@@ -5530,24 +5674,41 @@ mod tests {
                 "params": { "protocolVersion": "2024-11-05" }
             }),
         );
+        assert_eq!(status, 200);
         assert_eq!(
             init_resp["result"]["serverInfo"]["name"],
             serde_json::json!("Pandora-57xx")
         );
 
-        let st_resp = post_mcp(
-            None,
-            serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": { "name": "pandora_get_status", "arguments": {} }
-            }),
-        );
-        assert_eq!(st_resp["result"]["isError"], serde_json::json!(false));
+        // 2. Every state-reading MCP tool WITHOUT PIN returns HTTP 401 and JSON-RPC -32001!
+        for (idx, tool) in [
+            "pandora_get_status",
+            "pandora_get_results",
+            "pandora_get_bus_events",
+            "pandora_cal72_get_slots",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (st, resp) = post_mcp(
+                None,
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 10 + idx,
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": {} }
+                }),
+            );
+            assert_eq!(st, 401, "expected HTTP 401 for unauthenticated {tool}");
+            assert_eq!(
+                resp["error"]["code"],
+                serde_json::json!(-32001),
+                "expected JSON-RPC -32001 for unauthenticated {tool}"
+            );
+        }
 
-        // 2. Mutating tool `pandora_configure_endpoint` WITHOUT PIN returns JSON-RPC error -32001!
-        let locked_resp = post_mcp(
+        // 3. Mutating tool `pandora_configure_endpoint` WITHOUT PIN returns HTTP 401 + -32001!
+        let (st, locked_resp) = post_mcp(
             None,
             serde_json::json!({
                 "jsonrpc": "2.0",
@@ -5559,10 +5720,23 @@ mod tests {
                 }
             }),
         );
+        assert_eq!(st, 401);
         assert_eq!(locked_resp["error"]["code"], serde_json::json!(-32001));
 
-        // 3. Mutating tool WITH `X-Pandora-Pin: 7391` succeeds!
-        let unlocked_resp = post_mcp(
+        // 4. State-reading AND mutating tools WITH `X-Pandora-Pin: 7391` succeed with HTTP 200!
+        let (st, status_authed) = post_mcp(
+            Some("7391"),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 40,
+                "method": "tools/call",
+                "params": { "name": "pandora_get_status", "arguments": {} }
+            }),
+        );
+        assert_eq!(st, 200);
+        assert_eq!(status_authed["result"]["isError"], serde_json::json!(false));
+
+        let (st, unlocked_resp) = post_mcp(
             Some("7391"),
             serde_json::json!({
                 "jsonrpc": "2.0",
@@ -5574,10 +5748,11 @@ mod tests {
                 }
             }),
         );
+        assert_eq!(st, 200);
         assert_eq!(unlocked_resp["result"]["isError"], serde_json::json!(false));
 
-        // 4. `pandora_emergency_standby` ALWAYS succeeds even without PIN!
-        let stby_resp = post_mcp(
+        // 5. `pandora_emergency_standby` ALWAYS succeeds even without PIN!
+        let (st, stby_resp) = post_mcp(
             None,
             serde_json::json!({
                 "jsonrpc": "2.0",
@@ -5586,6 +5761,7 @@ mod tests {
                 "params": { "name": "pandora_emergency_standby", "arguments": {} }
             }),
         );
+        assert_eq!(st, 200);
         assert_eq!(stby_resp["result"]["isError"], serde_json::json!(false));
         let received_cmd = cmd_rx
             .recv_timeout(Duration::from_secs(1))
@@ -7211,10 +7387,21 @@ mod tests {
         assert!(WEB_UI_HTML.contains("function sampleCal72(p)"));
         assert!(WEB_UI_HTML.contains("id=\"drift-gate-host\""));
 
-        // 5. Favicon returns 204 (not refused/404), AC flatness/wideband use 8 decimals, Fluke model not duplicated (3.3, 3.4)
-        let (c_fav, _) = raw_http_call(&addr, "GET", "/favicon.ico", None, "");
-        assert_eq!(c_fav, 204);
-        assert!(WEB_UI_HTML.contains("link rel=\"icon\" href=\"data:,\""));
+        // 5. Favicon & branding assets return 200 with embedded ICO/SVG (no CSP-blocked data:,),
+        //    refused config saves show an error message (2.13), AC flatness/wideband use 8 decimals, Fluke model not duplicated (3.3, 3.4)
+        let (c_fav, fav_body) = raw_http_call(&addr, "GET", "/favicon.ico", None, "");
+        assert_eq!(c_fav, 200);
+        assert!(!fav_body.is_empty());
+        let (c_svg, svg_body) = raw_http_call(&addr, "GET", "/assets/icon.svg", None, "");
+        assert_eq!(c_svg, 200);
+        assert!(svg_body.contains("<svg"));
+        let (c_logo, logo_body) = raw_http_call(&addr, "GET", "/assets/logo-dark.svg", None, "");
+        assert_eq!(c_logo, 200);
+        assert!(logo_body.contains("<svg"));
+        assert!(WEB_UI_HTML.contains("link rel=\"icon\" href=\"/favicon.ico\""));
+        assert!(WEB_UI_HTML.contains("href=\"/assets/icon.svg\""));
+        assert!(!WEB_UI_HTML.contains("link rel=\"icon\" href=\"data:,\""));
+        assert!(WEB_UI_HTML.contains("Save refused: "));
         assert!(WEB_UI_HTML.contains("function formatFlukeModel(raw)"));
         assert!(WEB_UI_HTML.contains("Number(r.measured_mean||0).toFixed(8)"));
 
@@ -7244,6 +7431,300 @@ mod tests {
         assert_eq!(mcp_state.activity_log.front().unwrap().2, "delta-2");
         assert_eq!(mcp_state.activity_log[1].2, "delta-1");
 
+        srv.stop();
+    }
+
+    #[test]
+    fn hv_prompt_card_and_number_box_limits_match_desktop_on_57xx_and_datron() {
+        let (mut srv, shared, cmd_rx) = spawn_unlocked_test_server();
+        let addr = srv.bound_addr.clone();
+
+        // ConfirmHighVoltage web UI card exposes desktop-matching PROCEED / Skip > 100 V Points / ABORT buttons
+        assert!(WEB_UI_HTML.contains("PROCEED (Unlock &gt; 100 V)"));
+        assert!(WEB_UI_HTML.contains("Skip &gt; 100 V Points"));
+        assert!(WEB_UI_HTML.contains("onclick=\"resolveGate('abort', null)\">ABORT</button>"));
+
+        // Skip > 100 V Points resolves ConfirmHighVoltage with SkipStep without unlocking HV
+        {
+            let mut g = shared.write().unwrap();
+            g.run_config.allow_hv_above_100v = false;
+            g.pending_gate = Some((
+                51,
+                OperatorGate::ConfirmHighVoltage {
+                    max_voltage_v: 1000.0,
+                    function: "DCV".into(),
+                },
+            ));
+        }
+        let seq = seq_of(&shared);
+        let (c_skip, b_skip) = raw_http_call_seq(
+            &addr,
+            "/api/gate/resolve",
+            None,
+            Some(seq),
+            r#"{"gate_id":51,"decision":"skip"}"#,
+        );
+        assert_eq!(c_skip, 200, "{b_skip}");
+        assert!(!shared.read().unwrap().run_config.allow_hv_above_100v);
+        assert!(matches!(
+            cmd_rx(200),
+            Some(EngineCommand::ResolveGate {
+                gate_id: 51,
+                decision: GateDecision::SkipStep
+            })
+        ));
+
+        // ABORT resolves ConfirmHighVoltage with AbortToStandby without requiring control_seq
+        {
+            let mut g = shared.write().unwrap();
+            g.pending_gate = Some((
+                52,
+                OperatorGate::ConfirmHighVoltage {
+                    max_voltage_v: 1000.0,
+                    function: "ACV".into(),
+                },
+            ));
+        }
+        let (c_abort, b_abort) = raw_http_call(
+            &addr,
+            "POST",
+            "/api/gate/resolve",
+            None,
+            r#"{"gate_id":52,"decision":"abort"}"#,
+        );
+        assert_eq!(c_abort, 200, "{b_abort}");
+        assert!(matches!(
+            cmd_rx(200),
+            Some(EngineCommand::ResolveGate {
+                gate_id: 52,
+                decision: GateDecision::AbortToStandby
+            })
+        ));
+
+        // Web UI AC flatness/WBV HTML enforces desktop min/max attributes on all 13 boxes
+        for snippet in [
+            r#"id="${pfx}-a0" type="number" min="0.00001" max="${maxAmp}""#,
+            r#"id="${pfx}-a1" type="number" min="0.00001" max="${maxAmp}""#,
+            r#"id="${pfx}-ax" type="number" min="0.00001" max="${maxAmp}""#,
+            r#"id="${pfx}-f0" type="number" min="10" max="${maxFreq}""#,
+            r#"id="${pfx}-f1" type="number" min="10" max="${maxFreq}""#,
+            r#"id="${pfx}-fpts" type="number" min="2" max="200""#,
+            r#"id="${pfx}-fstep" type="number" min="1" max="${maxFreq}""#,
+            r#"id="${pfx}-refa" type="number" min="0.00001" max="${maxAmp}""#,
+            r#"id="${pfx}-reff" type="number" min="10" max="${maxFreq}""#,
+            r#"id="${pfx}-soak" type="number" min="0" max="600""#,
+            r#"id="${pfx}-samp" type="number" min="1" max="100000""#,
+            r#"id="${pfx}-rej" type="number" min="0" max="99999""#,
+            r#"id="${pfx}-aper" type="number" min="0.0000005" max="1""#,
+        ] {
+            assert!(
+                WEB_UI_HTML.contains(snippet),
+                "Missing expected desktop-aligned input bounds in web_ui.html: {snippet}"
+            );
+        }
+
+        // Server validation matches desktop limits including Datron WBV 10 V vs Fluke WBV 3.5 V
+        let wbv = pandora_core::AcFlatnessSweepConfig {
+            function: "WBV".to_string(),
+            ref_meter: LinearityRefMeter::Fluke5790A,
+            amp_start: 8.0,
+            amp_stop: 8.0,
+            ref_amp: 8.0,
+            ..Default::default()
+        };
+        assert!(validate_ac_flatness_config(&wbv, true).is_ok());
+        assert!(validate_ac_flatness_config(&wbv, false).is_err());
+
+        let mut bad_pts = pandora_core::AcFlatnessSweepConfig {
+            freq_log_points: 201,
+            ..Default::default()
+        };
+        assert!(validate_ac_flatness_config(&bad_pts, false).is_err());
+        bad_pts.freq_log_points = 1;
+        assert!(validate_ac_flatness_config(&bad_pts, false).is_err());
+
+        let bad_samp = pandora_core::AcFlatnessSweepConfig {
+            samples_per_step: 100_001,
+            ..Default::default()
+        };
+        assert!(validate_ac_flatness_config(&bad_samp, false).is_err());
+
+        let bad_soak = pandora_core::AcFlatnessSweepConfig {
+            soak_secs: 601.0,
+            ..Default::default()
+        };
+        assert!(validate_ac_flatness_config(&bad_soak, false).is_err());
+
+        srv.stop();
+    }
+
+    #[test]
+    fn cal72_web_csv_and_deep_use_full_lossless_disk_history_when_ram_is_compacted() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pandora_web_cal72_lossless_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let csv_path = tmp_dir.join("slot_1_cal72.csv");
+
+        let base_ts = chrono::Utc::now() - chrono::Duration::hours(200);
+        let all_samples: Vec<Cal72Sample> = (0..200usize)
+            .map(|i| Cal72Sample {
+                timestamp_utc: base_ts + chrono::Duration::hours(i as i64),
+                elapsed_hours: i as f64,
+                slot_id: "slot_1".into(),
+                meter_id: "HP3458A".into(),
+                event_kind: "PASSIVE".into(),
+                temp_c: 35.0 + (i % 5) as f64 * 0.2,
+                temp_imputed: false,
+                cal72: 0.9977 + (i as f64) * 1e-9,
+                cal72_ppm: (i as f64) * 0.001,
+                cal73: None,
+                cal_40k_ohm: None,
+                cal_7v_ref: None,
+                calnum: Some(42),
+                dcv_mean_v: None,
+                rms_noise_ppm: None,
+                allan_dev_ppm: None,
+                nplc1_vs_100_ppm: None,
+                err_codes: String::new(),
+                extra_constants: std::collections::BTreeMap::new(),
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
+                calstr: String::new(),
+                annotation: None,
+            })
+            .collect();
+        pandora_core::write_all_samples_csv(&csv_path, &all_samples).unwrap();
+
+        let compacted: Vec<Cal72Sample> =
+            all_samples[..pandora_core::MAX_IN_MEMORY_CAL72_SAMPLES].to_vec();
+        let mut analysis = analyze_slot_with_limit("slot_1", &compacted, 0.43);
+        analysis.sample_count = all_samples.len();
+
+        let (mut srv, shared, _cmd_rx) = spawn_unlocked_test_server();
+        let addr = srv.bound_addr.clone();
+        {
+            let mut g = shared.write().unwrap();
+            let slot_id = g.cal72_slots[0].slot_id.clone();
+            g.apply_engine_event(&EngineEvent::Cal72SlotUpdated {
+                slot_id,
+                csv_path: csv_path.clone(),
+                samples: compacted.clone(),
+                analysis,
+            });
+        }
+
+        // WebMcpSync must report the full monotonic sample_count (200), not the 128 RAM cap
+        use pandora_core::mcp::McpStateSync;
+        let mut mcp_state = pandora_core::mcp::McpTrackedState::new(
+            pandora_core::CalibratorFamily::Fluke5700A,
+            true,
+        );
+        WebMcpSync(Arc::clone(&shared)).pull_into(&mut mcp_state);
+        assert_eq!(mcp_state.cal72_slots[0].sample_count, 200);
+        assert_eq!(
+            shared.read().unwrap().cal72_slots[0].samples.len(),
+            pandora_core::MAX_IN_MEMORY_CAL72_SAMPLES
+        );
+
+        // GET /api/csv/0 serves all 200 lossless rows from disk
+        let (status, csv_body) = raw_http_call(&addr, "GET", "/api/csv/0", None, "");
+        assert_eq!(status, 200);
+        let data_lines = csv_body
+            .lines()
+            .filter(|l| {
+                let t = l.trim();
+                !t.is_empty() && !t.starts_with('#') && !t.starts_with("timestamp_utc")
+            })
+            .count();
+        assert_eq!(data_lines, 200);
+
+        // POST /api/deep analyzes all 200 lossless rows from disk
+        let deep_req = serde_json::json!({
+            "slot_idx": 0,
+            "mode": "full",
+            "param_a": 0.0,
+            "param_b": 0.0,
+            "rezero": false,
+            "ref_temp_c": 35.0,
+            "iso_target_c": 35.0,
+            "iso_tol_c": 0.5,
+            "constant_key": "CAL72",
+            "compensate_ltz_steps": false
+        })
+        .to_string();
+        let (status, deep_body) = raw_http_call(&addr, "POST", "/api/deep", None, &deep_req);
+        assert_eq!(status, 200, "deep body: {deep_body}");
+        let deep_json: serde_json::Value = serde_json::from_str(&deep_body).unwrap();
+        assert_eq!(deep_json["total_session_samples"].as_u64(), Some(200));
+
+        srv.stop();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn web_ui_table_columns_and_captions_match_desktop_parity() {
+        // 1. Desktop-matching table headers in web_ui.html
+        for expected in [
+            "<th>Function</th><th>Test Point</th><th>Cal Range</th><th>Error</th><th>DMM Uncert.</th><th>UUT Spec</th><th>Verdict</th><th>% Total</th><th>Total Uncertainty</th><th>TUR</th><th>Calibrator Output</th><th>Standard Reading</th><th>Temp (°C)</th><th>RH (%)</th><th>Press (hPa)</th><th>Flags / Notes</th><th>Annotation</th>",
+            "<th>Value</th><th>Unit</th><th>Freq (Hz)</th><th>Detector</th><th>Sense</th><th>NPLC / APER(s)</th><th>Soak (s)</th><th>Ref Unc (ppm)</th><th>DMM Range</th><th>Samples</th><th>Reject</th><th>Retries</th><th>Gate</th><th>Action</th>",
+            "<th>Seq #</th><th>Timestamp</th><th>Instrument</th><th>Gateway / Host</th><th>Interface / Bus</th><th>PAD</th><th>Direction</th><th>Duration</th><th>Payload</th>",
+            "<th>UTC Timestamp</th><th>Hours</th><th>Event</th><th>TEMP?</th><th>Lab THP</th><th>CAL? 72</th><th>Δ (ppm)</th><th>CAL? 1,1 (40kΩ)</th><th>CAL? 2,1 (7V)</th><th>Noise RMS</th><th>NPLC 1-100</th><th>CALSTR?</th><th>Errors</th><th>Annotation</th>",
+        ] {
+            assert!(
+                WEB_UI_HTML.contains(expected),
+                "web_ui.html missing desktop-parity table headers: {expected}"
+            );
+        }
+
+        // 2. Desktop-matching captions in web_ui.html
+        for caption in [
+            "Connect &amp; Verify All Instruments",
+            "Release Instruments to Local Control",
+            "Archive Current Results &amp; Start Fresh Session",
+            "Unlock High-Voltage Output (&gt; 42 V up to 1100 V)",
+            "Open Help Manual",
+            "ppm/d Limit Cone",
+            "id=\"cfg-reads\"",
+            "/> reads</label>",
+        ] {
+            assert!(
+                WEB_UI_HTML.contains(caption),
+                "web_ui.html missing desktop-parity caption: {caption}"
+            );
+        }
+
+        // 3. /api/state exposes cal72_drift_limit_ppm_per_day and 11-column bus_events_tail rows
+        let (mut srv, shared, _cmd_rx) = spawn_unlocked_test_server();
+        let addr = srv.bound_addr.clone();
+        {
+            let mut g = shared.write().unwrap();
+            g.apply_engine_event(&EngineEvent::Bus(BusEvent {
+                seq: 42,
+                timestamp: Utc::now(),
+                backend: "vxi11:192.0.2.10/gpib0:22".to_string(),
+                target: "HP3458A".to_string(),
+                direction: pandora_transport::BusDirection::Tx,
+                payload: "TEMP?".to_string(),
+                eoi: true,
+                stb: None,
+                elapsed_us: 1250,
+            }));
+        }
+        let (code, body) = raw_http_call(&addr, "GET", "/api/state", None, "");
+        assert_eq!(code, 200);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(v["cal72_drift_limit_ppm_per_day"].as_f64().is_some());
+        let row = v["bus_events_tail"][0].as_array().unwrap();
+        assert_eq!(row.len(), 11);
+        assert_eq!(row[0], "HP3458A");
+        assert_eq!(row[1], "TX");
+        assert_eq!(row[2], "TEMP?");
+        assert_eq!(row[4], 42);
+        assert_eq!(row[10], "1.25 ms");
         srv.stop();
     }
 }
