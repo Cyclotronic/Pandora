@@ -10,19 +10,21 @@ use crate::characterization::ppa_web::{
     SharedPpaState,
 };
 pub use crate::cli::{
-    parse_endpoint_spec, parse_smu_family, parse_topology, PpaCliAction, PpaCliArgs,
+    format_endpoint_spec, parse_endpoint_spec, parse_smu_family, parse_topology, PpaCliAction,
+    PpaCliArgs,
 };
-use pandora_core::vi_tracer::{ManualBusOpKind, ViTestTopology};
+use pandora_core::vi_tracer::{ManualBusOpKind, SweepScale, ViTestTopology, ViTracerConfig};
 use pandora_core::LogLevel;
 use pandora_datavisualization::Cell;
 use pandora_instruments::smu::sim_dut::SimDutProfile;
-use pandora_instruments::smu::SmuFamily;
+use pandora_instruments::smu::{SmuFamily, SmuSenseMode, SmuSourceMode};
 use pandora_instruments::HardwareStateCertainty;
 use pandora_transport::{BusDirection, EndpointConfig};
 use pandora_tui::{
-    is_interactive_tty, map_key_event, poll_key_event, render_app_frame, HardwareBadgeKind,
-    HeaderStatus, LogEntryView, ReadoutCard, ReadoutRole, SparklineSeries, TerminalSession,
-    TuiAction, TuiFrameModel, TuiPalette, TuiShellState, TuiTableColumn, TuiTableModel,
+    is_interactive_tty, map_key_event, poll_key_event, render_app_frame, ConfigField,
+    ConfigFormEvent, HardwareBadgeKind, HeaderStatus, LogEntryView, ReadoutCard, ReadoutRole,
+    SparklineSeries, TerminalSession, TuiAction, TuiFrameModel, TuiPalette, TuiShellState,
+    TuiTableColumn, TuiTableModel,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -400,7 +402,7 @@ pub fn run_ppa_headless_daemon(opts: &PpaCliOptions) -> Result<(), String> {
     cfg.web_security.enabled = web_enabled;
     cfg.web_security.bind_addr = bind.clone();
 
-    let rt = Arc::new(PpaRuntime::spawn(cfg, cfg_path));
+    let rt = Arc::new(PpaRuntime::spawn(cfg, cfg_path.clone()));
     let server = PpaWebServer::start(Arc::clone(&rt), &bind)?;
     println!("{}", characterization_window_title());
     println!(
@@ -1103,6 +1105,8 @@ pub fn build_ppa_tui_frame(state: &SharedPpaState, web_url: Option<&str>) -> Tui
         })
         .collect();
 
+    let config_fields = build_ppa_config_fields(&state.config);
+
     TuiFrameModel {
         header,
         status_banner: state.status_banner.clone(),
@@ -1111,7 +1115,474 @@ pub fn build_ppa_tui_frame(state: &SharedPpaState, web_url: Option<&str>) -> Tui
         sparklines,
         table,
         logs,
+        config_fields,
         extra_footer_hint: Some("[r] Sweep  [x] Stop".to_string()),
+    }
+}
+
+const PPA_SCALES: [SweepScale; 3] = [
+    SweepScale::Linear,
+    SweepScale::DualLinear,
+    SweepScale::Logarithmic,
+];
+
+/// Builds the full interactive `5:Config` form for `Pandora-PPA --tui`.
+pub fn build_ppa_config_fields(cfg: &ViTracerConfig) -> Vec<ConfigField> {
+    let fam_idx = SmuFamily::ALL
+        .iter()
+        .position(|f| *f == cfg.family)
+        .unwrap_or(0);
+    let top_idx = ViTestTopology::ALL
+        .iter()
+        .position(|t| *t == cfg.topology)
+        .unwrap_or(0);
+    let dut_idx = SimDutProfile::ALL
+        .iter()
+        .position(|d| *d == cfg.sim_dut)
+        .unwrap_or(0);
+    let p_mode_idx = usize::from(matches!(cfg.primary.source_mode, SmuSourceMode::Current));
+    let scale_idx = PPA_SCALES
+        .iter()
+        .position(|s| *s == cfg.primary.scale)
+        .unwrap_or(0);
+    let sense_idx = usize::from(matches!(
+        cfg.primary.sense_mode,
+        SmuSenseMode::FourWireKelvin
+    ));
+    let s_mode_idx = usize::from(matches!(cfg.secondary.source_mode, SmuSourceMode::Current));
+
+    vec![
+        ConfigField::section("Instrument & Topology"),
+        ConfigField::choice(
+            "ppa.family",
+            "SMU Family",
+            fam_idx,
+            SmuFamily::ALL
+                .iter()
+                .map(|f| f.short_label().to_string())
+                .collect(),
+            "Select SMU / Electrometer hardware family",
+        ),
+        ConfigField::choice(
+            "ppa.topology",
+            "Test Topology",
+            top_idx,
+            ViTestTopology::ALL
+                .iter()
+                .map(|t| t.label().to_string())
+                .collect(),
+            "Select 2-terminal, 3-terminal transistor, or Delta-Mode topology",
+        ),
+        ConfigField::choice(
+            "ppa.sim_dut",
+            "Simulated DUT Profile",
+            dut_idx,
+            SimDutProfile::ALL
+                .iter()
+                .map(|d| d.label().to_string())
+                .collect(),
+            "DUT model used when endpoint is Simulated",
+        ),
+        ConfigField::text(
+            "ppa.endpoint",
+            "Instrument Endpoint",
+            format_endpoint_spec(&cfg.endpoint),
+            "sim | visa:<RES> | vxi11:<HOST>[:INTF[:PAD]] | lxi-raw:<HOST>[:PORT] | prologix-eth:<HOST>:<PORT>:<PAD>",
+        ),
+        ConfigField::section("Primary Sweep Channel"),
+        ConfigField::number(
+            "ppa.p_ch",
+            "Primary Channel ID",
+            cfg.primary.channel_id as f64,
+            "",
+            1.0,
+            8.0,
+            1.0,
+            0,
+            "Physical SMU channel or HP 4142B slot number",
+        ),
+        ConfigField::choice(
+            "ppa.p_mode",
+            "Primary Source Mode",
+            p_mode_idx,
+            vec!["Voltage (V)".into(), "Current (A)".into()],
+            "Force Voltage / Measure Current, or Force Current / Measure Voltage",
+        ),
+        ConfigField::choice(
+            "ppa.p_scale",
+            "Sweep Scale",
+            scale_idx,
+            PPA_SCALES.iter().map(|s| s.label().to_string()).collect(),
+            "Linear, Dual/Hysteresis, or Logarithmic sweep spacing",
+        ),
+        ConfigField::number(
+            "ppa.p_start",
+            "Sweep Start",
+            cfg.primary.start,
+            "",
+            -1100.0,
+            1100.0,
+            0.1,
+            4,
+            "Primary sweep start value (V or A)",
+        ),
+        ConfigField::number(
+            "ppa.p_stop",
+            "Sweep Stop",
+            cfg.primary.stop,
+            "",
+            -1100.0,
+            1100.0,
+            0.1,
+            4,
+            "Primary sweep stop value (V or A)",
+        ),
+        ConfigField::number(
+            "ppa.p_points",
+            "Sweep Points",
+            cfg.primary.points as f64,
+            "pts",
+            2.0,
+            2001.0,
+            5.0,
+            0,
+            "Number of points per sweep trace (2..=2001)",
+        ),
+        ConfigField::number(
+            "ppa.p_comp",
+            "Primary Compliance",
+            cfg.primary.compliance_limit,
+            "",
+            1e-9,
+            1100.0,
+            0.01,
+            5,
+            "Primary compliance limit (A for V-source, V for I-source)",
+        ),
+        ConfigField::choice(
+            "ppa.p_sense",
+            "Sense Mode",
+            sense_idx,
+            vec!["2-Wire (Local)".into(), "4-Wire (Kelvin)".into()],
+            "2-wire local sense or 4-wire remote Kelvin sense",
+        ),
+        ConfigField::toggle(
+            "ppa.p_guard",
+            "Guard Enabled",
+            cfg.primary.guard_enabled,
+            "Enable driven guard output if supported by SMU",
+        ),
+        ConfigField::number(
+            "ppa.p_nplc",
+            "Integration NPLC",
+            cfg.primary.nplc,
+            "PLC",
+            0.01,
+            100.0,
+            0.5,
+            2,
+            "Power-line cycles per measurement point",
+        ),
+        ConfigField::number(
+            "ppa.p_settling",
+            "Settling Delay",
+            cfg.primary.settling_ms as f64,
+            "ms",
+            0.0,
+            60000.0,
+            5.0,
+            0,
+            "Wait time after stepping source before measuring",
+        ),
+        ConfigField::toggle(
+            "ppa.p_pulse",
+            "Pulse Mode",
+            cfg.primary.pulse_mode,
+            "Use pulsed sourcing to minimize DUT self-heating",
+        ),
+        ConfigField::number(
+            "ppa.p_pulse_ms",
+            "Pulse Width",
+            cfg.primary.pulse_width_ms,
+            "ms",
+            0.1,
+            1000.0,
+            1.0,
+            1,
+            "Pulse duration in milliseconds",
+        ),
+        ConfigField::section("Secondary Step / Bias Channel"),
+        ConfigField::toggle(
+            "ppa.s_enabled",
+            "Secondary Step Enabled",
+            cfg.secondary.enabled,
+            "Enable stepped base/gate channel for 3-terminal families",
+        ),
+        ConfigField::number(
+            "ppa.s_ch",
+            "Secondary Channel ID",
+            cfg.secondary.channel_id as f64,
+            "",
+            1.0,
+            8.0,
+            1.0,
+            0,
+            "Physical SMU channel for stepped bias",
+        ),
+        ConfigField::choice(
+            "ppa.s_mode",
+            "Secondary Source Mode",
+            s_mode_idx,
+            vec!["Voltage (V)".into(), "Current (A)".into()],
+            "Step Voltage (MOSFET/JFET gate) or Step Current (BJT base)",
+        ),
+        ConfigField::number(
+            "ppa.s_start",
+            "Step Start",
+            cfg.secondary.start,
+            "",
+            -200.0,
+            200.0,
+            0.1,
+            5,
+            "Initial bias value for secondary channel",
+        ),
+        ConfigField::number(
+            "ppa.s_step",
+            "Step Increment",
+            cfg.secondary.step,
+            "",
+            -200.0,
+            200.0,
+            0.1,
+            5,
+            "Step size between curves",
+        ),
+        ConfigField::number(
+            "ppa.s_count",
+            "Step Count",
+            cfg.secondary.count as f64,
+            "steps",
+            1.0,
+            50.0,
+            1.0,
+            0,
+            "Number of stepped curves in family",
+        ),
+        ConfigField::number(
+            "ppa.s_comp",
+            "Secondary Compliance",
+            cfg.secondary.compliance_limit,
+            "",
+            1e-9,
+            200.0,
+            0.01,
+            5,
+            "Secondary channel compliance limit",
+        ),
+        ConfigField::section("Safety & Web Server"),
+        ConfigField::toggle(
+            "ppa.hv_ack",
+            "Allow HV (>100 V)",
+            cfg.allow_hv_above_100v,
+            "Acknowledge high-voltage >100 V safety interlock",
+        ),
+        ConfigField::text(
+            "web.bind_addr",
+            "Web Bind Address",
+            cfg.web_security.bind_addr.clone(),
+            "ADDR:PORT for embedded PPA Web UI (default 0.0.0.0:6381)",
+        ),
+        ConfigField::text(
+            "web.set_pin",
+            "Set Web Control PIN",
+            if cfg.web_security.has_pin() {
+                "(PIN configured — Enter to change)"
+            } else {
+                "(no PIN — Enter to set)"
+            },
+            "Optional salted SHA-256 PIN protecting mutating Web actions",
+        ),
+        ConfigField::action(
+            "web.clear_pin",
+            "Clear Web Control PIN",
+            "Clear PIN",
+            "Remove configured Web Control PIN",
+        ),
+        ConfigField::section("Actions"),
+        ConfigField::action(
+            "action.save",
+            "Persist Configuration",
+            "Save to Local JSON (Ctrl+S)",
+            "Save Pandora-PPA configuration to disk",
+        ),
+        ConfigField::action(
+            "action.idn",
+            "Instrument Identity",
+            "Query *IDN?",
+            "Query *IDN? (and HP 4142B slots) on configured endpoint",
+        ),
+        ConfigField::action(
+            "action.run_sweep",
+            "Execute Sweep",
+            "Run I-V Sweep",
+            "Start parametric I-V sweep with current configuration",
+        ),
+    ]
+}
+
+fn apply_ppa_config_event(
+    ev: ConfigFormEvent,
+    rt: &Arc<PpaRuntime>,
+    cfg_path: &std::path::Path,
+    shell_state: &mut TuiShellState,
+) {
+    let mut cfg = rt.snapshot().config;
+    let mut mutate = true;
+    match ev {
+        ConfigFormEvent::Action { id } => {
+            mutate = false;
+            match id.as_str() {
+                "action.save" => match save_ppa_config_to(&cfg, cfg_path) {
+                    Ok(()) => {
+                        shell_state.config_state.dirty = false;
+                        let msg = format!("Saved PPA config to {}", cfg_path.display());
+                        shell_state.config_state.status_msg = msg.clone();
+                        shell_state.last_feedback = msg;
+                    }
+                    Err(e) => {
+                        let msg = format!("Save failed: {e}");
+                        shell_state.config_state.status_msg = msg.clone();
+                        shell_state.last_feedback = msg;
+                    }
+                },
+                "web.clear_pin" => {
+                    cfg.web_security.clear_pin();
+                    mutate = true;
+                    shell_state.config_state.status_msg =
+                        "Cleared Web Control PIN (Ctrl+S to save)".to_string();
+                }
+                "action.idn" => {
+                    rt.query_idn();
+                    shell_state.config_state.status_msg = "Queried *IDN?".to_string();
+                    shell_state.last_feedback = "Queried *IDN?".to_string();
+                }
+                "action.run_sweep" => match rt.start_sweep() {
+                    Ok(()) => {
+                        shell_state.config_state.status_msg = "Sweep started".to_string();
+                        shell_state.last_feedback = "Sweep started".to_string();
+                    }
+                    Err(e) => {
+                        shell_state.config_state.status_msg = format!("Cannot start: {e}");
+                        shell_state.last_feedback = shell_state.config_state.status_msg.clone();
+                    }
+                },
+                _ => {}
+            }
+        }
+        ConfigFormEvent::Toggle { id, value } => match id.as_str() {
+            "ppa.p_guard" => cfg.primary.guard_enabled = value,
+            "ppa.p_pulse" => cfg.primary.pulse_mode = value,
+            "ppa.s_enabled" => cfg.secondary.enabled = value,
+            "ppa.hv_ack" => cfg.allow_hv_above_100v = value,
+            _ => mutate = false,
+        },
+        ConfigFormEvent::Choice { id, index, .. } => match id.as_str() {
+            "ppa.family" => {
+                if let Some(&f) = SmuFamily::ALL.get(index) {
+                    cfg.family = f;
+                }
+            }
+            "ppa.topology" => {
+                if let Some(&t) = ViTestTopology::ALL.get(index) {
+                    cfg.topology = t;
+                }
+            }
+            "ppa.sim_dut" => {
+                if let Some(&d) = SimDutProfile::ALL.get(index) {
+                    cfg.sim_dut = d;
+                }
+            }
+            "ppa.p_mode" => {
+                cfg.primary.source_mode = if index == 1 {
+                    SmuSourceMode::Current
+                } else {
+                    SmuSourceMode::Voltage
+                };
+            }
+            "ppa.p_scale" => {
+                if let Some(&s) = PPA_SCALES.get(index) {
+                    cfg.primary.scale = s;
+                }
+            }
+            "ppa.p_sense" => {
+                cfg.primary.sense_mode = if index == 1 {
+                    SmuSenseMode::FourWireKelvin
+                } else {
+                    SmuSenseMode::TwoWire
+                };
+            }
+            "ppa.s_mode" => {
+                cfg.secondary.source_mode = if index == 1 {
+                    SmuSourceMode::Current
+                } else {
+                    SmuSourceMode::Voltage
+                };
+            }
+            _ => mutate = false,
+        },
+        ConfigFormEvent::Number { id, value } => match id.as_str() {
+            "ppa.p_ch" => cfg.primary.channel_id = value.round().clamp(1.0, 8.0) as u8,
+            "ppa.p_start" => cfg.primary.start = value,
+            "ppa.p_stop" => cfg.primary.stop = value,
+            "ppa.p_points" => cfg.primary.points = value.round().clamp(2.0, 2001.0) as usize,
+            "ppa.p_comp" => cfg.primary.compliance_limit = value,
+            "ppa.p_nplc" => cfg.primary.nplc = value,
+            "ppa.p_settling" => cfg.primary.settling_ms = value.round().clamp(0.0, 60000.0) as u32,
+            "ppa.p_pulse_ms" => cfg.primary.pulse_width_ms = value,
+            "ppa.s_ch" => cfg.secondary.channel_id = value.round().clamp(1.0, 8.0) as u8,
+            "ppa.s_start" => cfg.secondary.start = value,
+            "ppa.s_step" => cfg.secondary.step = value,
+            "ppa.s_count" => cfg.secondary.count = value.round().clamp(1.0, 50.0) as usize,
+            "ppa.s_comp" => cfg.secondary.compliance_limit = value,
+            _ => mutate = false,
+        },
+        ConfigFormEvent::Text { id, value } => match id.as_str() {
+            "ppa.endpoint" => match parse_endpoint_spec(&value) {
+                Ok(ep) => cfg.endpoint = ep,
+                Err(e) => {
+                    shell_state.config_state.status_msg = e.clone();
+                    shell_state.last_feedback = e;
+                    mutate = false;
+                }
+            },
+            "web.bind_addr" => {
+                if !value.is_empty() {
+                    cfg.web_security.bind_addr = value;
+                }
+            }
+            "web.set_pin" => {
+                if !value.is_empty() && !value.starts_with('(') {
+                    cfg.web_security.set_pin(&value);
+                } else {
+                    mutate = false;
+                }
+            }
+            _ => mutate = false,
+        },
+    }
+
+    if mutate {
+        match rt.update_config(cfg) {
+            Ok(()) => {
+                shell_state.config_state.dirty = true;
+                shell_state.last_feedback = "Updated PPA configuration".to_string();
+            }
+            Err(e) => {
+                shell_state.config_state.status_msg = format!("Config rejected: {e}");
+                shell_state.last_feedback = shell_state.config_state.status_msg.clone();
+            }
+        }
     }
 }
 
@@ -1139,7 +1610,7 @@ pub fn run_ppa_tui(opts: &PpaCliOptions) -> Result<(), String> {
         cfg.web_security.bind_addr = bind.clone();
     }
 
-    let rt = Arc::new(PpaRuntime::spawn(cfg, cfg_path));
+    let rt = Arc::new(PpaRuntime::spawn(cfg, cfg_path.clone()));
     let web_server = if web_enabled {
         Some(PpaWebServer::start(Arc::clone(&rt), &bind)?)
     } else {
@@ -1167,24 +1638,35 @@ pub fn run_ppa_tui(opts: &PpaCliOptions) -> Result<(), String> {
 
         match poll_key_event(Duration::from_millis(40)) {
             Ok(Some(key)) => {
-                let action = map_key_event(key);
-                if !shell_state.apply_action(action) {
-                    match action {
-                        TuiAction::Quit => break,
-                        TuiAction::EmergencyStandby => {
-                            rt.emergency_outputs_off();
-                            shell_state.last_feedback =
-                                "EMERGENCY OUTPUTS OFF dispatched".to_string();
+                let mut consumed = false;
+                if shell_state.active_tab == pandora_tui::TuiTab::Config && !shell_state.show_help {
+                    let fields = build_ppa_config_fields(&rt.snapshot().config);
+                    let (c, ev) = shell_state.config_state.handle_key(key, &fields);
+                    consumed = c;
+                    if let Some(cfg_ev) = ev {
+                        apply_ppa_config_event(cfg_ev, &rt, &cfg_path, &mut shell_state);
+                    }
+                }
+                if !consumed {
+                    let action = map_key_event(key);
+                    if !shell_state.apply_action(action) {
+                        match action {
+                            TuiAction::Quit => break,
+                            TuiAction::EmergencyStandby => {
+                                rt.emergency_outputs_off();
+                                shell_state.last_feedback =
+                                    "EMERGENCY OUTPUTS OFF dispatched".to_string();
+                            }
+                            TuiAction::StartOrRun => match rt.start_sweep() {
+                                Ok(()) => shell_state.last_feedback = "Sweep started".to_string(),
+                                Err(e) => shell_state.last_feedback = format!("Cannot start: {e}"),
+                            },
+                            TuiAction::Stop => {
+                                rt.stop_sweep();
+                                shell_state.last_feedback = "Stop requested".to_string();
+                            }
+                            _ => {}
                         }
-                        TuiAction::StartOrRun => match rt.start_sweep() {
-                            Ok(()) => shell_state.last_feedback = "Sweep started".to_string(),
-                            Err(e) => shell_state.last_feedback = format!("Cannot start: {e}"),
-                        },
-                        TuiAction::Stop => {
-                            rt.stop_sweep();
-                            shell_state.last_feedback = "Stop requested".to_string();
-                        }
-                        _ => {}
                     }
                 }
                 need_redraw = true;

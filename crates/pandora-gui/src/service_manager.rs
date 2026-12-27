@@ -227,6 +227,43 @@ pub fn detect_primary_lan_ipv4() -> Option<String> {
     }
 }
 
+/// Formats a bound web server address (`0.0.0.0:<port>`, `[::]:<port>`, or explicit `<ip>:<port>`)
+/// into a human-readable URL suitable for headless startup logs. When bound to all interfaces,
+/// displays the host's detected LAN IPv4 rather than `127.0.0.1`.
+pub fn format_reachable_web_url(bound_addr: &str) -> String {
+    let trimmed = bound_addr.trim();
+    if let Some(port) = trimmed
+        .strip_prefix("0.0.0.0:")
+        .or_else(|| trimmed.strip_prefix("[::]:"))
+    {
+        if let Some(lan_ip) = detect_primary_lan_ipv4() {
+            format!("http://{lan_ip}:{port} (all interfaces, bound {trimmed})")
+        } else {
+            format!("http://{trimmed} (all interfaces)")
+        }
+    } else {
+        format!("http://{trimmed}")
+    }
+}
+
+/// Compact reachable URL for space-constrained TUI headers (`http://<lan-ip>:<port>` when
+/// bound to all interfaces and a LAN IPv4 is available, otherwise `http://<bound_addr>`).
+pub fn format_compact_web_url(bound_addr: &str) -> String {
+    let trimmed = bound_addr.trim();
+    if let Some(port) = trimmed
+        .strip_prefix("0.0.0.0:")
+        .or_else(|| trimmed.strip_prefix("[::]:"))
+    {
+        if let Some(lan_ip) = detect_primary_lan_ipv4() {
+            format!("http://{lan_ip}:{port}")
+        } else {
+            format!("http://{trimmed}")
+        }
+    } else {
+        format!("http://{trimmed}")
+    }
+}
+
 /// Generates a complete, production-ready Linux `systemd` `.service` unit file for either
 /// `57xxCal` (`57xxcal.service`) or `3458aStudy` (`3458astudy.service`).
 pub fn generate_systemd_unit(spec: &ServiceInstallSpec) -> String {

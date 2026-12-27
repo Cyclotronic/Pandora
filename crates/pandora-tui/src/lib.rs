@@ -13,6 +13,7 @@
 pub use crossterm;
 pub use ratatui;
 
+pub mod config_form;
 pub mod logs;
 pub mod readouts;
 pub mod shell;
@@ -22,6 +23,9 @@ pub mod terminal;
 pub mod theme;
 pub mod widgets;
 
+pub use config_form::{
+    render_config_form, ConfigField, ConfigFieldKind, ConfigFormEvent, ConfigFormState,
+};
 pub use logs::{render_log_pane, LogEntryView, LogPaneState};
 pub use readouts::{render_readout_deck, ReadoutCard, ReadoutRole};
 pub use shell::{

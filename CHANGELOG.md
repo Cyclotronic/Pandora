@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.143] - 2026-12-27
+
+### Added
+- **Full Interactive `5:Config` Tab in `--tui` Across All Pandora Applications (`pandora-tui`, `pandora-gui`)**:
+  - Added a reusable schema-driven `ConfigFormState` / `ConfigField` widget (`crates/pandora-tui/src/config_form.rs`) and a fifth `5:Config` workspace tab supporting section grouping, boolean toggles, enumerated choice cycling, bounded numeric stepping, inline text/numeric editing (without colliding with global TUI hotkeys while preserving `Ctrl+E` Emergency Standby), and `Ctrl+S` persistence.
+  - Wired full live configuration and local JSON persistence (`*.local.json`) into `Pandora-3458A --tui` (poll mode, schedule interval, accelerated sim tick, auto-resume, 253-constant dump, drift limit, log directory, 10 V noise & NPLC 1/100 linearity probes, timeouts, per-slot enable/label/endpoint/VFD options, THP sensor, and web bind/PIN), `Pandora-PPA --tui` (SMU family, topology, sim DUT, endpoint, full primary sweep & secondary step channel parameters, HV interlock, and web bind/PIN), and `Pandora-Gateway --tui` (profile name/kind, simulated mode, host, HTTP port, GPIB/serial interfaces, timeout, E5810A/SICL-LAN extensions, and health poll interval).
+
+### Fixed
+- **Headless & `--tui` Web Server Reachability and LAN URL Reporting (`pandora-gui`)**:
+  - Updated `resolve_web_launch_policy` so legacy saved loopback bind addresses (`127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>`) in existing `*.local.json` files automatically upgrade to `0.0.0.0:<port>` in `--headless`, `--run-service`, and `--tui` modes unless the operator explicitly passes `--web 127.0.0.1:<port>` on the command line.
+  - Replaced misleading `http://127.0.0.1:<port>` startup and TUI header URLs with `format_reachable_web_url` / `format_compact_web_url` using `detect_primary_lan_ipv4()`, displaying the host's reachable LAN IPv4 address (`http://<lan-ip>:<port>`) whenever bound to `0.0.0.0:<port>` across `Pandora-3458A`, `Pandora-PPA`, and `Pandora-Gateway`.
+
 ## [0.6.142] - 2026-12-27
 
 ### Fixed

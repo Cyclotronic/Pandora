@@ -83,9 +83,54 @@ pub fn resolve_web_launch_policy(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let saved = saved_bind.map(str::trim).filter(|s| !s.is_empty());
-    let bind = cli_bind.or(saved).unwrap_or(default_bind).to_string();
+    let bind = if let Some(explicit) = cli_bind {
+        explicit.to_string()
+    } else if let Some(saved_addr) = saved {
+        // Legacy configs saved before all-interfaces default stored `127.0.0.1:<port>`.
+        // In Headless / Service / TUI modes, automatically upgrade a saved loopback bind to
+        // `0.0.0.0:<port>` when the app's default bind is all-interfaces so remote LAN browsers
+        // can reach headless hosts without manual config surgery. Operators who explicitly want
+        // loopback-only can pass `--web 127.0.0.1:<port>`.
+        let default_is_all =
+            default_bind.starts_with("0.0.0.0:") || default_bind.starts_with("[::]:");
+        let is_headless_like = matches!(
+            mode,
+            LaunchMode::Headless | LaunchMode::Service | LaunchMode::Tui
+        );
+        if is_headless_like && default_is_all {
+            if let Some(port) = extract_loopback_port(saved_addr) {
+                format!("0.0.0.0:{port}")
+            } else {
+                saved_addr.to_string()
+            }
+        } else {
+            saved_addr.to_string()
+        }
+    } else {
+        default_bind.to_string()
+    };
 
     Ok((enabled, bind))
+}
+
+fn extract_loopback_port(addr: &str) -> Option<&str> {
+    let trimmed = addr.trim();
+    let port = trimmed
+        .strip_prefix("127.0.0.1:")
+        .or_else(|| trimmed.strip_prefix("[::1]:"))
+        .or_else(|| {
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.starts_with("localhost:") {
+                Some(&trimmed["localhost:".len()..])
+            } else {
+                None
+            }
+        })?;
+    if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
+        Some(port)
+    } else {
+        None
+    }
 }
 
 /// Service control subcommands supported by the three metrology binaries.
@@ -763,6 +808,49 @@ pub fn parse_topology(raw: &str) -> Result<ViTestTopology, String> {
         _ => Err(format!(
             "Unknown topology '{raw}'. Valid: diode, zener, resistor, bjt, mosfet, jfet, delta."
         )),
+    }
+}
+
+/// Formats an [`EndpointConfig`] into the canonical compact CLI/TUI spec string accepted by
+/// [`parse_endpoint_spec`].
+pub fn format_endpoint_spec(ep: &EndpointConfig) -> String {
+    match ep {
+        EndpointConfig::Simulated { .. } => "sim".to_string(),
+        EndpointConfig::Visa { resource } => format!("visa:{resource}"),
+        EndpointConfig::Vxi11Lan {
+            host,
+            interface,
+            pad,
+            sad,
+        } => {
+            if let Some(s) = sad {
+                format!("vxi11:{host}:{interface}:{pad}:{s}")
+            } else {
+                format!("vxi11:{host}:{interface}:{pad}")
+            }
+        }
+        EndpointConfig::LxiRaw { host, port, .. } => {
+            if host.contains(':') {
+                format!("lxi-raw:[{host}]:{port}")
+            } else {
+                format!("lxi-raw:{host}:{port}")
+            }
+        }
+        EndpointConfig::LxiVxi11 { host, device } => {
+            if host.contains(':') {
+                format!("lxi-vxi11:[{host}]:{device}")
+            } else {
+                format!("lxi-vxi11:{host}:{device}")
+            }
+        }
+        EndpointConfig::PrologixEthernet {
+            host, port, pad, ..
+        } => {
+            format!("prologix-eth:{host}:{port}:{pad}")
+        }
+        EndpointConfig::PrologixUsb { port_name, pad, .. } => {
+            format!("prologix-usb:{port_name}:{pad}")
+        }
     }
 }
 
@@ -1727,5 +1815,58 @@ mod tests {
         );
         assert!(parse_endpoint_spec("lxi-vxi11:").is_err());
         assert!(parse_endpoint_spec("lxi-vxi11:192.0.2.10:").is_err());
+    }
+
+    #[test]
+    fn resolve_web_launch_policy_upgrades_legacy_loopback_in_headless_and_tui() {
+        let plain = CommonCliArgs::default();
+        // Legacy saved 127.0.0.1:6380 auto-upgrades to 0.0.0.0:6380 in Headless / Service / TUI
+        for mode in [LaunchMode::Headless, LaunchMode::Service, LaunchMode::Tui] {
+            assert_eq!(
+                resolve_web_launch_policy(mode, &plain, Some("127.0.0.1:6380"), "0.0.0.0:6380")
+                    .unwrap(),
+                (true, "0.0.0.0:6380".to_string())
+            );
+            assert_eq!(
+                resolve_web_launch_policy(mode, &plain, Some("localhost:6395"), "0.0.0.0:6380")
+                    .unwrap(),
+                (true, "0.0.0.0:6395".to_string())
+            );
+        }
+        // Explicit CLI --web 127.0.0.1:6380 is always respected
+        let explicit_local = CommonCliArgs {
+            web_enabled: true,
+            web_bind: Some("127.0.0.1:6380".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_web_launch_policy(
+                LaunchMode::Headless,
+                &explicit_local,
+                Some("0.0.0.0:6380"),
+                "0.0.0.0:6380",
+            )
+            .unwrap(),
+            (true, "127.0.0.1:6380".to_string())
+        );
+    }
+
+    #[test]
+    fn format_endpoint_spec_roundtrips_all_backends() {
+        let cases = [
+            "sim",
+            "visa:GPIB0::22::INSTR",
+            "vxi11:192.0.2.10:gpib0:22",
+            "vxi11:192.0.2.10:gpib0:22:3",
+            "lxi-raw:192.0.2.10:5025",
+            "lxi-vxi11:192.0.2.10:inst0",
+            "prologix-eth:192.0.2.20:1234:24",
+            "prologix-usb:COM4:22",
+        ];
+        for spec in cases {
+            let parsed = parse_endpoint_spec(spec).unwrap_or_else(|e| panic!("{spec}: {e}"));
+            let formatted = format_endpoint_spec(&parsed);
+            assert_eq!(formatted, spec);
+        }
     }
 }
