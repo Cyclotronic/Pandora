@@ -310,6 +310,7 @@ pub struct PrologixSession {
     pub sad: Option<u8>,
     pub link: Arc<Mutex<PrologixLinkState>>,
     pub monitor: BusMonitor,
+    post_timeout_mav_guard_until: Option<Instant>,
 }
 
 impl PrologixSession {
@@ -339,6 +340,7 @@ impl PrologixSession {
             sad,
             link,
             monitor,
+            post_timeout_mav_guard_until: None,
         })
     }
 
@@ -497,11 +499,105 @@ impl PrologixSession {
         }
     }
 
+    /// Best-effort IEEE-488.2 Serial Poll (`++spoll`) used by the post-timeout MAV guard.
+    /// Never modifies `desync_suspected` if the instrument or adapter does not support `++spoll`.
+    fn probe_stb_mav(&self) -> Option<u8> {
+        let mut link = self.link.lock();
+        if link.handle.drain_pending_input().is_err() {
+            return None;
+        }
+        if self.ensure_addr(&mut link).is_err() {
+            return None;
+        }
+        if link.handle.write_all(b"++spoll\n").is_err() {
+            return None;
+        }
+        let _ = link.handle.flush();
+        let res = self.read_line(&mut link, Duration::from_millis(120));
+        let restore_tmo =
+            Duration::from_millis(link.current_tmo_ms.unwrap_or(2000).max(500) as u64);
+        let _ = link
+            .handle
+            .set_timeouts(restore_tmo, Duration::from_secs(2));
+        res.ok().and_then(|s| s.parse::<u8>().ok())
+    }
+
+    /// Reads and discards one stale output message while MAV (`0x10`) is asserted.
+    fn drain_one_mav_reply(&self) -> Option<usize> {
+        let mut link = self.link.lock();
+        if self.ensure_addr(&mut link).is_err() {
+            return None;
+        }
+        if link.current_tmo_ms != Some(250) {
+            let _ = link.handle.write_all(b"++read_tmo_ms 250\n");
+            link.current_tmo_ms = Some(250);
+        }
+        if link.handle.write_all(b"++read eoi\n").is_err() {
+            return None;
+        }
+        let _ = link.handle.flush();
+        let mut out = Vec::new();
+        let res = self.read_until_eot_into(&mut link, Duration::from_millis(300), &mut out);
+        let restore_tmo =
+            Duration::from_millis(link.current_tmo_ms.unwrap_or(2000).max(500) as u64);
+        let _ = link
+            .handle
+            .set_timeouts(restore_tmo, Duration::from_secs(2));
+        res.ok().map(|()| out.len())
+    }
+
+    /// After a timeout + `clear()`, checks IEEE-488.2 STB MAV (`0x10`) before transmitting a
+    /// query so a late reply retained across `++clr` by a non-standard instrument is discarded
+    /// rather than returned as the next query's reply.
+    fn drain_pending_mav_if_guarded(&mut self) {
+        const IEEE488_STB_MAV: u8 = 0x10;
+        const MAX_MAV_DRAIN_READS: usize = 4;
+
+        let Some(until) = self.post_timeout_mav_guard_until else {
+            return;
+        };
+        if Instant::now() >= until {
+            self.post_timeout_mav_guard_until = None;
+            return;
+        }
+        if self.desync_suspected {
+            return;
+        }
+
+        for _ in 0..MAX_MAV_DRAIN_READS {
+            let Some(stb) = self.probe_stb_mav() else {
+                // Target or mock does not answer ++spoll; disable guard to avoid per-query delay.
+                self.post_timeout_mav_guard_until = None;
+                return;
+            };
+            if (stb & IEEE488_STB_MAV) == 0 {
+                return;
+            }
+            let Some(discarded) = self.drain_one_mav_reply() else {
+                return;
+            };
+            self.monitor.broadcast(BusEvent {
+                seq: 0,
+                timestamp: Utc::now(),
+                backend: "prologix".into(),
+                target: self.target_name.clone(),
+                direction: BusDirection::Clear,
+                payload: format!(
+                    "MAV drain: discarded stale post-timeout reply ({discarded} bytes)"
+                ),
+                eoi: true,
+                stb: Some(stb),
+                elapsed_us: 0,
+            });
+        }
+    }
+
     /// Sends Selected Device Clear (`++clr`), and optionally Interface Clear (`++ifc`) when
-    /// explicitly requested, then drains until the adapter has been quiet for at least 50 ms
-    /// (capped at 500 ms) and always restores normal link timeouts. Only clears `desync_suspected`
+    /// explicitly requested, then drains until the adapter has been quiet for at least 120 ms
+    /// (capped at 750 ms) and always restores normal link timeouts. Only clears `desync_suspected`
     /// if the clear command and quiet drain succeed without I/O errors.
     pub fn clear_with_ifc(&mut self, send_ifc: bool) -> Result<(), TransportError> {
+        let was_desync = self.desync_suspected;
         let mut link = self.link.lock();
         self.ensure_addr(&mut link)?;
 
@@ -569,6 +665,7 @@ impl PrologixSession {
             return Err(err);
         }
 
+        drop(link);
         self.desync_suspected = false;
         self.monitor.broadcast(BusEvent {
             seq: 0,
@@ -585,6 +682,10 @@ impl PrologixSession {
             stb: None,
             elapsed_us: start.elapsed().as_micros() as u64,
         });
+        if was_desync {
+            self.post_timeout_mav_guard_until = Some(Instant::now() + Duration::from_secs(10));
+            self.drain_pending_mav_if_guarded();
+        }
         Ok(())
     }
 
@@ -632,6 +733,10 @@ impl GpibSession for PrologixSession {
                 elapsed_us: 0,
             });
             return Err(e);
+        }
+
+        if !is_emergency {
+            self.drain_pending_mav_if_guarded();
         }
 
         let start = Instant::now();
@@ -1324,6 +1429,95 @@ mod tests {
         assert!(!sess.is_desync_suspected());
         let reply = sess.query("*IDN?", Duration::from_secs(1)).unwrap();
         assert_eq!(reply, "FRESH_AFTER_CLEAR");
+
+        drop(sess);
+        drop(pool);
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn prologix_post_timeout_mav_drain_discards_late_reply_retained_across_clear() {
+        use std::collections::VecDeque;
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let q_srv = queue.clone();
+
+        let srv = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            for _ in 0..7 {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+            }
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                let trimmed = line.trim();
+                if trimmed.starts_with("++spoll") {
+                    let has_data = !q_srv.lock().is_empty();
+                    let stb = if has_data { 0x10u8 } else { 0x00u8 };
+                    let _ = stream.write_all(format!("{stb}\r\n").as_bytes());
+                    let _ = stream.flush();
+                } else if trimmed.starts_with("++clr") {
+                    // Non-standard instrument: ignores device clear and keeps late reply timer!
+                } else if trimmed.starts_with("++read eoi") {
+                    let next = q_srv.lock().pop_front();
+                    if let Some(msg) = next {
+                        let _ = stream.write_all(format!("{msg}\r\n\x04").as_bytes());
+                        let _ = stream.flush();
+                    } else {
+                        thread::sleep(Duration::from_millis(160));
+                    }
+                } else if trimmed == "*IDN?" {
+                    let q_late = q_srv.clone();
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(260));
+                        q_late.lock().push_back("STALE_Q1_REPLY".into());
+                    });
+                } else if trimmed == "MEAS?" {
+                    q_srv.lock().push_back("REPLY_A".into());
+                } else if trimmed == "TEMP?" {
+                    q_srv.lock().push_back("REPLY_B".into());
+                }
+            }
+        });
+
+        let pool = SharedPrologixPool::new();
+        let cfg = EndpointConfig::PrologixEthernet {
+            host: "127.0.0.1".into(),
+            port,
+            pad: 9,
+            sad: None,
+        };
+        let link = pool.get_or_connect(&cfg).unwrap();
+        let mut sess = PrologixSession::new(
+            "LEGACY_INST".into(),
+            cfg,
+            WriteGateMode::ReadOnly,
+            link,
+            BusMonitor::new(),
+        )
+        .unwrap();
+
+        let err = sess.query("*IDN?", Duration::from_millis(80)).unwrap_err();
+        assert!(matches!(err, TransportError::Timeout(_)));
+        sess.clear().unwrap();
+
+        let r2 = sess.query("MEAS?", Duration::from_secs(1)).unwrap();
+        assert_eq!(r2, "REPLY_A");
+
+        // Wait until STALE_Q1_REPLY lands in the instrument output buffer (setting MAV).
+        thread::sleep(Duration::from_millis(250));
+
+        // Q3 must drain STALE_Q1_REPLY via MAV check before sending TEMP? and return REPLY_B.
+        let r3 = sess.query("TEMP?", Duration::from_secs(1)).unwrap();
+        assert_eq!(r3, "REPLY_B");
 
         drop(sess);
         drop(pool);

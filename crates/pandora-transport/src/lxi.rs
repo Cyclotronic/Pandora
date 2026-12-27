@@ -1,4 +1,17 @@
 //! Pure-Rust native Network LXI Raw TCP SCPI socket transport (`port 5025`).
+//!
+//! ## Protocol Limits on Post-Timeout Late Replies
+//!
+//! Raw TCP SCPI sockets (port 5025) have **no** out-of-band IEEE-488.2 Device Clear (`DCL`)
+//! and **no** IEEE-488.2 Status Byte (`read_stb` / MAV bit `0x10`). After a read timeout,
+//! `LxiRawSession` refuses subsequent queries until `clear()` is called; `clear()` closes and
+//! reconnects the TCP socket and drains any immediately flushed bytes for up to 150 ms of quiet
+//! time (750 ms maximum), and every `write()` drains any unread bytes already sitting in the
+//! socket receive buffer before transmitting. However, if a non-standard instrument shares a
+//! single reply queue across all TCP connections and emits a late reply *after* the reconnect
+//! quiet window has elapsed, raw TCP provides no protocol signal to distinguish that late reply
+//! from the response to a subsequent query. For instruments exhibiting that behaviour, prefer
+//! VXI-11 or GPIB (Prologix) where IEEE-488.2 `DCL` and `read_stb()` MAV (`0x10`) are available.
 
 use crate::gate::{check_gate, is_emergency_safe_command};
 use crate::journal::BusMonitor;

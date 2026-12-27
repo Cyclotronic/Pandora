@@ -7645,11 +7645,23 @@ pub fn lookup_fluke57xx_spec_with_booster(
         if mag < 0.5 {
             tbl.iter().find(|r| r.range_si == 0.0)?
         } else {
-            tbl.iter().filter(|r| r.range_si > 0.0).min_by(|a, b| {
-                let da = (mag / a.range_si).ln().abs();
-                let db = (mag / b.range_si).ln().abs();
-                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-            })?
+            // Select the smallest cardinal resistance range covering `mag` so points
+            // between cardinal rows (e.g. 60% of 1.9 MOhm or 19 MOhm) use the covering
+            // range's printed specification rather than snapping down to the lower row.
+            tbl.iter()
+                .filter(|r| r.range_si > 0.0 && mag <= r.range_si * 1.000_01)
+                .min_by(|a, b| {
+                    a.range_si
+                        .partial_cmp(&b.range_si)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .or_else(|| {
+                    tbl.iter().filter(|r| r.range_si > 0.0).max_by(|a, b| {
+                        a.range_si
+                            .partial_cmp(&b.range_si)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                })?
         }
     } else if is_ac {
         // When `use_5725a` is true, prefer 5725A rows for points covered by the amplifier
@@ -7913,5 +7925,32 @@ mod tests {
         )
         .unwrap();
         assert!((acv_5725a.total_ppm - (80.0 + 4.0e-3 / 1100.0 * 1e6)).abs() < 1e-6);
+
+        // 5720A resistance at 60% of 1.9 MOhm (1.14 MOhm) and 19 MOhm (11.4 MOhm), 90d, 95%:
+        // Must select the covering 1.9 MOhm (16 ppm) and 19 MOhm (39 ppm) ranges, not snap down
+        // to 1 MOhm (15 ppm) or 10 MOhm (31 ppm).
+        let ohm_1m9_60pct = lookup_fluke57xx_spec(
+            CalibratorFamily::Fluke5720A,
+            "OHM",
+            1.9e6 * 0.6,
+            0.0,
+            CalInterval::Days90,
+            SpecConfidence::Conf95,
+        )
+        .unwrap();
+        assert!((ohm_1m9_60pct.range_si - 1.9e6).abs() < 1.0);
+        assert!((ohm_1m9_60pct.total_ppm - 16.0).abs() < 1e-6);
+
+        let ohm_19m_60pct = lookup_fluke57xx_spec(
+            CalibratorFamily::Fluke5720A,
+            "OHM",
+            19.0e6 * 0.6,
+            0.0,
+            CalInterval::Days90,
+            SpecConfidence::Conf95,
+        )
+        .unwrap();
+        assert!((ohm_19m_60pct.range_si - 19.0e6).abs() < 1.0);
+        assert!((ohm_19m_60pct.total_ppm - 39.0).abs() < 1e-6);
     }
 }
