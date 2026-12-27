@@ -7696,7 +7696,7 @@ mod tests {
         assert_eq!(app2.cal72_interval_minutes, 240);
         assert_eq!(app2.cal72_slots[0].label, "3458A Primary Lab Ref");
         // Importing a portable bundle preserves local Web bind & Control PIN posture!
-        assert_eq!(app2.web_security.bind_addr, "127.0.0.1:6380");
+        assert_eq!(app2.web_security.bind_addr, "0.0.0.0:6380");
         assert!(!app2.web_security.has_pin());
 
         let _ = std::fs::remove_file(&tmp);

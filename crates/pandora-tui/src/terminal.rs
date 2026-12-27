@@ -12,8 +12,26 @@ use std::io::{self, IsTerminal, Stdout};
 use std::time::Duration;
 
 /// Returns `true` when both standard input and standard output are attached to an interactive TTY.
+///
+/// On Windows, also requires an attached console window (`GetConsoleWindow() != 0`) so processes
+/// launched with `CREATE_NO_WINDOW` (which receive a windowless hidden console) are treated as
+/// non-interactive rather than hanging silently in `--tui` mode.
 pub fn is_interactive_tty() -> bool {
-    io::stdin().is_terminal() && io::stdout().is_terminal()
+    if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        extern "system" {
+            fn GetConsoleWindow() -> isize;
+        }
+        // Safety: Read-only Win32 query returning the console HWND (non-zero for real consoles
+        // and ConPTY/Windows Terminal sessions; 0 for detached or CREATE_NO_WINDOW processes).
+        if unsafe { GetConsoleWindow() } == 0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// Polls for a single key press/repeat event up to `timeout`.

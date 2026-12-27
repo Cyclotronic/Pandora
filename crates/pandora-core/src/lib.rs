@@ -1261,7 +1261,7 @@ impl Default for WebSecurityConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            bind_addr: format!("127.0.0.1:{DEFAULT_WEB_PORT}"),
+            bind_addr: format!("0.0.0.0:{DEFAULT_WEB_PORT}"),
             pin_salt_hex: String::new(),
             pin_sha256_hex: None,
         }

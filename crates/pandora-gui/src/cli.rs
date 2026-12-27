@@ -1514,44 +1514,49 @@ mod tests {
             metro_plain.launch_mode(),
             &metro_plain.common,
             None,
-            "127.0.0.1:6380",
+            crate::AppFlavor::Study3458a.default_web_bind(),
         )
         .unwrap();
         assert!(!desk_on);
-        assert_eq!(desk_bind, "127.0.0.1:6380");
+        assert_eq!(desk_bind, "0.0.0.0:6380");
 
         let metro_headless = MetrologyCliArgs::parse_from(["--headless"]).unwrap();
         let (hd_on, hd_bind) = resolve_web_launch_policy(
             metro_headless.launch_mode(),
             &metro_headless.common,
             None,
-            "127.0.0.1:6380",
+            crate::AppFlavor::Study3458a.default_web_bind(),
         )
         .unwrap();
         assert!(hd_on);
-        assert_eq!(hd_bind, "127.0.0.1:6380");
+        assert_eq!(hd_bind, "0.0.0.0:6380");
 
         let ppa_tui = PpaCliArgs::parse_from(["--tui"]).unwrap();
         let (tui_on, tui_bind) = resolve_web_launch_policy(
             ppa_tui.launch_mode(),
             &ppa_tui.common,
             None,
-            "127.0.0.1:6381",
+            &crate::characterization::ppa_web::default_ppa_web_bind(),
         )
         .unwrap();
         assert!(tui_on);
-        assert_eq!(tui_bind, "127.0.0.1:6381");
+        assert_eq!(tui_bind, "0.0.0.0:6381");
 
         let ppa_headless = PpaCliArgs::parse_from(["--headless"]).unwrap();
         let (ppa_hd_on, ppa_hd_bind) = resolve_web_launch_policy(
             ppa_headless.launch_mode(),
             &ppa_headless.common,
             None,
-            "127.0.0.1:6381",
+            &crate::characterization::ppa_web::default_ppa_web_bind(),
         )
         .unwrap();
         assert!(ppa_hd_on);
-        assert_eq!(ppa_hd_bind, "127.0.0.1:6381");
+        assert_eq!(ppa_hd_bind, "0.0.0.0:6381");
+
+        assert_eq!(
+            crate::gateway::gateway_headless::DEFAULT_GATEWAY_WEB_BIND,
+            "0.0.0.0:6382"
+        );
     }
 
     #[test]
