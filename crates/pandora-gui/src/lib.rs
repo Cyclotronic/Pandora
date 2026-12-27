@@ -86,6 +86,11 @@ impl AppFlavor {
 
     pub fn default_web_bind(self) -> &'static str {
         let _ = self;
+        "0.0.0.0:6380"
+    }
+
+    pub fn default_mcp_attach_addr(self) -> &'static str {
+        let _ = self;
         "127.0.0.1:6380"
     }
 
@@ -690,7 +695,7 @@ fn print_help(flavor: AppFlavor) {
         "  --upgrade-records <PATH>   Write upgraded copies (<name>.v<N>.<ext>) of older saved record files in <PATH> (file or folder); originals are not changed"
     );
     println!(
-        "  --web [ADDR:PORT]          Enable embedded HTTP/JSON Web UI (default 127.0.0.1:{DEFAULT_WEB_PORT})"
+        "  --web [ADDR:PORT]          Enable embedded HTTP/JSON Web UI (default 0.0.0.0:{DEFAULT_WEB_PORT})"
     );
     println!(
         "  --no-web                   Disable embedded Web UI in Desktop / --tui modes (rejected with --headless)"
@@ -744,22 +749,87 @@ fn print_help(flavor: AppFlavor) {
     println!("  -h, --help                 Print this help summary");
 }
 
+/// Detaches an auto-allocated console window when a Windows desktop GUI binary is launched
+/// directly from Explorer or a desktop shortcut (where this process is the sole process
+/// attached to the console), while keeping interactive consoles intact when run from `cmd.exe`
+/// or PowerShell.
 #[cfg(windows)]
-pub(crate) fn attach_parent_console_if_unredirected() {
-    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
-    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+pub(crate) fn detach_owned_console_for_gui() {
     extern "system" {
-        fn GetStdHandle(nStdHandle: u32) -> isize;
-        fn AttachConsole(dwProcessId: u32) -> i32;
+        fn GetConsoleProcessList(lpdwProcessList: *mut u32, dwProcessCount: u32) -> u32;
+        fn FreeConsole() -> i32;
     }
-    // Safety: Read-only check on STD_OUTPUT_HANDLE; only attach to parent console when
-    // `windows_subsystem = "windows"` left stdout unbound (`0`), preserving piped handles (`--mcp`).
+    // Safety: Read-only query of process IDs attached to the current console; `FreeConsole` is
+    // only called when this process is the sole owner of a freshly-created console window.
     unsafe {
-        let out_handle = GetStdHandle(STD_OUTPUT_HANDLE);
-        if out_handle == 0 {
-            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        let mut pids = [0u32; 2];
+        let count = GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32);
+        if count == 1 {
+            let _ = FreeConsole();
         }
     }
+}
+
+/// Checks whether at least one Linux graphical display environment variable is set.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn check_linux_display_env(
+    bin_name: &str,
+    display: Option<&str>,
+    wayland_display: Option<&str>,
+    wayland_socket: Option<&str>,
+) -> Result<(), String> {
+    let has_any = [display, wayland_display, wayland_socket]
+        .into_iter()
+        .flatten()
+        .any(|v| !v.trim().is_empty());
+    if has_any {
+        Ok(())
+    } else {
+        Err(format!(
+            "{bin_name}: no graphical display found (DISPLAY, WAYLAND_DISPLAY, and WAYLAND_SOCKET are not set).\n\
+             To run without a desktop display, start with --headless (Web UI) or --tui (interactive terminal UI)."
+        ))
+    }
+}
+
+/// Verifies that a graphical display is available before starting `eframe::run_native` on Linux,
+/// exiting cleanly with a plain-language message instead of a raw `winit` internal error.
+pub(crate) fn ensure_desktop_display_or_exit(bin_name: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let display = std::env::var("DISPLAY").ok();
+        let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
+        let wayland_socket = std::env::var("WAYLAND_SOCKET").ok();
+        if let Err(msg) = check_linux_display_env(
+            bin_name,
+            display.as_deref(),
+            wayland_display.as_deref(),
+            wayland_socket.as_deref(),
+        ) {
+            eprintln!("{msg}");
+            std::process::exit(1);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = bin_name;
+    }
+}
+
+/// Handles a fatal `eframe::run_native` error with a plain-language message instead of letting
+/// `main()` print a raw `Debug`-formatted `winit` struct containing build-machine paths.
+pub(crate) fn finish_desktop_gui_run(
+    bin_name: &str,
+    res: eframe::Result<()>,
+) -> eframe::Result<()> {
+    if let Err(err) = res {
+        eprintln!("{bin_name}: failed to start desktop GUI: {err}");
+        eprintln!(
+            "To run without a desktop display, start with --headless (Web UI) or --tui (interactive terminal UI)."
+        );
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 fn forward_mcp_over_http(
@@ -861,11 +931,6 @@ pub(crate) fn handle_upgrade_records_flag(args: &[String]) -> Option<i32> {
 
 pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-
-    #[cfg(windows)]
-    if cli_args_need_console(&args) {
-        attach_parent_console_if_unredirected();
-    }
 
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -1107,7 +1172,8 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
     }
 
     if cli.mcp {
-        if let Some(ref attach_url) = cli.effective_mcp_attach_url(flavor.default_web_bind()) {
+        if let Some(ref attach_url) = cli.effective_mcp_attach_url(flavor.default_mcp_attach_addr())
+        {
             let stdin = std::io::stdin();
             let stdout = std::io::stdout();
             let pin_ref = cli.mcp_pin.as_deref();
@@ -1206,7 +1272,13 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    #[cfg(windows)]
+    if !cli_args_need_console(&args) {
+        detach_owned_console_for_gui();
+    }
+    ensure_desktop_display_or_exit(flavor.bin_name());
+
+    let res = eframe::run_native(
         flavor.bin_name(),
         options,
         Box::new(move |cc| {
@@ -1261,7 +1333,8 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
             theme::apply_theme(&cc.egui_ctx, app.theme_mode, app.ui_zoom);
             Ok(Box::new(app))
         }),
-    )
+    );
+    finish_desktop_gui_run(flavor.bin_name(), res)
 }
 
 #[cfg(test)]
@@ -1375,5 +1448,25 @@ mod upgrade_flag_tests {
         let absent_inline: Vec<String> =
             vec!["--upgrade-records=no-such-folder-for-this-test".into()];
         assert_eq!(handle_upgrade_records_flag(&absent_inline), Some(2));
+    }
+
+    #[test]
+    fn linux_display_check_reports_plain_language_guidance_when_missing() {
+        let err = super::check_linux_display_env("Pandora-3458A", None, None, None)
+            .expect_err("missing display env vars must return plain-language error");
+        assert!(err.contains("no graphical display found"));
+        assert!(err.contains("--headless"));
+        assert!(err.contains("--tui"));
+        assert!(!err.contains("WinitEventLoop"));
+        assert!(!err.contains(".cargo/registry"));
+
+        assert!(
+            super::check_linux_display_env("Pandora-3458A", Some(""), Some("  "), None).is_err()
+        );
+        assert!(super::check_linux_display_env("Pandora-3458A", Some(":0"), None, None).is_ok());
+        assert!(
+            super::check_linux_display_env("Pandora-3458A", None, Some("wayland-0"), None).is_ok()
+        );
+        assert!(super::check_linux_display_env("Pandora-3458A", None, None, Some("3")).is_ok());
     }
 }

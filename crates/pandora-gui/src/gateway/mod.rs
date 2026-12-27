@@ -172,6 +172,12 @@ pub fn run_gateway_entrypoint() -> eframe::Result<()> {
             Ok(())
         }
         _ => {
+            #[cfg(windows)]
+            if !crate::cli_args_need_console(&args) {
+                crate::detach_owned_console_for_gui();
+            }
+            crate::ensure_desktop_display_or_exit(GATEWAY_BIN_NAME);
+
             let options = eframe::NativeOptions {
                 viewport: crate::branding::with_window_icon(
                     egui::ViewportBuilder::default()
@@ -181,11 +187,12 @@ pub fn run_gateway_entrypoint() -> eframe::Result<()> {
                 ),
                 ..Default::default()
             };
-            eframe::run_native(
+            let res = eframe::run_native(
                 &gateway_window_title(),
                 options,
                 Box::new(move |cc| Ok(Box::new(GatewayWorkbenchApp::new(cc, config)))),
-            )
+            );
+            crate::finish_desktop_gui_run(GATEWAY_BIN_NAME, res)
         }
     }
 }

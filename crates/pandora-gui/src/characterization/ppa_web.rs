@@ -51,9 +51,9 @@ const CSP_HEADER: &str = "default-src 'self' 'unsafe-inline'; frame-ancestors 'n
 
 static PPA_TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// Default localhost TCP bind address for `Pandora-PPA`.
+/// Default all-interfaces TCP bind address for `Pandora-PPA`.
 pub fn default_ppa_web_bind() -> String {
-    format!("127.0.0.1:{DEFAULT_PPA_WEB_PORT}")
+    format!("0.0.0.0:{DEFAULT_PPA_WEB_PORT}")
 }
 
 /// Loads `Pandora-PPA` config from `custom_path` or default `Pandora-PPA.local.json`

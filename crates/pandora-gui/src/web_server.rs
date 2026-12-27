@@ -5127,7 +5127,7 @@ mod tests {
         let mut sec = WebSecurityConfig::default();
         // Default port 6380, auto-start OFF by default on launch, and no PIN set by default
         assert!(!sec.enabled);
-        assert_eq!(sec.bind_addr, "127.0.0.1:6380");
+        assert_eq!(sec.bind_addr, "0.0.0.0:6380");
         assert!(!sec.has_pin());
         assert!(!sec.is_using_default_pin());
         assert!(sec.verify_pin(""));

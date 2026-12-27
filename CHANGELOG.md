@@ -4,6 +4,17 @@ All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.142] - 2026-12-27
+
+### Fixed
+- **Windows Interactive `--tui` & Non-Console Exit Handling (`pandora-gui`, `pandora-tui`)**:
+  - Removed the `windows_subsystem = "windows"` PE header override from `Pandora-3458A`, `Pandora-PPA`, and `Pandora-Gateway` so `cmd.exe` and PowerShell wait for `--tui` sessions and deliver `q`, `Esc`, and `Ctrl+C` directly instead of competing for console input; desktop GUI launches from Explorer/shortcuts automatically detach their freshly-created console (`FreeConsole`) so no stray console window remains open.
+  - Updated `pandora_tui::is_interactive_tty()` on Windows to require a valid attached console window (`GetConsoleWindow() != 0`) in addition to TTY stdin/stdout checks, so `--tui` launched without a console (detached or `CREATE_NO_WINDOW`) exits immediately with exit code `1` and the standard guidance message instead of hanging silently.
+- **Linux Missing-Display Plain-Language Startup Error (`pandora-gui`)**:
+  - Added an upfront Linux graphical display check (`DISPLAY`, `WAYLAND_DISPLAY`, `WAYLAND_SOCKET`) and clean `eframe::run_native` error reporting across all desktop entrypoints so launching without a display exits with code `1` and a plain-language message naming `--headless` and `--tui` instead of printing an internal `winit` debug struct with build-machine paths.
+- **All-Interfaces Default Web Bind for `--headless` and `--tui` (`pandora-core`, `pandora-gui`)**:
+  - Changed the default embedded Web UI bind address to `0.0.0.0:6380` (Metrology), `0.0.0.0:6381` (PPA), and `0.0.0.0:6382` (Gateway) so `--headless` and `--tui` serve the web interface on all network interfaces by default without requiring `--web 0.0.0.0:...` (while keeping `--mcp --attach` defaulting to `http://127.0.0.1:6380` and Desktop mode Web UI off by default unless `--web` is passed).
+
 ## [0.6.141] - 2026-12-27
 
 ### Fixed

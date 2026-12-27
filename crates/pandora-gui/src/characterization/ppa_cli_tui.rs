@@ -50,7 +50,7 @@ pub fn print_ppa_help() {
     println!(
         "  --headless                  Run headless daemon hosting the full PPA Web UI on TCP"
     );
-    println!("  --web [ADDR:PORT]           Host full PPA Web UI on TCP (default 127.0.0.1:6381)");
+    println!("  --web [ADDR:PORT]           Host full PPA Web UI on TCP (default 0.0.0.0:6381)");
     println!("  --no-web                    Disable Web UI server in Desktop / --tui modes (rejected with --headless)");
     println!();
     println!("CLI SUBCOMMANDS (non-interactive automation):");

@@ -1394,7 +1394,7 @@ pub const DEFAULT_PPA_WEB_PORT: u16 = 6381;
 
 pub fn default_ppa_web_security() -> crate::WebSecurityConfig {
     crate::WebSecurityConfig {
-        bind_addr: format!("127.0.0.1:{DEFAULT_PPA_WEB_PORT}"),
+        bind_addr: format!("0.0.0.0:{DEFAULT_PPA_WEB_PORT}"),
         ..Default::default()
     }
 }

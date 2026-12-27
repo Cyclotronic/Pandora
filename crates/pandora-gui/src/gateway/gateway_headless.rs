@@ -29,7 +29,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// Default embedded web UI bind address for `Pandora-Gateway --headless`.
-pub const DEFAULT_GATEWAY_WEB_BIND: &str = "127.0.0.1:6382";
+pub const DEFAULT_GATEWAY_WEB_BIND: &str = "0.0.0.0:6382";
 
 /// Shared state mirrored for the headless Web UI and TUI.
 pub struct SharedGatewayState {
@@ -303,7 +303,7 @@ fn render_gateway_web_html(shared: &Arc<Mutex<SharedGatewayState>>) -> String {
 pub fn run_gateway_tui(config: GatewayWorkbenchConfig) -> Result<(), String> {
     if !is_interactive_tty() {
         return Err(
-            "Pandora-Gateway --tui requires an interactive terminal (use --headless for non-TTY)."
+            "Pandora-Gateway --tui requires an interactive terminal (TTY). Use --headless for background daemon mode."
                 .into(),
         );
     }
