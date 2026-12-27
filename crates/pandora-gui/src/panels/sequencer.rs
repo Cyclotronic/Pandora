@@ -1858,7 +1858,7 @@ impl SequencerPanel {
                                         .color(pal.text_secondary),
                                 )
                                 .on_hover_text(
-                                    "Session-only (OFF by default on launch). Applies globally to Verification, DUT AC Flatness, DUT Linearity, and Diagnostics until the app is closed.",
+                                    "Session-only (OFF by default on launch). Applies globally to Verification, AC Flatness, Linearity, and Diagnostics until the app is closed.",
                                 );
                             });
                     });
@@ -2319,7 +2319,46 @@ impl SequencerPanel {
                                 });
                                 ui.end_row();
 
-                                ui.label("Specification Limits:");
+                                ui.label("Calibrator Spec Limits:");
+                                ui.horizontal(|ui| {
+                                    egui::ComboBox::from_id_salt("seq_cal_spec_intv")
+                                        .selected_text(app.config.cal_spec_interval.as_str())
+                                        .width(96.0)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut app.config.cal_spec_interval,
+                                                CalInterval::Hours24,
+                                                "24 Hours",
+                                            );
+                                            ui.selectable_value(
+                                                &mut app.config.cal_spec_interval,
+                                                CalInterval::Days90,
+                                                "90 Days",
+                                            );
+                                            ui.selectable_value(
+                                                &mut app.config.cal_spec_interval,
+                                                CalInterval::Year1,
+                                                "1 Year",
+                                            );
+                                            ui.selectable_value(
+                                                &mut app.config.cal_spec_interval,
+                                                CalInterval::Years2,
+                                                "2 Years",
+                                            );
+                                        });
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} published tolerances ({})",
+                                            app.config.calibrator_family.label(),
+                                            app.config.cal_spec_interval.as_str()
+                                        ))
+                                        .size(12.0)
+                                        .color(pal.text_muted),
+                                    );
+                                });
+                                ui.end_row();
+
+                                ui.label("Reference Spec Limits:");
                                 ui.horizontal(|ui| {
                                     egui::ComboBox::from_id_salt("seq_tur_intv")
                                         .selected_text(app.config.ref_spec_interval.as_str())
@@ -2477,38 +2516,9 @@ impl SequencerPanel {
                                     ui.end_row();
                                 }
 
-                                ui.label("Custom Ref Uncert:");
-                                ui.horizontal_wrapped(|ui| {
-                                    let mut ovr_on = app.config.custom_ref_uncert_ppm.is_some();
-                                    if ui
-                                        .checkbox(&mut ovr_on, "Override Reference Unc:")
-                                        .changed()
-                                    {
-                                        app.config.custom_ref_uncert_ppm =
-                                            if ovr_on { Some(2.0) } else { None };
-                                    }
-                                    if let Some(ref mut u_ppm) = app.config.custom_ref_uncert_ppm {
-                                        ui.add(
-                                            egui::DragValue::new(u_ppm)
-                                                .speed(0.05)
-                                                .range(0.05..=50_000.0)
-                                                .fixed_decimals(2)
-                                                .suffix(" ppm"),
-                                        );
-                                    } else {
-                                        let auto_tbl_lbl = if show_5790a_params {
-                                            format!("Auto from {} / 5790A table", dmm_kind.short_label())
-                                        } else {
-                                            format!("Auto from {} table", dmm_kind.short_label())
-                                        };
-                                        ui.label(
-                                            RichText::new(auto_tbl_lbl)
-                                                .size(12.0)
-                                                .color(pal.text_muted),
-                                        );
-                                    }
-                                });
-                                ui.end_row();
+                                // Custom Ref Uncert override removed: reference uncertainty is always derived
+                                // from the active Reference DMM / 5790A published specification table.
+                                app.config.custom_ref_uncert_ppm = None;
 
                                 ui.label("Test Lead Harness:");
                                 ui.horizontal(|ui| {
@@ -2691,7 +2701,7 @@ impl SequencerPanel {
             }
             _ => pandora_instruments::datron4708::DatronModel::Datron4808,
         };
-        let d_intv = match app.config.ref_spec_interval {
+        let d_intv = match app.config.cal_spec_interval {
             CalInterval::Hours24 => pandora_core::datron_specs::DatronSpecInterval::Hours24,
             CalInterval::Days90 => pandora_core::datron_specs::DatronSpecInterval::Days90,
             CalInterval::Year1 | CalInterval::Years2 => {
@@ -2866,6 +2876,11 @@ impl SequencerPanel {
                                     has_5725a_amp,
                                 )
                             };
+                            app.config.custom_points =
+                                pandora_core::expand_zero_ohm_points_for_dmm(
+                                    std::mem::take(&mut app.config.custom_points),
+                                    app.config.primary_dmm,
+                                );
                             pandora_core::apply_optimal_dmm_ranges_to_points(
                                 &mut app.config.custom_points,
                                 app.config.primary_dmm,
@@ -2882,6 +2897,11 @@ impl SequencerPanel {
                             )
                             .clicked()
                         {
+                            app.config.custom_points =
+                                pandora_core::expand_zero_ohm_points_for_dmm(
+                                    std::mem::take(&mut app.config.custom_points),
+                                    app.config.primary_dmm,
+                                );
                             pandora_core::apply_optimal_dmm_ranges_to_points(
                                 &mut app.config.custom_points,
                                 app.config.primary_dmm,
@@ -2895,6 +2915,11 @@ impl SequencerPanel {
                                         d_intv,
                                         VerificationPointProfile::ServiceManual,
                                         allow_ext_5790a,
+                                    );
+                                app.config.custom_points =
+                                    pandora_core::expand_zero_ohm_points_for_dmm(
+                                        std::mem::take(&mut app.config.custom_points),
+                                        app.config.primary_dmm,
                                     );
                                 pandora_core::apply_optimal_dmm_ranges_to_points(
                                     &mut app.config.custom_points,
@@ -2916,6 +2941,11 @@ impl SequencerPanel {
                                         VerificationPointProfile::Dmm3458AAligned,
                                         allow_ext_5790a,
                                     );
+                                app.config.custom_points =
+                                    pandora_core::expand_zero_ohm_points_for_dmm(
+                                        std::mem::take(&mut app.config.custom_points),
+                                        app.config.primary_dmm,
+                                    );
                                 pandora_core::apply_optimal_dmm_ranges_to_points(
                                     &mut app.config.custom_points,
                                     app.config.primary_dmm,
@@ -2929,6 +2959,11 @@ impl SequencerPanel {
                                         VerificationPointProfile::ServiceManual,
                                         has_5725a_amp,
                                     );
+                                app.config.custom_points =
+                                    pandora_core::expand_zero_ohm_points_for_dmm(
+                                        std::mem::take(&mut app.config.custom_points),
+                                        app.config.primary_dmm,
+                                    );
                                 pandora_core::apply_optimal_dmm_ranges_to_points(
                                     &mut app.config.custom_points,
                                     app.config.primary_dmm,
@@ -2940,6 +2975,11 @@ impl SequencerPanel {
                                     default_editable_points_for_profile_with_5725a(
                                         VerificationPointProfile::Dmm3458AAligned,
                                         has_5725a_amp,
+                                    );
+                                app.config.custom_points =
+                                    pandora_core::expand_zero_ohm_points_for_dmm(
+                                        std::mem::take(&mut app.config.custom_points),
+                                        app.config.primary_dmm,
                                     );
                                 pandora_core::apply_optimal_dmm_ranges_to_points(
                                     &mut app.config.custom_points,
@@ -3364,13 +3404,7 @@ impl SequencerPanel {
                                     let soak = pt.soak_delay_secs.unwrap_or(def_soak);
                                     crate::grid::Cell::number(format!("{soak:.1} s"), soak, "s")
                                 }
-                                10 => {
-                                    if let Some(u) = pt.custom_ref_uncert_ppm {
-                                        crate::grid::Cell::number(format!("{u:.2}"), u, "ppm")
-                                    } else {
-                                        crate::grid::Cell::empty("Auto")
-                                    }
-                                }
+                                10 => crate::grid::Cell::empty("Auto"),
                                 11 => {
                                     if let Some(r) = pt.dmm_range_override {
                                         crate::grid::Cell::number(r.to_string(), r, "")
@@ -3869,22 +3903,8 @@ impl SequencerPanel {
                                     attach_cell(&mut grid, &resp, 9);
 
                                     let resp = grid.column(&mut row, false, |ui| {
-                                        let mut has_u = pt.custom_ref_uncert_ppm.is_some();
-                                        ui.horizontal(|ui| {
-                                            if ui.checkbox(&mut has_u, "").changed() {
-                                                pt.custom_ref_uncert_ppm =
-                                                    if has_u { Some(2.5) } else { None };
-                                            }
-                                            if let Some(ref mut u) = pt.custom_ref_uncert_ppm {
-                                                ui.add(
-                                                    egui::DragValue::new(u)
-                                                        .speed(0.1)
-                                                        .range(0.05..=50_000.0),
-                                                );
-                                            } else {
-                                                ui.weak("Auto");
-                                            }
-                                        });
+                                        pt.custom_ref_uncert_ppm = None;
+                                        ui.weak("Auto");
                                     });
                                     attach_cell(&mut grid, &resp, 10);
 

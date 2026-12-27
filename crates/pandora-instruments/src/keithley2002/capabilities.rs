@@ -32,8 +32,9 @@ pub const KEITHLEY2002_MAX_FILTER_COUNT: u16 = 100;
 /// Threshold above which an ASCII reading (`+9.9E37`) is treated as an instrument overflow.
 pub const KEITHLEY2002_OVERLOAD_THRESHOLD: f64 = 9.89e37;
 
-/// Maximum resistance range supporting offset-compensated ohms (`OCOMpensated ON`).
-pub const KEITHLEY2002_MAX_OCOMP_OHMS: f64 = 200e3;
+/// Maximum resistance range supporting offset-compensated ohms (`OCOMpensated ON`) on Model 2002
+/// (`SPEC-2002` / `2002-900-01`: 20 Ω through 20 kΩ ranges only).
+pub const KEITHLEY2002_MAX_OCOMP_OHMS: f64 = 20e3;
 
 /// Typical calibration timeouts (`SPEC-2002` p. 14: ~40 min comprehensive, ~6 min AC-only).
 pub const KEITHLEY2002_CAL_COMPREHENSIVE_TIMEOUT_SECS: u64 = 2400;

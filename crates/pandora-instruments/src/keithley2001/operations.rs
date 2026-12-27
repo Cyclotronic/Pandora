@@ -167,6 +167,12 @@ impl Keithley2001Driver {
             )?);
         }
 
+        // Disable OCOMP *before* setting a higher manual range (> 20 kΩ), because Keithley 2001
+        // rejects or clamps `:RANG` above 20 kΩ while `:OCOM ON` is active. Conversely, when
+        // enabling OCOMP, select the <= 20 kΩ range first and then enable `:OCOM ON`.
+        if cfg.function.supports_ocomp() && !cfg.ocomp {
+            parts.push(build_ocomp_cmd(cfg.function, false)?);
+        }
         if cfg.function.supports_manual_range() {
             parts.push(build_range_cmd(cfg.function, resolved_range)?);
         }
@@ -179,8 +185,8 @@ impl Keithley2001Driver {
                 cfg.filter_count,
             )?);
         }
-        if cfg.function.supports_ocomp() {
-            parts.push(build_ocomp_cmd(cfg.function, cfg.ocomp)?);
+        if cfg.function.supports_ocomp() && cfg.ocomp {
+            parts.push(build_ocomp_cmd(cfg.function, true)?);
         }
         if let Some(ac_det_cmd) = build_ac_detector_cmd(cfg.function, cfg.expected_freq_hz) {
             parts.push(ac_det_cmd);

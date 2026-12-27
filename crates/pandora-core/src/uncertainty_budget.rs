@@ -835,12 +835,7 @@ pub fn evaluate_point_uncertainty(
             (lbl, ppm)
         };
 
-    let ref_override_ppm = budget
-        .per_point_ref_overrides
-        .get(&key)
-        .copied()
-        .or(pt.custom_ref_uncert_ppm)
-        .or(cfg.custom_ref_uncert_ppm);
+    let ref_override_ppm = budget.per_point_ref_overrides.get(&key).copied();
 
     let base_ref_ppm = ref_override_ppm.or(ref_printed_ppm);
 

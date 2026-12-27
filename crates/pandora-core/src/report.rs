@@ -1442,7 +1442,8 @@ fn generate_stage_pdf_report_inner(
         };
 
         let meta_line1 = format!(
-            "UUT Calibrator: {cal_id_tagged}  |  Reference Standard: {meter_id_tagged} ({ref_tier_lbl}, Spec Interval: {})",
+            "UUT Calibrator: {cal_id_tagged} (Spec: {})  |  Reference Standard: {meter_id_tagged} ({ref_tier_lbl}, Spec: {})",
+            config.cal_spec_interval.as_str(),
             config.ref_spec_interval.as_str()
         );
         draw_pdf_text(

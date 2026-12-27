@@ -1196,9 +1196,9 @@ function renderRail() {
       <button class="rail-item ${S.calSub==='protocol'?'sel':''}" onclick="S.calSub='protocol';S._lastCalSub=null;render()"><span>3. Test Points Editor</span><span class="chip chip-muted">${cfgPts}</span></button>
       <button class="rail-item ${S.calSub==='results'?'sel':''}" onclick="S.calSub='results';S._lastCalSub=null;render()"><span>4. Results &amp; Plots</span><span class="chip chip-muted">${st.completed_results.length}</span></button>
       <button class="rail-item ${S.calSub==='adjustments'?'sel':''}" onclick="S.calSub='adjustments';S._lastCalSub=null;render()"><span>5. Adjustments</span><span class="chip ${(st.run_config&&st.run_config.adjustments_unlocked)?'chip-bad':'chip-muted'}">${(st.run_config&&st.run_config.adjustments_unlocked)?'ARMED':'LOCKED'}</span></button>
-      <button class="rail-item ${S.calSub==='ac_flatness'?'sel':''}" onclick="S.calSub='ac_flatness';S._lastCalSub=null;render()"><span>6. DUT AC Flatness</span><span class="chip ${st.ac_flatness_running?'chip-warn':'chip-muted'}">${st.ac_flatness_running?'RUN':flatPts+' pts'}</span></button>
-      <button class="rail-item ${S.calSub==='wbv'?'sel':''}" onclick="S.calSub='wbv';S._lastCalSub=null;render()"><span>6b. DUT WBV Test</span><span class="chip ${st.wbv_running?'chip-warn':'chip-muted'}">${st.wbv_running?'RUN':wbvPts+' pts'}</span></button>
-      <button class="rail-item ${S.calSub==='linearity'?'sel':''}" onclick="S.calSub='linearity';S._lastCalSub=null;render()"><span>7. DUT Linearity</span><span class="chip ${st.linearity_running?'chip-warn':'chip-muted'}">${st.linearity_running?'RUN':linPts+' pts'}</span></button>
+      <button class="rail-item ${S.calSub==='ac_flatness'?'sel':''}" onclick="S.calSub='ac_flatness';S._lastCalSub=null;render()"><span>6. AC Flatness</span><span class="chip ${st.ac_flatness_running?'chip-warn':'chip-muted'}">${st.ac_flatness_running?'RUN':flatPts+' pts'}</span></button>
+      <button class="rail-item ${S.calSub==='wbv'?'sel':''}" ${st.wbv_option_available===false?'disabled style="opacity:0.45;cursor:not-allowed" title="Requires Wideband option on either Calibrator or Reference Meter"':''} onclick="S.calSub='wbv';S._lastCalSub=null;render()"><span>6b. WBV Test</span><span class="chip ${st.wbv_running?'chip-warn':'chip-muted'}">${st.wbv_option_available===false?'NO OPT':(st.wbv_running?'RUN':wbvPts+' pts')}</span></button>
+      <button class="rail-item ${S.calSub==='linearity'?'sel':''}" onclick="S.calSub='linearity';S._lastCalSub=null;render()"><span>7. Linearity</span><span class="chip ${st.linearity_running?'chip-warn':'chip-muted'}">${st.linearity_running?'RUN':linPts+' pts'}</span></button>
       <button class="rail-item ${S.calSub==='service'?'sel':''}" onclick="S.calSub='service';S._lastCalSub=null;render()"><span>8. Service &amp; Backups</span></button>
       <button class="rail-item ${S.calSub==='io_log'?'sel':''}" onclick="S.calSub='io_log';S._lastCalSub=null;render()"><span>I/O Stream Log</span><span class="chip chip-muted">${ioPts}</span></button>
       <button class="rail-item ${S.calSub==='log'?'sel':''}" onclick="S.calSub='log';S._lastCalSub=null;render()"><span>Activity Log</span></button>
@@ -1896,6 +1896,8 @@ async function saveWebConfig(overrideMode) {
   if (overrideMode) payload.operation_mode = overrideMode;
   const famEl = document.getElementById('cfg-cal-fam');
   if (famEl && famEl.value) payload.calibrator_family = famEl.value;
+  const calIvEl = document.getElementById('cfg-cal-spec-iv');
+  if (calIvEl && calIvEl.value) payload.cal_spec_interval = calIvEl.value;
   const ivEl = document.getElementById('cfg-spec-iv');
   if (ivEl && ivEl.value) payload.ref_spec_interval = ivEl.value;
   const tierEl = document.getElementById('cfg-3458-tier');
@@ -1904,8 +1906,7 @@ async function saveWebConfig(overrideMode) {
   if (ocompEl && ocompEl.value) payload.meter_ocomp_mode = ocompEl.value;
   const postEl = document.getElementById('cfg-cur-post');
   if (postEl && postEl.value) payload.current_post = postEl.value;
-  if (refUncRaw === '') payload.clear_custom_ref_uncert = true;
-  else payload.custom_ref_uncert_ppm = parseFloat(refUncRaw);
+  payload.clear_custom_ref_uncert = true;
   if (soakRaw === '') payload.clear_global_soak_delay = true;
   else payload.global_soak_delay_secs = parseFloat(soakRaw);
 
@@ -2675,7 +2676,7 @@ function renderAcFlatnessTabHtml(st, isWbv) {
 function renderLinearityTitleInner(st) {
   const recs = st.linearity_records || [];
   const running = !!st.linearity_running;
-  return `DUT Linearity (Best-Fit INL) Sweep
+  return `Linearity (Best-Fit INL) Sweep
     <span class="chip ${running?'chip-warn':'chip-muted'}">${running ? 'RUNNING' : (recs.length + ' pts')}</span>
     ${S.linMsg ? `<span class="chip chip-pass">${esc(S.linMsg)}</span>` : ''}`;
 }
@@ -3104,6 +3105,7 @@ function renderCalArea(main, st) {
     const dfiltR = String(rc.meter_5790a_dfilt_restart || 'auto').toLowerCase();
     const stage = String(rc.capture_stage || 'as_found').toLowerCase();
     const harness = String(st.cable_harness ?? rc.cable_harness ?? 'individual_leads').toLowerCase();
+    const calSpecIv = String(rc.cal_spec_interval || rc.ref_spec_interval || 'days90').toLowerCase();
     const specIv = String(rc.ref_spec_interval || 'year1').toLowerCase();
     const mTier = String(rc.meter_ref_tier || 'opt002').toLowerCase();
     const ocomp = String(rc.meter_ocomp_mode || 'auto').toLowerCase();
@@ -3148,11 +3150,12 @@ function renderCalArea(main, st) {
       <div class="toolbar" style="font-size:13px">
         <strong>Functions:</strong>
         ${['DCV','ACV','OHM','OHM2W','DCI','ACI'].map(f => `<label><input id="cfg-fn-${f}" type="checkbox" ${fns.includes(f)?'checked':''}/> ${f}</label>`).join(' ')}
-        <label style="margin-left:10px;color:var(--bad);font-weight:700"><input id="cfg-hv" type="checkbox" ${rc.allow_hv_above_100v?'checked':''}/> Unlock HV (&gt;100 V)</label>
+        <label style="margin-left:10px;color:var(--bad);font-weight:700"><input id="cfg-hv" type="checkbox" ${rc.allow_hv_above_100v?'checked':''}/> Unlock HV (&gt;42 V)</label>
       </div>
       <div class="toolbar" style="font-size:12.5px">
         <label>Calibrator Family: <select id="cfg-cal-fam">${famOpts.map(([k,l])=>`<option value="${k}" ${rc.calibrator_family===k?'selected':''}>${l}</option>`).join('')}</select></label>
-        <label>Spec Interval: <select id="cfg-spec-iv"><option value="Hours24" ${specIv==='hours24'?'selected':''}>24 Hours</option><option value="Days90" ${specIv==='days90'?'selected':''}>90 Days</option><option value="Year1" ${specIv==='year1'?'selected':''}>1 Year</option><option value="Years2" ${specIv==='years2'?'selected':''}>2 Years</option></select></label>
+        <label>Cal Spec: <select id="cfg-cal-spec-iv"><option value="Hours24" ${calSpecIv==='hours24'?'selected':''}>24 Hours</option><option value="Days90" ${calSpecIv==='days90'?'selected':''}>90 Days</option><option value="Year1" ${calSpecIv==='year1'?'selected':''}>1 Year</option><option value="Years2" ${calSpecIv==='years2'?'selected':''}>2 Years</option></select></label>
+        <label>Ref Spec: <select id="cfg-spec-iv"><option value="Hours24" ${specIv==='hours24'?'selected':''}>24 Hours</option><option value="Days90" ${specIv==='days90'?'selected':''}>90 Days</option><option value="Year1" ${specIv==='year1'?'selected':''}>1 Year</option><option value="Years2" ${specIv==='years2'?'selected':''}>2 Years</option></select></label>
         <label>3458A Tier: <select id="cfg-3458-tier"><option value="standard" ${mTier==='standard'?'selected':''}>Standard (8 ppm/yr)</option><option value="opt002" ${mTier==='opt002'?'selected':''}>Opt 002 (4 ppm/yr)</option><option value="hfl" ${mTier==='hfl'?'selected':''}>HFL (2 ppm/yr)</option></select></label>
         <label>OCOMP: <select id="cfg-ocomp"><option value="auto" ${ocomp==='auto'?'selected':''}>Auto (&lt;=100kΩ)</option><option value="on" ${ocomp==='on'?'selected':''}>Always ON</option><option value="off" ${ocomp==='off'?'selected':''}>OFF</option></select></label>
         <label>Current Post: <select id="cfg-cur-post"><option value="normal" ${curPost==='normal'?'selected':''}>Normal</option><option value="aux" ${curPost==='aux'?'selected':''}>AUX</option><option value="boost5725_a" ${curPost==='boost5725_a'?'selected':''}>5725A Boost</option></select></label>
@@ -3182,7 +3185,6 @@ function renderCalArea(main, st) {
       <div class="toolbar" style="font-size:12.5px">
         <label>Stage: <select id="cfg-stage"><option value="as_found" ${stage==='as_found'?'selected':''}>As-Found</option><option value="as_returned" ${stage==='as_returned'?'selected':''}>As-Returned</option></select></label>
         <label>Harness: <select id="cfg-harness"><option value="individual_leads" ${harness==='individual_leads'?'selected':''}>Individual Leads</option><option value="shielded_service_manual" ${harness==='shielded_service_manual'?'selected':''}>Shielded Leads</option><option value="pentahose5_wire" ${harness==='pentahose5_wire'?'selected':''}>5-Wire Pentahose</option><option value="hexahose6_wire_guard" ${harness==='hexahose6_wire_guard'?'selected':''}>6-Wire Hexahose</option></select></label>
-        <label>Ref Uncert (ppm): <input id="cfg-ref-unc" type="number" min="0.05" max="50000" step="any" placeholder="Auto" style="width:80px" value="${rc.custom_ref_uncert_ppm ?? ''}"/></label>
         <label>Global Soak (s): <input id="cfg-global-soak" type="number" min="0" max="600" step="any" placeholder="Auto" style="width:76px" value="${rc.global_soak_delay_secs ?? ''}"/></label>
         <label><input id="cfg-sts-en" type="checkbox" ${sts.enabled?'checked':''}/> Auto-Settle</label>
         <label>Win: <input id="cfg-sts-win" type="number" min="3" max="200" style="width:54px" value="${sts.window_samples ?? 8}"/></label>
@@ -3227,7 +3229,7 @@ function renderCalArea(main, st) {
         <td><select ${dis} onchange="tpEditField(${i},'detector_override',this.value)">${detChoices.map(([k,l])=>`<option value="${k}" ${detVal===k?'selected':''}>${l}</option>`).join('')}</select></td>
         <td><input type="number" step="any" style="width:70px" ${dis} placeholder="${isAc ? (rc.ac_aperture_secs??0.01)+'s' : (rc.nplc??10)}" value="${intVal}" onchange="tpEditField(${i},'${intField}',this.value===''?null:parseFloat(this.value))"/></td>
         <td><input type="number" step="any" style="width:62px" ${dis} placeholder="auto" value="${p.soak_delay_secs ?? ''}" onchange="tpEditField(${i},'soak_delay_secs',this.value===''?null:parseFloat(this.value))"/></td>
-        <td><input type="number" step="any" style="width:68px" ${dis} placeholder="auto" value="${p.custom_ref_uncert_ppm ?? ''}" onchange="tpEditField(${i},'custom_ref_uncert_ppm',this.value===''?null:parseFloat(this.value))"/></td>
+        <td>Auto</td>
         <td>
           <button class="pill-btn" ${dis} onclick="tpMoveRow(${i},-1)" title="Move up">↑</button>
           <button class="pill-btn" ${dis} onclick="tpMoveRow(${i},1)" title="Move down">↓</button>

@@ -42,7 +42,7 @@ pub const PLAN_SOAK_MAX_SECS: f64 = 600.0;
 /// Minimum allowed I/O timeout (milliseconds).
 pub const PLAN_IO_TIMEOUT_MIN_MS: u32 = 1_000;
 /// High-voltage safety interlock threshold (volts).
-pub const PLAN_HV_INTERLOCK_THRESHOLD_V: f64 = 100.0;
+pub const PLAN_HV_INTERLOCK_THRESHOLD_V: f64 = 42.0;
 /// Maximum external current-shunt burden voltage allowed on the HP 3458A input (volts).
 pub const PLAN_MAX_SHUNT_BURDEN_VOLTS: f64 = 10.0;
 
@@ -152,6 +152,8 @@ pub struct ResolvedRunSettings {
     pub meter_5790a_dfilt_mode: Option<Meter5790ADfiltMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meter_5790a_ext_guard: Option<bool>,
+    #[serde(default)]
+    pub cal_spec_interval: CalInterval,
     pub ref_spec_interval: CalInterval,
     pub meter_ref_tier: Meter3458ARefTier,
     pub meter_ocomp_mode: MeterOcompMode,
@@ -334,7 +336,7 @@ fn make_resolved_point(
     default_settle_secs: Option<f64>,
     max_retries: usize,
     spec_limit_ppm: Option<f64>,
-    ref_uncert_override_ppm: Option<f64>,
+    _ref_uncert_override_ppm: Option<f64>,
     requires_hv_unlock: bool,
     gate_before: Option<String>,
     parallel_triggers: Vec<String>,
@@ -419,7 +421,7 @@ fn make_resolved_point(
         spec_limit_ppm: spec_limit_ppm
             .filter(|v| v.is_finite())
             .map(|v| (v * 1e6).round() / 1e6),
-        ref_uncert_override_ppm: ref_uncert_override_ppm.or(config.custom_ref_uncert_ppm),
+        ref_uncert_override_ppm: None,
         requires_hv_unlock: hv,
         gate_before,
         parallel_triggers,
@@ -509,7 +511,7 @@ fn resolve_fluke_verification_points(
                 let zeroes = manual_specs::zero_verify_points_for_function(&fu);
                 let push_zero =
                     |out: &mut Vec<ResolvedTestPoint>, zp: manual_specs::AlignedVerifyPoint| {
-                        let spec_fb = match config.ref_spec_interval {
+                        let spec_fb = match config.cal_spec_interval {
                             CalInterval::Hours24 | CalInterval::Days90 => zp.spec_90d_ppm,
                             CalInterval::Year1 | CalInterval::Years2 => zp.spec_1y_ppm,
                         };
@@ -568,7 +570,7 @@ fn resolve_fluke_verification_points(
                         fc,
                         r.nominal,
                         r.freq_hz,
-                        config.ref_spec_interval,
+                        config.cal_spec_interval,
                     )
                     .unwrap_or_else(|| r.effective_spec_90d_ppm())
                     .max(1e-6);
@@ -606,7 +608,7 @@ fn resolve_fluke_verification_points(
             for f in &config.enabled_functions {
                 let fc = f.trim().to_ascii_uppercase();
                 for ap in manual_specs::dmm_3458a_aligned_verify_points_for_function(&fc) {
-                    let spec_fb = match config.ref_spec_interval {
+                    let spec_fb = match config.cal_spec_interval {
                         CalInterval::Hours24 | CalInterval::Days90 => ap.spec_90d_ppm,
                         CalInterval::Year1 | CalInterval::Years2 => ap.spec_1y_ppm,
                     };
@@ -662,7 +664,7 @@ fn resolve_fluke_verification_points(
                         "ACV",
                         cp.value,
                         cp.freq_hz,
-                        config.ref_spec_interval,
+                        config.cal_spec_interval,
                     )
                     .unwrap_or(100.0);
                     let idx = start_index + out.len();
@@ -700,7 +702,7 @@ fn resolve_fluke_verification_points(
                         "ACI",
                         cp.value,
                         cp.freq_hz,
-                        config.ref_spec_interval,
+                        config.cal_spec_interval,
                     )
                     .unwrap_or(150.0);
                     let idx = start_index + out.len();
@@ -765,7 +767,7 @@ fn resolve_fluke_verification_points(
                             &fc,
                             cp.value,
                             cp.freq_hz,
-                            config.ref_spec_interval,
+                            config.cal_spec_interval,
                         )
                         .unwrap_or(10.0),
                     )
@@ -815,7 +817,7 @@ fn resolve_fluke_verification_points(
                     "ACV",
                     cp.value,
                     cp.freq_hz,
-                    config.ref_spec_interval,
+                    config.cal_spec_interval,
                 )
                 .unwrap_or(100.0);
                 let idx = start_index + out.len();
@@ -853,7 +855,7 @@ fn resolve_fluke_verification_points(
                     "ACI",
                     cp.value,
                     cp.freq_hz,
-                    config.ref_spec_interval,
+                    config.cal_spec_interval,
                 )
                 .unwrap_or(150.0);
                 let idx = start_index + out.len();
@@ -936,7 +938,7 @@ fn resolve_datron_verification_points(
         CalibratorFamily::Datron4708 => DatronModel::Datron4708,
         _ => DatronModel::Datron4808,
     };
-    let spec_interval = match config.ref_spec_interval {
+    let spec_interval = match config.cal_spec_interval {
         CalInterval::Hours24 => DatronSpecInterval::Hours24,
         CalInterval::Days90 => DatronSpecInterval::Days90,
         CalInterval::Year1 | CalInterval::Years2 => DatronSpecInterval::Year1,
@@ -1246,6 +1248,7 @@ pub fn resolve_test_plan(
         meter_5790a_hires: has_5790.then_some(eff_cfg.meter_5790a_hires),
         meter_5790a_dfilt_mode: has_5790.then_some(eff_cfg.meter_5790a_dfilt_mode),
         meter_5790a_ext_guard: has_5790.then_some(eff_cfg.meter_5790a_ext_guard),
+        cal_spec_interval: eff_cfg.cal_spec_interval,
         ref_spec_interval: eff_cfg.ref_spec_interval,
         meter_ref_tier: eff_cfg.effective_meter_ref_tier(),
         meter_ocomp_mode: eff_cfg.meter_ocomp_mode,
@@ -1256,7 +1259,7 @@ pub fn resolve_test_plan(
         ext_guard_enabled: eff_cfg.ext_guard_enabled,
         external_shunt_ohms: eff_cfg.external_shunt_ohms,
         a40b_shunt_resistance_override_ohms: eff_cfg.a40b_shunt_resistance_override_ohms,
-        custom_ref_uncert_ppm: eff_cfg.custom_ref_uncert_ppm,
+        custom_ref_uncert_ppm: None,
         dont_stop_on_faults: eff_cfg.dont_stop_on_faults,
         sim_fast_settle: eff_cfg.sim_fast_settle,
         auto_confirm_gates_in_sim: eff_cfg.auto_confirm_gates_in_sim,
@@ -1339,7 +1342,7 @@ mod tests {
         assert_eq!(plan.settings.nplc, 20.0);
         assert_eq!(plan.settings.readings_per_point, 8);
         assert_eq!(plan.settings.discard_first_readings, 2);
-        assert_eq!(plan.limits.hv_interlock_threshold_v, 100.0);
+        assert_eq!(plan.limits.hv_interlock_threshold_v, 42.0);
         assert_eq!(plan.limits.hp3458a_max_direct_amps, HP3458A_MAX_DIRECT_AMPS);
 
         // Tampering with any field invalidates the canonical SHA-256 digest.

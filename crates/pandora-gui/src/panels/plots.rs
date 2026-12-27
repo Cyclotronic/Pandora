@@ -3083,6 +3083,17 @@ impl PlotsPanel {
         let pinned = app.selected_result_idx;
         let clicked_record = std::cell::Cell::new(None::<usize>);
 
+        const THP_SHARED_HEIGHT_KEY: &str = "cal5700_thp_shared_plot_h";
+        const THP_DEFAULT_H: f32 = 200.0;
+        let shared_h = std::cell::Cell::new(crate::theme::resizable_chart_height(
+            ui,
+            THP_SHARED_HEIGHT_KEY,
+            THP_DEFAULT_H,
+            100.0,
+            700.0,
+        ));
+        let shared_h_changed = std::cell::Cell::new(false);
+
         let draw_one_thp = |ui: &mut egui::Ui,
                             id_str: &'static str,
                             title: &str,
@@ -3096,8 +3107,7 @@ impl PlotsPanel {
                     .strong()
                     .color(pal.table_chart_title),
             );
-            let h_def = (ui.available_height() - 12.0).max(110.0);
-            let h = crate::theme::resizable_chart_height(ui, id_str, h_def, 100.0, 700.0);
+            let h = shared_h.get();
             let pts_for_tip = pts.clone();
             with_subtle_plot_grid(ui, pal, |ui| {
                 let thp_resp = interactive_plot(id_str, nonce)
@@ -3193,68 +3203,93 @@ impl PlotsPanel {
                     });
                 draw_plot_reset_zoom_button(ui, pal, &thp_resp.response, id_str, nonce);
             });
-            crate::theme::resizable_chart_handle(ui, id_str, h_def, 100.0, 700.0, pal);
+            let mut next_h = shared_h.get();
+            let prev_h = next_h;
+            let handle_id = format!("{id_str}_linked_h");
+            crate::theme::chart_resize_handle_with_reset(
+                ui,
+                &handle_id,
+                &mut next_h,
+                Some(THP_DEFAULT_H),
+                100.0,
+                700.0,
+                pal,
+            );
+            if (next_h - prev_h).abs() > f32::EPSILON {
+                shared_h.set(next_h);
+                shared_h_changed.set(true);
+            }
         };
 
-        // 1x3 horizontal layout for Temperature, Relative Humidity, and Pressure (stacks cleanly on narrow panes)
-        if ui.available_width() >= 680.0 {
-            ui.columns(3, |cols| {
-                draw_one_thp(
-                    &mut cols[0],
-                    "cal5700_thp_temp_plot",
-                    "Temperature (°C)",
-                    "°C",
-                    temp_pts,
-                    t_bounds,
-                    pal.cyan,
-                );
-                draw_one_thp(
-                    &mut cols[1],
-                    "cal5700_thp_rh_plot",
-                    "Relative Humidity (%RH)",
-                    "%RH",
-                    rh_pts,
-                    rh_bounds,
-                    pal.pass,
-                );
-                draw_one_thp(
-                    &mut cols[2],
-                    "cal5700_thp_press_plot",
-                    "Barometric Pressure (hPa)",
-                    "hPa",
-                    press_pts,
-                    pr_bounds,
-                    pal.good,
-                );
+        // 1x3 horizontal layout for Temperature, Relative Humidity, and Pressure (stacks cleanly on narrow panes).
+        // Wrapped in a vertical ScrollArea so user-resized heights never trigger TopBottomPanel feedback loops.
+        egui::ScrollArea::vertical()
+            .id_salt("cal5700_thp_env_scroll")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                if ui.available_width() >= 680.0 {
+                    ui.columns(3, |cols| {
+                        draw_one_thp(
+                            &mut cols[0],
+                            "cal5700_thp_temp_plot",
+                            "Temperature (°C)",
+                            "°C",
+                            temp_pts,
+                            t_bounds,
+                            pal.cyan,
+                        );
+                        draw_one_thp(
+                            &mut cols[1],
+                            "cal5700_thp_rh_plot",
+                            "Relative Humidity (%RH)",
+                            "%RH",
+                            rh_pts,
+                            rh_bounds,
+                            pal.pass,
+                        );
+                        draw_one_thp(
+                            &mut cols[2],
+                            "cal5700_thp_press_plot",
+                            "Barometric Pressure (hPa)",
+                            "hPa",
+                            press_pts,
+                            pr_bounds,
+                            pal.good,
+                        );
+                    });
+                } else {
+                    draw_one_thp(
+                        ui,
+                        "cal5700_thp_temp_plot",
+                        "Temperature (°C)",
+                        "°C",
+                        temp_pts,
+                        t_bounds,
+                        pal.cyan,
+                    );
+                    draw_one_thp(
+                        ui,
+                        "cal5700_thp_rh_plot",
+                        "Relative Humidity (%RH)",
+                        "%RH",
+                        rh_pts,
+                        rh_bounds,
+                        pal.pass,
+                    );
+                    draw_one_thp(
+                        ui,
+                        "cal5700_thp_press_plot",
+                        "Barometric Pressure (hPa)",
+                        "hPa",
+                        press_pts,
+                        pr_bounds,
+                        pal.good,
+                    );
+                }
             });
-        } else {
-            draw_one_thp(
-                ui,
-                "cal5700_thp_temp_plot",
-                "Temperature (°C)",
-                "°C",
-                temp_pts,
-                t_bounds,
-                pal.cyan,
-            );
-            draw_one_thp(
-                ui,
-                "cal5700_thp_rh_plot",
-                "Relative Humidity (%RH)",
-                "%RH",
-                rh_pts,
-                rh_bounds,
-                pal.pass,
-            );
-            draw_one_thp(
-                ui,
-                "cal5700_thp_press_plot",
-                "Barometric Pressure (hPa)",
-                "hPa",
-                press_pts,
-                pr_bounds,
-                pal.good,
-            );
+        if shared_h_changed.get() {
+            let id = egui::Id::new(("pandora_resizable_chart_h", THP_SHARED_HEIGHT_KEY));
+            ui.ctx().data_mut(|d| d.insert_temp(id, shared_h.get()));
         }
         if let Some(i) = clicked_record.get() {
             app.select_result_from_plot(i);

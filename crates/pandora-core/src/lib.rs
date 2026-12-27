@@ -303,7 +303,7 @@ impl WiringGroup {
             } => "10 V Artifact (Reversed)",
             Self::ArtifactResistance4W { .. } => "4W Resistance Artifact",
             Self::DmmVoltageLeads => "2W Voltage Leads (<=200 V)",
-            Self::DmmHighVoltage2WireLeads => "2W High Voltage (>200 V)",
+            Self::DmmHighVoltage2WireLeads => "2W High Voltage (>42 V)",
             Self::DmmResistance4WLeads => "4W Kelvin Resistance",
             Self::DmmHighResistance2WGuarded => "2W High Resistance (Guarded)",
             Self::DmmCurrentLeads {

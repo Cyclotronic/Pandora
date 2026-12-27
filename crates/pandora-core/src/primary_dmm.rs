@@ -250,18 +250,9 @@ impl PrimaryDmmSession {
 
     pub fn active_range_label(&self, func: CalFunction) -> String {
         if let Some(r) = self.active_range_si() {
-            let unit = match func {
-                CalFunction::DcVolts | CalFunction::AcVolts | CalFunction::WidebandAc => "V",
-                CalFunction::DcCurrent | CalFunction::AcCurrent => "A",
-                CalFunction::Resistance2W | CalFunction::Resistance4W => "Ω",
-            };
-            format!(
-                "{} {} {unit}",
-                self.kind().short_label(),
-                pandora_instruments::units::format_trimmed_value(r, 4)
-            )
+            format_dmm_range_value_unit(self.kind(), func, r)
         } else {
-            format!("{} Auto", self.kind().short_label())
+            "Auto".to_string()
         }
     }
 
@@ -1621,6 +1612,68 @@ pub const fn dmm_max_direct_amps(dmm: PrimaryReferenceDmm, datron4950_shunt_4953
         PrimaryReferenceDmm::Hp34420a
         | PrimaryReferenceDmm::Keithley182
         | PrimaryReferenceDmm::Keithley2182 => 0.0,
+    }
+}
+
+/// Formats a DMM range value and unit cleanly (e.g. `"200 kΩ"`, `"10 V"`, `"200 mV"`)
+/// without including the instrument model name.
+pub fn format_dmm_range_value_unit(
+    dmm: PrimaryReferenceDmm,
+    func: CalFunction,
+    range_si: f64,
+) -> String {
+    let ranges = dmm_ranges_for_function(dmm, func);
+    for (r, lbl) in ranges {
+        if r > 0.0 && ((range_si - r).abs() / r) < 0.02 {
+            return lbl;
+        }
+    }
+    let unit = match func {
+        CalFunction::DcVolts | CalFunction::AcVolts | CalFunction::WidebandAc => "V",
+        CalFunction::DcCurrent | CalFunction::AcCurrent => "A",
+        CalFunction::Resistance2W | CalFunction::Resistance4W => "Ω",
+    };
+    let mag = range_si.abs();
+    if mag >= 1e9 {
+        format!(
+            "{} G{unit}",
+            pandora_instruments::units::format_trimmed_value(mag / 1e9, 4)
+        )
+    } else if mag >= 1e6 {
+        format!(
+            "{} M{unit}",
+            pandora_instruments::units::format_trimmed_value(mag / 1e6, 4)
+        )
+    } else if mag >= 1e3 {
+        format!(
+            "{} k{unit}",
+            pandora_instruments::units::format_trimmed_value(mag / 1e3, 4)
+        )
+    } else if mag >= 1.0 {
+        format!(
+            "{} {unit}",
+            pandora_instruments::units::format_trimmed_value(mag, 4)
+        )
+    } else if mag >= 1e-3 {
+        format!(
+            "{} m{unit}",
+            pandora_instruments::units::format_trimmed_value(mag * 1e3, 4)
+        )
+    } else if mag >= 1e-6 {
+        format!(
+            "{} µ{unit}",
+            pandora_instruments::units::format_trimmed_value(mag * 1e6, 4)
+        )
+    } else if mag >= 1e-9 {
+        format!(
+            "{} n{unit}",
+            pandora_instruments::units::format_trimmed_value(mag * 1e9, 4)
+        )
+    } else {
+        format!(
+            "{} {unit}",
+            pandora_instruments::units::format_trimmed_value(mag, 4)
+        )
     }
 }
 

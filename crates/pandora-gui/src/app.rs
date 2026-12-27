@@ -622,6 +622,7 @@ pub struct Cal5700App {
 
     // Live Streaming Samples & Completed Results
     pub active_point_label: String,
+    pub live_burst_active: bool,
     pub live_pre_samples: Vec<LiveSampleEvent>,
     pub live_post_samples: Vec<LiveSampleEvent>,
     pub completed_results: Vec<RangePointResult>,
@@ -1416,6 +1417,7 @@ impl Cal5700App {
             campaign_paused: false,
             service_op_progress: None,
             active_point_label: String::new(),
+            live_burst_active: false,
             live_pre_samples: Vec::new(),
             live_post_samples: Vec::new(),
             completed_results: Vec::new(),
@@ -2178,6 +2180,7 @@ impl Cal5700App {
             readings_per_point: self.config.readings_per_point,
             discard_first_readings: self.config.discard_first_readings,
             ambient_temp_c: self.config.ambient_temp_c,
+            cal_spec_interval: self.config.cal_spec_interval,
             ref_spec_interval: self.config.ref_spec_interval,
             output_dir_text: self.output_dir_text.clone(),
             cal72_log_dir_text: self.cal72_log_dir_text.clone(),
@@ -2320,6 +2323,7 @@ impl Cal5700App {
             self.config.operation_mode = mcp_cfg.operation_mode;
             self.config.perform_adjustment = mcp_cfg.perform_adjustment;
             self.config.adjustments_unlocked = mcp_cfg.adjustments_unlocked;
+            self.config.cal_spec_interval = mcp_cfg.cal_spec_interval;
             self.config.ref_spec_interval = mcp_cfg.ref_spec_interval;
             self.config.meter_has_opt002 = mcp_cfg.meter_has_opt002;
             self.config.meter_ref_tier = mcp_cfg.meter_ref_tier;
@@ -2586,6 +2590,7 @@ impl Cal5700App {
                 .discard_first_readings
                 .min(self.config.readings_per_point.saturating_sub(1));
             self.config.ambient_temp_c = snap.ambient_temp_c;
+            self.config.cal_spec_interval = snap.cal_spec_interval;
             self.config.ref_spec_interval = snap.ref_spec_interval;
             self.output_dir_text = snap.output_dir_text.clone();
             if !snap.cal72_log_dir_text.trim().is_empty() {
@@ -3089,6 +3094,7 @@ impl Cal5700App {
             readings_per_point: self.config.readings_per_point,
             discard_first_readings: self.config.discard_first_readings,
             ambient_temp_c: self.config.ambient_temp_c,
+            cal_spec_interval: self.config.cal_spec_interval,
             ref_spec_interval: self.config.ref_spec_interval,
             meter_ref_tier: self.config.meter_ref_tier,
             meter_ocomp_mode: self.config.meter_ocomp_mode,
@@ -3140,6 +3146,7 @@ impl Cal5700App {
                 .discard_first_readings
                 .min(self.config.readings_per_point.saturating_sub(1));
             self.config.ambient_temp_c = p.ambient_temp_c;
+            self.config.cal_spec_interval = p.cal_spec_interval;
             self.config.ref_spec_interval = p.ref_spec_interval;
             self.config.meter_ref_tier = p.meter_ref_tier;
             self.config.meter_ocomp_mode = p.meter_ocomp_mode;
@@ -5488,6 +5495,23 @@ impl Cal5700App {
             });
     }
 
+    /// Returns `true` when at least one instrument (calibrator source OR reference meter)
+    /// has a Wideband AC option configured or detected.
+    pub fn wbv_option_available(&self) -> bool {
+        let source_has_wb = if self.config.calibrator_family.is_datron() {
+            self.config.datron_opt_70_wideband
+        } else {
+            self.phase_wideband
+                || self
+                    .calibrator_state
+                    .as_ref()
+                    .is_some_and(|c| c.active_range.eq_ignore_ascii_case("WB"))
+        };
+        let meter_has_wb = self.meter_5790a_state.as_ref().is_some_and(|s| s.has_wbnd)
+            || (self.meter_5790a_enabled && self.meter_5790a_state.is_none());
+        source_has_wb || meter_has_wb
+    }
+
     fn show_left_rail(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         match self.top_area {
             TopFunctionalArea::Calibration => self.show_calibration_left_rail(ui, pal),
@@ -5714,12 +5738,12 @@ impl Cal5700App {
             ),
             (
                 WorkspaceTab::ServiceAndLinearity,
-                "DUT Linearity",
+                "Linearity",
                 Some("INL".to_string()),
             ),
             (
                 WorkspaceTab::AcFlatness,
-                "DUT AC Flatness",
+                "AC Flatness",
                 if self.ac_flatness_ws.records.is_empty() {
                     Some("2D".to_string())
                 } else {
@@ -5728,7 +5752,7 @@ impl Cal5700App {
             ),
             (
                 WorkspaceTab::WbvTest,
-                "DUT WBV Test",
+                "WBV Test",
                 if self.wbv_test_ws.records.is_empty() {
                     Some("OPT03".to_string())
                 } else {
@@ -5780,6 +5804,16 @@ impl Cal5700App {
                         | WorkspaceTab::WebAndService
                 )
             {
+                continue;
+            }
+            if tab == WorkspaceTab::WbvTest && !self.wbv_option_available() {
+                ui.add_enabled_ui(false, |ui| {
+                    let _ = Self::draw_rail_item(ui, pal, false, label, Some("NO OPT"), None);
+                })
+                .response
+                .on_disabled_hover_text(
+                    "Requires Wideband option on either the Calibrator or Reference Meter",
+                );
                 continue;
             }
             if Self::draw_rail_item(
@@ -6816,6 +6850,7 @@ impl Cal5700App {
                 self.meter_sdm3065x_state = Some(s);
             }
             EngineEvent::BenchDisconnected => {
+                self.live_burst_active = false;
                 self.calibrator_state = None;
                 self.meter_state = None;
                 self.meter_1271_state = None;
@@ -6878,6 +6913,7 @@ impl Cal5700App {
                 self.pending_gate = Some((gate_id, gate));
             }
             EngineEvent::LiveSample(sample) => {
+                self.live_burst_active = true;
                 self.latest_measured_freq_hz = sample.measured_freq_hz;
                 if self.active_point_label != sample.point_label {
                     self.active_point_label = sample.point_label.clone();
@@ -6910,6 +6946,7 @@ impl Cal5700App {
                 self.resolved_plans.push(plan);
             }
             EngineEvent::PointCompleted(res) => {
+                self.live_burst_active = false;
                 pandora_core::protocol::merge_point_result_for_stage(
                     &mut self.completed_results,
                     res,
@@ -10481,7 +10518,7 @@ mod tests {
                 pandora_core::protocol::Meter5790ADfiltRestart::Coarse;
             g.run_config.capture_stage = pandora_core::protocol::CaptureStageMode::AsReturned;
             g.run_config.cable_harness = pandora_core::CableHarnessMode::Hexahose6WireGuard;
-            g.run_config.custom_ref_uncert_ppm = Some(3.5);
+            g.run_config.cal_spec_interval = pandora_core::manual_specs::CalInterval::Year1;
             g.run_config.global_soak_delay_secs = Some(4.25);
             g.run_config.samples_to_settle = pandora_core::settling::SamplesToSettleConfig {
                 enabled: true,
@@ -10551,7 +10588,11 @@ mod tests {
             app.config.cable_harness,
             pandora_core::CableHarnessMode::Hexahose6WireGuard
         );
-        assert_eq!(app.config.custom_ref_uncert_ppm, Some(3.5));
+        assert_eq!(
+            app.config.cal_spec_interval,
+            pandora_core::manual_specs::CalInterval::Year1
+        );
+        assert_eq!(app.config.custom_ref_uncert_ppm, None);
         assert_eq!(app.config.global_soak_delay_secs, Some(4.25));
         assert!(app.config.samples_to_settle.enabled);
         assert_eq!(app.config.samples_to_settle.window_samples, 8);

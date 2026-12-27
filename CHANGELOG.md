@@ -4,6 +4,40 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.6] - 2026-12-26
+
+### Added
+- **Split Calibrator & Reference Specification Limits (`pandora-core`, `pandora-gui`)**:
+  - Split **Specification Limits** into two independent controls — **Calibrator Spec Limits** (`cal_spec_interval`) for calibrator (UUT) tolerance lookups and **Reference Spec Limits** (`ref_spec_interval`) for Reference DMM / transfer standard uncertainty & TUR calculations — across desktop GUI, presets, session snapshots, resolved test plans, PDF certificates, and the embedded web UI.
+- **All-Range Zero-Ohm (`0 Ω`) Resistance Coverage (`pandora-core`, `pandora-gui`)**:
+  - Added `expand_zero_ohm_points_for_dmm` so every resistance function (`OHM` 4-wire and `OHM2W` 2-wire) generates a `0 Ω` test point across every available resistance range of the selected Reference DMM for all supported calibrator and DMM models.
+- **Live Sample-to-Sample Reference DMM Status, Uncertainty, Sampling Period, & ETA (`pandora-gui`)**:
+  - Updated the Top Status Monitor Reference DMM bezel (for both HP 3458A and all non-3458A Reference DMMs) to stream each incoming sample live in the primary readout alongside live manufacturer-specification uncertainty (computed from value, active range, and selected Reference specification interval).
+  - Added measured sampling period calculation between the 2nd and 3rd sample of each burst and live remaining-time ETA for completing the current test point; displays `N/A • IDLE` or `N/A • TRIGGER WAIT` when no reading is active or a measurement cycle has finished.
+
+### Changed
+- **High-Voltage Safety Gate Threshold Lowered to `> 42 V` (`pandora-core`, `pandora-gui`)**:
+  - Triggered the High-Voltage safety interlock and 2-wire HV wiring gate for any DC or AC voltage above `42 V` (`HV_GATE_THRESHOLD_V = 42.0`) across verification protocols, linearity sweeps, AC flatness sweeps, and resolved plans.
+- **Results Table Column Layout & Clean DMM Range Labels (`pandora-core`, `pandora-gui`)**:
+  - Reordered Results & Plots table columns so **Calibrator Output** follows **Test Point**, **Standard Reading** sits between **DMM Range** and **Error**, and **Verdict** sits immediately before **Flags / Notes**.
+  - Formatted **DMM Range** cells as clean range value and unit only (e.g. `200 kΩ`, `10 V`), removing redundant instrument model prefixes/suffixes.
+- **Test Workspace Naming & Wideband Option Gating (`pandora-gui`)**:
+  - Renamed **DUT Linearity**, **DUT AC Flatness**, and **DUT WBV Test** to **Linearity**, **AC Flatness**, and **WBV Test** across desktop and web UIs.
+  - Disabled and grayed out **WBV Test** when neither the calibrator source nor the reference meter has a Wideband option configured/detected, keeping it enabled whenever at least one instrument provides Wideband capability.
+
+### Removed
+- **Removed Custom Ref Uncert Override (`pandora-core`, `pandora-gui`)**:
+  - Removed the invalid **Custom Ref Uncert** control from desktop settings, per-point protocol editor, and web UI; reference uncertainty is always derived from the selected Reference DMM / transfer standard's published specification tables (while retaining serde backwards compatibility when loading legacy saved files).
+
+### Fixed
+- **Keithley 2002 / 2001 4-Wire `100 kΩ` & `1 MΩ` Overload Fix (`pandora-instruments`)**:
+  - Corrected `KEITHLEY2002_MAX_OCOMP_OHMS` from `200 kΩ` to `20 kΩ` per `SPEC-2002` / `2002-900-01` (matching Keithley 2001's `20 kΩ` OCOMP ceiling).
+  - Fixed SCPI command ordering in both `Keithley2002Driver::configure_measurement` and `Keithley2001Driver::configure_measurement` to send `:SENS:{RES|FRES}:OCOM OFF` *before* `:SENS:{RES|FRES}:RANG` when switching to ranges above `20 kΩ`, preventing the meter from clamping to the `20 kΩ` range and overloading on `100 kΩ` and `1 MΩ` 4W points.
+- **Environment (THP) Chart Vertical Height Stability & Linked Sub-Charts (`pandora-gui`)**:
+  - Replaced dynamic `available_height`-dependent default sizing with a fixed default height and a single shared persistence key wrapped in a vertical scroll area so Temperature, Relative Humidity, and Pressure sub-charts stay linked when resized and never self-resize.
+- **Dynamic Meter Make/Model in Gate Wiring Diagrams (`pandora-gui`, `pandora-core`)**:
+  - Updated Fluke and Datron gate wiring diagrams and protocol gate prompts to display the selected Reference DMM's make/model instead of hardcoded `HP 3458A Reference DMM`.
+
 ## [0.7.5] - 2026-12-26
 
 ### Fixed

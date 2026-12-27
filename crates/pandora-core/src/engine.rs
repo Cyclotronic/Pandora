@@ -4009,7 +4009,7 @@ impl EngineWorker {
             .status_v2
             .function
             .to_cal_function(id.status_v2.remote_sense);
-        let spec_intv = match config.ref_spec_interval {
+        let spec_intv = match config.cal_spec_interval {
             manual_specs::CalInterval::Hours24 => crate::datron_specs::DatronSpecInterval::Hours24,
             manual_specs::CalInterval::Days90 => crate::datron_specs::DatronSpecInterval::Days90,
             _ => crate::datron_specs::DatronSpecInterval::Year1,
@@ -5405,7 +5405,8 @@ impl EngineWorker {
             );
 
             let is_hv_pt = pt.requires_hv_unlock
-                || ((pt.function == "DCV" || pt.function == "ACV") && pt.cal_value.abs() > 100.0);
+                || ((pt.function == "DCV" || pt.function == "ACV")
+                    && pt.cal_value.abs() > crate::HV_GATE_THRESHOLD_V);
             if is_hv_pt && !config.allow_hv_above_100v {
                 self.log(
                     LogLevel::Warn,
@@ -5885,6 +5886,7 @@ impl EngineWorker {
             freq_hz: f64,
             range_lock_from: Option<f64>,
             spec_fallback_ppm: f64,
+            #[allow(dead_code)]
             ref_override_ppm: Option<f64>,
             dmm_range_override: Option<f64>,
             samples_override: Option<usize>,
@@ -5943,7 +5945,7 @@ impl EngineWorker {
                     let fu = f.trim().to_ascii_uppercase();
                     let zeroes = manual_specs::zero_verify_points_for_function(&fu);
                     let make_zero_row = |zp: manual_specs::AlignedVerifyPoint| {
-                        let spec_fb = match config.ref_spec_interval {
+                        let spec_fb = match config.cal_spec_interval {
                             manual_specs::CalInterval::Hours24
                             | manual_specs::CalInterval::Days90 => zp.spec_90d_ppm,
                             manual_specs::CalInterval::Year1
@@ -6005,7 +6007,7 @@ impl EngineWorker {
                             fc,
                             r.nominal,
                             r.freq_hz,
-                            config.ref_spec_interval,
+                            config.cal_spec_interval,
                         )
                         .unwrap_or_else(|| r.effective_spec_90d_ppm())
                         .max(1e-6);
@@ -6042,7 +6044,7 @@ impl EngineWorker {
                 for f in &config.enabled_functions {
                     let fc = f.trim().to_ascii_uppercase();
                     for ap in manual_specs::dmm_3458a_aligned_verify_points_for_function(&fc) {
-                        let spec_fb = match config.ref_spec_interval {
+                        let spec_fb = match config.cal_spec_interval {
                             manual_specs::CalInterval::Hours24
                             | manual_specs::CalInterval::Days90 => ap.spec_90d_ppm,
                             manual_specs::CalInterval::Year1
@@ -6102,7 +6104,7 @@ impl EngineWorker {
                             "ACV",
                             cp.value,
                             cp.freq_hz,
-                            config.ref_spec_interval,
+                            config.cal_spec_interval,
                         )
                         .unwrap_or(100.0);
                         dyn_rows.push(DynVerifyRow {
@@ -6139,7 +6141,7 @@ impl EngineWorker {
                             "ACI",
                             cp.value,
                             cp.freq_hz,
-                            config.ref_spec_interval,
+                            config.cal_spec_interval,
                         )
                         .unwrap_or(150.0);
                         dyn_rows.push(DynVerifyRow {
@@ -6198,7 +6200,7 @@ impl EngineWorker {
                             &fc,
                             cp.value,
                             cp.freq_hz,
-                            config.ref_spec_interval,
+                            config.cal_spec_interval,
                         )
                         .unwrap_or(10.0)
                     };
@@ -6283,7 +6285,7 @@ impl EngineWorker {
                         "ACV",
                         cp.value,
                         cp.freq_hz,
-                        config.ref_spec_interval,
+                        config.cal_spec_interval,
                     )
                     .unwrap_or(100.0);
                     dyn_rows.push(DynVerifyRow {
@@ -6320,7 +6322,7 @@ impl EngineWorker {
                         "ACI",
                         cp.value,
                         cp.freq_hz,
-                        config.ref_spec_interval,
+                        config.cal_spec_interval,
                     )
                     .unwrap_or(100.0);
                     dyn_rows.push(DynVerifyRow {
@@ -6603,7 +6605,8 @@ impl EngineWorker {
                     .nominal
                     .abs()
                     .max(row.range_lock_from.map(f64::abs).unwrap_or(0.0));
-                let is_hv = (func_code == "DCV" || func_code == "ACV") && max_row_mag > 100.0;
+                let is_hv = (func_code == "DCV" || func_code == "ACV")
+                    && max_row_mag > crate::HV_GATE_THRESHOLD_V;
                 if is_hv && !hv_unlocked_in_run && !auto_gate && !hv_declined_in_run {
                     let stby_ok = fluke.standby().is_ok();
                     if let Some(st) = fluke.live_state() {
@@ -7211,20 +7214,16 @@ impl EngineWorker {
                             config.ref_spec_interval,
                         )
                     });
-                    let ref_uncert_ppm = row
-                        .ref_override_ppm
-                        .or(config.custom_ref_uncert_ppm)
-                        .or_else(|| match (a40b_r, base_5790_u) {
-                            (Some(_), Some(u_v)) => {
-                                let u_sh =
-                                    config.extended_standards.current_shunt_uncert_ppm.max(1.0);
-                                Some(u_v.hypot(u_sh))
-                            }
-                            (Some(_), None) => {
-                                Some(config.extended_standards.current_shunt_uncert_ppm.max(1.0))
-                            }
-                            (None, other) => other,
-                        });
+                    let ref_uncert_ppm = None::<f64>.or_else(|| match (a40b_r, base_5790_u) {
+                        (Some(_), Some(u_v)) => {
+                            let u_sh = config.extended_standards.current_shunt_uncert_ppm.max(1.0);
+                            Some(u_v.hypot(u_sh))
+                        }
+                        (Some(_), None) => {
+                            Some(config.extended_standards.current_shunt_uncert_ppm.max(1.0))
+                        }
+                        (None, other) => other,
+                    });
                     let pre_stats = SampleBurstStats::compute_with_discard(
                         ref_nominal,
                         readings,
@@ -7291,11 +7290,12 @@ impl EngineWorker {
                         measured_freq_hz: latest_5790_freq_hz,
                         annotation: None,
                         dmm_range_label: Some(match row.dmm_range_override {
-                            Some(rng) => format!(
-                                "5790A {} {unit_str}",
-                                pandora_instruments::units::format_trimmed_value(rng, 4)
+                            Some(rng) => crate::primary_dmm::format_dmm_range_value_unit(
+                                config.primary_dmm,
+                                cal_func,
+                                rng,
                             ),
-                            None => "5790A Auto".to_string(),
+                            None => "Auto".to_string(),
                         }),
                         run_id: None,
                         attempt: Some(final_attempt),
@@ -7706,11 +7706,7 @@ impl EngineWorker {
                         Err(_) => (row.spec_fallback_ppm, "Protocol table fallback".to_string()),
                     }
                 };
-                let ref_uncert_ppm = if let Some(custom_u) =
-                    row.ref_override_ppm.or(config.custom_ref_uncert_ppm)
-                {
-                    Some(custom_u.max(0.01))
-                } else if let Some(z_scale) = zero_ref_scale {
+                let ref_uncert_ppm = if let Some(z_scale) = zero_ref_scale {
                     let eff_func = if (func_code == "OHM" && !ext_sense) || func_code == "OHM2W" {
                         "OHM2W"
                     } else {
@@ -7945,17 +7941,15 @@ impl EngineWorker {
                     measured_freq_hz: row_freq,
                     annotation: None,
                     dmm_range_label: Some(match fixed_meter_range {
-                        Some(rng) => format!(
-                            "{} {} {unit_str}",
-                            config.primary_dmm.short_label(),
-                            pandora_instruments::units::format_trimmed_value(rng, 4)
+                        Some(rng) => crate::primary_dmm::format_dmm_range_value_unit(
+                            config.primary_dmm,
+                            cal_func,
+                            rng,
                         ),
                         None => meter
                             .as_ref()
                             .map(|d| d.active_range_label(cal_func))
-                            .unwrap_or_else(|| {
-                                format!("{} Auto", config.primary_dmm.short_label())
-                            }),
+                            .unwrap_or_else(|| "Auto".to_string()),
                     }),
                     run_id: None,
                     attempt: Some(1),
@@ -8052,10 +8046,9 @@ impl EngineWorker {
         let latest_env_ref = &mut self.latest_env;
         let latest_read_at_ref = &mut self.latest_env_read_at;
         let last_poll_ref = &mut self.last_real_env_poll;
-        let ref_u_ppm = self.last_config.custom_ref_uncert_ppm.or_else(|| {
-            tur.filter(|&t| t.is_finite() && t > 0.0)
-                .map(|t| spec_ppm / t)
-        });
+        let ref_u_ppm = tur
+            .filter(|&t| t.is_finite() && t > 0.0)
+            .map(|t| spec_ppm / t);
         let mut settler = crate::settling::SamplesToSettleEvaluator::new(
             self.last_config.samples_to_settle,
             eff_denom,
@@ -9602,7 +9595,8 @@ impl EngineWorker {
         let func_up = sweep.function.trim().to_ascii_uppercase();
         let max_pct_abs_hv = sweep.start_pct_fs.abs().max(sweep.stop_pct_fs.abs());
         let max_setpoint_hv = (max_pct_abs_hv / 100.0) * fs;
-        let needs_hv = (func_up == "DCV" || func_up == "ACV") && max_setpoint_hv.max(fs) > 100.0;
+        let needs_hv = (func_up == "DCV" || func_up == "ACV")
+            && max_setpoint_hv.max(fs) > crate::HV_GATE_THRESHOLD_V;
         if needs_hv && !config.allow_hv_above_100v {
             return Err((
                 Vec::new(),
@@ -10889,7 +10883,7 @@ impl EngineWorker {
         }
         let max_amp = amps.iter().copied().fold(0.0_f64, |a, b| a.max(b.abs()));
         let mut hv_allowed = config.allow_hv_above_100v;
-        if func_up == "ACV" && max_amp > 100.0 && !hv_allowed {
+        if func_up == "ACV" && max_amp > crate::HV_GATE_THRESHOLD_V && !hv_allowed {
             let auto_gate = is_both_sim && config.auto_confirm_gates_in_sim;
             if auto_gate {
                 return Err((
@@ -11308,7 +11302,7 @@ impl EngineWorker {
                                     &func_up,
                                     amp_abs,
                                     freq_hz,
-                                    config.ref_spec_interval,
+                                    config.cal_spec_interval,
                                 )
                             });
 
@@ -11593,7 +11587,7 @@ impl EngineWorker {
                 .as_ref()
                 .map(|i| i.firmware_v3.clone())
                 .unwrap_or_default();
-            let d_intv = match config.ref_spec_interval {
+            let d_intv = match config.cal_spec_interval {
                 manual_specs::CalInterval::Hours24 => DatronSpecInterval::Hours24,
                 manual_specs::CalInterval::Days90 => DatronSpecInterval::Days90,
                 manual_specs::CalInterval::Year1 | manual_specs::CalInterval::Years2 => {
@@ -12549,7 +12543,7 @@ impl EngineWorker {
             );
         }
 
-        let spec_interval = match config.ref_spec_interval {
+        let spec_interval = match config.cal_spec_interval {
             manual_specs::CalInterval::Hours24 => DatronSpecInterval::Hours24,
             manual_specs::CalInterval::Days90 => DatronSpecInterval::Days90,
             manual_specs::CalInterval::Year1 | manual_specs::CalInterval::Years2 => {
@@ -12728,6 +12722,7 @@ impl EngineWorker {
 
         #[derive(Clone, Default)]
         struct DatronRowOverrides {
+            #[allow(dead_code)]
             custom_ref_ppm: Option<f64>,
             samples_override: Option<usize>,
             reject_override: Option<usize>,
@@ -12967,8 +12962,12 @@ impl EngineWorker {
                     frequency_hz: freq_opt,
                     remote_sense,
                     requires_hv_unlock: match cal_function {
-                        CalFunction::DcVolts => range_code == 8 || cp.value.abs() > 100.0,
-                        CalFunction::AcVolts => range_code == 8 || cp.value.abs() > 75.0,
+                        CalFunction::DcVolts => {
+                            range_code == 8 || cp.value.abs() > crate::HV_GATE_THRESHOLD_V
+                        }
+                        CalFunction::AcVolts => {
+                            range_code == 8 || cp.value.abs() > crate::HV_GATE_THRESHOLD_V
+                        }
                         _ => false,
                     },
                     requires_external_standard: (cal_function == CalFunction::AcVolts
@@ -13892,20 +13891,15 @@ impl EngineWorker {
                         }
                         prev_datron_kept_live = false;
                     }
-                    ref_uncert_ppm = row_ovr
-                        .custom_ref_ppm
-                        .or(config.custom_ref_uncert_ppm)
-                        .or(live_5790_u)
-                        .or_else(|| {
-                            let exp_v =
-                                a40b_r.map_or(ref_nominal.abs(), |rs| ref_nominal.abs() * rs);
-                            manual_specs::fluke_5790a_acv_uncert_ppm_on_range(
-                                custom_dmm_range,
-                                exp_v,
-                                freq_hz.max(10.0),
-                                config.ref_spec_interval,
-                            )
-                        });
+                    ref_uncert_ppm = live_5790_u.or_else(|| {
+                        let exp_v = a40b_r.map_or(ref_nominal.abs(), |rs| ref_nominal.abs() * rs);
+                        manual_specs::fluke_5790a_acv_uncert_ppm_on_range(
+                            custom_dmm_range,
+                            exp_v,
+                            freq_hz.max(10.0),
+                            config.ref_spec_interval,
+                        )
+                    });
                 } else {
                     let is_zero = pt.nominal_value.abs() <= 1e-15;
                     let zero_dmm_rng = custom_dmm_range.unwrap_or(match pt.cal_function {
@@ -13913,31 +13907,26 @@ impl EngineWorker {
                         CalFunction::Resistance4W | CalFunction::Resistance2W => 10.0,
                         _ => 0.1,
                     });
-                    ref_uncert_ppm = row_ovr
-                        .custom_ref_ppm
-                        .or(config.custom_ref_uncert_ppm)
-                        .or_else(|| {
-                            if let Some(z_scale) = pt.zero_ref_scale.filter(|_| is_zero) {
-                                crate::primary_dmm::primary_dmm_zero_uncertainty_ppm_fs(
-                                    config.primary_dmm,
-                                    fc,
-                                    zero_dmm_rng.abs(),
-                                    z_scale,
-                                    config.ref_spec_interval,
-                                    config.effective_meter_ref_tier(),
-                                )
-                            } else {
-                                crate::primary_dmm::primary_dmm_uncertainty_ppm(
-                                    config.primary_dmm,
-                                    fc,
-                                    ref_nominal,
-                                    freq_hz,
-                                    config.ref_spec_interval,
-                                    config.effective_meter_ref_tier(),
-                                    custom_dmm_range,
-                                )
-                            }
-                        });
+                    ref_uncert_ppm = if let Some(z_scale) = pt.zero_ref_scale.filter(|_| is_zero) {
+                        crate::primary_dmm::primary_dmm_zero_uncertainty_ppm_fs(
+                            config.primary_dmm,
+                            fc,
+                            zero_dmm_rng.abs(),
+                            z_scale,
+                            config.ref_spec_interval,
+                            config.effective_meter_ref_tier(),
+                        )
+                    } else {
+                        crate::primary_dmm::primary_dmm_uncertainty_ppm(
+                            config.primary_dmm,
+                            fc,
+                            ref_nominal,
+                            freq_hz,
+                            config.ref_spec_interval,
+                            config.effective_meter_ref_tier(),
+                            custom_dmm_range,
+                        )
+                    };
                     let prelim_tur =
                         ref_uncert_ppm.and_then(|ru| manual_specs::compute_tur(spec_ppm, ru));
                     let dmm = meter.as_mut().unwrap();
@@ -14110,25 +14099,16 @@ impl EngineWorker {
                     measured_freq_hz: meas_freq,
                     annotation: None,
                     dmm_range_label: Some(match custom_dmm_range {
-                        Some(rng) => {
-                            let meter_lbl = if use_live_5790a {
-                                "5790A"
-                            } else {
-                                config.primary_dmm.short_label()
-                            };
-                            format!(
-                                "{meter_lbl} {} {}",
-                                pandora_instruments::units::format_trimmed_value(rng, 4),
-                                pt.unit
-                            )
-                        }
-                        None if use_live_5790a => "5790A Auto".to_string(),
+                        Some(rng) => crate::primary_dmm::format_dmm_range_value_unit(
+                            config.primary_dmm,
+                            pt.cal_function,
+                            rng,
+                        ),
+                        None if use_live_5790a => "Auto".to_string(),
                         None => meter
                             .as_ref()
                             .map(|d| d.active_range_label(pt.cal_function))
-                            .unwrap_or_else(|| {
-                                format!("{} Auto", config.primary_dmm.short_label())
-                            }),
+                            .unwrap_or_else(|| "Auto".to_string()),
                     }),
                     run_id: None,
                     attempt: Some(1),

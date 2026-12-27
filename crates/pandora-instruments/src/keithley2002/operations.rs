@@ -92,7 +92,7 @@ impl Keithley2002Driver {
             if let Some(r) = resolved_range {
                 if r > KEITHLEY2002_MAX_OCOMP_OHMS {
                     return Err(Keithley2002Error::InvalidParameter(format!(
-                        "Offset-compensated ohms is supported up to 200 kΩ (requested {r:E} Ω)"
+                        "Offset-compensated ohms on Model 2002 is supported up to 20 kΩ (requested {r:E} Ω)"
                     )));
                 }
             }
@@ -112,6 +112,12 @@ impl Keithley2002Driver {
             fmt_cmd,
         ];
 
+        // Disable OCOMP *before* setting a higher manual range (> 20 kΩ), because Keithley 2002
+        // rejects or clamps `:RANG` above 20 kΩ while `:OCOM ON` is active. Conversely, when
+        // enabling OCOMP, select the <= 20 kΩ range first and then enable `:OCOM ON`.
+        if cfg.function.supports_ocomp() && !cfg.ocomp {
+            cmds.push(build_ocomp_cmd(cfg.function, false)?);
+        }
         if cfg.function.supports_manual_range() {
             cmds.push(build_range_cmd(cfg.function, resolved_range)?);
         }
@@ -124,8 +130,8 @@ impl Keithley2002Driver {
                 cfg.filter_count,
             )?);
         }
-        if cfg.function.supports_ocomp() {
-            cmds.push(build_ocomp_cmd(cfg.function, cfg.ocomp)?);
+        if cfg.function.supports_ocomp() && cfg.ocomp {
+            cmds.push(build_ocomp_cmd(cfg.function, true)?);
         }
         if let Some(ac_det_cmd) = build_ac_detector_cmd(cfg.function, cfg.expected_freq_hz) {
             cmds.push(ac_det_cmd);

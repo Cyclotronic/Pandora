@@ -963,6 +963,11 @@ impl ConnectionPanel {
                                 });
                             if app.config.primary_dmm != prev_dmm {
                                 meta_changed = true;
+                                app.config.custom_points =
+                                    pandora_core::expand_zero_ohm_points_for_dmm(
+                                        std::mem::take(&mut app.config.custom_points),
+                                        app.config.primary_dmm,
+                                    );
                                 pandora_core::apply_optimal_dmm_ranges_to_points(
                                     &mut app.config.custom_points,
                                     app.config.primary_dmm,

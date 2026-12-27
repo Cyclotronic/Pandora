@@ -300,7 +300,11 @@ fn draw_dmm_3458a_posts(
     (r_hi, r_lo, r_grd, r_shi, r_slo, r_amps)
 }
 
-pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
+pub(crate) fn draw_wiring_diagram(
+    ui: &mut egui::Ui,
+    group: WiringGroup,
+    primary_dmm: pandora_core::PrimaryReferenceDmm,
+) {
     let desired = egui::vec2(ui.available_width().max(760.0), 278.0);
     let (rect, _resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
     let painter = ui.painter_at(rect);
@@ -430,67 +434,112 @@ pub(crate) fn draw_wiring_diagram(ui: &mut egui::Ui, group: WiringGroup) {
         let rx = right_box.left() + 22.0;
         let ry = |row: usize| right_box.top() + 50.0 + (row as f32) * 38.0;
 
-        let (right_title, cable_badge) = match group {
-            WiringGroup::OpenTerminals => ("", ""),
+        let dmm_upper = primary_dmm.label().to_ascii_uppercase();
+        let dmm_short = primary_dmm.short_label().to_ascii_uppercase();
+        let (right_title, cable_badge): (String, String) = match group {
+            WiringGroup::OpenTerminals => (String::new(), String::new()),
             WiringGroup::Artifact10V {
                 reversed_polarity: false,
-            } => ("FLUKE 732B / 732C 10 V", "OUTPUT ONLY • SENSE OPEN"),
+            } => (
+                "FLUKE 732B / 732C 10 V".into(),
+                "OUTPUT ONLY • SENSE OPEN".into(),
+            ),
             WiringGroup::Artifact10V {
                 reversed_polarity: true,
-            } => ("FLUKE 732B / 732C 10 V", "REV -10 V • SWAP AT OUTPUT"),
+            } => (
+                "FLUKE 732B / 732C 10 V".into(),
+                "REV -10 V • SWAP AT OUTPUT".into(),
+            ),
             WiringGroup::ArtifactResistance4W { nominal_ohms } => (
                 if nominal_ohms >= 1000 {
-                    "FLUKE 742A-10k STD"
+                    "FLUKE 742A-10k STD".into()
                 } else {
-                    "FLUKE 742A-1 STD"
+                    "FLUKE 742A-1 STD".into()
                 },
-                "4W KELVIN + CASE GUARD",
+                "4W KELVIN + CASE GUARD".into(),
             ),
-            WiringGroup::DmmVoltageLeads => ("HP 3458A FRONT", "V-GUARD -> 3458A GUARD • OPEN"),
-            WiringGroup::DmmHighVoltage2WireLeads => {
-                ("HP 3458A FRONT (HV)", "HV > 200 Vpk • SENSE OPEN!")
-            }
-            WiringGroup::DmmResistance4WLeads => {
-                ("HP 3458A FRONT (OHMF)", "DUAL SHIELDED 4W • GUARDED")
-            }
-            WiringGroup::DmmHighResistance2WGuarded => {
-                ("HP 3458A FRONT (2W OHM)", "≥10 MΩ COAX 2W GUARDED")
-            }
+            WiringGroup::DmmVoltageLeads => (
+                format!("{dmm_upper} FRONT"),
+                format!("V-GUARD -> {dmm_short} GUARD • OPEN"),
+            ),
+            WiringGroup::DmmHighVoltage2WireLeads => (
+                format!("{dmm_upper} FRONT (HV)"),
+                "HV > 42 V • SENSE OPEN!".into(),
+            ),
+            WiringGroup::DmmResistance4WLeads => (
+                format!("{dmm_upper} FRONT (4W OHM)"),
+                "DUAL SHIELDED 4W • GUARDED".into(),
+            ),
+            WiringGroup::DmmHighResistance2WGuarded => (
+                format!("{dmm_upper} FRONT (2W OHM)"),
+                "≥10 MΩ COAX 2W GUARDED".into(),
+            ),
             WiringGroup::DmmCurrentLeads {
                 external_shunt_ohms: None,
-            } => ("HP 3458A FRONT", "MFC AUX -> 3458A AMPS (1A)"),
+            } => (
+                format!("{dmm_upper} FRONT"),
+                format!("MFC AUX -> {dmm_short} AMPS"),
+            ),
             WiringGroup::DmmCurrentLeads {
                 external_shunt_ohms: Some(_),
-            } => ("HP 3458A FRONT (DCV/ACV)", "4-WIRE EXT SHUNT"),
-            WiringGroup::DmmPentahose5Wire => ("HP 3458A FRONT", "5-WIRE HARNESS (AUX -> I)"),
-            WiringGroup::DmmHexahose6Wire => ("HP 3458A FRONT", "6-WIRE GUARDED HARNESS"),
+            } => (
+                format!("{dmm_upper} FRONT (DCV/ACV)"),
+                "4-WIRE EXT SHUNT".into(),
+            ),
+            WiringGroup::DmmPentahose5Wire => (
+                format!("{dmm_upper} FRONT"),
+                "5-WIRE HARNESS (AUX -> I)".into(),
+            ),
+            WiringGroup::DmmHexahose6Wire => (
+                format!("{dmm_upper} FRONT"),
+                "6-WIRE GUARDED HARNESS".into(),
+            ),
             WiringGroup::Extended752ADivider {
                 ratio_100_to_1: false,
-            } => ("FLUKE 752A -> 3458A", "752A 10:1 RATIO DIVIDER"),
+            } => (
+                format!("FLUKE 752A -> {dmm_short}"),
+                "752A 10:1 RATIO DIVIDER".into(),
+            ),
             WiringGroup::Extended752ADivider {
                 ratio_100_to_1: true,
-            } => ("FLUKE 752A -> 3458A", "752A 100:1 HV DIVIDER"),
+            } => (
+                format!("FLUKE 752A -> {dmm_short}"),
+                "752A 100:1 HV DIVIDER".into(),
+            ),
             WiringGroup::Extended5790AAcv {
                 high_voltage_input: false,
-            } => ("FLUKE 5790A AC STD", "SHORT COAX + GND -> GUARD"),
+            } => (
+                "FLUKE 5790A AC STD".into(),
+                "SHORT COAX + GND -> GUARD".into(),
+            ),
             WiringGroup::Extended5790AAcv {
                 high_voltage_input: true,
-            } => ("FLUKE 5790A HV INPUT", "HV COAX/LEADS + GND -> GUARD"),
+            } => (
+                "FLUKE 5790A HV INPUT".into(),
+                "HV COAX/LEADS + GND -> GUARD".into(),
+            ),
             WiringGroup::Meter3458AZeroShort {
                 rear_terminals: false,
-            } => ("HP 3458A FRONT", "CAL 0 • 4W SHORTING PLUG"),
+            } => ("HP 3458A FRONT".into(), "CAL 0 • 4W SHORTING PLUG".into()),
             WiringGroup::Meter3458AZeroShort {
                 rear_terminals: true,
-            } => ("HP 3458A REAR", "CAL 0 • REAR 4W SHORT"),
-            WiringGroup::Meter3458AArtifact10V => ("HP 3458A FRONT", "CAL 10V • CU SPADE LUGS"),
-            WiringGroup::Meter3458AArtifact10k => ("HP 3458A FRONT", "CAL 10K • 4W + CASE GUARD"),
-            WiringGroup::Meter3458AAcScal => ("HP 3458A FRONT", "SCAL • 50 Ω BNC • GUARD TO LO"),
+            } => ("HP 3458A REAR".into(), "CAL 0 • REAR 4W SHORT".into()),
+            WiringGroup::Meter3458AArtifact10V => {
+                ("HP 3458A FRONT".into(), "CAL 10V • CU SPADE LUGS".into())
+            }
+            WiringGroup::Meter3458AArtifact10k => {
+                ("HP 3458A FRONT".into(), "CAL 10K • 4W + CASE GUARD".into())
+            }
+            WiringGroup::Meter3458AAcScal => (
+                "HP 3458A FRONT".into(),
+                "SCAL • 50 Ω BNC • GUARD TO LO".into(),
+            ),
         };
 
         painter.text(
             Pos2::new(right_box.left() + 10.0, right_box.top() + 15.0),
             Align2::LEFT_CENTER,
-            right_title,
+            &right_title,
             FontId::proportional(13.0),
             Color32::from_rgb(163, 174, 191),
         );
@@ -1325,7 +1374,11 @@ fn infer_datron_diagram_setup(
     }
 }
 
-pub(crate) fn draw_datron_wiring_diagram(ui: &mut egui::Ui, setup: DatronDiagramSetup) {
+pub(crate) fn draw_datron_wiring_diagram(
+    ui: &mut egui::Ui,
+    setup: DatronDiagramSetup,
+    primary_dmm: pandora_core::PrimaryReferenceDmm,
+) {
     let desired = egui::vec2(ui.available_width().max(760.0), 286.0);
     let (rect, _resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
     let painter = ui.painter_at(rect);
@@ -1356,11 +1409,12 @@ pub(crate) fn draw_datron_wiring_diagram(ui: &mut egui::Ui, setup: DatronDiagram
         setup,
         DatronDiagramSetup::Rs2HighVoltage { use_5790a: true }
     );
-    let right_title = if use_5790a_right {
-        "FLUKE 5790A AC STANDARD"
+    let right_title_owned = if use_5790a_right {
+        "FLUKE 5790A AC STANDARD".to_string()
     } else {
-        "HP 3458A REFERENCE DMM"
+        primary_dmm.label().to_ascii_uppercase()
     };
+    let right_title = right_title_owned.as_str();
 
     for (b, title) in [
         (left_box, "DATRON 4808 / 4708 OUTPUT"),
@@ -1913,7 +1967,7 @@ fn show_datron_lead_help(
                             "RS1 4-Wire Kelvin (S1= G1=): Connect Datron Hi & I+ -> 3458A INPUT HI, Datron Lo & I- -> 3458A INPUT LO (4-wire sense at meter terminals), and Guard -> GUARD. Used on F0 DCV 1 V..200 V (R5..R7) and F1 ACV 1 V & 10 V (R5..R6, <= 20 V).",
                         ),
                     };
-                    draw_datron_wiring_diagram(ui, chosen_setup);
+                    draw_datron_wiring_diagram(ui, chosen_setup, app.config.primary_dmm);
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new(summary_note)
@@ -2291,7 +2345,7 @@ impl Modals {
                         ),
                     };
 
-                    draw_wiring_diagram(ui, preview_group);
+                    draw_wiring_diagram(ui, preview_group, app.config.primary_dmm);
                     ui.add_space(10.0);
 
                     Frame::NONE
@@ -2625,12 +2679,12 @@ impl Modals {
                     if is_datron {
                         let d_setup =
                             infer_datron_diagram_setup(eff_group, &eff_title, &eff_instructions);
-                        draw_datron_wiring_diagram(ui, d_setup);
+                        draw_datron_wiring_diagram(ui, d_setup, app.config.primary_dmm);
                     } else if !(gate_ctx.calibrator == GateCalibrator::NotUsed
                         && matches!(eff_group, WiringGroup::OpenTerminals))
                     {
                         // The open-terminals drawing shows calibrator posts.
-                        draw_wiring_diagram(ui, eff_group);
+                        draw_wiring_diagram(ui, eff_group, app.config.primary_dmm);
                     }
 
                     if !steps_first {
@@ -2902,7 +2956,7 @@ impl Modals {
                     ui.horizontal(|ui| {
                         draw_pill(
                             ui,
-                            "⚡ HIGH VOLTAGE SAFETY INTERLOCK (> 100 V)",
+                            "⚡ HIGH VOLTAGE SAFETY INTERLOCK (> 42 V)",
                             Color32::WHITE,
                             pal.hv_danger,
                         );
@@ -2945,7 +2999,7 @@ impl Modals {
                             ui.add_space(4.0);
                             ui.label(
                                 RichText::new(
-                                    "• Choose 'PROCEED (Unlock > 100 V)' to authorize high-voltage test points for this run, 'Skip > 100 V Points' to continue at <= 100 V only, or 'ABORT' to return to Standby.",
+                                    "• Choose 'PROCEED (Unlock > 42 V)' to authorize high-voltage test points for this run, 'Skip > 42 V Points' to continue at <= 42 V only, or 'ABORT' to return to Standby.",
                                 )
                                 .size(13.2)
                                 .color(pal.text_secondary),
@@ -2954,7 +3008,7 @@ impl Modals {
                     ui.add_space(14.0);
                     ui.horizontal_wrapped(|ui| {
                         let proceed_btn = egui::Button::new(
-                            RichText::new("PROCEED (Unlock > 100 V)")
+                            RichText::new("PROCEED (Unlock > 42 V)")
                                 .size(14.5)
                                 .strong()
                                 .color(Color32::WHITE),
@@ -2971,7 +3025,7 @@ impl Modals {
                         }
 
                         let skip_btn = egui::Button::new(
-                            RichText::new("Skip > 100 V Points")
+                            RichText::new("Skip > 42 V Points")
                                 .size(14.0)
                                 .strong(),
                         )
@@ -3078,11 +3132,11 @@ impl Modals {
                                         &point_label,
                                         &message,
                                     );
-                                    draw_datron_wiring_diagram(ui, d_setup);
+                                    draw_datron_wiring_diagram(ui, d_setup, app.config.primary_dmm);
                                 } else if !(gate_ctx.calibrator == GateCalibrator::NotUsed
                                     && matches!(eff_grp, WiringGroup::OpenTerminals))
                                 {
-                                    draw_wiring_diagram(ui, eff_grp);
+                                    draw_wiring_diagram(ui, eff_grp, app.config.primary_dmm);
                                 }
                                 ui.add_space(10.0);
                             }

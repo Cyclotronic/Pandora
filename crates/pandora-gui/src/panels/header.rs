@@ -713,7 +713,7 @@ impl HeaderPanel {
                     .fill(novice_fill)
                     .stroke(novice_stroke);
                     let nr = ui.add(novice_btn).on_hover_text(
-                        "Toggle Novice Mode to hide advanced sections (Test Point Protocol, Adjustments, DUT AC Flatness, Service & Backups, I/O Stream Log, Web & OS Service). Functionality is unchanged.",
+                        "Toggle Novice Mode to hide advanced sections (Test Point Protocol, Adjustments, AC Flatness, Service & Backups, I/O Stream Log, Web & OS Service). Functionality is unchanged.",
                     );
                     leftmost_right_x = leftmost_right_x.min(nr.rect.left());
                     if nr.clicked() {
@@ -1167,6 +1167,105 @@ impl HeaderPanel {
             let head: String = s.chars().take(max_chars.saturating_sub(1)).collect();
             format!("{head}…")
         }
+    }
+
+    /// Computes the live manufacturer-specification uncertainty for the currently arriving
+    /// Reference DMM sample using value, current range, and the user-selected Reference spec interval.
+    fn format_live_dmm_uncertainty(
+        app: &Cal5700App,
+        dmm: pandora_core::PrimaryReferenceDmm,
+        func_code: &str,
+        reading: f64,
+        range_si: Option<f64>,
+        freq_hz: f64,
+        unit_hint: &str,
+    ) -> Option<String> {
+        if !reading.is_finite() {
+            return None;
+        }
+        let u_ppm = if reading.abs() <= 1e-12 {
+            let rng = range_si.unwrap_or(1.0);
+            pandora_core::primary_dmm::primary_dmm_zero_uncertainty_ppm_fs(
+                dmm,
+                func_code,
+                rng,
+                rng,
+                app.config.ref_spec_interval,
+                app.config.effective_meter_ref_tier(),
+            )?
+        } else {
+            pandora_core::primary_dmm::primary_dmm_uncertainty_ppm(
+                dmm,
+                func_code,
+                reading,
+                freq_hz,
+                app.config.ref_spec_interval,
+                app.config.effective_meter_ref_tier(),
+                range_si,
+            )?
+        };
+        if !u_ppm.is_finite() || u_ppm <= 0.0 {
+            return None;
+        }
+        let scale = if reading.abs() > 1e-12 {
+            reading.abs()
+        } else {
+            range_si.unwrap_or(1.0)
+        };
+        let u_si = (u_ppm * 1e-6) * scale;
+        let u_sym = match unit_hint {
+            "OHM" => "Ω",
+            "A" => "A",
+            _ => "V",
+        };
+        let abs_str = if u_si >= 1.0 {
+            format!("±{u_si:.3} {u_sym}")
+        } else if u_si >= 1e-3 {
+            format!("±{:.3} m{u_sym}", u_si * 1e3)
+        } else if u_si >= 1e-6 {
+            format!("±{:.2} µ{u_sym}", u_si * 1e6)
+        } else if u_si >= 1e-9 {
+            format!("±{:.2} n{u_sym}", u_si * 1e9)
+        } else {
+            format!("±{u_si:.2e} {u_sym}")
+        };
+        if reading.abs() > 1e-12 {
+            Some(format!("{abs_str} ({u_ppm:.1} ppm)"))
+        } else {
+            Some(abs_str)
+        }
+    }
+
+    /// Calculates the measured sampling period between the 2nd and 3rd sample (`samples[2] - samples[1]`)
+    /// once at least 3 samples have arrived, and estimates remaining time to complete the point.
+    fn format_live_period_and_eta(
+        samples: &[pandora_core::LiveSampleEvent],
+        target_samples: usize,
+    ) -> (String, String) {
+        if samples.len() < 3 {
+            return ("calc (3rd)…".to_string(), "—".to_string());
+        }
+        let period_s = (samples[2].elapsed_secs - samples[1].elapsed_secs).max(0.0);
+        if !period_s.is_finite() || period_s <= 0.0 {
+            return ("—".to_string(), "—".to_string());
+        }
+        let period_txt = if period_s >= 1.0 {
+            format!("{period_s:.2} s")
+        } else {
+            format!("{:.0} ms", period_s * 1000.0)
+        };
+        let rem = target_samples.saturating_sub(samples.len());
+        let eta_s = period_s * (rem as f64);
+        let eta_txt = if rem == 0 {
+            "0.0 s".to_string()
+        } else if eta_s >= 60.0 {
+            let mins = (eta_s / 60.0).floor() as u64;
+            let secs = eta_s - (mins as f64) * 60.0;
+            format!("{mins}m {secs:.0}s")
+        } else {
+            format!("{eta_s:.1} s")
+        };
+        (period_txt, eta_txt)
     }
 
     fn format_relative_stat(val: f64, ref_nom: Option<f64>) -> String {
@@ -2206,53 +2305,64 @@ impl HeaderPanel {
                                                     "A" => "A",
                                                     _ => "V",
                                                 };
-                                                let kept_vals: Vec<f64> = app
-                                                    .live_pre_samples
-                                                    .iter()
-                                                    .filter(|s| {
-                                                        s.stage != pandora_core::SampleStage::Settling
-                                                            && s.raw_reading.is_finite()
-                                                    })
+                                                let active_samples: &[pandora_core::LiveSampleEvent] =
+                                                    if !app.live_post_samples.is_empty() {
+                                                        &app.live_post_samples
+                                                    } else {
+                                                        &app.live_pre_samples
+                                                    };
+                                                let live_sample = if app.live_burst_active {
+                                                    active_samples.last()
+                                                } else {
+                                                    None
+                                                };
+                                                let live_rdg_opt = live_sample
                                                     .map(|s| s.raw_reading)
-                                                    .collect();
-                                                let stats_vals: &[f64] = if !kept_vals.is_empty() {
-                                                    &kept_vals
-                                                } else {
-                                                    &[]
-                                                };
-                                                let rolling_mean = if !stats_vals.is_empty() {
-                                                    Some(
-                                                        stats_vals.iter().sum::<f64>()
-                                                            / (stats_vals.len() as f64),
-                                                    )
-                                                } else {
-                                                    None
-                                                };
-                                                let spread_ppm = if stats_vals.len() >= 2 {
-                                                    let mean = rolling_mean.unwrap_or(0.0);
-                                                    let var = stats_vals
-                                                        .iter()
-                                                        .map(|v| (v - mean).powi(2))
-                                                        .sum::<f64>()
-                                                        / ((stats_vals.len() - 1) as f64);
-                                                    let sd = var.sqrt();
-                                                    let denom = ref_nom_opt
-                                                        .map(f64::abs)
-                                                        .filter(|&n| n > 1e-12)
-                                                        .unwrap_or_else(|| mean.abs().max(1e-12));
-                                                    Some((sd / denom) * 1e6)
-                                                } else {
-                                                    None
-                                                };
-                                                let rdg_txt = match reading_opt {
-                                                    Some(v) if v.is_finite() => format_metrology_reading(
+                                                    .filter(|v| v.is_finite());
+                                                let _ = reading_opt;
+                                                let rdg_txt = match live_rdg_opt {
+                                                    Some(v) => format_metrology_reading(
                                                         v,
                                                         unit_hint,
                                                         9,
                                                         true,
                                                         app.raw_scientific_readout,
                                                     ),
-                                                    _ => "ARMED  •  READY".to_string(),
+                                                    None if app.phase_status.3 => {
+                                                        "N/A  •  TRIGGER WAIT".to_string()
+                                                    }
+                                                    None => "N/A  •  IDLE".to_string(),
+                                                };
+                                                let cur_range_si = match primary_dmm {
+                                                    pandora_core::PrimaryReferenceDmm::Keithley2002 => app.meter_2002_state.as_ref().map(|s| s.meter_range),
+                                                    pandora_core::PrimaryReferenceDmm::Keithley2001 => app.meter_2001_state.as_ref().map(|s| s.meter_range),
+                                                    pandora_core::PrimaryReferenceDmm::Fluke8508a => app.meter_8508a_state.as_ref().map(|s| s.meter_range),
+                                                    pandora_core::PrimaryReferenceDmm::Datron1281 => app.meter_1281_state.as_ref().map(|s| s.meter_range),
+                                                    pandora_core::PrimaryReferenceDmm::Datron1271 => app.meter_1271_state.as_ref().map(|s| s.meter_range),
+                                                    pandora_core::PrimaryReferenceDmm::Datron4950 => app.meter_4950_state.as_ref().map(|s| s.meter_range),
+                                                    pandora_core::PrimaryReferenceDmm::Hp34420a => app.meter_34420a_state.as_ref().map(|s| s.meter_range),
+                                                    pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => app.meter_sdm3065x_state.as_ref().map(|s| s.meter_range),
+                                                    _ => None,
+                                                }
+                                                .filter(|&r| r.is_finite() && r > 0.0);
+                                                let live_uncert_txt = live_sample.and_then(|ls| {
+                                                    Self::format_live_dmm_uncertainty(
+                                                        app,
+                                                        primary_dmm,
+                                                        &ls.function,
+                                                        ls.raw_reading,
+                                                        cur_range_si,
+                                                        ls.measured_freq_hz.unwrap_or(0.0),
+                                                        unit_hint,
+                                                    )
+                                                });
+                                                let (period_txt, eta_txt) = if let Some(ls) = live_sample {
+                                                    Self::format_live_period_and_eta(
+                                                        active_samples,
+                                                        ls.target_samples,
+                                                    )
+                                                } else {
+                                                    ("—".to_string(), "—".to_string())
                                                 };
                                                 let left_pane_w = (gw * 0.58).floor();
                                                 let right_pane_w =
@@ -2275,12 +2385,10 @@ impl HeaderPanel {
                                                                 )
                                                                 .truncate(),
                                                             );
-                                                            let sub_s = if let Some(last_s) =
-                                                                app.live_pre_samples.last()
-                                                            {
+                                                            let sub_s = if let Some(last_s) = live_sample {
                                                                 format!(
                                                                     "Sample {}/{}  •  {}",
-                                                                    last_s.sample_index,
+                                                                    last_s.sample_index + 1,
                                                                     last_s.target_samples,
                                                                     aper_s
                                                                 )
@@ -2316,52 +2424,28 @@ impl HeaderPanel {
                                                         egui::Layout::top_down(egui::Align::LEFT),
                                                         |ui| {
                                                             ui.spacing_mut().item_spacing.y = 3.5;
-                                                            if let Some(mean_v) = rolling_mean {
-                                                                let dev_s = Self::format_relative_stat(
-                                                                    mean_v,
-                                                                    ref_nom_opt,
-                                                                );
-                                                                let clean_dev = dev_s
-                                                                    .trim()
-                                                                    .trim_start_matches('(')
-                                                                    .trim_end_matches(')');
+                                                            if live_sample.is_some() {
                                                                 Self::draw_vfd_aux_kv(
                                                                     ui,
                                                                     &vfd,
-                                                                    "DEV",
-                                                                    if clean_dev.is_empty() {
-                                                                        "—"
-                                                                    } else {
-                                                                        clean_dev
-                                                                    },
+                                                                    "UNCERT",
+                                                                    live_uncert_txt
+                                                                        .as_deref()
+                                                                        .unwrap_or("—"),
                                                                     vfd.secondary,
                                                                 );
-                                                                let mean_txt =
-                                                                    format_metrology_reading(
-                                                                        mean_v,
-                                                                        unit_hint,
-                                                                        8,
-                                                                        true,
-                                                                        app.raw_scientific_readout,
-                                                                    );
                                                                 Self::draw_vfd_aux_kv(
                                                                     ui,
                                                                     &vfd,
-                                                                    "MEAN",
-                                                                    &mean_txt,
+                                                                    "PERIOD",
+                                                                    &period_txt,
                                                                     vfd.title_fg,
                                                                 );
-                                                                let sp_txt = match spread_ppm {
-                                                                    Some(sp) if sp.is_finite() => {
-                                                                        format!("±{sp:.2} ppm")
-                                                                    }
-                                                                    _ => "—".into(),
-                                                                };
                                                                 Self::draw_vfd_aux_kv(
                                                                     ui,
                                                                     &vfd,
-                                                                    "SPREAD",
-                                                                    &sp_txt,
+                                                                    "ETA",
+                                                                    &eta_txt,
                                                                     vfd.tile_active_fg,
                                                                 );
                                                             } else {
@@ -2559,9 +2643,21 @@ impl HeaderPanel {
                                                     "DCI" | "ACI" => "A",
                                                     _ => "V",
                                                 };
-                                                let has_stats = ms.rolling_mean.is_some()
-                                                    && ms.latest_reading.is_some();
-                                                let rdg_txt = match ms.latest_reading {
+                                                let active_samples: &[pandora_core::LiveSampleEvent] =
+                                                    if !app.live_post_samples.is_empty() {
+                                                        &app.live_post_samples
+                                                    } else {
+                                                        &app.live_pre_samples
+                                                    };
+                                                let live_sample = if app.live_burst_active {
+                                                    active_samples.last()
+                                                } else {
+                                                    None
+                                                };
+                                                let live_rdg_opt = live_sample
+                                                    .map(|s| s.raw_reading)
+                                                    .filter(|v| v.is_finite());
+                                                let rdg_txt = match live_rdg_opt {
                                                     Some(v) => format_metrology_reading(
                                                         v,
                                                         unit_hint,
@@ -2569,7 +2665,32 @@ impl HeaderPanel {
                                                         true,
                                                         app.raw_scientific_readout,
                                                     ),
-                                                    None => "ARMED  •  READY".to_string(),
+                                                    None if app.phase_status.3 => {
+                                                        "N/A  •  TRIGGER WAIT".to_string()
+                                                    }
+                                                    None => "N/A  •  IDLE".to_string(),
+                                                };
+                                                let cur_range_si =
+                                                    (ms.meter_range.is_finite() && ms.meter_range > 0.0)
+                                                        .then_some(ms.meter_range);
+                                                let live_uncert_txt = live_sample.and_then(|ls| {
+                                                    Self::format_live_dmm_uncertainty(
+                                                        app,
+                                                        pandora_core::PrimaryReferenceDmm::Hp3458A,
+                                                        &ls.function,
+                                                        ls.raw_reading,
+                                                        cur_range_si,
+                                                        ls.measured_freq_hz.unwrap_or(0.0),
+                                                        unit_hint,
+                                                    )
+                                                });
+                                                let (period_txt, eta_txt) = if let Some(ls) = live_sample {
+                                                    Self::format_live_period_and_eta(
+                                                        active_samples,
+                                                        ls.target_samples,
+                                                    )
+                                                } else {
+                                                    ("—".to_string(), "—".to_string())
                                                 };
                                                 let left_pane_w = (gw * 0.58).floor();
                                                 let right_pane_w =
@@ -2596,13 +2717,12 @@ impl HeaderPanel {
                                                             let aperture_ms = ms
                                                                 .measured_sample_ms
                                                                 .unwrap_or(ms.nplc * 1000.0 / 60.0);
-                                                            let sub_s = if ms.target_reads > 0 {
+                                                            let sub_s = if let Some(last_s) = live_sample {
                                                                 format!(
-                                                                    "Sample {}/{}  •  {} NPLC ({:.1} ms)",
-                                                                    ms.current_read_index,
-                                                                    ms.target_reads,
-                                                                    ms.nplc,
-                                                                    aperture_ms
+                                                                    "Sample {}/{}  •  {} NPLC",
+                                                                    last_s.sample_index + 1,
+                                                                    last_s.target_samples,
+                                                                    ms.nplc
                                                                 )
                                                             } else if let Some(fh) = app
                                                                 .latest_measured_freq_hz
@@ -2654,56 +2774,28 @@ impl HeaderPanel {
                                                         egui::Layout::top_down(egui::Align::LEFT),
                                                         |ui| {
                                                             ui.spacing_mut().item_spacing.y = 3.5;
-                                                            if has_stats {
-                                                                let mean_v =
-                                                                    ms.rolling_mean.unwrap_or(0.0);
-                                                                let dev_s = Self::format_relative_stat(
-                                                                    mean_v,
-                                                                    ref_nom_opt,
-                                                                );
-                                                                let clean_dev = dev_s
-                                                                    .trim()
-                                                                    .trim_start_matches('(')
-                                                                    .trim_end_matches(')');
+                                                            if live_sample.is_some() {
                                                                 Self::draw_vfd_aux_kv(
                                                                     ui,
                                                                     &vfd,
-                                                                    "DEV",
-                                                                    if clean_dev.is_empty() {
-                                                                        "—"
-                                                                    } else {
-                                                                        clean_dev
-                                                                    },
+                                                                    "UNCERT",
+                                                                    live_uncert_txt
+                                                                        .as_deref()
+                                                                        .unwrap_or("—"),
                                                                     vfd.secondary,
                                                                 );
-
-                                                                let mean_txt =
-                                                                    format_metrology_reading(
-                                                                        mean_v,
-                                                                        unit_hint,
-                                                                        8,
-                                                                        true,
-                                                                        app.raw_scientific_readout,
-                                                                    );
                                                                 Self::draw_vfd_aux_kv(
                                                                     ui,
                                                                     &vfd,
-                                                                    "MEAN",
-                                                                    &mean_txt,
+                                                                    "PERIOD",
+                                                                    &period_txt,
                                                                     vfd.title_fg,
                                                                 );
-
-                                                                let sp_txt = match ms.spread_ppm {
-                                                                    Some(sp) => {
-                                                                        format!("±{sp:.2} ppm")
-                                                                    }
-                                                                    None => "—".into(),
-                                                                };
                                                                 Self::draw_vfd_aux_kv(
                                                                     ui,
                                                                     &vfd,
-                                                                    "SPREAD",
-                                                                    &sp_txt,
+                                                                    "ETA",
+                                                                    &eta_txt,
                                                                     vfd.tile_active_fg,
                                                                 );
                                                             } else {

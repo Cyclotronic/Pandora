@@ -457,9 +457,9 @@ impl AcFlatnessPanel {
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(if is_wbv {
-                    "DUT WBV Test — Option 03 Wideband ACV Flatness (10 Hz .. 30 MHz)"
+                    "WBV Test — Option 03 Wideband ACV Flatness (10 Hz .. 30 MHz)"
                 } else {
-                    "DUT 2D AC Flatness Sweep (Amplitude × Frequency)"
+                    "2D AC Flatness Sweep (Amplitude × Frequency)"
                 })
                 .size(21.0)
                 .strong(),

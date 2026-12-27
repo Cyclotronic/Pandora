@@ -30,6 +30,10 @@ fn default_io_timeout_secs() -> u64 {
     15
 }
 
+fn default_cal_spec_interval() -> CalInterval {
+    CalInterval::Days90
+}
+
 fn default_ocomp_delay_secs() -> f64 {
     0.2
 }
@@ -736,6 +740,9 @@ pub fn default_soak_delay_secs_for_point(
     }
 }
 
+/// Safety threshold (in volts) above which a High-Voltage operator interlock gate is triggered.
+pub const HV_GATE_THRESHOLD_V: f64 = 42.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProtocolWiringStage {
     Voltage2WLow,
@@ -761,20 +768,20 @@ impl ProtocolWiringStage {
             .max(pt.range_lock_from.map(f64::abs).unwrap_or(0.0));
         let is_5790 = pt.detector_override == PointDetectorChoice::Fluke5790A;
         match fc.as_str() {
-            "DCV" => Some(if mag > 200.0 {
+            "DCV" => Some(if mag > HV_GATE_THRESHOLD_V {
                 Self::Voltage2WHv
             } else {
                 Self::Voltage2WLow
             }),
             "ACV" | "WB" => {
                 if is_5790 {
-                    Some(if mag > 200.0 {
+                    Some(if mag > HV_GATE_THRESHOLD_V {
                         Self::Acv5790Hv
                     } else {
                         Self::Acv5790Low
                     })
                 } else {
-                    Some(if mag > 200.0 {
+                    Some(if mag > HV_GATE_THRESHOLD_V {
                         Self::Voltage2WHv
                     } else {
                         Self::Voltage2WLow
@@ -808,28 +815,28 @@ impl ProtocolWiringStage {
     fn gate_prompt(self) -> &'static str {
         match self {
             Self::Voltage2WLow => {
-                "Connect 2-Wire Voltage leads (Calibrator OUTPUT HI/LO -> 3458A INPUT HI/LO; <= 200 V)."
+                "Connect 2-Wire Voltage leads (Calibrator OUTPUT HI/LO -> Reference DMM INPUT HI/LO; <= 42 V)."
             }
             Self::Voltage2WHv => {
-                "HIGH VOLTAGE (>200 V): Disconnect 4W SENSE HI/LO leads (2-Wire HI/LO only to 3458A) and verify HV-rated leads & safety clearance."
+                "HIGH VOLTAGE (>42 V): Disconnect 4W SENSE HI/LO leads (2-Wire HI/LO only to Reference DMM) and verify HV-rated leads & safety clearance."
             }
             Self::Acv5790Low => {
-                "Connect AC Voltage leads (Calibrator OUTPUT HI/LO -> Fluke 5790A INPUT 1/2; <= 200 V)."
+                "Connect AC Voltage leads (Calibrator OUTPUT HI/LO -> Fluke 5790A INPUT 1/2; <= 42 V)."
             }
             Self::Acv5790Hv => {
-                "HIGH VOLTAGE (>200 V AC): Verify HV-rated leads to Fluke 5790A INPUT 1/2 and safety clearance."
+                "HIGH VOLTAGE (>42 V AC): Verify HV-rated leads to Fluke 5790A INPUT 1/2 and safety clearance."
             }
             Self::Ohm4W => {
-                "Connect 4-Wire Kelvin Resistance leads (Calibrator OUTPUT & SENSE HI/LO -> 3458A INPUT & OHMS SENSE HI/LO)."
+                "Connect 4-Wire Kelvin Resistance leads (Calibrator OUTPUT & SENSE HI/LO -> Reference DMM INPUT & OHMS SENSE HI/LO)."
             }
             Self::Ohm2W => {
-                "Connect 2-Wire High-Resistance leads (Calibrator OUTPUT HI/LO -> 3458A INPUT HI/LO; disconnect SENSE leads)."
+                "Connect 2-Wire High-Resistance leads (Calibrator OUTPUT HI/LO -> Reference DMM INPUT HI/LO; disconnect SENSE leads)."
             }
             Self::CurrentDirect => {
-                "Move HI lead to 3458A Current terminal (I / LO) for direct current (<= 1.05 A)."
+                "Move HI lead to Reference DMM Current terminal (I / LO) for direct current (<= 1.05 A)."
             }
             Self::CurrentShunt3458 => {
-                "HIGH CURRENT (>1.05 A): Insert external precision current shunt across 3458A Voltage HI/LO (do NOT exceed 1.05 A on 3458A direct I terminal)."
+                "HIGH CURRENT (>1.05 A): Insert external precision current shunt across Reference DMM Voltage HI/LO."
             }
             Self::CurrentShunt5790 => {
                 "Connect Fluke A40B precision current shunt to Fluke 5790A SHUNT / INPUT 2 LO terminals."
@@ -991,7 +998,7 @@ pub fn default_editable_points_for_profile(
                     unit: "V".to_string(),
                     freq_hz: 0.0,
                     range_lock_from: r.range_lock_from,
-                    custom_ref_uncert_ppm: r.ref_spec_ppm,
+                    custom_ref_uncert_ppm: None,
                     dmm_range_override: None,
                     samples_override: None,
                     reject_override: None,
@@ -1020,7 +1027,7 @@ pub fn default_editable_points_for_profile(
                     unit: "OHM".to_string(),
                     freq_hz: 0.0,
                     range_lock_from: r.range_lock_from,
-                    custom_ref_uncert_ppm: r.ref_spec_ppm,
+                    custom_ref_uncert_ppm: None,
                     dmm_range_override: None,
                     samples_override: None,
                     reject_override: None,
@@ -1049,7 +1056,7 @@ pub fn default_editable_points_for_profile(
                     unit: "OHM".to_string(),
                     freq_hz: 0.0,
                     range_lock_from: r.range_lock_from,
-                    custom_ref_uncert_ppm: r.ref_spec_ppm,
+                    custom_ref_uncert_ppm: None,
                     dmm_range_override: None,
                     samples_override: None,
                     reject_override: None,
@@ -1073,7 +1080,7 @@ pub fn default_editable_points_for_profile(
                     unit: "V".to_string(),
                     freq_hz: r.freq_hz,
                     range_lock_from: r.range_lock_from,
-                    custom_ref_uncert_ppm: r.ref_spec_ppm,
+                    custom_ref_uncert_ppm: None,
                     dmm_range_override: None,
                     samples_override: None,
                     reject_override: None,
@@ -1105,7 +1112,7 @@ pub fn default_editable_points_for_profile(
                     unit: "A".to_string(),
                     freq_hz: 0.0,
                     range_lock_from: r.range_lock_from,
-                    custom_ref_uncert_ppm: r.ref_spec_ppm,
+                    custom_ref_uncert_ppm: None,
                     dmm_range_override: None,
                     samples_override: None,
                     reject_override: None,
@@ -1129,7 +1136,7 @@ pub fn default_editable_points_for_profile(
                     unit: "A".to_string(),
                     freq_hz: r.freq_hz,
                     range_lock_from: r.range_lock_from,
-                    custom_ref_uncert_ppm: r.ref_spec_ppm,
+                    custom_ref_uncert_ppm: None,
                     dmm_range_override: None,
                     samples_override: None,
                     reject_override: None,
@@ -1456,7 +1463,10 @@ pub struct RunConfiguration {
     /// Physical lead/harness mode (`individual_leads`, `pentahose5_wire`, `hexahose6_wire_guard`).
     #[serde(default)]
     pub cable_harness: CableHarnessMode,
-    /// Reference specification interval for 3458A TUR calculations.
+    /// Calibrator (UUT) specification interval for tolerance limit lookups.
+    #[serde(default = "default_cal_spec_interval")]
+    pub cal_spec_interval: CalInterval,
+    /// Reference DMM / standard specification interval for uncertainty & TUR calculations.
     pub ref_spec_interval: CalInterval,
     pub meter_has_opt002: bool,
     /// 3458A A9 reference stability tier (`Standard` 8 ppm/yr, `Opt002` 4 ppm/yr, or `Hfl` 2 ppm/yr).
@@ -1824,6 +1834,7 @@ impl Default for RunConfiguration {
             enabled_functions: vec!["DCV".to_string()],
             external_shunt_ohms: None,
             cable_harness: CableHarnessMode::IndividualLeads,
+            cal_spec_interval: CalInterval::Days90,
             ref_spec_interval: CalInterval::Days90,
             meter_has_opt002: false,
             meter_ref_tier: Meter3458ARefTier::Standard,
@@ -2952,12 +2963,12 @@ impl RangePointResult {
     }
 
     /// Human-readable actual DMM / transfer-standard range used for this measurement point
-    /// (e.g. `10 V`, `100 mV`, `10 kΩ`, `22 V (5790A)`). Uses the recorded `dmm_range_label`
-    /// when present and falls back to the standard decade range for the function & magnitude.
+    /// (e.g. `10 V`, `100 mV`, `10 kΩ`, `200 kΩ`) — value and unit only, without instrument model name.
     pub fn human_dmm_range(&self, ascii_units: bool) -> String {
         let raw = if let Some(ref lbl) = self.dmm_range_label {
-            if !lbl.trim().is_empty() {
-                lbl.clone()
+            let stripped = strip_dmm_model_from_range_label(lbl);
+            if !stripped.is_empty() {
+                stripped
             } else {
                 self.infer_dmm_range_label()
             }
@@ -2970,7 +2981,55 @@ impl RangePointResult {
             raw
         }
     }
+}
 
+/// Strips any leading or trailing instrument model identifier from a recorded DMM range label
+/// (e.g. `"K2002 200 kΩ"` -> `"200 kΩ"`, `"5790A 10 V"` -> `"10 V"`, `"22 V (5790A)"` -> `"22 V"`,
+/// `"K2002 Auto"` -> `"Auto"`), returning only the range value and unit.
+fn strip_dmm_model_from_range_label(raw: &str) -> String {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    if let Some(open) = s.rfind(" (") {
+        if s.ends_with(')') {
+            s = s[..open].trim();
+        }
+    }
+    let prefixes = [
+        "HP 3458A ",
+        "HP 34420A ",
+        "Keithley 2002 ",
+        "Keithley 2001 ",
+        "Fluke 8508A ",
+        "Fluke 5790A ",
+        "Datron 1281 ",
+        "Datron 1271 ",
+        "Datron 4950 ",
+        "Siglent SDM3065X ",
+        "3458A ",
+        "34420A ",
+        "5790A ",
+        "K2002 ",
+        "K2001 ",
+        "2002 ",
+        "2001 ",
+        "8508A ",
+        "1281 ",
+        "1271 ",
+        "4950 ",
+        "SDM3065X ",
+    ];
+    for p in prefixes {
+        if let Some(rest) = s.strip_prefix(p) {
+            s = rest.trim();
+            break;
+        }
+    }
+    s.to_string()
+}
+
+impl RangePointResult {
     fn infer_dmm_range_label(&self) -> String {
         if self.is_skipped() {
             return "—".to_string();
@@ -4898,6 +4957,88 @@ pub fn default_editable_points_for_datron_profile(
     )
 }
 
+/// Expands resistance zero-ohm (`0 Ω`) test points so every resistance function present in
+/// `points` (`OHM` / `OHM4W` and `OHM2W` / `RES2W`) tests `0 Ω` on ALL available resistance
+/// ranges of `dmm`, for any supported calibrator and DMM model.
+pub fn expand_zero_ohm_points_for_dmm(
+    points: Vec<EditableTestPoint>,
+    dmm: PrimaryReferenceDmm,
+) -> Vec<EditableTestPoint> {
+    let data_pts: Vec<EditableTestPoint> =
+        points.into_iter().filter(|p| !p.is_gate_row()).collect();
+    if data_pts.is_empty() {
+        return Vec::new();
+    }
+
+    let is_res_4w = |f: &str| {
+        matches!(
+            f.trim().to_ascii_uppercase().as_str(),
+            "OHM" | "OHM4W" | "OHMF" | "RES4W" | "RES"
+        )
+    };
+    let is_res_2w = |f: &str| matches!(f.trim().to_ascii_uppercase().as_str(), "OHM2W" | "RES2W");
+
+    let mut out: Vec<EditableTestPoint> = Vec::with_capacity(data_pts.len() + 18);
+    let mut emitted_4w = false;
+    let mut emitted_2w = false;
+
+    for pt in &data_pts {
+        let is_4w = is_res_4w(&pt.function);
+        let is_2w = is_res_2w(&pt.function);
+        if is_4w || is_2w {
+            let already = if is_4w { emitted_4w } else { emitted_2w };
+            if !already {
+                if is_4w {
+                    emitted_4w = true;
+                } else {
+                    emitted_2w = true;
+                }
+                let cal_func = if is_4w {
+                    pandora_instruments::CalFunction::Resistance4W
+                } else {
+                    pandora_instruments::CalFunction::Resistance2W
+                };
+                // Pick the first existing zero point for this function as template, or synthesize from `pt`.
+                let template = data_pts
+                    .iter()
+                    .find(|p| {
+                        (if is_4w {
+                            is_res_4w(&p.function)
+                        } else {
+                            is_res_2w(&p.function)
+                        }) && p.value.abs() < 1e-12
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let mut t = pt.clone();
+                        t.value = 0.0;
+                        t.freq_hz = 0.0;
+                        t.range_lock_from = None;
+                        if !t.range_token.starts_with('R') {
+                            t.range_token = "OHM0".to_string();
+                        }
+                        t
+                    });
+                let ranges = crate::primary_dmm::dmm_ranges_for_function(dmm, cal_func);
+                for (range_si, _) in ranges {
+                    let mut zp = template.clone();
+                    zp.value = 0.0;
+                    zp.freq_hz = 0.0;
+                    zp.dmm_range_override = Some(range_si);
+                    out.push(zp);
+                }
+            }
+            // Skip original zero points (they were replaced by the full range expansion above).
+            if pt.value.abs() < 1e-12 {
+                continue;
+            }
+        }
+        out.push(pt.clone());
+    }
+
+    insert_required_protocol_gates(out)
+}
+
 /// Applies the optimal fixed Reference DMM range (minimizing combined total uncertainty while
 /// keeping every point's calibrator source scale intact) and clamps per-point NPLC overrides
 /// to the valid bounds of `dmm`.
@@ -4920,9 +5061,27 @@ pub fn apply_optimal_dmm_ranges_to_points(
             "OHM" | "OHM4W" | "RES" => pandora_instruments::CalFunction::Resistance4W,
             _ => pandora_instruments::CalFunction::DcVolts,
         };
-        let freq_opt = (pt.freq_hz.is_finite() && pt.freq_hz > 0.0).then_some(pt.freq_hz);
-        pt.dmm_range_override =
-            crate::primary_dmm::optimal_dmm_range_for_point(dmm, cal_func, pt.value, freq_opt);
+        let is_zero_ohm = matches!(
+            cal_func,
+            pandora_instruments::CalFunction::Resistance4W
+                | pandora_instruments::CalFunction::Resistance2W
+        ) && pt.value.abs() < 1e-12;
+        if is_zero_ohm {
+            // Preserve explicit per-range zero-ohm DMM range overrides that belong to `dmm`.
+            let valid_ranges = crate::primary_dmm::dmm_ranges_for_function(dmm, cal_func);
+            let keep_override = pt.dmm_range_override.is_some_and(|ov| {
+                valid_ranges
+                    .iter()
+                    .any(|(r, _)| *r > 0.0 && ((ov - r).abs() / r) < 0.02)
+            });
+            if !keep_override {
+                pt.dmm_range_override = valid_ranges.first().map(|(r, _)| *r);
+            }
+        } else {
+            let freq_opt = (pt.freq_hz.is_finite() && pt.freq_hz > 0.0).then_some(pt.freq_hz);
+            pt.dmm_range_override =
+                crate::primary_dmm::optimal_dmm_range_for_point(dmm, cal_func, pt.value, freq_opt);
+        }
         if let Some(ref mut n) = pt.nplc_override {
             if let Some((lo, hi, _)) = nplc_bounds {
                 *n = n.clamp(lo, hi);
@@ -6283,7 +6442,7 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
             "OHM" if pt.requires_ext_sense => "4-Wire Kelvin OUTPUT HI/LO + SENSE HI/LO",
             "OHM" => "2-Wire Shielded OUTPUT HI/LO (EXTSENSE OFF on 100 MΩ)",
             "DCI" | "ACI" => "Current Post (AUX / OUTPUT HI) -> 3458A I / External Shunt",
-            _ if pt.requires_hv_unlock => "HV Low-Loss Shielded Leads (> 100 V safety gate)",
+            _ if pt.requires_hv_unlock => "HV Low-Loss Shielded Leads (> 42 V safety gate)",
             _ => "Low-Thermal Shielded Leads OUTPUT HI/LO",
         };
         let mut cal_cmds = vec![if pt.freq_hz > 0.0 {

@@ -231,6 +231,91 @@ fn scpi_command_builders_enforce_bounds_and_idle_autozero() {
 }
 
 #[test]
+fn ocomp_limit_is_20k_and_disables_before_high_range_switch() {
+    use std::sync::{Arc, Mutex};
+    struct SharedLogSession {
+        endpoint: EndpointConfig,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+    impl GpibSession for SharedLogSession {
+        fn target_name(&self) -> &str {
+            "k2002_ocomp_mock"
+        }
+        fn endpoint(&self) -> &EndpointConfig {
+            &self.endpoint
+        }
+        fn write(&mut self, cmd: &str, _timeout: Duration) -> Result<(), TransportError> {
+            self.log.lock().unwrap().push(cmd.to_string());
+            Ok(())
+        }
+        fn query(&mut self, cmd: &str, _timeout: Duration) -> Result<String, TransportError> {
+            self.log.lock().unwrap().push(cmd.to_string());
+            Ok("0".to_string())
+        }
+        fn read_stb(&mut self) -> Result<u8, TransportError> {
+            Ok(0x10)
+        }
+        fn clear(&mut self) -> Result<(), TransportError> {
+            Ok(())
+        }
+        fn go_local(&mut self) -> Result<(), TransportError> {
+            Ok(())
+        }
+        fn gate_mode(&self) -> WriteGateMode {
+            WriteGateMode::ReadOnly
+        }
+        fn set_gate_mode(&mut self, _mode: WriteGateMode) {}
+        fn is_desync_suspected(&self) -> bool {
+            false
+        }
+        fn read_to_eoi(&mut self, _timeout: Duration) -> Result<String, TransportError> {
+            Ok("0".to_string())
+        }
+    }
+
+    assert_eq!(KEITHLEY2002_MAX_OCOMP_OHMS, 20e3);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let sess = SharedLogSession {
+        endpoint: EndpointConfig::Simulated {
+            profile: "K2002".into(),
+            pad: 16,
+        },
+        log: log.clone(),
+    };
+    let mut drv = Keithley2002Driver::new(Box::new(sess));
+    // Requesting OCOMP ON on 200 kOhm must be rejected.
+    let bad = Keithley2002MeasureConfig {
+        function: Keithley2002Function::Resistance4W,
+        range: Some(200e3),
+        ocomp: true,
+        ..Keithley2002MeasureConfig::default()
+    };
+    assert!(drv.configure_measurement(&bad).is_err());
+
+    // Requesting 200 kOhm with OCOMP OFF must send :SENS:FRES:OCOM OFF BEFORE :SENS:FRES:RANG 200000.
+    let ok_200k = Keithley2002MeasureConfig {
+        function: Keithley2002Function::Resistance4W,
+        range: Some(200e3),
+        ocomp: false,
+        ..Keithley2002MeasureConfig::default()
+    };
+    drv.configure_measurement(&ok_200k).unwrap();
+    let tx = log.lock().unwrap().clone();
+    let pos_ocom = tx
+        .iter()
+        .position(|c| c.contains(":SENS:FRES:OCOM OFF"))
+        .expect("OCOM OFF sent");
+    let pos_rang = tx
+        .iter()
+        .position(|c| c.contains(":SENS:FRES:RANG 200000"))
+        .expect("RANG 200000 sent");
+    assert!(
+        pos_ocom < pos_rang,
+        "OCOM OFF must precede RANG 200000 to avoid 20 kOhm clamping; tx={tx:?}"
+    );
+}
+
+#[test]
 fn driver_identify_configure_read_scanner_and_service_flow() {
     let mock = MockGpibSession::new(&[
         // identify()

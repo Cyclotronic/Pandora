@@ -1229,6 +1229,7 @@ struct WebRunConfigView<'a> {
     user_tags: &'a InstrumentUserTags,
     keep_display_name: &'a pandora_core::InstrumentKeepDisplayFlags,
     operation_mode: OperationMode,
+    cal_spec_interval: CalInterval,
     ref_spec_interval: CalInterval,
     meter_has_opt002: bool,
     meter_ref_tier: Meter3458ARefTier,
@@ -1816,6 +1817,7 @@ fn handle_http_connection(
                     user_tags: &g.run_config.user_tags,
                     keep_display_name: &g.run_config.keep_display_name,
                     operation_mode: g.run_config.operation_mode,
+                    cal_spec_interval: g.run_config.cal_spec_interval,
                     ref_spec_interval: g.run_config.ref_spec_interval,
                     meter_has_opt002: g.run_config.meter_has_opt002,
                     meter_ref_tier: g.run_config.meter_ref_tier,
@@ -2779,6 +2781,7 @@ fn handle_http_connection(
             struct ConfigUpdateReq {
                 operation_mode: Option<OperationMode>,
                 calibrator_family: Option<pandora_core::CalibratorFamily>,
+                cal_spec_interval: Option<CalInterval>,
                 ref_spec_interval: Option<CalInterval>,
                 meter_ref_tier: Option<Meter3458ARefTier>,
                 meter_ocomp_mode: Option<MeterOcompMode>,
@@ -2889,6 +2892,9 @@ fn handle_http_connection(
                     if allowed {
                         g.run_config.calibrator_family = fam;
                     }
+                }
+                if let Some(iv) = req.cal_spec_interval {
+                    g.run_config.cal_spec_interval = iv;
                 }
                 if let Some(iv) = req.ref_spec_interval {
                     g.run_config.ref_spec_interval = iv;

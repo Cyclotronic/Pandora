@@ -104,6 +104,8 @@ pub struct SavedWorkflowPreset {
     #[serde(default)]
     pub discard_first_readings: usize,
     pub ambient_temp_c: f64,
+    #[serde(default)]
+    pub cal_spec_interval: CalInterval,
     pub ref_spec_interval: CalInterval,
     #[serde(default)]
     pub meter_ref_tier: Meter3458ARefTier,
@@ -205,6 +207,8 @@ pub struct LastSessionSnapshot {
     #[serde(default)]
     pub discard_first_readings: usize,
     pub ambient_temp_c: f64,
+    #[serde(default)]
+    pub cal_spec_interval: CalInterval,
     pub ref_spec_interval: CalInterval,
     pub output_dir_text: String,
     #[serde(default = "default_cal72_log_dir")]
@@ -903,6 +907,7 @@ mod tests {
             readings_per_point: 32,
             discard_first_readings: 8,
             ambient_temp_c: 23.0,
+            cal_spec_interval: CalInterval::Days90,
             ref_spec_interval: CalInterval::Days90,
             meter_ref_tier: Meter3458ARefTier::Hfl,
             meter_ocomp_mode: MeterOcompMode::On,

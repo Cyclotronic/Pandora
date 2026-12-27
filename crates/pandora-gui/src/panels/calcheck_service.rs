@@ -4380,7 +4380,7 @@ impl CalCheckAndLinearityWorkspace {
                 ui.selectable_value(
                     &mut self.active_subtab,
                     1,
-                    RichText::new("2. DUT Linearity / AC Flatness Sweep")
+                    RichText::new("2. Linearity / AC Flatness Sweep")
                         .size(13.5)
                         .strong(),
                 );
@@ -4432,7 +4432,7 @@ impl CalCheckAndLinearityWorkspace {
     ) {
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new("DUT Linearity Sweep (Best-Fit INL)")
+                RichText::new("Linearity Sweep (Best-Fit INL)")
                     .size(21.0)
                     .strong(),
             );

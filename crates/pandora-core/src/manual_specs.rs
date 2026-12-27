@@ -5,10 +5,11 @@
 use serde::{Deserialize, Serialize};
 
 /// Calibration specification interval used for UUT grading and HP 3458A reference uncertainty.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CalInterval {
     #[serde(alias = "hours24", alias = "hours_24", alias = "24h")]
     Hours24,
+    #[default]
     #[serde(alias = "days90", alias = "days_90", alias = "90d")]
     Days90,
     #[serde(alias = "year1", alias = "year_1", alias = "1y")]
@@ -3202,7 +3203,7 @@ const fn aligned_pt(
     note: &'static str,
 ) -> AlignedVerifyPoint {
     let requires_hv_unlock =
-        (unit.len() == 1 && unit.as_bytes()[0] == b'V') && (nominal > 100.0 || nominal < -100.0);
+        (unit.len() == 1 && unit.as_bytes()[0] == b'V') && (nominal > 42.0 || nominal < -42.0);
     AlignedVerifyPoint {
         function,
         range_token,
