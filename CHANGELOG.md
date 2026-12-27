@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.9] - 2026-12-27
+
+### Fixed
+- **Post-Timeout Late-Reply MAV Draining (`pandora-transport`)**:
+  - Added a post-timeout IEEE-488.2 Message Available (`MAV`, STB bit `0x10`) drain guard to `PrologixSession` and `Vxi11Session` (both VXI-11 gateway and direct LXI VXI-11) after timeout/desync recovery via `clear()`, probing the status byte and discarding any late reply retained across device clear before transmitting subsequent commands/queries.
+  - Documented the raw TCP SCPI socket (`port 5025`) protocol limitation in `LxiRawSession` where no out-of-band IEEE-488.2 Device Clear or Status Byte MAV bit exists.
+- **Datron 4708 / 4808 AC Voltage Specifications & AC Current Frequency Limits (`pandora-core`, `pandora-instruments`)**:
+  - Tightened the remaining 7 Datron AC voltage specification cells in `datron_specs.rs` to match the printed Section 6 tables: 4708 24-hour `100 V` (`100..200 kHz`, `30 ppm + 10 ppm FS = 50 ppm`), 4808 1-year `1/10/100 mV` (`100..330 kHz`, `350 ppm + 5 µV`), and 4808 90-day `1/10/100 mV` (`330 kHz..1 MHz`, `850 ppm + 5 µV`).
+  - Capped Datron 4708 / 4808 AC current frequency limits on `R3` (`10 mA` / `20 mA` FS) and `R4` (`100 mA` / `200 mA` FS) at `5 kHz` (matching the documented `10 Hz..5 kHz` envelope across all ranges).
+- **Fluke 57xx Resistance Range Lookup Between Cardinal Rows (`pandora-core`)**:
+  - Updated `lookup_fluke57xx_spec_with_booster` for resistance to select the smallest covering cardinal resistance range rather than snapping logarithmically down to a lower row, ensuring intermediate test points (e.g., 60% of `1.9 MΩ` or `19 MΩ`) evaluate against their covering range specification.
+
 ## [0.7.8] - 2026-12-27
 
 ### Fixed

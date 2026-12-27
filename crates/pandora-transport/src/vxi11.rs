@@ -1867,6 +1867,7 @@ pub struct Vxi11Session {
     io_options: Vxi11IoOptions,
     last_partial_read: Option<Vxi11PartialRead>,
     last_partial_write: Option<Vxi11PartialWrite>,
+    post_timeout_mav_guard_until: Option<Instant>,
 }
 
 impl Vxi11Session {
@@ -2075,6 +2076,7 @@ impl Vxi11Session {
             io_options,
             last_partial_read: None,
             last_partial_write: None,
+            post_timeout_mav_guard_until: None,
         })
     }
 
@@ -2219,6 +2221,106 @@ impl Vxi11Session {
         self.core.device_docmd(cmd, datasize, data_in, timeout)
     }
 
+    /// Best-effort VXI-11 `device_readstb` probe used by the post-timeout MAV guard.
+    /// Never modifies `desync_suspected` if the server does not support `device_readstb`.
+    fn probe_stb_mav(&mut self) -> Option<u8> {
+        let mut args = Vec::with_capacity(16);
+        args.extend_from_slice(&self.core.lid.to_be_bytes());
+        args.extend_from_slice(&0u32.to_be_bytes()); // flags
+        args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
+        args.extend_from_slice(&500u32.to_be_bytes()); // io_timeout (500 ms)
+
+        let reply = self
+            .core
+            .rpc_call(DEVICE_READSTB, &args, Duration::from_millis(1000))
+            .ok()?;
+        if reply.len() < 8 {
+            return None;
+        }
+        let code = Vxi11ErrorCode::from_i32(i32::from_be_bytes(reply[0..4].try_into().unwrap()));
+        if !code.is_ok() {
+            return None;
+        }
+        Some(u32::from_be_bytes(reply[4..8].try_into().unwrap()) as u8)
+    }
+
+    /// Reads and discards one stale VXI-11 message while MAV (`0x10`) is asserted.
+    fn drain_one_mav_reply(&mut self) -> Option<usize> {
+        let (read_flags, term_char) = match self.io_options.term_char {
+            Some(ch) => (0x80u32, u32::from(ch)),
+            None => (0u32, 0u32),
+        };
+        let mut total = 0usize;
+        for _ in 0..16 {
+            let mut args = Vec::with_capacity(24);
+            args.extend_from_slice(&self.core.lid.to_be_bytes());
+            args.extend_from_slice(&self.core.max_recv_size.to_be_bytes());
+            args.extend_from_slice(&300u32.to_be_bytes()); // io_timeout (300 ms)
+            args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
+            args.extend_from_slice(&read_flags.to_be_bytes());
+            args.extend_from_slice(&term_char.to_be_bytes());
+
+            let reply = self
+                .core
+                .rpc_call(DEVICE_READ, &args, Duration::from_millis(1000))
+                .ok()?;
+            if reply.len() < 8 {
+                return None;
+            }
+            let code =
+                Vxi11ErrorCode::from_i32(i32::from_be_bytes(reply[0..4].try_into().unwrap()));
+            let reason = i32::from_be_bytes(reply[4..8].try_into().unwrap());
+            let chunk_len = read_xdr_string(&reply, 8)
+                .map(|(c, _)| c.len())
+                .unwrap_or(0);
+            total += chunk_len;
+            if !code.is_ok() {
+                return (total > 0).then_some(total);
+            }
+            if (reason & 0x04) != 0 || (reason & 0x02) != 0 || chunk_len == 0 {
+                return Some(total);
+            }
+        }
+        Some(total)
+    }
+
+    /// After a timeout + `clear()`, checks IEEE-488.2 STB MAV (`0x10`) before transmitting a
+    /// command so a late reply retained across `DEVICE_CLEAR` by a non-standard instrument is
+    /// discarded rather than returned as a later query's reply.
+    fn drain_pending_mav_if_guarded(&mut self) {
+        const IEEE488_STB_MAV: u8 = 0x10;
+        const MAX_MAV_DRAIN_READS: usize = 4;
+
+        let Some(until) = self.post_timeout_mav_guard_until else {
+            return;
+        };
+        if Instant::now() >= until {
+            self.post_timeout_mav_guard_until = None;
+            return;
+        }
+        if self.desync_suspected || self.is_link_stale() {
+            return;
+        }
+
+        for _ in 0..MAX_MAV_DRAIN_READS {
+            let Some(stb) = self.probe_stb_mav() else {
+                self.post_timeout_mav_guard_until = None;
+                return;
+            };
+            if (stb & IEEE488_STB_MAV) == 0 {
+                return;
+            }
+            let Some(discarded) = self.drain_one_mav_reply() else {
+                return;
+            };
+            self.emit(
+                BusDirection::Clear,
+                &format!("MAV drain: discarded stale post-timeout reply ({discarded} bytes)"),
+                Duration::ZERO,
+            );
+        }
+    }
+
     fn prepare_write_and_gate(&mut self, cmd_text: &str) -> Result<(), TransportError> {
         let is_emergency = crate::gate::is_emergency_safe_command(cmd_text);
         if (self.desync_suspected || self.is_link_stale()) && !is_emergency {
@@ -2230,6 +2332,9 @@ impl Vxi11Session {
         if let Err(e) = check_gate(cmd_text, self.gate_mode) {
             self.emit(BusDirection::GateRefused, cmd_text, Duration::ZERO);
             return Err(e);
+        }
+        if !is_emergency {
+            self.drain_pending_mav_if_guarded();
         }
         Ok(())
     }
@@ -2835,6 +2940,7 @@ impl GpibSession for Vxi11Session {
     }
 
     fn clear(&mut self) -> Result<(), TransportError> {
+        let was_desync = self.desync_suspected || self.is_link_stale();
         let start = Instant::now();
         if self.core.abort_port != 0 {
             let _ = self.core.device_abort();
@@ -2890,6 +2996,10 @@ impl GpibSession for Vxi11Session {
 
         self.desync_suspected = false;
         self.emit(BusDirection::Clear, "DCL / Clear", start.elapsed());
+        if was_desync {
+            self.post_timeout_mav_guard_until = Some(Instant::now() + Duration::from_secs(10));
+            self.drain_pending_mav_if_guarded();
+        }
         Ok(())
     }
 
@@ -4910,6 +5020,122 @@ mod tests {
         assert!(!sess.is_desync_suspected());
         let reply = sess.query("*IDN?", Duration::from_secs(1)).unwrap();
         assert_eq!(reply, "FRESH_LXI_REPLY");
+
+        drop(sess);
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn vxi11_post_timeout_mav_drain_discards_late_reply_retained_across_clear() {
+        use std::collections::VecDeque;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let q_srv = queue.clone();
+
+        let srv = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(s.try_clone().unwrap());
+            loop {
+                let mut hdr = [0u8; 4];
+                if reader.read_exact(&mut hdr).is_err() {
+                    break;
+                }
+                let len = (u32::from_be_bytes(hdr) & 0x7FFF_FFFF) as usize;
+                let mut frag = vec![0u8; len];
+                if reader.read_exact(&mut frag).is_err() {
+                    break;
+                }
+                let xid = u32::from_be_bytes(frag[0..4].try_into().unwrap());
+                let proc = u32::from_be_bytes(frag[20..24].try_into().unwrap());
+                match proc {
+                    CREATE_LINK => {
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&42u32.to_be_bytes());
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&1024u32.to_be_bytes());
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DEVICE_WRITE => {
+                        let (data, _) = read_xdr_string(&frag, 56).unwrap();
+                        let cmd = String::from_utf8_lossy(data).trim().to_string();
+                        if cmd == "*IDN?" {
+                            let q_late = q_srv.clone();
+                            thread::spawn(move || {
+                                thread::sleep(Duration::from_millis(220));
+                                q_late.lock().push_back("STALE_Q1_REPLY\n".into());
+                            });
+                        } else if cmd == "MEAS?" {
+                            q_srv.lock().push_back("REPLY_A\n".into());
+                        } else if cmd == "TEMP?" {
+                            q_srv.lock().push_back("REPLY_B\n".into());
+                        }
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&(data.len() as u32).to_be_bytes());
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DEVICE_READSTB => {
+                        let has_data = !q_srv.lock().is_empty();
+                        let stb: u32 = if has_data { 0x10 } else { 0x00 };
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&stb.to_be_bytes());
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DEVICE_READ => {
+                        let next = q_srv.lock().pop_front();
+                        let mut p = Vec::new();
+                        if let Some(msg) = next {
+                            p.extend_from_slice(&0u32.to_be_bytes());
+                            p.extend_from_slice(&4u32.to_be_bytes());
+                            p.extend_from_slice(&xdr_string(msg.as_bytes()));
+                        } else {
+                            p.extend_from_slice(&15u32.to_be_bytes());
+                            p.extend_from_slice(&0u32.to_be_bytes());
+                            p.extend_from_slice(&xdr_string(b""));
+                        }
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DEVICE_CLEAR | DESTROY_LINK => {
+                        // Non-standard instrument: ignores DEVICE_CLEAR and retains late reply.
+                        let _ = s.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                        if proc == DESTROY_LINK {
+                            break;
+                        }
+                    }
+                    _ => {
+                        let _ = s.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                    }
+                }
+            }
+        });
+
+        let host_port = format!("127.0.0.1:{port}");
+        let mut sess = Vxi11Session::new_direct_lxi_with_timeout(
+            "LEGACY_VXI11",
+            &host_port,
+            "inst0",
+            Duration::from_secs(2),
+            BusMonitor::new(),
+        )
+        .unwrap();
+
+        let err = sess.query("*IDN?", Duration::from_millis(80)).unwrap_err();
+        assert!(matches!(err, TransportError::Timeout(_)));
+        sess.clear().unwrap();
+
+        let r2 = sess.query("MEAS?", Duration::from_secs(1)).unwrap();
+        assert_eq!(r2, "REPLY_A");
+
+        // Wait until STALE_Q1_REPLY arrives in the instrument output queue (setting MAV).
+        thread::sleep(Duration::from_millis(260));
+
+        // Q3 must probe MAV, discard STALE_Q1_REPLY, and return REPLY_B.
+        let r3 = sess.query("TEMP?", Duration::from_secs(1)).unwrap();
+        assert_eq!(r3, "REPLY_B");
 
         drop(sess);
         srv.join().unwrap();

@@ -930,23 +930,25 @@ fn datron_current_limits_reject_r2_aci_20khz_and_r6_11a() {
         Some(DatronModel::Datron4808),
         None,
     ] {
-        // R2 (1 mA) AC current is capped at 5 kHz, not 20 kHz
-        assert!(validate_datron_output_limits(
-            model,
-            DatronFunction::AcCurrent,
-            2,
-            Some(1.0e-3),
-            Some(5_000.0),
-        )
-        .is_ok());
-        assert!(validate_datron_output_limits(
-            model,
-            DatronFunction::AcCurrent,
-            2,
-            Some(1.0e-3),
-            Some(20_000.0),
-        )
-        .is_err());
+        // R2 (1 mA), R3 (10 mA), and R4 (100 mA) AC current are all capped at 5 kHz, not 20 kHz
+        for (rc, amp) in [(2u8, 1.0e-3), (3, 10.0e-3), (4, 100.0e-3)] {
+            assert!(validate_datron_output_limits(
+                model,
+                DatronFunction::AcCurrent,
+                rc,
+                Some(amp),
+                Some(5_000.0),
+            )
+            .is_ok());
+            assert!(validate_datron_output_limits(
+                model,
+                DatronFunction::AcCurrent,
+                rc,
+                Some(amp),
+                Some(20_000.0),
+            )
+            .is_err());
+        }
     }
 
     // 4808 R6 (10 A range): 10.99999 A max overrange accepted; 11.0 A refused
