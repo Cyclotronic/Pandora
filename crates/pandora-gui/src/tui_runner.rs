@@ -930,6 +930,57 @@ pub fn build_metrology_config_fields(
                 .collect(),
             "Select Reference DMM family attached to Meter Endpoint",
         ));
+        match cfg.primary_dmm {
+            PrimaryReferenceDmm::Datron1281 => {
+                let idx = pandora_instruments::Datron1281InputTerminal::ALL
+                    .iter()
+                    .position(|t| *t == cfg.datron1281_input_terminal)
+                    .unwrap_or(0);
+                fields.push(ConfigField::choice(
+                    "meter.input_terminal",
+                    "1281 Input Terminal",
+                    idx,
+                    pandora_instruments::Datron1281InputTerminal::ALL
+                        .iter()
+                        .map(|t| t.label().to_string())
+                        .collect(),
+                    "Active Datron 1281 input terminal routing (Front, Rear Ch A/B, Ratio)",
+                ));
+            }
+            PrimaryReferenceDmm::Datron1271 => {
+                let idx = pandora_instruments::Datron1271InputTerminal::ALL
+                    .iter()
+                    .position(|t| *t == cfg.datron1271_input_terminal)
+                    .unwrap_or(0);
+                fields.push(ConfigField::choice(
+                    "meter.input_terminal",
+                    "1271 Input Terminal",
+                    idx,
+                    pandora_instruments::Datron1271InputTerminal::ALL
+                        .iter()
+                        .map(|t| t.label().to_string())
+                        .collect(),
+                    "Active Datron 1271 input terminal routing (Front, Rear, Off)",
+                ));
+            }
+            PrimaryReferenceDmm::Fluke8508a => {
+                let idx = pandora_instruments::Fluke8508aInputTerminal::ALL
+                    .iter()
+                    .position(|t| *t == cfg.fluke8508a_input_terminal)
+                    .unwrap_or(0);
+                fields.push(ConfigField::choice(
+                    "meter.input_terminal",
+                    "8508A Input Terminal",
+                    idx,
+                    pandora_instruments::Fluke8508aInputTerminal::ALL
+                        .iter()
+                        .map(|t| t.label().to_string())
+                        .collect(),
+                    "Active Fluke 8508A input terminal routing (Front, Rear, Ratio, Off)",
+                ));
+            }
+            _ => {}
+        }
         fields.push(ConfigField::text(
             "meter.endpoint",
             "Meter Endpoint",
@@ -1338,6 +1389,30 @@ pub fn apply_metrology_config_event(
                         g.run_config.primary_dmm = d;
                     }
                 }
+                "meter.input_terminal" => match g.run_config.primary_dmm {
+                    PrimaryReferenceDmm::Datron1281 => {
+                        if let Some(&t) =
+                            pandora_instruments::Datron1281InputTerminal::ALL.get(index)
+                        {
+                            g.run_config.datron1281_input_terminal = t;
+                        }
+                    }
+                    PrimaryReferenceDmm::Datron1271 => {
+                        if let Some(&t) =
+                            pandora_instruments::Datron1271InputTerminal::ALL.get(index)
+                        {
+                            g.run_config.datron1271_input_terminal = t;
+                        }
+                    }
+                    PrimaryReferenceDmm::Fluke8508a => {
+                        if let Some(&t) =
+                            pandora_instruments::Fluke8508aInputTerminal::ALL.get(index)
+                        {
+                            g.run_config.fluke8508a_input_terminal = t;
+                        }
+                    }
+                    _ => {}
+                },
                 "run.op_mode" => {
                     if let Some(&m) = OperationMode::ALL.get(index) {
                         g.run_config.operation_mode = m;

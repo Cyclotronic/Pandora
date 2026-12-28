@@ -4,6 +4,23 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.15] - 2026-12-28
+
+### Added
+- **Multi-Input Terminal Selector in Setup and Settings, TUI, and Session Persistence (`pandora-gui`)**:
+  - Exposed an **Input** terminal selector directly inside **Setup and settings** (in addition to **Bench Connection**) and the TUI **5:Config** tab whenever **Datron 1281** (`Front`, `Rear Ch A`, `Rear Ch B`, ratio/difference modes, `Off`), **Datron 1271** (`Front`, `Rear`, `Off`), or **Fluke 8508A** (`Front`, `Rear`, `Ratio F/R`, `Off`) is selected as the Primary Reference DMM.
+  - Persisted `datron1281_input_terminal`, `datron1271_input_terminal`, and `fluke8508a_input_terminal` in `LastSessionSnapshot` (`*.local.json`) so the selected input terminal routing is preserved across restarts instead of silently reverting to `INPUT FRONT`.
+
+### Fixed
+- **Datron 1281 / 1271 Metrology Initialization & Trigger Configuration (`pandora-instruments`, `pandora-core`, `pandora-transport`)**:
+  - Added `initialize_for_metrology` on `Datron1281Driver` and `Datron1271Driver` (invoked on connect and before every metrology run) to send `*CLS`, `INPUT <selected>`, `GUARD LCL`/`REM`, `TRG_SRCE EXT`, `DELAY 0`, and `SELFCORR ON/OFF` prior to function/range configuration, ensuring `X?` triggers a fresh full-resolution integration on the selected input terminal instead of returning stale buffered readings.
+  - Added `SELFCORR` and `TRG_SRCE` to the `CalibrationUnlocked` transport command gate allowlist.
+- **Datron / Fluke 8508A Overload Sentinel Detection (`pandora-instruments`)**:
+  - Lowered `DATRON1281_OVERLOAD_THRESHOLD`, `DATRON1271_OVERLOAD_THRESHOLD`, `DATRON4950_OVERLOAD_THRESHOLD`, and `FLUKE8508A_OVERLOAD_THRESHOLD` from `9.89e37` to `1.0e34` so Datron `±199.999999E+33` (`±2×10^35`) overload replies are cleanly classified as `Overload` instead of being recorded as numeric readings.
+- **`Reset All` Safe 1000 V Parking Gate Mode & Emergency Standby Abort Guards (`pandora-core`)**:
+  - Opened the non-3458A Reference DMM reset session in `Reset All` with `VerificationOutput` (no HV) instead of `ReadOnly` so `park_safe_1000v()` succeeds without `GATE_REFUSED`.
+  - Guarded calibrator output programming and `operate()` transitions against mid-point Emergency Standby aborts and synchronized the paused `Reset All` test checkpoint.
+
 ## [0.7.14] - 2026-12-28
 
 ### Fixed

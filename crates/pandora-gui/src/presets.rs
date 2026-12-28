@@ -261,6 +261,12 @@ pub struct LastSessionSnapshot {
     #[serde(default)]
     pub keithley2001_preamp_1801: bool,
     #[serde(default)]
+    pub datron1281_input_terminal: pandora_instruments::Datron1281InputTerminal,
+    #[serde(default)]
+    pub datron1271_input_terminal: pandora_instruments::Datron1271InputTerminal,
+    #[serde(default)]
+    pub fluke8508a_input_terminal: pandora_instruments::Fluke8508aInputTerminal,
+    #[serde(default)]
     pub point_profile: pandora_core::manual_specs::VerificationPointProfile,
     #[serde(default)]
     pub custom_points: Vec<pandora_core::EditableTestPoint>,

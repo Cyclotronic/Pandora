@@ -2039,6 +2039,81 @@ impl SequencerPanel {
                                     ui.end_row();
                                 }
 
+                                if matches!(
+                                    dmm_kind,
+                                    PrimaryReferenceDmm::Datron1281
+                                        | PrimaryReferenceDmm::Datron1271
+                                        | PrimaryReferenceDmm::Fluke8508a
+                                ) {
+                                    ui.label(
+                                        RichText::new(format!("{dmm_lbl} Input:")).color(
+                                            if app.config.meter_3458a_enabled {
+                                                pal.text_primary
+                                            } else {
+                                                pal.text_muted
+                                            },
+                                        ),
+                                    );
+                                    ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                        ui.horizontal_wrapped(|ui| match dmm_kind {
+                                            PrimaryReferenceDmm::Datron1281 => {
+                                                crate::theme::combo_box("seq_d1281_input_term")
+                                                    .selected_text(
+                                                        app.config.datron1281_input_terminal.label(),
+                                                    )
+                                                    .width(165.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for term in pandora_instruments::Datron1281InputTerminal::ALL {
+                                                            ui.selectable_value(
+                                                                &mut app.config.datron1281_input_terminal,
+                                                                term,
+                                                                term.label(),
+                                                            );
+                                                        }
+                                                    });
+                                            }
+                                            PrimaryReferenceDmm::Datron1271 => {
+                                                crate::theme::combo_box("seq_d1271_input_term")
+                                                    .selected_text(
+                                                        app.config.datron1271_input_terminal.label(),
+                                                    )
+                                                    .width(165.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for term in pandora_instruments::Datron1271InputTerminal::ALL {
+                                                            ui.selectable_value(
+                                                                &mut app.config.datron1271_input_terminal,
+                                                                term,
+                                                                term.label(),
+                                                            );
+                                                        }
+                                                    });
+                                            }
+                                            PrimaryReferenceDmm::Fluke8508a => {
+                                                crate::theme::combo_box("seq_f8508a_input_term")
+                                                    .selected_text(
+                                                        app.config.fluke8508a_input_terminal.label(),
+                                                    )
+                                                    .width(165.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for term in pandora_instruments::Fluke8508aInputTerminal::ALL {
+                                                            ui.selectable_value(
+                                                                &mut app.config.fluke8508a_input_terminal,
+                                                                term,
+                                                                term.label(),
+                                                            );
+                                                        }
+                                                    });
+                                            }
+                                            _ => {}
+                                        });
+                                    })
+                                    .response
+                                    .on_hover_text(
+                                        "Select active input terminal routing applied prior to measurement configuration (persisted across sessions)",
+                                    );
+                                    ui.end_row();
+                                }
+
                                 if dmm_kind == PrimaryReferenceDmm::Hp3458A {
                                     ui.label(
                                         RichText::new("3458A AC Aperture:").color(if nplc_applicable {

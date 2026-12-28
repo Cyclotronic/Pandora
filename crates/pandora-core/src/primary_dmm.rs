@@ -301,18 +301,22 @@ impl PrimaryDmmSession {
                 let _ = d.set_input_terminal(self.config.fluke8508a_input_terminal);
                 Ok(())
             }
-            PrimaryDmmDriver::Datron1281(d) => {
-                d.sync_live_state().map_err(|e| e.to_string())?;
-                let _ = d.set_input_terminal(self.config.datron1281_input_terminal);
-                let _ = d.set_selfcorr(self.config.datron1281_selfcorr);
-                Ok(())
-            }
-            PrimaryDmmDriver::Datron1271(d) => {
-                d.sync_live_state().map_err(|e| e.to_string())?;
-                let _ = d.set_input_terminal(self.config.datron1271_input_terminal);
-                let _ = d.set_selfcorr(self.config.datron1271_selfcorr);
-                Ok(())
-            }
+            PrimaryDmmDriver::Datron1281(d) => d
+                .initialize_for_metrology(
+                    self.config.datron1281_input_terminal,
+                    self.config.datron1281_guard_mode,
+                    self.config.datron1281_selfcorr,
+                )
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Datron1271(d) => d
+                .initialize_for_metrology(
+                    self.config.datron1271_input_terminal,
+                    self.config.datron1271_guard_mode,
+                    self.config.datron1271_selfcorr,
+                )
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
             PrimaryDmmDriver::Datron4950(d) => {
                 d.sync_live_state().map_err(|e| e.to_string())?;
                 let _ = d.set_input_terminal(self.config.datron4950_input_terminal);

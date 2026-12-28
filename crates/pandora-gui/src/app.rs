@@ -2216,6 +2216,9 @@ impl Cal5700App {
             keithley2001_nplc: self.config.keithley2001_nplc,
             keithley2001_ocomp: self.config.keithley2001_ocomp,
             keithley2001_preamp_1801: self.config.keithley2001_preamp_1801,
+            datron1281_input_terminal: self.config.datron1281_input_terminal,
+            datron1271_input_terminal: self.config.datron1271_input_terminal,
+            fluke8508a_input_terminal: self.config.fluke8508a_input_terminal,
             point_profile: self.config.point_profile,
             custom_points: self.config.custom_points.clone(),
             novice_mode: self.novice_mode,
@@ -2689,6 +2692,9 @@ impl Cal5700App {
             self.config.keithley2001_nplc = snap.keithley2001_nplc.clamp(0.01, 10.0);
             self.config.keithley2001_ocomp = snap.keithley2001_ocomp;
             self.config.keithley2001_preamp_1801 = snap.keithley2001_preamp_1801;
+            self.config.datron1281_input_terminal = snap.datron1281_input_terminal;
+            self.config.datron1271_input_terminal = snap.datron1271_input_terminal;
+            self.config.fluke8508a_input_terminal = snap.fluke8508a_input_terminal;
             self.config.point_profile = snap.point_profile;
             if !snap.custom_points.is_empty() {
                 self.config.custom_points = snap.custom_points.clone();

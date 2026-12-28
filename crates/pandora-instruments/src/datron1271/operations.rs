@@ -270,4 +270,25 @@ impl Datron1271Driver {
         self.live_state.updated_at = Utc::now();
         Ok(self.live_state.clone())
     }
+
+    /// Initializes the Datron 1271 for deterministic metrology acquisition:
+    /// syncs identity/options, clears status (`*CLS`), routes the selected `INPUT` terminal,
+    /// sets `GUARD`, selects external trigger (`TRG_SRCE EXT`) with `DELAY 0` so `X?`
+    /// triggers a fresh full-resolution integration, and configures `SELFCORR`.
+    pub fn initialize_for_metrology(
+        &mut self,
+        input_terminal: Datron1271InputTerminal,
+        guard_mode: Datron1271GuardMode,
+        selfcorr: bool,
+    ) -> Result<super::Datron1271LiveState, Datron1271Error> {
+        self.sync_live_state()?;
+        let t = self.io_timeout;
+        self.link.write("*CLS", t)?;
+        self.set_input_terminal(input_terminal)?;
+        self.set_guard_mode(guard_mode)?;
+        self.link.write("TRG_SRCE EXT", t)?;
+        self.link.write("DELAY 0", t)?;
+        self.set_selfcorr(selfcorr)?;
+        Ok(self.live_state.clone())
+    }
 }

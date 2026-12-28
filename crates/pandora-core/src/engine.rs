@@ -791,10 +791,17 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                                         dmm_kind.short_label(),
                                         dmm_kind == crate::PrimaryReferenceDmm::Hp3458A,
                                     );
+                                    let reset_gate = if dmm_kind == crate::PrimaryReferenceDmm::Hp3458A {
+                                        WriteGateMode::ReadOnly
+                                    } else {
+                                        WriteGateMode::VerificationOutput {
+                                            allow_hv_above_100v: false,
+                                        }
+                                    };
                                     if let Ok(sess3458) = hub_stby.open_session_with_timeout(
                                         &tgt3458,
                                         ep3458,
-                                        WriteGateMode::ReadOnly,
+                                        reset_gate,
                                         Duration::from_secs(2),
                                     ) {
                                         if dmm_kind == crate::PrimaryReferenceDmm::Hp3458A {
@@ -1644,12 +1651,12 @@ impl EngineWorker {
                             let _ = sess.clear();
                             let mut d1271 = pandora_instruments::Datron1271Driver::new(sess)
                                 .with_io_timeout(tmo);
-                            match d1271.sync_live_state() {
-                                Ok(_) => {
-                                    let _ =
-                                        d1271.set_input_terminal(config.datron1271_input_terminal);
-                                    let _ = d1271.set_selfcorr(config.datron1271_selfcorr);
-                                    let st = d1271.live_state().clone();
+                            match d1271.initialize_for_metrology(
+                                config.datron1271_input_terminal,
+                                config.datron1271_guard_mode,
+                                config.datron1271_selfcorr,
+                            ) {
+                                Ok(st) => {
                                     meter_desc = Some(format!(
                                         "{} {} ({}, {})",
                                         st.identity.manufacturer,
@@ -1827,12 +1834,12 @@ impl EngineWorker {
                             let _ = sess.clear();
                             let mut d1281 = pandora_instruments::Datron1281Driver::new(sess)
                                 .with_io_timeout(tmo);
-                            match d1281.sync_live_state() {
-                                Ok(_) => {
-                                    let _ =
-                                        d1281.set_input_terminal(config.datron1281_input_terminal);
-                                    let _ = d1281.set_selfcorr(config.datron1281_selfcorr);
-                                    let st = d1281.live_state().clone();
+                            match d1281.initialize_for_metrology(
+                                config.datron1281_input_terminal,
+                                config.datron1281_guard_mode,
+                                config.datron1281_selfcorr,
+                            ) {
+                                Ok(st) => {
                                     meter_desc = Some(format!(
                                         "{} {} ({}, {})",
                                         st.identity.manufacturer,
@@ -5568,6 +5575,7 @@ impl EngineWorker {
                 1.0
             };
 
+            self.check_abort(fluke)?;
             let stored_val = if config.perform_adjustment {
                 let unit_arg = if pt.function == "OHM" { "" } else { pt.unit };
                 fluke
@@ -5590,6 +5598,7 @@ impl EngineWorker {
                         false,
                     )
                     .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                self.check_abort(fluke)?;
                 fluke
                     .operate()
                     .map_err(|e| CampaignAbort::Error(e.to_string()))?;
@@ -6936,6 +6945,7 @@ impl EngineWorker {
                             let _ = self.ev_tx.send(EngineEvent::Meter5790AState(st5.clone()));
                         }
 
+                        self.check_abort(fluke)?;
                         let is_ac_func = matches!(func_code, "ACV" | "ACI");
                         let ext_sense_5790 =
                             matches!(row.sense_mode, crate::protocol::SenseModeChoice::FourWire);
@@ -6967,6 +6977,9 @@ impl EngineWorker {
                                         ));
                                     }
                                     let _ = fluke.snapshot_metadata();
+                                    if self.is_aborted_flag_or_epoch() {
+                                        return Err("Emergency standby active".to_string());
+                                    }
                                     fluke.operate().map_err(|e| e.to_string())
                                 })()
                             } else if is_ac_func
@@ -7006,9 +7019,15 @@ impl EngineWorker {
                                         cur_post_aux,
                                         false,
                                     )
-                                    .and_then(|_| fluke.operate())
                                     .map_err(|e| e.to_string())
+                                    .and_then(|_| {
+                                        if self.is_aborted_flag_or_epoch() {
+                                            return Err("Emergency standby active".to_string());
+                                        }
+                                        fluke.operate().map_err(|e| e.to_string())
+                                    })
                             };
+                        self.check_abort(fluke)?;
                         if let Err(err_s) = prog_5790_res {
                             let _ = fluke.standby();
                             let _ = fluke.drain_faults();
@@ -7637,6 +7656,7 @@ impl EngineWorker {
                     }
                 };
 
+                self.check_abort(fluke)?;
                 let is_ac_func = matches!(func_code, "ACV" | "ACI");
                 let prog_res: Result<f64, String> = if let Some(lock_val) =
                     row.range_lock_from.filter(|_| !is_ac_func)
@@ -7683,6 +7703,9 @@ impl EngineWorker {
                                 meta.frequency_hz
                             ));
                         }
+                        if self.is_aborted_flag_or_epoch() {
+                            return Err("Emergency standby active".to_string());
+                        }
                         fluke.operate().map_err(|e| e.to_string())?;
                         Ok(row.nominal)
                     })()
@@ -7720,8 +7743,12 @@ impl EngineWorker {
                             cur_post_aux,
                             false,
                         )
+                        .map_err(|e| e.to_string())
                         .and_then(|st| {
-                            fluke.operate()?;
+                            if self.is_aborted_flag_or_epoch() {
+                                return Err("Emergency standby active".to_string());
+                            }
+                            fluke.operate().map_err(|e| e.to_string())?;
                             Ok(
                                 if (func_code == "OHM" || func_code == "OHM2W") && !is_zero_pt {
                                     st.output_value
@@ -7730,8 +7757,8 @@ impl EngineWorker {
                                 },
                             )
                         })
-                        .map_err(|e| e.to_string())
                 };
+                self.check_abort(fluke)?;
                 let ref_nominal = match prog_res {
                     Ok(v) => v,
                     Err(msg) => {
@@ -21102,7 +21129,7 @@ mod tests {
                         .unwrap();
                     sent_pause = true;
                 }
-                if step_title.to_ascii_uppercase().contains("PAUSED") {
+                if !running && step_title.to_ascii_uppercase().contains("PAUSED") {
                     saw_paused = true;
                     break;
                 }

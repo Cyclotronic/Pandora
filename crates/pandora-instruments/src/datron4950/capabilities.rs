@@ -26,8 +26,9 @@ pub const DATRON4950_MAX_CURRENT_WITH_4953_A: f64 = 10.0;
 /// Maximum resistance range supporting True-Ohms (thermal EMF offset compensation).
 pub const DATRON4950_MAX_TRUE_OHMS: f64 = 10e3;
 
-/// Threshold above which an ASCII reading is treated as an instrument overload (`+9.9E37` / `OVLD`).
-pub const DATRON4950_OVERLOAD_THRESHOLD: f64 = 9.89e37;
+/// Threshold above which an ASCII reading is treated as an instrument overload
+/// (Datron 4950 returns `±199.999999E+33` / `±2e35`, SCPI `+9.9E37`, or `OVLD`).
+pub const DATRON4950_OVERLOAD_THRESHOLD: f64 = 1.0e34;
 
 /// Datron 4950 DC voltage ranges (`100 mV` through `1000 V`).
 pub const DATRON4950_DCV_RANGES_V: &[(f64, &str)] = &[

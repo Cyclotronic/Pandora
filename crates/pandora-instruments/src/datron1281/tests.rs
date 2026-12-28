@@ -401,3 +401,50 @@ fn simulated_bench_datron1281_high_res_acv_and_rear_ratio() {
     assert!(tst.passed);
     drv.park_safe_1000v().expect("park 1000 V");
 }
+
+#[test]
+fn parses_datron_199e33_overload_sentinels() {
+    assert!(matches!(
+        parse_reading_reply("-199.999999E+33"),
+        Err(Datron1281Error::Overload)
+    ));
+    assert!(matches!(
+        parse_reading_reply("+199.999999E+33"),
+        Err(Datron1281Error::Overload)
+    ));
+    assert!(matches!(
+        parse_reading_reply("+9.90000000E+37"),
+        Err(Datron1281Error::Overload)
+    ));
+    assert!((parse_reading_reply("+1.00000000E+01").unwrap() - 10.0).abs() < 1e-9);
+}
+
+#[test]
+fn initialize_for_metrology_sends_cls_input_guard_trg_srce_delay_selfcorr() {
+    let (sess, writes) = MockSession::new(vec!["DATRON,1281,SN000123,V3.12", "1,1,1,1,0,0,0"]);
+    let mut drv = Datron1281Driver::new(Box::new(sess));
+    let st = drv
+        .initialize_for_metrology(
+            Datron1281InputTerminal::RearChA,
+            Datron1281GuardMode::Internal,
+            true,
+        )
+        .expect("initialize_for_metrology");
+    assert_eq!(st.input_terminal, Datron1281InputTerminal::RearChA);
+    assert_eq!(st.guard_mode, Datron1281GuardMode::Internal);
+    assert!(st.selfcorr_enabled);
+    let sent = writes.lock().clone();
+    assert_eq!(
+        sent,
+        vec![
+            "*IDN?",
+            "*OPT?",
+            "*CLS",
+            "INPUT CH_A",
+            "GUARD LCL",
+            "TRG_SRCE EXT",
+            "DELAY 0",
+            "SELFCORR ON",
+        ]
+    );
+}
