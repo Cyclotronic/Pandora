@@ -565,15 +565,16 @@ impl SequencerPanel {
                     } else {
                         pal.text_secondary
                     };
+                    let hv_thr = pandora_core::HV_GATE_THRESHOLD_V as u32;
                     ui.checkbox(
                         &mut app.config.allow_hv_above_100v,
-                        RichText::new("Unlock High Voltage (> 100 V / 1 kV)")
+                        RichText::new(format!("Unlock High Voltage (> {hv_thr} V / 1 kV)"))
                             .strong()
                             .color(hv_col),
                     )
-                    .on_hover_text(
-                        "Synced with 2. Calibration Settings: enables > 100 V / 1 kV DCV & ACV calibration points without skipping or gating.",
-                    );
+                    .on_hover_text(format!(
+                        "Synced with 2. Calibration Settings: enables > {hv_thr} V / 1 kV DCV & ACV calibration points without skipping or gating."
+                    ));
                 });
                 ui.add_space(6.0);
             }
@@ -1848,9 +1849,10 @@ impl SequencerPanel {
                                 };
                                 ui.checkbox(
                                     &mut app.config.allow_hv_above_100v,
-                                    RichText::new(
-                                        "Unlock High-Voltage Output (> 100 V up to 1100 V)",
-                                    )
+                                    RichText::new(format!(
+                                        "Unlock High-Voltage Output (> {} V up to 1100 V)",
+                                        pandora_core::HV_GATE_THRESHOLD_V as u32
+                                    ))
                                     .strong()
                                     .color(hv_col),
                                 );
@@ -3103,9 +3105,12 @@ impl SequencerPanel {
                                     p.enabled = true;
                                 }
                             }
-                            if ui.button("Disable > 100 V").clicked() {
+                            let hv_thr = pandora_core::HV_GATE_THRESHOLD_V as u32;
+                            if ui.button(format!("Disable > {hv_thr} V")).clicked() {
                                 for p in &mut app.config.custom_points {
-                                    if p.unit.eq_ignore_ascii_case("V") && p.value.abs() > 100.0 {
+                                    if p.unit.eq_ignore_ascii_case("V")
+                                        && p.value.abs() > pandora_core::HV_GATE_THRESHOLD_V
+                                    {
                                         p.enabled = false;
                                     }
                                 }
@@ -3118,15 +3123,16 @@ impl SequencerPanel {
                         } else {
                             pal.text_secondary
                         };
+                        let hv_thr = pandora_core::HV_GATE_THRESHOLD_V as u32;
                         ui.checkbox(
                             &mut app.config.allow_hv_above_100v,
-                            RichText::new("Unlock High Voltage (> 100 V / 1 kV)")
+                            RichText::new(format!("Unlock High Voltage (> {hv_thr} V / 1 kV)"))
                                 .strong()
                                 .color(hv_col),
                         )
-                        .on_hover_text(
-                            "Synced with 'Calibration Settings': unlocks > 100 V / 1 kV DCV & ACV test points.",
-                        );
+                        .on_hover_text(format!(
+                            "Synced with 'Calibration Settings': unlocks > {hv_thr} V / 1 kV DCV & ACV test points."
+                        ));
                     });
 
                     if app.config.use_5790a_for_acv || app.config.use_5790a_for_aci {
@@ -4149,7 +4155,10 @@ impl SequencerPanel {
                         };
                         let hv_cnt = preview
                             .iter()
-                            .filter(|p| p.unit.eq_ignore_ascii_case("V") && p.value.abs() > 100.0)
+                            .filter(|p| {
+                                p.unit.eq_ignore_ascii_case("V")
+                                    && p.value.abs() > pandora_core::HV_GATE_THRESHOLD_V
+                            })
                             .count();
                         let ohm2w_cnt = preview
                             .iter()
@@ -4160,10 +4169,11 @@ impl SequencerPanel {
                             draw_pill(ui, "BUILT-IN PROFILE PREVIEW", Color32::WHITE, pal.pass);
                             ui.label(
                                 RichText::new(format!(
-                                    "{} — {} points ({} HV > 100 V, {} OHM 2W)",
+                                    "{} — {} points ({} HV > {} V, {} OHM 2W)",
                                     app.config.point_profile.label_for_family(is_datron),
                                     preview.len(),
                                     hv_cnt,
+                                    pandora_core::HV_GATE_THRESHOLD_V as u32,
                                     ohm2w_cnt
                                 ))
                                 .size(13.0)
@@ -4765,9 +4775,10 @@ impl SequencerPanel {
                                 };
                                 ui.checkbox(
                                     &mut app.config.allow_hv_above_100v,
-                                    RichText::new(
-                                        "Unlock High-Voltage Output (> 100 V up to 1100 V)",
-                                    )
+                                    RichText::new(format!(
+                                        "Unlock High-Voltage Output (> {} V up to 1100 V)",
+                                        pandora_core::HV_GATE_THRESHOLD_V as u32
+                                    ))
                                     .strong()
                                     .color(hv_col),
                                 );

@@ -1088,6 +1088,47 @@ async function pollState() {
   }
 }
 
+function isDatronFamily(fam) {
+  return fam === 'datron4708' || fam === 'datron4808';
+}
+
+function isDatronMode(st) {
+  if (!st) return false;
+  if (st.app_flavor === 'datron4708') return true;
+  if (st.app_flavor === 'calibration') {
+    return isDatronFamily(st.run_config?.calibrator_family);
+  }
+  return false;
+}
+
+function hvThresholdV(st) {
+  const v = Number(st?.hv_gate_threshold_v);
+  return Number.isFinite(v) && v > 0 ? Math.round(v) : 42;
+}
+
+function onBenchCalFamilyChange(fam) {
+  const isDat = isDatronFamily(fam);
+  const simEl = document.getElementById('bc-cal-sim');
+  if (simEl) {
+    const simMap = {
+      fluke5720_a: 'fluke5720a',
+      fluke5700_a: 'fluke5700a',
+      fluke5730_a: 'fluke5730a',
+      datron4808: '4808',
+      datron4708: '4708',
+    };
+    if (simMap[fam]) simEl.value = simMap[fam];
+  }
+  const padEl = document.getElementById('bc-cal-pad');
+  if (padEl) {
+    const curPad = Number(padEl.value);
+    if (isDat && curPad === 4) padEl.value = '16';
+    else if (!isDat && curPad === 16) padEl.value = '4';
+  }
+  const doptRow = document.getElementById('bc-datron-opts');
+  if (doptRow) doptRow.style.display = isDat ? 'flex' : 'none';
+}
+
 function updateHeader() {
   const st = S.state;
   if (!st) return;
@@ -1130,10 +1171,12 @@ function updateHeader() {
     if (btnPoll) btnPoll.style.display = '';
     if (btnFresh) btnFresh.style.display = '';
     if (btnHelp) btnHelp.textContent = 'Wiring & Procedure Help';
-  } else if (st.app_flavor === 'cal57xx' || st.app_flavor === 'datron4708') {
-    const subTitle = st.app_flavor === 'datron4708'
-      ? 'Pandora - Datron 4708 / 4808 Metrology'
-      : 'Pandora - 5700A / 5720A / 5730A Metrology';
+  } else if (st.app_flavor === 'cal57xx' || st.app_flavor === 'datron4708' || st.app_flavor === 'calibration') {
+    const subTitle = st.app_flavor === 'calibration'
+      ? 'Pandora - Calibration'
+      : (st.app_flavor === 'datron4708'
+        ? 'Pandora - Datron 4708 / 4808 Metrology'
+        : 'Pandora - 5700A / 5720A / 5730A Metrology');
     document.title = subTitle;
     if (brand) brand.textContent = subTitle;
     S.area = 'cal';
@@ -1774,6 +1817,7 @@ function renderPendingGateCard(st) {
     const hv = pg.ConfirmHighVoltage;
     const gc = st.pending_gate_context || {};
     const isDatron = gc.calibrator === 'Datron';
+    const hvThr = hvThresholdV(st);
     const maxV = Number(hv.max_voltage_v || 0).toFixed(0);
     const fnName = hv.function || 'HV';
     const leadNote = isDatron
@@ -1781,17 +1825,17 @@ function renderPendingGateCard(st) {
       : 'LETHAL HIGH VOLTAGE: Verify 1000 V-rated leads on 57xx OUTPUT HI / LO -> Standard INPUT HI / LO (and unclip 3458A HI/LO SENSE before > 140 V RMS AC).';
     return `<div class="card" style="border-color:var(--bad)">
       <div class="card-title" style="justify-content:space-between">
-        <span>${gc.simulated ? '<span class="chip">SIMULATION</span> ' : ''}<span class="chip chip-bad">HIGH VOLTAGE SAFETY INTERLOCK (&gt; 100 V)</span> <span class="chip ${gc.standby_confirmed ? 'chip-good' : 'chip-bad'}">${gc.standby_confirmed ? 'CALIBRATOR VERIFIED IN STANDBY' : 'STANDBY NOT CONFIRMED: CHECK THE CALIBRATOR'}</span></span>
+        <span>${gc.simulated ? '<span class="chip">SIMULATION</span> ' : ''}<span class="chip chip-bad">HIGH VOLTAGE SAFETY INTERLOCK (&gt; ${hvThr} V)</span> <span class="chip ${gc.standby_confirmed ? 'chip-good' : 'chip-bad'}">${gc.standby_confirmed ? 'CALIBRATOR VERIFIED IN STANDBY' : 'STANDBY NOT CONFIRMED: CHECK THE CALIBRATOR'}</span></span>
         <a href="/help#hv-shunt" target="_blank" style="font-size:12.5px;color:var(--accent);text-decoration:none;font-weight:700">HV Lead Help ↗</a>
       </div>
       <div style="font-size:15px;font-weight:700;margin:6px 0">Authorize High-Voltage ${esc(fnName)} Output (up to ${esc(maxV)} V)</div>
       <div style="background:var(--card-alt);border:1px solid var(--bad);border-radius:6px;padding:10px 12px;font-size:13.5px;margin-bottom:10px">
         <div style="margin:3px 0">${esc(leadNote)}</div>
-        <div style="margin:3px 0;color:var(--muted)">Choose 'PROCEED (Unlock &gt; 100 V)' to authorize high-voltage test points for this run, 'Skip &gt; 100 V Points' to continue at &lt;= 100 V only, or 'ABORT' to return to Standby.</div>
+        <div style="margin:3px 0;color:var(--muted)">Choose 'PROCEED (Unlock &gt; ${hvThr} V)' to authorize high-voltage test points for this run, 'Skip &gt; ${hvThr} V Points' to continue at &lt;= ${hvThr} V only, or 'ABORT' to return to Standby.</div>
       </div>
       <div class="toolbar">
-        <button class="btn-good" onclick="resolveGate('proceed', null)">PROCEED (Unlock &gt; 100 V)</button>
-        <button onclick="resolveGate('skip', null)">Skip &gt; 100 V Points</button>
+        <button class="btn-good" onclick="resolveGate('proceed', null)">PROCEED (Unlock &gt; ${hvThr} V)</button>
+        <button onclick="resolveGate('skip', null)">Skip &gt; ${hvThr} V Points</button>
         <button class="btn-danger" onclick="resolveGate('abort', null)">ABORT</button>
       </div>
     </div>`;
@@ -2087,9 +2131,10 @@ function toggleBenchBackendFields(pfx) {
 }
 
 async function saveWebBenchConfig() {
-  const isDatron = S.state?.app_flavor === 'datron4708';
+  const famVal = document.getElementById('bc-cal-fam')?.value || undefined;
+  const isDatron = famVal ? isDatronFamily(famVal) : isDatronMode(S.state);
   const payload = {
-    calibrator_family: document.getElementById('bc-cal-fam')?.value || undefined,
+    calibrator_family: famVal,
     calibrator_endpoint: readEndpointFromDom('bc-cal', isDatron ? 16 : 4, isDatron ? '4808' : 'fluke5720a'),
     meter_3458a_enabled: !!document.getElementById('bc-m3458-en')?.checked,
     meter_has_opt002: !!document.getElementById('bc-m3458-opt2')?.checked,
@@ -2130,7 +2175,8 @@ async function saveWebBenchConfig() {
 }
 
 async function validateWebInstrument(targetKey, identifyDisplay) {
-  const isDatron = S.state?.app_flavor === 'datron4708';
+  const famVal = document.getElementById('bc-cal-fam')?.value || undefined;
+  const isDatron = famVal ? isDatronFamily(famVal) : isDatronMode(S.state);
   let endpoint, display_label;
   if (targetKey === 'cal') {
     endpoint = readEndpointFromDom('bc-cal', isDatron ? 16 : 4, isDatron ? '4808' : 'fluke5720a');
@@ -2369,7 +2415,7 @@ function tpEditField(idx, field, val) {
 function tpAddRow(isGate) {
   const st = S.state;
   const draft = ensureTpDraft(st);
-  const isDatron = st && st.app_flavor === 'datron4708';
+  const isDatron = isDatronMode(st);
   draft.push(isGate ? {
     enabled: true, function: 'GATE', range_token: 'GATE', value: 0, unit: '', freq_hz: 0,
     detector_override: 'auto', max_retries: 0, gate_before: 'Verify wiring / safety connections before continuing'
@@ -2636,7 +2682,7 @@ function renderAcFlatnessTabHtml(st, isWbv) {
   const pfx = isWbv ? 'wbv' : 'acf';
   const sw = (isWbv ? st.wbv_config : st.ac_flatness_config) || {};
   const recs = (isWbv ? st.wbv_records : st.ac_flatness_records) || [];
-  const isDatron = st.app_flavor === 'datron4708';
+  const isDatron = isDatronMode(st);
   const is5790 = sw.ref_meter === 'fluke5790_a';
   const ranges = isWbv
     ? (isDatron
@@ -2756,7 +2802,7 @@ function renderLinearityTabHtml(st) {
   const sw = st.linearity_config || {};
   const recs = st.linearity_records || [];
   const is5790 = sw.ref_meter === 'fluke5790_a';
-  const isDatron = st.app_flavor === 'datron4708';
+  const isDatron = isDatronMode(st);
   const pctLimit = isDatron ? 199.999 : 110;
   const rowsHtml = recs.map((r, idx) => `<tr>
     <td>${idx + 1}</td>
@@ -2955,14 +3001,19 @@ function renderEndpointFieldsHtml(pfx, ep, simOptions, defaultPad) {
 
 function renderBenchConnectionHtml(st) {
   const rc = st.run_config || {};
-  const isDatron = st.app_flavor === 'datron4708';
+  const isUnifiedCal = st.app_flavor === 'calibration';
+  const isDatron = isDatronMode(st);
   const tags = rc.user_tags || {};
-  const famOpts = isDatron
-    ? [['datron4808','Datron / Wavetek 4808'],['datron4708','Datron 4708 Autocal']]
-    : [['fluke5720_a','Fluke 5720A Series II'],['fluke5700_a','Fluke 5700A'],['fluke5730_a','Fluke 5730A']];
-  const calSims = isDatron
-    ? [['4808','Datron 4808 Virtual Bench'],['4708','Datron 4708 Virtual Bench']]
-    : [['fluke5720a','Fluke 5720A + 5725A Virtual Bench'],['fluke5700a','Fluke 5700A + 5725A Virtual Bench'],['fluke5730a','Fluke 5730A + 5725A Virtual Bench']];
+  const famOpts = isUnifiedCal
+    ? [['fluke5720_a','Fluke 5720A Series II'],['fluke5700_a','Fluke 5700A'],['fluke5730_a','Fluke 5730A'],['datron4808','Datron / Wavetek 4808'],['datron4708','Datron 4708 Autocal']]
+    : (isDatron
+      ? [['datron4808','Datron / Wavetek 4808'],['datron4708','Datron 4708 Autocal']]
+      : [['fluke5720_a','Fluke 5720A Series II'],['fluke5700_a','Fluke 5700A'],['fluke5730_a','Fluke 5730A']]);
+  const calSims = isUnifiedCal
+    ? [['fluke5720a','Fluke 5720A + 5725A Virtual Bench'],['fluke5700a','Fluke 5700A + 5725A Virtual Bench'],['fluke5730a','Fluke 5730A + 5725A Virtual Bench'],['4808','Datron 4808 Virtual Bench'],['4708','Datron 4708 Virtual Bench']]
+    : (isDatron
+      ? [['4808','Datron 4808 Virtual Bench'],['4708','Datron 4708 Virtual Bench']]
+      : [['fluke5720a','Fluke 5720A + 5725A Virtual Bench'],['fluke5700a','Fluke 5700A + 5725A Virtual Bench'],['fluke5730a','Fluke 5730A + 5725A Virtual Bench']]);
   const dmmSims = [['hp3458a_ref','HP 3458A Ref Grade Opt 002'],['hp3458a_good','HP 3458A Healthy Standard'],['hp3458a_sn18a','HP 3458A U180 Drift'],['hp3458a_tempco','HP 3458A Elevated Tempco']];
   const m5790Sims = [['Sim5790A','Fluke 5790A AC Measurement Standard'],['Sim5790B','Fluke 5790B AC Measurement Standard']];
   const pre = st.precheck_summary;
@@ -2977,12 +3028,12 @@ function renderBenchConnectionHtml(st) {
           <div class="card-title" style="font-size:14px">Source Calibrator <span class="chip ${st.calibrator_state?'chip-good':'chip-muted'}">${st.calibrator_state?'ONLINE':'NOT POLLED'}</span></div>
           <div class="toolbar" style="font-size:12.5px">
             <label style="width:100%">Model Family:
-              <select id="bc-cal-fam" style="width:100%;margin-top:3px">${famOpts.map(([k,l])=>`<option value="${k}" ${rc.calibrator_family===k?'selected':''}>${l}</option>`).join('')}</select>
+              <select id="bc-cal-fam" style="width:100%;margin-top:3px" onchange="onBenchCalFamilyChange(this.value)">${famOpts.map(([k,l])=>`<option value="${k}" ${rc.calibrator_family===k?'selected':''}>${l}</option>`).join('')}</select>
             </label>
           </div>
           <div class="toolbar" style="font-size:12.5px"><label style="width:100%">User Tag: <input id="bc-cal-tag" type="text" style="width:100%" placeholder="e.g. Lab 5720A #1" value="${esc(tags.calibrator||'')}"/></label></div>
           ${renderEndpointFieldsHtml('bc-cal', rc.calibrator_endpoint, calSims, isDatron ? 16 : 4)}
-          ${isDatron ? `<div class="toolbar" style="font-size:11.5px;margin-top:4px">
+          ${(isDatron || isUnifiedCal) ? `<div id="bc-datron-opts" class="toolbar" style="font-size:11.5px;margin-top:4px;display:${isDatron?'flex':'none'}">
             <strong>Options:</strong>
             <label><input id="bc-dopt-20" type="checkbox" ${rc.datron_opt_20_acv?'checked':''}/> Opt 20 ACV</label>
             <label><input id="bc-dopt-30" type="checkbox" ${rc.datron_opt_30_hv_1000v?'checked':''}/> Opt 30 1kV</label>
@@ -3049,7 +3100,7 @@ function renderBenchConnectionHtml(st) {
 
 function renderAdjustmentsHtml(st) {
   const rc = st.run_config || {};
-  const isDatron = st.app_flavor === 'datron4708';
+  const isDatron = isDatronMode(st);
   const unlocked = !!rc.adjustments_unlocked;
   const mode = rc.operation_mode || 'artifact_adjustment57xx';
   const adjModes = [
@@ -3102,7 +3153,7 @@ function renderAdjustmentsHtml(st) {
 
 function renderServiceBackupsHtml(st) {
   const rc = st.run_config || {};
-  const isDatron = st.app_flavor === 'datron4708';
+  const isDatron = isDatronMode(st);
   const unlocked = !!rc.adjustments_unlocked;
   const reply = st.last_manual_reply;
   return `
@@ -3175,7 +3226,9 @@ function renderCalArea(main, st) {
     subHtml = renderServiceBackupsHtml(st);
   } else if (S.calSub === 'settings') {
     const rc = st.run_config || {};
-    const isDatron = st.app_flavor === 'datron4708';
+    const isUnifiedCal = st.app_flavor === 'calibration';
+    const isDatron = isDatronMode(st);
+    const hvThr = hvThresholdV(st);
     const fns = rc.enabled_functions || [];
     const sts = rc.samples_to_settle || {};
     const opMode = rc.operation_mode || 'basic_calibration';
@@ -3189,9 +3242,11 @@ function renderCalArea(main, st) {
     const mTier = String(rc.meter_ref_tier || 'opt002').toLowerCase();
     const ocomp = String(rc.meter_ocomp_mode || 'auto').toLowerCase();
     const curPost = String(rc.current_post || 'normal').toLowerCase();
-    const famOpts = isDatron
-      ? [['datron4808','Datron / Wavetek 4808'],['datron4708','Datron 4708 Autocal']]
-      : [['fluke5720_a','Fluke 5720A Series II'],['fluke5700_a','Fluke 5700A'],['fluke5730_a','Fluke 5730A']];
+    const famOpts = isUnifiedCal
+      ? [['fluke5720_a','Fluke 5720A Series II'],['fluke5700_a','Fluke 5700A'],['fluke5730_a','Fluke 5730A'],['datron4808','Datron / Wavetek 4808'],['datron4708','Datron 4708 Autocal']]
+      : (isDatron
+        ? [['datron4808','Datron / Wavetek 4808'],['datron4708','Datron 4708 Autocal']]
+        : [['fluke5720_a','Fluke 5720A Series II'],['fluke5700_a','Fluke 5700A'],['fluke5730_a','Fluke 5730A']]);
     subHtml = `<div class="card">
       <div class="card-title">2. Calibration Settings (Read-Only BIPM/GUM Verification) ${S.cfgMsg ? `<span class="chip ${S.cfgMsgIsErr ? 'chip-bad' : 'chip-pass'}">${esc(S.cfgMsg)}</span>` : ''}</div>
       <div class="toolbar" style="margin-bottom:10px;padding:9px;background:var(--card-alt);border-radius:7px;border:1px solid var(--border)">
@@ -3229,7 +3284,7 @@ function renderCalArea(main, st) {
       <div class="toolbar" style="font-size:13px">
         <strong>Functions:</strong>
         ${['DCV','ACV','OHM','OHM2W','DCI','ACI'].map(f => `<label><input id="cfg-fn-${f}" type="checkbox" ${fns.includes(f)?'checked':''}/> ${f}</label>`).join(' ')}
-        <label style="margin-left:10px;color:var(--bad);font-weight:700"><input id="cfg-hv" type="checkbox" ${rc.allow_hv_above_100v?'checked':''}/> Unlock High-Voltage Output (&gt; 42 V up to 1100 V)</label>
+        <label style="margin-left:10px;color:var(--bad);font-weight:700"><input id="cfg-hv" type="checkbox" ${rc.allow_hv_above_100v?'checked':''}/> Unlock High-Voltage Output (&gt; ${hvThr} V up to 1100 V)</label>
       </div>
       <div class="toolbar" style="font-size:12.5px">
         <label>Calibrator Family: <select id="cfg-cal-fam">${famOpts.map(([k,l])=>`<option value="${k}" ${rc.calibrator_family===k?'selected':''}>${l}</option>`).join('')}</select></label>
@@ -3335,8 +3390,8 @@ function renderCalArea(main, st) {
         <button class="btn-accent" ${dis} onclick="tpAddRow(false)">+ Add Point</button>
         <button class="btn-warn" ${dis} onclick="tpAddRow(true)">+ Add Gate</button>
         <button ${dis} onclick="tpBulkToggle('all')">Enable All</button>
-        <button ${dis} onclick="tpBulkToggle('no_hv')">Disable &gt;42 V</button>
-        <label><input type="checkbox" ${rc.allow_hv_above_100v?'checked':''} ${dis} onchange="tpToggleHv(this.checked)"/> Unlock High-Voltage Output (&gt; 42 V up to 1100 V)</label>
+        <button ${dis} onclick="tpBulkToggle('no_hv')">Disable &gt;${hvThresholdV(st)} V</button>
+        <label><input type="checkbox" ${rc.allow_hv_above_100v?'checked':''} ${dis} onchange="tpToggleHv(this.checked)"/> Unlock High-Voltage Output (&gt; ${hvThresholdV(st)} V up to 1100 V)</label>
         <select id="tp-load-prof" ${dis} onchange="if(this.value){tpLoadProfile(this.value);this.value='';}">
           <option value="">Load Preset Profile...</option>
           <option value="service_manual">Service Manual Tables</option>
@@ -3502,7 +3557,8 @@ function renderCalArea(main, st) {
       <div class="tbl-wrap"><table id="tbl-cal-log"><thead><tr><th>UTC</th><th>Level</th><th>Message</th></tr></thead><tbody id="tbl-cal-log-body">${newRowsHtml}</tbody></table></div></div>`;
   }
 
-  const isDatronApp = st.app_flavor === 'datron4708';
+  const isDatronApp = isDatronMode(st);
+  const hvThrTop = hvThresholdV(st);
   const rcTop = st.run_config || {};
   const tagsTop = rcTop.user_tags || {};
   const srcOfflineTitle = isDatronApp ? 'Datron / Wavetek 4708 / 4808' : 'Fluke 5700 / 5720 / 5730A';
@@ -3518,7 +3574,7 @@ function renderCalArea(main, st) {
       : (typeof cs.state_certainty === 'object' && cs.state_certainty && cs.state_certainty.Unknown)
         ? `<span class="chip chip-bad">STATE UNKNOWN</span>`
         : cs.high_voltage_active
-          ? `<span class="chip chip-bad">HV &gt;100 V</span>`
+          ? `<span class="chip chip-bad">HV &gt;${hvThrTop} V</span>`
           : cs.operate
             ? `<span class="chip chip-warn">OPERATE</span>`
             : `<span class="chip chip-good">STANDBY</span>`;
@@ -4154,9 +4210,11 @@ function openAboutModal() {
   const st = S.state;
   const appName = (st && st.app_flavor === 'study3458a')
     ? 'Pandora - 3458A Stability Lab'
-    : ((st && st.app_flavor === 'datron4708')
-        ? 'Pandora - Datron 4708 / 4808 Metrology'
-        : 'Pandora - 5700A / 5720A / 5730A Metrology');
+    : (st && st.app_flavor === 'calibration')
+      ? 'Pandora - Calibration'
+      : ((st && st.app_flavor === 'datron4708')
+          ? 'Pandora - Datron 4708 / 4808 Metrology'
+          : 'Pandora - 5700A / 5720A / 5730A Metrology');
   const ver = (st && st.app_version) ? ('v' + st.app_version) : 'v0.6.0';
   const hash = (st && st.git_hash) ? st.git_hash : 'release';
   const plat = (st && st.platform) ? st.platform : '';

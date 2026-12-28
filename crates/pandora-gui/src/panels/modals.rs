@@ -2954,10 +2954,11 @@ impl Modals {
                 } => {
                     let gate_ctx = app.pending_gate_context;
                     let is_datron = gate_ctx.calibrator == GateCalibrator::Datron;
+                    let hv_thr = pandora_core::HV_GATE_THRESHOLD_V as u32;
                     ui.horizontal(|ui| {
                         draw_pill(
                             ui,
-                            "⚡ HIGH VOLTAGE SAFETY INTERLOCK (> 42 V)",
+                            &format!("⚡ HIGH VOLTAGE SAFETY INTERLOCK (> {hv_thr} V)"),
                             Color32::WHITE,
                             pal.hv_danger,
                         );
@@ -2999,9 +3000,9 @@ impl Modals {
                             );
                             ui.add_space(4.0);
                             ui.label(
-                                RichText::new(
-                                    "• Choose 'PROCEED (Unlock > 42 V)' to authorize high-voltage test points for this run, 'Skip > 42 V Points' to continue at <= 42 V only, or 'ABORT' to return to Standby.",
-                                )
+                                RichText::new(format!(
+                                    "• Choose 'PROCEED (Unlock > {hv_thr} V)' to authorize high-voltage test points for this run, 'Skip > {hv_thr} V Points' to continue at <= {hv_thr} V only, or 'ABORT' to return to Standby."
+                                ))
                                 .size(13.2)
                                 .color(pal.text_secondary),
                             );
@@ -3009,7 +3010,7 @@ impl Modals {
                     ui.add_space(14.0);
                     ui.horizontal_wrapped(|ui| {
                         let proceed_btn = egui::Button::new(
-                            RichText::new("PROCEED (Unlock > 42 V)")
+                            RichText::new(format!("PROCEED (Unlock > {hv_thr} V)"))
                                 .size(14.5)
                                 .strong()
                                 .color(Color32::WHITE),
@@ -3026,7 +3027,7 @@ impl Modals {
                         }
 
                         let skip_btn = egui::Button::new(
-                            RichText::new("Skip > 42 V Points")
+                            RichText::new(format!("Skip > {hv_thr} V Points"))
                                 .size(14.0)
                                 .strong(),
                         )

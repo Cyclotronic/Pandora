@@ -118,7 +118,10 @@ fn header_badge_from_snapshot(
             return (HardwareBadgeKind::Fault, "FAULT".to_string());
         }
         if c.high_voltage_active && c.operate {
-            return (HardwareBadgeKind::HighVoltage, "HV >100 V".to_string());
+            return (
+                HardwareBadgeKind::HighVoltage,
+                format!("HV >{} V", pandora_core::HV_GATE_THRESHOLD_V as u32),
+            );
         }
         if c.operate {
             return (HardwareBadgeKind::Operate, "OPERATE".to_string());
@@ -173,7 +176,10 @@ fn build_source_card(cal: Option<&CalibratorLiveState>) -> ReadoutCard {
         .with_reading(val_part, unit_part, secondary)
         .with_badge(badge_kind, badge_label);
     if c.high_voltage_active {
-        card = card.with_indicator("HV >100 V");
+        card = card.with_indicator(format!(
+            "HV >{} V",
+            pandora_core::HV_GATE_THRESHOLD_V as u32
+        ));
     }
     card
 }

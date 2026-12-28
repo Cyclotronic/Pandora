@@ -2456,6 +2456,7 @@ impl Cal5700App {
         g.ac_flatness_running = self.ac_flatness_ws.running;
         g.wbv_config = self.wbv_test_ws.sweep.clone();
         g.wbv_running = self.wbv_test_ws.running;
+        g.phase_wideband = self.phase_wideband;
         g.linearity_config = self.service_linearity_ws.linearity.sweep.clone();
         g.linearity_running = self.service_linearity_ws.linearity.running;
         g.campaign_paused = self.campaign_paused;
@@ -3448,7 +3449,8 @@ impl Cal5700App {
                 );
                 let _ = writeln!(
                     buf,
-                    "Allow HV > 100 V  : {}",
+                    "Allow HV > {} V   : {}",
+                    pandora_core::HV_GATE_THRESHOLD_V as u32,
                     self.config.allow_hv_above_100v
                 );
                 let _ = writeln!(

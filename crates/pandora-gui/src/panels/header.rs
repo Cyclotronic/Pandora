@@ -1486,7 +1486,15 @@ impl HeaderPanel {
                                                 pal.weak,
                                             );
                                         } else if cs.high_voltage_active {
-                                            draw_pill(ui, "HV >100 V", Color32::WHITE, pal.bad);
+                                            draw_pill(
+                                                ui,
+                                                &format!(
+                                                    "HV >{} V",
+                                                    pandora_core::HV_GATE_THRESHOLD_V as u32
+                                                ),
+                                                Color32::WHITE,
+                                                pal.bad,
+                                            );
                                         } else if cs.operate {
                                             draw_pill(
                                                 ui,

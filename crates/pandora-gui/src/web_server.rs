@@ -238,6 +238,7 @@ pub struct SharedWebSnapshot {
     pub wbv_records: Vec<pandora_core::AcFlatnessPointRecord>,
     pub wbv_rerun_base_len: usize,
     pub wbv_running: bool,
+    pub phase_wideband: bool,
     pub linearity_config: LinearitySweepConfig,
     pub linearity_records: Vec<LinearityPointRecord>,
     pub linearity_rerun_base_len: usize,
@@ -348,6 +349,7 @@ impl SharedWebSnapshot {
             wbv_records: Vec::new(),
             wbv_rerun_base_len: 0,
             wbv_running: false,
+            phase_wideband: false,
             linearity_config: LinearitySweepConfig::default(),
             linearity_records: Vec::new(),
             linearity_rerun_base_len: 0,
@@ -395,6 +397,23 @@ impl SharedWebSnapshot {
     pub fn bump_control_seq(&mut self) -> u64 {
         self.control_seq += 1;
         self.control_seq
+    }
+
+    /// Returns `true` when at least one instrument (calibrator source OR reference meter)
+    /// has a Wideband AC option configured or detected, matching `CalApp::wbv_option_available`.
+    pub fn wbv_option_available(&self) -> bool {
+        let source_has_wb = if self.run_config.calibrator_family.is_datron() {
+            self.run_config.datron_opt_70_wideband
+        } else {
+            self.phase_wideband
+                || self
+                    .calibrator_state
+                    .as_ref()
+                    .is_some_and(|c| c.active_range.eq_ignore_ascii_case("WB"))
+        };
+        let meter_has_wb = self.meter_5790a_state.as_ref().is_some_and(|s| s.has_wbnd)
+            || (self.run_config.meter_5790a_endpoint.is_some() && self.meter_5790a_state.is_none());
+        source_has_wb || meter_has_wb
     }
 
     pub fn apply_engine_event(&mut self, ev: &EngineEvent) {
@@ -1360,6 +1379,8 @@ struct ApiStateResponse<'a> {
     wbv_config: &'a pandora_core::AcFlatnessSweepConfig,
     wbv_records: &'a [pandora_core::AcFlatnessPointRecord],
     wbv_running: bool,
+    wbv_option_available: bool,
+    hv_gate_threshold_v: f64,
     linearity_config: &'a LinearitySweepConfig,
     linearity_records: &'a [LinearityPointRecord],
     linearity_running: bool,
@@ -1965,6 +1986,8 @@ fn handle_http_connection(
                 wbv_config: &g.wbv_config,
                 wbv_records: &g.wbv_records,
                 wbv_running: g.wbv_running,
+                wbv_option_available: g.wbv_option_available(),
+                hv_gate_threshold_v: pandora_core::HV_GATE_THRESHOLD_V,
                 linearity_config: &g.linearity_config,
                 linearity_records: &g.linearity_records,
                 linearity_running: g.linearity_running,
@@ -3618,7 +3641,7 @@ fn handle_http_connection(
             }
             let is_datron = {
                 let g = shared.read().unwrap_or_else(|e| e.into_inner());
-                g.app_flavor == AppFlavor::Datron4708
+                g.app_flavor == AppFlavor::Datron4708 || g.run_config.calibrator_family.is_datron()
             };
             if let Err(msg) = validate_ac_flatness_config(&sw, is_datron) {
                 return write_json(
@@ -3658,6 +3681,7 @@ fn handle_http_connection(
                 let is_datron = {
                     let g = shared.read().unwrap_or_else(|e| e.into_inner());
                     g.app_flavor == AppFlavor::Datron4708
+                        || g.run_config.calibrator_family.is_datron()
                 };
                 if let Err(msg) = validate_ac_flatness_config(sw, is_datron) {
                     return write_json(
@@ -7466,9 +7490,9 @@ mod tests {
         let (mut srv, shared, cmd_rx) = spawn_unlocked_test_server();
         let addr = srv.bound_addr.clone();
 
-        // ConfirmHighVoltage web UI card exposes desktop-matching PROCEED / Skip > 100 V Points / ABORT buttons
-        assert!(WEB_UI_HTML.contains("PROCEED (Unlock &gt; 100 V)"));
-        assert!(WEB_UI_HTML.contains("Skip &gt; 100 V Points"));
+        // ConfirmHighVoltage web UI card exposes desktop-matching PROCEED / Skip > {hvThr} V Points / ABORT buttons
+        assert!(WEB_UI_HTML.contains("PROCEED (Unlock &gt; ${hvThr} V)"));
+        assert!(WEB_UI_HTML.contains("Skip &gt; ${hvThr} V Points"));
         assert!(WEB_UI_HTML.contains("onclick=\"resolveGate('abort', null)\">ABORT</button>"));
 
         // Skip > 100 V Points resolves ConfirmHighVoltage with SkipStep without unlocking HV
@@ -7714,7 +7738,7 @@ mod tests {
             "Archive Current Results &amp; Start Fresh Session",
             "Archive &amp; Reset to Idle Day-0",
             "Wiring & Procedure Help",
-            "Unlock High-Voltage Output (&gt; 42 V up to 1100 V)",
+            "Unlock High-Voltage Output (&gt; ${hvThr} V up to 1100 V)",
             "Open Help Manual",
             "ppm/d Limit Cone",
             "id=\"cfg-reads\"",
@@ -7817,6 +7841,48 @@ mod tests {
         assert_eq!(row[2], "TEMP?");
         assert_eq!(row[4], 42);
         assert_eq!(row[10], "1.25 ms");
+        srv.stop();
+    }
+
+    #[test]
+    fn calibration_flavor_state_exposes_wbv_option_hv_threshold_and_datron_support() {
+        let (mut srv, shared, _cmd_rx) = spawn_unlocked_test_server();
+        let addr = srv.bound_addr.clone();
+        {
+            let mut g = shared.write().unwrap();
+            g.app_flavor = AppFlavor::Calibration;
+            g.run_config.calibrator_family = pandora_core::CalibratorFamily::Datron4808;
+            g.run_config.datron_opt_70_wideband = false;
+            g.run_config.meter_5790a_endpoint = None;
+            g.meter_5790a_state = None;
+            g.phase_wideband = false;
+        }
+        let (code, body) = raw_http_call(&addr, "GET", "/api/state", None, "");
+        assert_eq!(code, 200);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["app_flavor"], "calibration");
+        assert_eq!(v["wbv_option_available"], false);
+        assert_eq!(
+            v["hv_gate_threshold_v"].as_f64(),
+            Some(pandora_core::HV_GATE_THRESHOLD_V)
+        );
+
+        // Enabling Datron Opt 70 Wideband flips wbv_option_available to true
+        {
+            let mut g = shared.write().unwrap();
+            g.run_config.datron_opt_70_wideband = true;
+        }
+        let (code2, body2) = raw_http_call(&addr, "GET", "/api/state", None, "");
+        assert_eq!(code2, 200);
+        let v2: serde_json::Value = serde_json::from_str(&body2).unwrap();
+        assert_eq!(v2["wbv_option_available"], true);
+
+        // Verify web_ui.html recognises the unified calibration flavor and Datron family selection
+        assert!(WEB_UI_HTML.contains("st.app_flavor === 'calibration'"));
+        assert!(WEB_UI_HTML.contains("function isDatronMode(st)"));
+        assert!(WEB_UI_HTML.contains("function hvThresholdV(st)"));
+        assert!(!WEB_UI_HTML.contains("HIGH VOLTAGE SAFETY INTERLOCK (&gt; 100 V)"));
+
         srv.stop();
     }
 }

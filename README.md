@@ -59,31 +59,27 @@ standalone binaries with `.sha256` checksums are published on the
 > closed-loop `INCR` trims to `0.5%`, and guarantee `STBY` transmission after
 > timeouts.
 
-## The tools and where they live
+## The tool and where it lives
 
-`crates/pandora-gui` builds four self-contained single-file executables (with
-all help guides, vector diagrams, web UI assets, and service installers compiled
-in) so Fluke 57xx calibration, Datron 4708/4808 calibration, and long-running
-3458A stability studies stay separated in their own windows and configuration
-files:
+The `0.7.x` release line builds and publishes the unified self-contained
+single-file calibration executable **`Pandora-Calibration`** (with all help
+guides, vector diagrams, web UI assets, and service installers compiled in).
+`Pandora-3458A` and `Pandora-PPA` continue to be built and published on the
+`0.6.x` (`main`) release line.
 
 | Tool | Windows binary | macOS / Linux binary | Release asset names | State file | Default `--web` bind | Scope |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `Pandora - 5700A / 5720A / 5730A Metrology` | `target\release\Pandora-57xx.exe` | `target/release/Pandora-57xx` | `Pandora-57xx-windows-amd64.exe`, `Pandora-57xx-macos-arm64`, `Pandora-57xx-linux-amd64` | `Pandora-57xx.local.json` | `127.0.0.1:6380` (PIN `901`) | Fluke 5700A, 5700A/EP, 5720A, and 5730A calibration, range adjustment, verification, `CAL_CHK` drift history, linearity sweeps, Cal Data Vault, PDF reports, and OS service |
-| `Pandora - Datron 4708 / 4808 Metrology` | `target\release\Pandora-Datron.exe` | `target/release/Pandora-Datron` | `Pandora-Datron-windows-amd64.exe`, `Pandora-Datron-macos-arm64`, `Pandora-Datron-linux-amd64` | `Pandora-Datron.local.json` | `127.0.0.1:6380` (PIN `901`) | Datron / Wavetek 4708 and 4808 IEEE-488 verification (`RS1`/`RS2`/`RS3`), Section 8 autocalibration, `X0..X8` store vault, linearity sweeps, PDF reports, and OS service |
-| `Pandora - 3458A Stability Lab` | `target\release\Pandora-3458A.exe` | `target/release/Pandora-3458A` | `Pandora-3458A-windows-amd64.exe`, `Pandora-3458A-macos-arm64`, `Pandora-3458A-linux-amd64` | `Pandora-3458A.local.json` | `127.0.0.1:6380` (PIN `901`) | Multi-unit HP, Agilent, and Keysight 3458A parallel `ACAL`, `CAL? 1..253` `.dsv` dumps, `2x2` stability charts, LTZ1000 step rescaling, log import, and OS service |
+| `Pandora - Calibration Suite` | `target\release\Pandora-Calibration.exe` | `target/release/Pandora-Calibration` | `Pandora-Calibration-windows-amd64.exe`, `Pandora-Calibration-macos-arm64`, `Pandora-Calibration-linux-amd64` (plus `arm64`, `i386`, `armhf`) | `Pandora-Calibration.local.json` | `0.0.0.0:6380` (no PIN by default) | Unified Fluke 5700A / 5700A/EP / 5720A / 5730A (plus 5725A, 5790A, 752A) and Datron / Wavetek 4708 / 4808 (plus 4600) calibration, range adjustment, verification, `CAL_CHK` & `X0..X8` vaults, linearity & AC flatness sweeps, PDF reports, and OS service |
 
 Compiled executables live strictly under `target/release/` (never in the
-repository root). Existing `57xxCal.local.json`, `DatronCal.local.json`, and
-`3458aStudy.local.json` configuration files are migrated automatically on first
-launch. Because the Windows `.exe` binaries and Linux ELF binaries do
+repository root). Because the Windows `.exe` binaries and Linux ELF binaries do
 not share extensions, prebuilt Windows x86-64 and Linux x86-64 binaries can sit
 side by side in `target/release/` on a shared workspace drive. When multiple tools
 run simultaneously on the same machine, the first binds port `6380` and the
 others automatically step across `6381..=6389` (showing their live clickable URL
 in the top bar).
 
-### 1. `Pandora - 5700A / 5720A / 5730A Metrology` (`Pandora-57xx`)
+### 1. Fluke 5700A / 5720A / 5730A Workflows (`Pandora-Calibration`)
 
 ![Pandora 57xx Tolerance Gauge and Verification Table](docs/screenshots/57xx_cal_dark.png)
 
@@ -105,11 +101,11 @@ REAR` switch set to `FRONT`):
 | Wire 2 | `OUTPUT LO` | `INPUT LO` | Pentahose & Hexahose | Common return LO for voltage, resistance, and current |
 | Wire 3 | `SENSE HI` | `HI SENSE` (`Ω 4W`) | Pentahose & Hexahose | 4-wire Kelvin sense HI (`±200 V` peak rated / `±350 V` peak non-destructive to LO) |
 | Wire 4 | `SENSE LO` | `LO SENSE` (`Ω 4W`) | Pentahose & Hexahose | 4-wire Kelvin sense LO (`±200 V` peak rated to LO) |
-| Wire 5 | `AUX` (`AUX CURRENT`) | `AMPS` (`I`) | Pentahose & Hexahose | Direct current output up to `1.05 A` (`1 A` fused input; `Pandora-57xx` sets `CUR_POST AUX` and verifies `CUR_POST?`) |
+| Wire 5 | `AUX` (`AUX CURRENT`) | `AMPS` (`I`) | Pentahose & Hexahose | Direct current output up to `1.05 A` (`1 A` fused input; `Pandora-Calibration` sets `CUR_POST AUX` and verifies `CUR_POST?`) |
 | Wire 6 | `V-GUARD` / `GND` (shield drain at MFC end) | `GUARD` | Hexahose only | Active guard and outer cable shield to cut `10 MΩ` / `100 MΩ` leakage and mains pickup |
 
 Select `5-Wire Pentahose (AUX -> 3458A I)` or `6-Wire Hexahose (+ Guard /
-Shield)` under `Test Lead Harness` in `Pandora-57xx` before starting, or pick/switch
+Shield)` under `Test Lead Harness` in `Pandora-Calibration` before starting, or pick/switch
 your cable setup directly inside the live `Operator Safety Gate` prompt when a
 run starts (on both the desktop UI and the `:6380` web UI). Click `Help &
 Wiring` in the top bar or inside any safety gate to open the built-in vector
@@ -122,7 +118,7 @@ printable form at `/help` and documented in
   disconnects its sense terminals internally, so `DCV` sequences run
   continuously through `1,000 V` without unplugging 4-wire sense leads and
   without switching the 3458A away from `DCV`.
-- `ACV` steps above `200 V` peak (`200 V` to `600 V` RMS AC): `Pandora-57xx` pauses
+- `ACV` steps above `200 V` peak (`200 V` to `600 V` RMS AC): `Pandora-Calibration` pauses
   in verified `STBY` before `> 200 V` peak AC steps so you can confirm 2-wire
   high-voltage routing, without ever switching the DMM to another electrical
   function mid-protocol.
@@ -131,12 +127,12 @@ printable form at `/help` and documented in
   shunt (`<= 10 V` burden drop) and connect the shunt potential sense leads to
   `3458A INPUT HI/LO`.
 
-### 2. `Pandora - Datron 4708 / 4808 Metrology` (`Pandora-Datron`)
+### 2. Datron 4708 / 4808 Workflows (`Pandora-Calibration`)
 
 ![Pandora Datron IEEE-488 Workflow and Calibration Store Vault](docs/screenshots/datron_cal_dark.png)
 
-`Pandora-Datron` drives Datron / Wavetek 4708 and 4808 Autocal Multifunction Standards
-using their native non-SCPI IEEE-488 ("R2D2") command language (`K0L0Q2=`,
+When configured for a Datron / Wavetek 4708 or 4808 Autocal Multifunction Standard,
+`Pandora-Calibration` drives it using its native non-SCPI IEEE-488 ("R2D2") command language (`K0L0Q2=`,
 `V3=`/`V2=`/`X8=` identification with `V3=` model verification and never sending
 `*IDN?`, `STB` bit 7 illegal-program checks, two-step `O1=` high-voltage
 sequencing above `110 V` DC / `75 V` AC, `SHA-256` `X0..X8` calibration store
@@ -182,37 +178,31 @@ Review diagnostics for identifying information before sharing them.
 
 ### Windows (PowerShell)
 
-Compiled Windows binaries (`target\release\Pandora-57xx.exe`,
-`target\release\Pandora-Datron.exe`, and `target\release\Pandora-3458A.exe`) statically
-link the C runtime (`+crt-static`) and require no installer or Visual C++
+The compiled Windows binary (`target\release\Pandora-Calibration.exe`) statically
+links the C runtime (`+crt-static`) and requires no installer or Visual C++
 Redistributable:
 
 ```powershell
-# Launch desktop GUIs (Obsidian Dark default, local Web UI live on http://127.0.0.1:6380)
-.\target\release\Pandora-57xx.exe
-.\target\release\Pandora-Datron.exe
-.\target\release\Pandora-3458A.exe
+# Launch desktop GUI (Obsidian Dark default, Web UI live on http://0.0.0.0:6380)
+.\target\release\Pandora-Calibration.exe
 
 # Launch with the built-in Virtual Bench
-.\target\release\Pandora-57xx.exe --sim
-.\target\release\Pandora-Datron.exe --sim
-.\target\release\Pandora-3458A.exe --sim
+.\target\release\Pandora-Calibration.exe --sim
 
-# Archive prior logs to archive_<UTC>\ and start a clean Day-0 session
-.\target\release\Pandora-3458A.exe --fresh-session
+# Launch in interactive Terminal UI (--tui) or pure headless web daemon (--headless)
+.\target\release\Pandora-Calibration.exe --tui --sim
+.\target\release\Pandora-Calibration.exe --headless --sim
 
-# Configure a non-default PIN before binding to 0.0.0.0, then install & start as a Windows Service
-.\target\release\Pandora-3458A.exe --set-pin 7391
-.\target\release\Pandora-3458A.exe --install-service --web 0.0.0.0:6380
-.\target\release\Pandora-3458A.exe --start-service
-.\target\release\Pandora-3458A.exe --service-status
+# Install & start as a Windows Service (optional: run --set-pin <PIN> to require a Control PIN)
+.\target\release\Pandora-Calibration.exe --install-service --web 0.0.0.0:6380
+.\target\release\Pandora-Calibration.exe --start-service
+.\target\release\Pandora-Calibration.exe --service-status
 ```
 
 ### macOS Apple Silicon ARM64 (`zsh` / `bash`)
 
-Compiled macOS ARM64 binaries (`Pandora-57xx-macos-arm64`,
-`Pandora-Datron-macos-arm64`, and `Pandora-3458A-macos-arm64`, built with
-`MACOSX_DEPLOYMENT_TARGET=11.0`) statically link all Rust, TLS (`rustls`), PDF,
+The compiled macOS ARM64 binary (`Pandora-Calibration-macos-arm64`, built with
+`MACOSX_DEPLOYMENT_TARGET=11.0`) statically links all Rust, TLS (`rustls`), PDF,
 GUM Monte Carlo, and UI assets into a single executable referencing only built-in
 Apple macOS frameworks (`AppKit`, `CoreFoundation`, `CoreGraphics`, `IOKit`,
 `OpenGL`, `libSystem.B.dylib`). No Homebrew packages, Xcode tools, Python
@@ -220,18 +210,15 @@ packages, or VISA libraries are required to launch:
 
 ```sh
 # Make executable and clear browser Gatekeeper quarantine on unsigned download
-chmod +x ./Pandora-57xx-macos-arm64 ./Pandora-Datron-macos-arm64 ./Pandora-3458A-macos-arm64
-xattr -cr ./Pandora-57xx-macos-arm64 ./Pandora-Datron-macos-arm64 ./Pandora-3458A-macos-arm64
+chmod +x ./Pandora-Calibration-macos-arm64
+xattr -cr ./Pandora-Calibration-macos-arm64
 
-# Launch desktop GUIs (or add --sim for Virtual Bench)
-./Pandora-57xx-macos-arm64
-./Pandora-Datron-macos-arm64
-./Pandora-3458A-macos-arm64
+# Launch desktop GUI (or add --sim for Virtual Bench)
+./Pandora-Calibration-macos-arm64
 
-# Run as a headless Web UI daemon or install as a macOS launchd LaunchAgent
-./Pandora-3458A-macos-arm64 --set-pin 7391
-./Pandora-3458A-macos-arm64 --install-service --web 0.0.0.0:6380
-./Pandora-3458A-macos-arm64 --service-status
+# Run as a headless Web UI daemon or install as a macOS launchd LaunchAgent (optional: --set-pin <PIN>)
+./Pandora-Calibration-macos-arm64 --install-service --web 0.0.0.0:6380
+./Pandora-Calibration-macos-arm64 --service-status
 ```
 
 ### Linux and Raspberry Pi (`sh` / `bash`)
@@ -240,9 +227,9 @@ Prebuilt Linux release binaries (`*-linux-amd64`, `*-linux-arm64`, `*-linux-i386
 and `*-linux-armhf`) are built with `cargo-zigbuild` pinned to **`glibc 2.28+`**
 and link only base runtime libraries (`libc.so.6`, `libm.so.6`, `libgcc_s.so.1`,
 and `ld-linux*`). X11, Wayland, OpenGL, and Host VISA (`libvisa.so`) are loaded
-dynamically at runtime via `dlopen()`, so `--headless`, `--smoke`, and
-`Pandora-PPA` CLI/TUI modes run on minimal Linux servers and Raspberry Pi SBCs
-with zero GUI packages installed.
+dynamically at runtime via `dlopen()`, so `--headless`, `--tui`, and `--smoke`
+modes run on minimal Linux servers and Raspberry Pi SBCs with zero GUI packages
+installed.
 
 | Linux Distribution Family | Verified Minimum Baseline (`glibc 2.28+`) |
 | :--- | :--- |
@@ -252,27 +239,17 @@ with zero GUI packages installed.
 | RHEL / Rocky / AlmaLinux | `8` (`2.28`), `9` (`2.34`), `10` (`2.39`) |
 
 ```sh
-chmod +x ./target/release/Pandora-57xx ./target/release/Pandora-Datron ./target/release/Pandora-3458A ./target/release/Pandora-PPA
+chmod +x ./target/release/Pandora-Calibration
 
-# Launch desktop GUIs (X11 or Wayland)
-./target/release/Pandora-57xx
-./target/release/Pandora-Datron
-./target/release/Pandora-3458A
-./target/release/Pandora-PPA
+# Launch desktop GUI (X11 or Wayland)
+./target/release/Pandora-Calibration
 
-# Configure a non-default PIN, then run as a lightweight headless daemon (< 15 MB RSS, default port 6380)
-./target/release/Pandora-57xx --set-pin 7391
-./target/release/Pandora-57xx --headless --web 0.0.0.0:6380
-./target/release/Pandora-Datron --set-pin 7391
-./target/release/Pandora-Datron --headless --web 0.0.0.0:6380
-./target/release/Pandora-3458A --set-pin 7391
-./target/release/Pandora-3458A --headless --web 0.0.0.0:6380
+# Run as a lightweight headless daemon (< 15 MB RSS, default 0.0.0.0:6380; optional: --set-pin <PIN>)
+./target/release/Pandora-Calibration --headless
 
-# Generate Linux systemd unit files or install & enable directly
-./target/release/Pandora-57xx --write-systemd ./pandora-57xx.service --web 0.0.0.0:6380
-./target/release/Pandora-Datron --write-systemd ./pandora-datron.service --web 0.0.0.0:6380
-./target/release/Pandora-3458A --write-systemd ./pandora-3458a.service --web 0.0.0.0:6380
-./target/release/Pandora-3458A --install-service --web 0.0.0.0:6380
+# Generate a Linux systemd unit file or install & enable directly
+./target/release/Pandora-Calibration --write-systemd ./pandora-calibration.service --web 0.0.0.0:6380
+./target/release/Pandora-Calibration --install-service --web 0.0.0.0:6380
 ```
 
 For Prologix GPIB-USB or AR488 serial adapters on Linux (`/dev/ttyUSB0` or
@@ -281,14 +258,16 @@ or `uucp` (Arch) group (`sudo usermod -aG dialout "$USER"`).
 
 ### Command-line options
 
-The three calibration binaries (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`) accept the same flags:
+`Pandora-Calibration` accepts the following flags:
 
 | Option | Behavior |
 | :--- | :--- |
-| `--sim` | Start connected to the built-in `Sim5720A` + `Sim3458A` virtual bench |
+| `--sim` | Start connected to the built-in Virtual Bench |
 | `--fullscreen` | Launch desktop GUI in Full Screen mode for x86 Windows tablets / bench monitors (tap `Exit Full Screen (Esc)` in the top bar or press `Esc` / `F11` to drop out of Full Screen) |
 | `--fresh-session` | Move prior session logs into `archive_<UTC>/` and start a clean Day-0 session |
-| `--web [ADDR:PORT]` | Bind address and port for the embedded HTTP/1.1 + JSON web console (default `127.0.0.1:6380`) |
+| `--web [ADDR:PORT]` | Bind address and port for the embedded HTTP/1.1 + JSON web console (default `0.0.0.0:6380`) |
+| `--no-web` | Disable the embedded web server in `--tui` mode |
+| `--tui` | Launch the interactive full-screen Terminal UI (no X11/Wayland/OpenGL required) |
 | `--headless` | Run without a desktop window or OpenGL context and serve the web interface until stopped |
 | `--run-service` | Windows Service Control Manager (`SCM`) worker entrypoint |
 | `--install-service` | Install background OS service (`Windows Service` or Linux `systemd` unit) |
@@ -297,42 +276,37 @@ The three calibration binaries (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3
 | `--stop-service` | Stop installed background OS service |
 | `--service-status` | Query live status of the background OS service |
 | `--write-systemd <PATH>` | Write a Linux `systemd` `.service` unit file to `<PATH>` and exit |
-| `--config <PATH>` | Read and persist configuration/session state using `<PATH>` instead of `Pandora-57xx.local.json`, `Pandora-Datron.local.json`, or `Pandora-3458A.local.json` |
-| `--set-pin <PIN>` | Save a salted `SHA-256` Web Control PIN into the active config store (factory default PIN is `901`) |
+| `--config <PATH>` | Read and persist configuration/session state using `<PATH>` instead of `Pandora-Calibration.local.json` |
+| `--set-pin <PIN>` | Save an optional salted `SHA-256` Web Control PIN into the active config store (off by default) |
 | `--clear-pin` | Clear any saved Web Control PIN from the active config store |
 | `--mcp` | Run the built-in Model Context Protocol (`MCP`) JSON-RPC 2.0 server over `stdin`/`stdout` (standalone engine by default) |
 | `--attach [URL]` | With `--mcp`: bridge `stdio` MCP requests to a live desktop GUI or headless daemon (`POST /mcp`, default `http://127.0.0.1:6380`) |
-| `--pin <PIN>` | With `--mcp --attach`: supply the configured Web Control PIN (`X-Pandora-Pin`) for mutating MCP tool calls |
+| `--pin <PIN>` | With `--mcp --attach`: supply the configured Web Control PIN (`X-Pandora-Pin`) when a PIN is enabled |
 | `--smoke` | Run the headless Dark/Light UI, modal, and metrology verification self-test and exit |
 | `--capture-screenshots <DIR>` | Render the automated Dark/Light UI screenshot tour to `<DIR>` and exit |
 | `-h`, `--help` | Print command-line usage |
 
 ## Embedded web interface, clickable URLs, and OS services
 
-Each binary embeds a zero-dependency pure-Rust HTTP/1.1 + JSON web server,
+`Pandora-Calibration` embeds a zero-dependency pure-Rust HTTP/1.1 + JSON web server,
 printable help manual (`/help`), and background OS service controller
 (`crates/pandora-gui/src/web_server.rs` and `service_manager.rs`). No external
 files, Node.js runtime, or reverse proxy are required when distributing the
 single binary.
 
-### Configuring localhost vs all interfaces, port 6380, and PIN 901
+### Configuring bind address, port 6380, and optional Control PIN
 
-1. By default, the embedded web server starts automatically on
-   `http://127.0.0.1:6380` with factory-default Control PIN `901` (`0901` is
-   also accepted while at default), and displays a clickable live URL pill in
-   the top bar.
-2. Open the `Web & OS Service` tab in the left rail (step `7` in `Pandora-57xx`
-   and `Pandora-Datron`, step `5` in `Pandora-3458A`) to switch between
-   `Localhost Only (127.0.0.1)`, `All IPs / Interfaces (0.0.0.0)` (which requires
-   setting a custom non-default Control PIN first and displays your detected LAN
-   IPv4 URL as a clickable link), or a specific interface IP, change the TCP
-   port, and update or disable the Control PIN.
+1. By default, the embedded web server listens on `0.0.0.0:6380` with no
+   Control PIN set, and displays a clickable live LAN URL pill in the top bar.
+2. Open the `Web & OS Service` tab in the left rail to switch between
+   `All IPs / Interfaces (0.0.0.0)`, `Localhost Only (127.0.0.1)`, or a
+   specific interface IP, change the TCP port, and optionally enable or disable
+   a Control PIN.
 3. From the same `Web & OS Service` tab (or via `--install-service`,
    `--start-service`, `--stop-service`, `--uninstall-service`, and
-   `--write-systemd`), all three tools can be installed and controlled as a native
-   Windows Service (`Pandora57xxService`, `PandoraDatronService`, or
-   `Pandora3458aService`) or a Linux `systemd` service (`pandora-57xx.service`,
-   `pandora-datron.service`, or `pandora-3458a.service`).
+   `--write-systemd`), `Pandora-Calibration` can be installed and controlled as
+   a native Windows Service (`PandoraCalibrationService`) or a Linux `systemd`
+   service (`pandora-calibration.service`).
 
 ### Browser capabilities and HTTP endpoints
 
@@ -354,16 +328,18 @@ single binary.
 
 ### Control PIN and Emergency Standby safety model
 
-- Configure a Control PIN via `--set-pin <PIN>` or inside `Web & OS Service`.
-  The factory-default PIN is `901` (`0901` also accepted), stored only as a
-  salted `SHA-256` digest.
-- When the PIN is disabled (`Disable PIN` or `--clear-pin`), browser controls
-  are unlocked immediately.
-- When a PIN is configured (recommended whenever binding to `0.0.0.0` on a LAN),
-  browsers open in Read-Only Viewer mode: live telemetry, charts, Deep Analyzer
-  windowing, and CSV downloads work without logging in, while mutating actions
-  require unlocking with the PIN (`POST /api/auth`, returning an
-  `X-Pandora-Token` session header; the legacy name `X-Cal5700-Token` is still accepted).
+- As installed, no Control PIN is set: browser state and control routes work
+  without sign-in, and the server listens on all interfaces (`0.0.0.0:6380`)
+  without requiring a PIN. Note that when listening on a LAN address with no
+  PIN, any host that can reach the port can start a run or change calibrator
+  outputs.
+- An optional Control PIN can be enabled via `--set-pin <PIN>` or inside
+  `Web & OS Service` (stored only as a salted `SHA-256` digest), and removed
+  again with `Disable PIN` or `--clear-pin`.
+- Once a Control PIN is configured, state, analysis, CSV, and control routes
+  refuse requests without a valid session token (`401`) obtained via
+  `POST /api/auth` (returning an `X-Pandora-Token` session header; the legacy
+  name `X-Cal5700-Token` is still accepted).
 - Every control request (start, poll-now, bench connect/disconnect, session reset, gate
   resolution) must also carry the command sequence last seen in `/api/state`
   (`control_seq`) in an `X-Pandora-Seq` header. A stale or replayed request is refused with
@@ -374,10 +350,9 @@ single binary.
 
 ## Built-in Model Context Protocol (MCP) server
 
-Every Pandora binary (`Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A`) is a
-skin over the shared `pandora-core` engine and includes a built-in Model Context
-Protocol (`MCP`) JSON-RPC 2.0 server (`pandora_core::mcp`) with no external
-wrapper scripts or Python dependencies:
+`Pandora-Calibration` is built over the shared `pandora-core` engine and includes
+a built-in Model Context Protocol (`MCP`) JSON-RPC 2.0 server (`pandora_core::mcp`)
+with no external wrapper scripts or Python dependencies:
 
 1. **Standalone `stdio` mode (`--mcp`)** — spawns the metrology engine directly
    in-process (supporting both newline-delimited JSON and `Content-Length:`
@@ -385,8 +360,8 @@ wrapper scripts or Python dependencies:
    ```json
    {
      "mcpServers": {
-       "pandora-57xx": {
-         "command": "Pandora-57xx",
+       "pandora-calibration": {
+         "command": "Pandora-Calibration",
          "args": ["--mcp"]
        }
      }
@@ -396,14 +371,14 @@ wrapper scripts or Python dependencies:
    Bench (`Sim5720A` / `Sim4808` + `Sim3458A`).
 2. **Live-GUI / daemon attach mode (`--mcp --attach`)** — bridges `stdio` MCP
    clients directly to an already-open Pandora desktop window or headless daemon
-   over `POST /mcp` (`http://127.0.0.1:6380/mcp` by default, using `--pin 901`
-   or your custom Control PIN for mutating tools):
+   over `POST /mcp` (`http://127.0.0.1:6380/mcp` by default; pass `--pin <PIN>`
+   only if a Control PIN has been configured):
    ```json
    {
      "mcpServers": {
        "pandora-live": {
-         "command": "Pandora-57xx",
-         "args": ["--mcp", "--attach", "http://127.0.0.1:6380", "--pin", "901"]
+         "command": "Pandora-Calibration",
+         "args": ["--mcp", "--attach", "http://127.0.0.1:6380"]
        }
      }
    }
@@ -417,10 +392,8 @@ gating.
 
 ## Sessions, persistence, and portable config bundles
 
-On startup, each tool checks its configured storage directory for prior logs and
-saved state (`Pandora-57xx.local.json`, `Pandora-Datron.local.json`, or
-`Pandora-3458A.local.json`, all gitignored; legacy `57xxCal.local.json`,
-`DatronCal.local.json`, and `3458aStudy.local.json` files migrate automatically):
+On startup, `Pandora-Calibration` checks its configured storage directory for
+prior logs and saved state (`Pandora-Calibration.local.json`, gitignored):
 
 - `Resume Session` restores saved bench endpoints, schedules, and historical
   readings, appending new `CAL? 72` cycles to the active CSV logs so multi-day
@@ -432,8 +405,7 @@ saved state (`Pandora-57xx.local.json`, `Pandora-Datron.local.json`, or
   open by another program, the reset aborts without clearing memory so old and
   new runs never merge silently.
 - `Configuration -> Export Config Bundle` writes a portable JSON file
-  (`Pandora-57xx-bench.config.json`, `Pandora-Datron-bench.config.json`, or
-  `Pandora-3458A-bench.config.json`) containing gateway addresses, 3458A slot
+  (`Pandora-Calibration-bench.config.json`) containing gateway addresses, 3458A slot
   definitions, polling intervals, named presets, theme defaults, and storage
   paths (with Web PIN hashes and 3458A security codes redacted for safe sharing)
   so a setup configured on a desktop PC can be copied directly to a headless
@@ -461,8 +433,8 @@ saved state (`Pandora-57xx.local.json`, `Pandora-Datron.local.json`, or
   exporters.
 - [`crates/pandora-gui/`](crates/pandora-gui/) provides the `eframe` / `egui`
   desktop console and the embedded zero-dependency HTTP/1.1 + JSON web server
-  for the `Pandora-57xx`, `Pandora-Datron`, and `Pandora-3458A` binaries
-  (`target/release/{Pandora-57xx,Pandora-Datron,Pandora-3458A}`, or `.exe` on Windows).
+  for the `Pandora-Calibration` binary (`target/release/Pandora-Calibration`,
+  or `.exe` on Windows).
 
 See the [Pandora design principles](docs/architecture/design-principles.md) for
 the direction of the suite and [DESIGN.md](DESIGN.md) for the thread, safety-gate, and storage design,
@@ -492,11 +464,10 @@ linearity methodology.
   measured per-sample bus timing (`ms/sa`), `PAUSE` / `RESUME` execution
   control, one-click IEEE-488 return-to-local (`GTL` / `++loc` / `DEVICE_LOCAL`)
   disconnect, and an `Esc` / Emergency Standby (`STBY`) control.
-- Dedicated standalone workspaces in `Pandora-57xx` and `Pandora-Datron` (`1. Bench
-  Connection`, `2. Calibrate & Verify`, `3. Results & Plots`, `4. DUT
-  Linearity`, `5. Service & Backups`, `6. I/O Stream Log`, and `7. Web & OS
-  Service`) and `Pandora-3458A` (`1. Stacked Monitor`, `2. Meters & Schedule`,
-  `3. Tempco & CSV Logs`, `4. I/O Stream Log`, and `5. Web & OS Service`).
+- Dedicated workspaces in `Pandora-Calibration` (`1. Bench Connection`,
+  `2. Calibration Settings`, `3. Test Points Editor`, `4. Results & Plots`,
+  `5. Adjustments`, `6. DUT Linearity`, `6a. AC Flatness`, `6b. WBV Test`,
+  `7. Service & Backups`, `8. I/O Stream Log`, and `9. Web & OS Service`).
   Adjustment modes that write NVM/EEPROM constants stay locked until a
   measure-only calibration run completes in the session or the operator enters
   the case-sensitive unlock password `I_am_expert_PPM` in `Adjustment Unlock`.
@@ -514,16 +485,15 @@ linearity methodology.
   one-click `Save Configuration Now`, and portable JSON `Export Config Bundle`
   / `Import Config Bundle` files covering bench gateways, 3458A monitor slots
   and schedules, named presets, theme, storage paths, and hashed Web PINs. Local
-  state is persisted automatically to gitignored `Pandora-57xx.local.json`,
-  `Pandora-Datron.local.json`, and `Pandora-3458A.local.json` files. All three
-  tools display their compiled version and git revision in the top bar (and via
-  `-V` / `--version`), and include an on-demand `About & Check for Updates`
+  state is persisted automatically to gitignored `Pandora-Calibration.local.json`.
+  The app displays its compiled version and git revision in the top bar (and via
+  `-V` / `--version`), and includes an on-demand `About & Check for Updates`
   dialog on both the desktop UI and the embedded web UI (`POST /api/check-updates`).
-- Embedded HTTP/1.1 + JSON Web Interface (`127.0.0.1:6380` default, clickable
-  URL in the top bar, default PIN `901`), pure `--headless` daemon mode (`< 15 MB`
-  RAM, no X11, Wayland, or OpenGL required), and built-in Windows Service (`SCM`
-  `--run-service`) and Linux `systemd` (`.service`) installation and control in
-  both tools.
+- Embedded HTTP/1.1 + JSON Web Interface (`0.0.0.0:6380` default, clickable
+  URL in the top bar, optional Control PIN), pure `--headless` daemon mode (`< 15 MB`
+  RAM, no X11, Wayland, or OpenGL required), interactive `--tui` terminal mode,
+  and built-in Windows Service (`SCM` `--run-service`) and Linux `systemd`
+  (`.service`) installation and control.
 - Parallel multi-3458A `ACAL` and full 253-constant stability lab: broadcasts
   `INBUF ON; ACAL ...` across all enabled meters first, waits in parallel with
   `< 250 ms` `STOP ALL` interruptibility, verifies IEEE-488 `STB` bit 4, and
@@ -587,14 +557,12 @@ are used:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo run -p pandora-gui --bin Pandora-57xx --locked -- --smoke
-cargo run -p pandora-gui --bin Pandora-Datron --locked -- --smoke
-cargo run -p pandora-gui --bin Pandora-3458A --locked -- --smoke
-cargo build --release --locked -p pandora-gui --bins
+cargo run -p pandora-gui --bin Pandora-Calibration --locked -- --smoke
+cargo build --release --locked -p pandora-gui --bin Pandora-Calibration
 ```
 
-Cargo writes the compiled release executables to `target/release/Pandora-57xx`,
-`target/release/Pandora-Datron`, and `target/release/Pandora-3458A` (`.exe` on Windows).
+Cargo writes the compiled release executable to `target/release/Pandora-Calibration`
+(`.exe` on Windows).
 
 ## Verification status
 

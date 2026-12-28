@@ -4,6 +4,24 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.14] - 2026-12-28
+
+### Fixed
+- **`Pandora-Calibration` Web UI Recognition & Full Datron 4708 / 4808 Selection (`pandora-gui`)**:
+  - Updated the embedded web interface (`web_ui.html`) to recognise the unified `calibration` app flavor: it now opens directly on the **Calibration** workspace under `Pandora - Calibration` (instead of falling through to the mixed `3458A Drift & U180 Lab` layout) and displays the correct title in the browser tab and **About** dialog.
+  - Exposed all five supported calibrator families (`Fluke 5720A`, `Fluke 5700A`, `Fluke 5730A`, `Datron / Wavetek 4808`, `Datron 4708 Autocal`) and all virtual bench profiles in both **Bench Connection** and **Calibration Settings**, switching Datron options, default GPIB PAD (`16` vs `4`), range tables, and service cards dynamically from the active calibrator family so saving settings never overwrites a configured Datron with a Fluke.
+  - Updated `/api/ac-flatness/config` and `/api/ac-flatness/start` validation to detect Datron mode from `run_config.calibrator_family` as well as app flavor.
+- **Web UI Wideband (`WBV`) Option Availability (`pandora-gui`)**:
+  - Exposed `wbv_option_available` in `GET /api/state` matching the desktop `CalApp::wbv_option_available()` rule so the left-rail **6b. WBV Test** entry greys out when neither the calibrator nor the reference meter has a Wideband AC option.
+- **Unified `> 42 V` High-Voltage Interlock Prompts, Labels & Logs (`pandora-core`, `pandora-gui`)**:
+  - Unified all high-voltage safety interlock prompts, unlock checkboxes, header/TUI badges, skipped-point reasons, and authorization log lines across desktop, web (via `hv_gate_threshold_v` in `/api/state`), and TUI to derive their voltage directly from `HV_GATE_THRESHOLD_V` (`42 V`) instead of hardcoded `100 V` strings.
+- **Pause & Resume Activity Logging (`pandora-core`)**:
+  - Added activity-log entries whenever an operator pauses or resumes a running calibration campaign (from desktop, web, TUI, or MCP), recording the step/point where execution was held and the elapsed hold duration on resume.
+- **Datron 4808 AC Voltage Broadband Specification Cells (`pandora-core`)**:
+  - Restored the six Datron 4808 AC voltage Broadband specification cells for the `1 mV`, `10 mV`, and `100 mV` ranges (`1 year` `100–330 kHz`: `0.1% + 50 ppm FS + 5 µV`; `90 days` `300 kHz–1 MHz`: `0.15% + 500 ppm FS + 20 µV`) to match the printed Broadband column of the Datron / Wavetek 4808 User's Handbook (Section 6.3, p. 6.3-5).
+- **`0.7.x` README Alignment (`README.md`)**:
+  - Updated `README.md` on the `0.7.x` release line to document `Pandora-Calibration` as the published binary (replacing retired `Pandora-57xx` / `Pandora-Datron` commands) and to reflect the current web access rules (all-interfaces `0.0.0.0:6380` default without a PIN, and `401` authentication enforcement on state/analysis/CSV/control routes when an optional Control PIN is configured).
+
 ## [0.7.13] - 2026-12-28
 
 ### Fixed
