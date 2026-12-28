@@ -747,6 +747,7 @@ pub fn draw_external_legend(ui: &mut egui::Ui, pal: &Palette, entries: &[(Legend
             ui.set_max_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(12.0, 3.0);
+                ui.spacing_mut().interact_size.y = 16.0;
                 for &(glyph, label) in entries {
                     let galley = ui.painter().layout_no_wrap(
                         label.to_string(),
@@ -3709,5 +3710,114 @@ mod tests {
         let light = Palette::for_mode(ThemeMode::Light);
         assert_eq!(dark.table_chart_title, Color32::from_rgb(0xFF, 0xD7, 0x00));
         assert_eq!(light.table_chart_title, Color32::from_rgb(0x00, 0x57, 0xB7));
+    }
+
+    #[test]
+    fn resizable_chart_height_stays_locked_after_manual_drag_across_default_changes() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, ThemeMode::Dark, 1.0);
+        let pal = Palette::for_mode(ThemeMode::Dark);
+        let screen = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 700.0),
+        ));
+        let mut observed_h = 0.0_f32;
+        let mut handle_rect = egui::Rect::NOTHING;
+
+        let run_frame = |default_h: f32,
+                         events: Vec<egui::Event>,
+                         observed_h: &mut f32,
+                         handle_rect: &mut egui::Rect| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let h = resizable_chart_height(
+                            ui,
+                            "test_locked_chart",
+                            default_h,
+                            140.0,
+                            600.0,
+                        );
+                        *observed_h = h;
+                        let (r, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), h),
+                            egui::Sense::hover(),
+                        );
+                        let before_y = r.bottom();
+                        resizable_chart_handle(
+                            ui,
+                            "test_locked_chart",
+                            default_h,
+                            140.0,
+                            600.0,
+                            &pal,
+                        );
+                        *handle_rect = egui::Rect::from_min_max(
+                            egui::pos2(r.left(), before_y),
+                            egui::pos2(r.right(), before_y + 12.0),
+                        );
+                    });
+                },
+            );
+        };
+
+        // Initial render uses default_h = 260.0
+        run_frame(260.0, vec![], &mut observed_h, &mut handle_rect);
+        assert!((observed_h - 260.0).abs() < 0.5);
+
+        // Drag the handle down by +90 px
+        let p0 = handle_rect.center();
+        let p1 = egui::pos2(p0.x, p0.y + 90.0);
+        run_frame(
+            260.0,
+            vec![
+                egui::Event::PointerMoved(p0),
+                egui::Event::PointerButton {
+                    pos: p0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut observed_h,
+            &mut handle_rect,
+        );
+        run_frame(
+            260.0,
+            vec![egui::Event::PointerMoved(p1)],
+            &mut observed_h,
+            &mut handle_rect,
+        );
+        run_frame(
+            260.0,
+            vec![egui::Event::PointerButton {
+                pos: p1,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut observed_h,
+            &mut handle_rect,
+        );
+        run_frame(260.0, vec![], &mut observed_h, &mut handle_rect);
+        let locked_h = observed_h;
+        assert!(
+            (locked_h - 350.0).abs() < 5.0,
+            "expected dragged height ~350, got {locked_h}"
+        );
+
+        // Subsequent frames with changing default_h must stay locked at locked_h
+        for &new_default in &[180.0_f32, 310.0, 440.0, 220.0, 260.0] {
+            run_frame(new_default, vec![], &mut observed_h, &mut handle_rect);
+            assert!(
+                (observed_h - locked_h).abs() < 0.5,
+                "resizable_chart_height drifted when default_h={new_default}: locked={locked_h}, got={observed_h}"
+            );
+        }
     }
 }

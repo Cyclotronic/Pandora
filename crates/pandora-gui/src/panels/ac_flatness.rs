@@ -1673,8 +1673,6 @@ impl AcFlatnessPanel {
                 ^ ((self.show_error_bars as u64) << 21)
                 ^ ((is_log_x as u64) << 22);
 
-            let legend_reserve = if self.plot_mode != 0 { 36.0 } else { 4.0 };
-            let plot_h = (ui.available_height() - legend_reserve).max(115.0);
             let pinned = self.link.selected();
             let marks = flatness_marks(&self.records, self.plot_mode, use_pct, is_log_x);
             let mut clicked: Option<usize> = None;
@@ -1685,28 +1683,67 @@ impl AcFlatnessPanel {
             let colorbar_reserve_w = if self.plot_mode == 0 { 92.0_f32 } else { 0.0_f32 };
             let plot_w = (ui.available_width() - colorbar_reserve_w - if self.plot_mode == 0 { 8.0 } else { 0.0 }).max(180.0);
 
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(plot_w);
-                    crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
-                let x_axis_title = if is_log_x {
-                    "Programmed Frequency (Log10 Scale: Hz / kHz / MHz)"
-                } else {
-                    "Programmed Frequency (Hz)"
-                };
-                let plot_id = if self.sweep.is_wideband() {
-                    "wbv_flatness_xy_plot"
-                } else {
-                    "ac_flatness_xy_plot"
-                };
-                let mut plot = crate::theme::interactive_plot(plot_id, nonce)
-                    .width(plot_w)
-                    .height(plot_h)
-                    .y_grid_spacer(crate::theme::bounded_dynamic_y_grid_spacer(plot_h, None))
-                    .y_axis_formatter(crate::theme::bounded_dynamic_y_axis_formatter(None))
-                    .y_axis_min_width(54.0)
-                    .x_axis_label(x_axis_title)
-                    .y_axis_label(y_lbl);
+            let flat_legend: Vec<(crate::theme::LegendGlyph, String)> = if self.plot_mode != 0 {
+                let mut amp_labels: BTreeMap<usize, String> = BTreeMap::new();
+                for r in &self.records {
+                    amp_labels.entry(r.amp_index).or_insert_with(|| {
+                        format!(
+                            "{} {}",
+                            pandora_instruments::units::format_trimmed_value(
+                                r.programmed_amplitude,
+                                5
+                            ),
+                            r.unit
+                        )
+                    });
+                }
+                amp_labels
+                    .into_iter()
+                    .map(|(amp_idx, lbl)| {
+                        (
+                            crate::theme::LegendGlyph::SolidLine(
+                                trace_palette[amp_idx % trace_palette.len()],
+                            ),
+                            lbl,
+                        )
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                if self.plot_mode != 0 && !flat_legend.is_empty() {
+                    let entries: Vec<(crate::theme::LegendGlyph, &str)> = flat_legend
+                        .iter()
+                        .map(|(g, s)| (*g, s.as_str()))
+                        .collect();
+                    crate::theme::draw_external_legend(ui, pal, &entries);
+                    ui.add_space(3.0);
+                }
+                let plot_h = ui.available_height().floor().max(48.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(plot_w);
+                        crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
+                    let x_axis_title = if is_log_x {
+                        "Programmed Frequency (Log10 Scale: Hz / kHz / MHz)"
+                    } else {
+                        "Programmed Frequency (Hz)"
+                    };
+                    let plot_id = if self.sweep.is_wideband() {
+                        "wbv_flatness_xy_plot"
+                    } else {
+                        "ac_flatness_xy_plot"
+                    };
+                    let mut plot = crate::theme::interactive_plot(plot_id, nonce)
+                        .width(plot_w)
+                        .height(plot_h)
+                        .y_grid_spacer(crate::theme::bounded_dynamic_y_grid_spacer(plot_h, None))
+                        .y_axis_formatter(crate::theme::bounded_dynamic_y_axis_formatter(None))
+                        .y_axis_min_width(54.0)
+                        .x_axis_label(x_axis_title)
+                        .y_axis_label(y_lbl);
                 if is_log_x {
                     plot = plot
                         .x_grid_spacer(log10_freq_grid_spacer)
@@ -1817,7 +1854,6 @@ impl AcFlatnessPanel {
                         )
                     }
                 });
-                let mut flat_legend: Vec<(crate::theme::LegendGlyph, String)> = Vec::new();
                 let plot_resp = plot.show(ui, |plot_ui| {
                     crate::theme::apply_plot_zoom_and_preset_bounds(
                         plot_ui,
@@ -2018,10 +2054,6 @@ impl AcFlatnessPanel {
                                 }
                             }
 
-                            flat_legend.push((
-                                crate::theme::LegendGlyph::SolidLine(col),
-                                amp_lbl.clone(),
-                            ));
                             plot_ui.line(
                                 Line::new(series.clone())
                                     .name(&amp_lbl)
@@ -2132,14 +2164,6 @@ impl AcFlatnessPanel {
                     plot_id,
                     nonce,
                 );
-                if self.plot_mode != 0 && !flat_legend.is_empty() {
-                    let entries: Vec<(crate::theme::LegendGlyph, &str)> = flat_legend
-                        .iter()
-                        .map(|(g, s)| (*g, s.as_str()))
-                        .collect();
-                    ui.add_space(3.0);
-                    crate::theme::draw_external_legend(ui, pal, &entries);
-                }
                 if let Some(crate::theme::GenericPlotContextAction::ShowInTable(rec_idx)) =
                     crate::theme::handle_generic_plot_hover_and_context_menu(
                         &plot_resp.response,
@@ -2229,6 +2253,7 @@ impl AcFlatnessPanel {
                         }
                     }
                 }
+                });
             });
             if let Some(i) = clicked {
                 self.link.select_from_plot(i);
@@ -2776,6 +2801,115 @@ mod tests {
                 settle(&ctx, &mut run, &mut t);
                 drop(run);
                 assert_eq!(panel.selected_record_idx(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn ac_flatness_chart_split_keeps_user_dragged_height_across_all_modes_and_wrapped_legends() {
+        for mode in 0..4usize {
+            let mut panel = AcFlatnessPanel {
+                plot_mode: mode,
+                ..Default::default()
+            };
+            // Populate 8 distinct amplitudes so external bottom legend wraps onto multiple rows in modes 1..=3
+            let mut pt_idx = 0usize;
+            for amp_i in 0..8usize {
+                let amp = 0.1 * ((amp_i + 1) as f64);
+                for (fi, &freq) in [100.0_f64, 1_000.0, 10_000.0, 100_000.0].iter().enumerate() {
+                    let mut r = rec(pt_idx, freq, (amp_i as f64 - 3.5) * 4.0 + (fi as f64));
+                    r.amp_index = amp_i;
+                    r.programmed_amplitude = amp;
+                    panel.records.push(r);
+                    pt_idx += 1;
+                }
+            }
+
+            let ctx = egui::Context::default();
+            crate::theme::apply_theme(&ctx, crate::theme::ThemeMode::Dark, 1.0);
+            let pal = Palette::for_mode(crate::theme::ThemeMode::Dark);
+            let cfg = RunConfiguration::default();
+            let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+            let screen = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1024.0, 900.0),
+            ));
+
+            let run_frame = |panel: &mut AcFlatnessPanel, events: Vec<egui::Event>| {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: screen,
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            panel.show(ui, &pal, &cfg, &channels, None, None, None, false, false);
+                        });
+                    },
+                );
+            };
+
+            for _ in 0..4 {
+                run_frame(&mut panel, vec![]);
+            }
+            let initial_top = panel
+                .last_table_panel_rect
+                .expect("table panel rendered")
+                .top();
+
+            for &desired_h in &[210.0_f32, 330.0, 500.0] {
+                let cur_top = panel
+                    .last_table_panel_rect
+                    .expect("table panel rendered")
+                    .top();
+                let sep_y = cur_top - 5.0;
+                let base_y = (initial_top - 430.0).max(120.0);
+                let drag_to_y = (base_y + desired_h).clamp(base_y + 195.0, 900.0 - 135.0);
+                let x = 512.0_f32;
+
+                run_frame(
+                    &mut panel,
+                    vec![
+                        egui::Event::PointerMoved(egui::pos2(x, sep_y)),
+                        egui::Event::PointerButton {
+                            pos: egui::pos2(x, sep_y),
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+                run_frame(
+                    &mut panel,
+                    vec![egui::Event::PointerMoved(egui::pos2(x, drag_to_y))],
+                );
+                run_frame(
+                    &mut panel,
+                    vec![egui::Event::PointerButton {
+                        pos: egui::pos2(x, drag_to_y),
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+                run_frame(&mut panel, vec![]);
+
+                let locked_top = panel
+                    .last_table_panel_rect
+                    .expect("table panel rendered")
+                    .top();
+                for f in 0..15 {
+                    run_frame(&mut panel, vec![]);
+                    let after_top = panel
+                        .last_table_panel_rect
+                        .expect("table panel rendered")
+                        .top();
+                    assert!(
+                        (after_top - locked_top).abs() < 0.5,
+                        "AC Flatness chart height drifted in mode={mode} target={desired_h} frame={f}: locked_top={locked_top:.2}, after_top={after_top:.2}"
+                    );
+                }
             }
         }
     }

@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.16] - 2026-12-28
+
+### Fixed
+- **Chart Height Auto-Resize & Floor-Snap Regression (`pandora-gui`)**:
+  - Switched `LinearitySweepPanel::show_inl_chart_card` and `AcFlatnessPanel::show_scatter_plot_card` to a bottom-up remaining-space layout (`egui::Layout::bottom_up`) so external bottom legends (including wrapped multi-trace legends) are reserved before sizing the plot canvas, eliminating the ~+10 px/frame runaway expansion and minimum-height floor-snap that overrode manual user resize drags.
+  - Compacted `draw_external_legend` row height (`interact_size.y = 16.0`) so external chart legend bars take less vertical space across all panels.
+  - Added draggable `resizable_chart_height` / `resizable_chart_handle` controls to the three Deep CalCheck Analyzer plots (`deep_cal_historical_trends_plot`, `deep_cal_thermal_scatter`, and `deep_cal_ab_delta_bars`) so every chart pane supports manual height locking.
+  - Added multi-frame headless `egui::Context` height-lock regression tests covering `LinearitySweepPanel` (wide and narrow/wrapped viewports plus live point arrival), `AcFlatnessPanel` (all four plot modes with 8-amplitude wrapped legends), and `resizable_chart_height`.
+
 ## [0.7.15] - 2026-12-28
 
 ### Added

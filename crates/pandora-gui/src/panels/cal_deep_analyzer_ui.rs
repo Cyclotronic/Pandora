@@ -11,7 +11,8 @@
 
 use crate::theme::{
     bounded_dynamic_y_axis_formatter, bounded_dynamic_y_grid_spacer, card_frame,
-    draw_external_legend, draw_pill, LegendGlyph, Palette,
+    draw_external_legend, draw_pill, resizable_chart_handle, resizable_chart_height, LegendGlyph,
+    Palette,
 };
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -645,9 +646,11 @@ impl CalDeepAnalyzerPanel {
             let mut trend_legend: Vec<(LegendGlyph, String)> =
                 vec![(LegendGlyph::DashedLine(pal.text_muted), "0 ppm".to_string())];
             let mut has_step_jumps = false;
+            let trend_h =
+                resizable_chart_height(ui, "deep_cal_historical_trends_plot", 280.0, 140.0, 720.0);
             egui_plot::Plot::new("deep_cal_historical_trends_plot")
-                .height(280.0)
-                .y_grid_spacer(bounded_dynamic_y_grid_spacer(280.0, None))
+                .height(trend_h)
+                .y_grid_spacer(bounded_dynamic_y_grid_spacer(trend_h, None))
                 .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
                 .x_axis_label("Elapsed Time (days)")
                 .y_axis_label("Shift (ppm)")
@@ -707,6 +710,14 @@ impl CalDeepAnalyzerPanel {
                 ui.add_space(3.0);
                 draw_external_legend(ui, pal, &entries);
             }
+            resizable_chart_handle(
+                ui,
+                "deep_cal_historical_trends_plot",
+                280.0,
+                140.0,
+                720.0,
+                pal,
+            );
 
             ui.add_space(8.0);
             TableBuilder::new(ui)
@@ -914,9 +925,16 @@ impl CalDeepAnalyzerPanel {
                     .size(12.5)
                     .strong(),
                 );
+                let thermal_h = resizable_chart_height(
+                    ui,
+                    "deep_cal_thermal_scatter",
+                    220.0,
+                    140.0,
+                    640.0,
+                );
                 egui_plot::Plot::new("deep_cal_thermal_scatter")
-                    .height(220.0)
-                    .y_grid_spacer(bounded_dynamic_y_grid_spacer(220.0, None))
+                    .height(thermal_h)
+                    .y_grid_spacer(bounded_dynamic_y_grid_spacer(thermal_h, None))
                     .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
                     .x_axis_label("Calibration Temperature (°C)")
                     .y_axis_label("Shift (ppm)")
@@ -928,6 +946,14 @@ impl CalDeepAnalyzerPanel {
                                 .color(pal.accent),
                         );
                     });
+                resizable_chart_handle(
+                    ui,
+                    "deep_cal_thermal_scatter",
+                    220.0,
+                    140.0,
+                    640.0,
+                    pal,
+                );
             }
 
             ui.add_space(8.0);
@@ -1169,15 +1195,18 @@ impl CalDeepAnalyzerPanel {
                         })
                     })
                     .collect();
+                let ab_h =
+                    resizable_chart_height(ui, "deep_cal_ab_delta_bars", 210.0, 140.0, 640.0);
                 egui_plot::Plot::new("deep_cal_ab_delta_bars")
-                    .height(210.0)
-                    .y_grid_spacer(bounded_dynamic_y_grid_spacer(210.0, None))
+                    .height(ab_h)
+                    .y_grid_spacer(bounded_dynamic_y_grid_spacer(ab_h, None))
                     .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
                     .x_axis_label("Constant Index")
                     .y_axis_label("Δ (B − A) ppm")
                     .show(ui, |plot_ui| {
                         plot_ui.bar_chart(BarChart::new(bars).name("Δ (B − A) ppm"));
                     });
+                resizable_chart_handle(ui, "deep_cal_ab_delta_bars", 210.0, 140.0, 640.0, pal);
 
                 ui.add_space(6.0);
                 TableBuilder::new(ui)

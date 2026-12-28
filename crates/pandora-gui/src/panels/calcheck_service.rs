@@ -3656,7 +3656,6 @@ impl LinearitySweepPanel {
                 ^ ((self.plot_raw_error_instead_of_inl as u64) << 18)
                 ^ ((self.sweep.smoothing_window as u64) << 20);
 
-            let plot_h = (ui.available_height() - 36.0).max(130.0);
             let x_lbl = if self.plot_x_pct_fs {
                 "Nominal Setpoint (% Full Scale)".to_string()
             } else {
@@ -3682,18 +3681,28 @@ impl LinearitySweepPanel {
             ];
 
             crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
-            let plot_resp = crate::theme::interactive_plot("linearity_inl_sweep_plot", lin_plot_nonce)
-                .height(plot_h)
-                .y_grid_spacer(crate::theme::bounded_dynamic_y_grid_spacer(plot_h, None))
-                .y_axis_formatter(crate::theme::bounded_dynamic_y_axis_formatter(None))
-                .y_axis_min_width(52.0)
-                .x_axis_label(x_lbl)
-                .y_axis_label(if self.plot_raw_error_instead_of_inl {
-                    "Error (ppm FS)"
-                } else {
-                    "INL (ppm FS)"
-                })
-                .show(ui, |plot_ui| {
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                {
+                    use crate::theme::LegendGlyph;
+                    let entries = [
+                        (LegendGlyph::SolidLine(pal.accent), "Primary Meter"),
+                        (LegendGlyph::DashedLine(pal.text_muted), "0 ppm FS"),
+                    ];
+                    crate::theme::draw_external_legend(ui, pal, &entries);
+                }
+                ui.add_space(2.0);
+                let approx_plot_h = ui.available_height().max(48.0);
+                let plot_resp = crate::theme::interactive_plot("linearity_inl_sweep_plot", lin_plot_nonce)
+                    .y_grid_spacer(crate::theme::bounded_dynamic_y_grid_spacer(approx_plot_h, None))
+                    .y_axis_formatter(crate::theme::bounded_dynamic_y_axis_formatter(None))
+                    .y_axis_min_width(52.0)
+                    .x_axis_label(x_lbl)
+                    .y_axis_label(if self.plot_raw_error_instead_of_inl {
+                        "Error (ppm FS)"
+                    } else {
+                        "INL (ppm FS)"
+                    })
+                    .show(ui, |plot_ui| {
                     crate::theme::apply_plot_zoom_and_preset_bounds(
                         plot_ui,
                         "linearity_inl_sweep_plot",
@@ -3934,15 +3943,6 @@ impl LinearitySweepPanel {
                     "linearity_inl_sweep_plot",
                     lin_plot_nonce,
                 );
-                {
-                    use crate::theme::LegendGlyph;
-                    let entries = [
-                        (LegendGlyph::SolidLine(pal.accent), "Primary Meter"),
-                        (LegendGlyph::DashedLine(pal.text_muted), "0 ppm FS"),
-                    ];
-                    ui.add_space(2.0);
-                    crate::theme::draw_external_legend(ui, pal, &entries);
-                }
                 if let Some(crate::theme::GenericPlotContextAction::ShowInTable(rec_idx)) =
                     crate::theme::handle_generic_plot_hover_and_context_menu(
                         &plot_resp.response,
@@ -3953,6 +3953,7 @@ impl LinearitySweepPanel {
                 {
                     clicked = Some(rec_idx);
                 }
+            });
             });
             if let Some(i) = clicked {
                 self.link.select_from_plot(i);
@@ -4949,6 +4950,139 @@ mod linearity_grid_regression_tests {
         assert!(c9.contains("1012.8hPa"));
         assert!(c9.contains("23.10°C"));
         assert!(c9.contains("40.5%RH"));
+    }
+
+    #[test]
+    fn linearity_chart_split_keeps_user_dragged_height_across_frames() {
+        let make_rec = |idx: usize, pct: f64| LinearityPointRecord {
+            step_index: idx,
+            function: "DCV".into(),
+            range_token: "DC11V".into(),
+            freq_hz: 0.0,
+            measured_median: pct * 0.1,
+            sweep_order_index: idx,
+            nominal: pct * 0.1,
+            pct_full_scale: pct,
+            unit: "V".into(),
+            measured_mean: pct * 0.1,
+            stdev_ppm_fs: 0.08,
+            raw_error_ppm_fs: 0.4,
+            inl_residual_ppm_fs: (idx as f64 - 2.0) * 0.05,
+            kept_samples: 10,
+            discarded_samples: 0,
+            meter_temp_c: Some(25.0),
+            env_temp_c: Some(23.0),
+            env_rh_pct: Some(45.0),
+            env_pressure_hpa: Some(1013.0),
+            aux_readings: Vec::new(),
+            raw_readings: Vec::new(),
+            discarded_readings: Vec::new(),
+            completed_at: Utc::now(),
+            annotation: None,
+        };
+
+        for (vp_w, vp_h, target_heights) in [
+            (1280.0_f32, 900.0_f32, &[220.0_f32, 340.0, 520.0][..]),
+            (820.0_f32, 900.0_f32, &[240.0_f32, 380.0][..]),
+        ] {
+            let mut panel = LinearitySweepPanel::default();
+            for i in 0..6 {
+                panel.records.push(make_rec(i, -100.0 + (i as f64) * 40.0));
+            }
+            let ctx = egui::Context::default();
+            crate::theme::apply_theme(&ctx, crate::theme::ThemeMode::Dark, 1.0);
+            let pal = Palette::for_mode(crate::theme::ThemeMode::Dark);
+            let cfg = RunConfiguration::default();
+            let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+            let screen = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(vp_w, vp_h),
+            ));
+
+            let run_frame = |panel: &mut LinearitySweepPanel, events: Vec<egui::Event>| {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: screen,
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            panel.show(ui, &pal, &cfg, &channels, None, None, None, false, false);
+                        });
+                    },
+                );
+            };
+
+            // Initial settle
+            for _ in 0..4 {
+                run_frame(&mut panel, vec![]);
+            }
+            let initial_top = panel
+                .last_table_panel_rect
+                .expect("table panel rendered")
+                .top();
+            // Compute the top of the chart split panel by reading the table top minus default height
+            for &desired_delta_y in target_heights {
+                let cur_top = panel
+                    .last_table_panel_rect
+                    .expect("table panel rendered")
+                    .top();
+                // Drag the TopBottomPanel resize bar (right above the table panel) to a new Y position
+                let sep_y = cur_top - 5.0;
+                // Position relative to the top of the viewport (header is ~110-160px)
+                let base_y = (initial_top - 450.0).max(120.0);
+                let drag_to_y = (base_y + desired_delta_y).clamp(base_y + 215.0, vp_h - 135.0);
+                let x = vp_w * 0.5;
+                run_frame(
+                    &mut panel,
+                    vec![
+                        egui::Event::PointerMoved(egui::pos2(x, sep_y)),
+                        egui::Event::PointerButton {
+                            pos: egui::pos2(x, sep_y),
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+                run_frame(
+                    &mut panel,
+                    vec![egui::Event::PointerMoved(egui::pos2(x, drag_to_y))],
+                );
+                run_frame(
+                    &mut panel,
+                    vec![egui::Event::PointerButton {
+                        pos: egui::pos2(x, drag_to_y),
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+                run_frame(&mut panel, vec![]);
+
+                let locked_top = panel
+                    .last_table_panel_rect
+                    .expect("table panel rendered")
+                    .top();
+                // Run 15 more frames (including live points arriving) and ensure zero drift
+                for f in 0..15 {
+                    if f == 7 {
+                        let next_i = panel.records.len();
+                        panel.records.push(make_rec(next_i, 75.0));
+                    }
+                    run_frame(&mut panel, vec![]);
+                    let after_top = panel
+                        .last_table_panel_rect
+                        .expect("table panel rendered")
+                        .top();
+                    assert!(
+                        (after_top - locked_top).abs() < 0.5,
+                        "Linearity chart height drifted on vp=({vp_w}x{vp_h}) target={desired_delta_y} frame={f}: locked_top={locked_top:.2}, after_top={after_top:.2}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
