@@ -118,10 +118,15 @@ fn check_single_subcommand(
                 }
             }
         }
-        if base == "CAL" && mode == WriteGateMode::MeterDatron1281CalUnlocked {
+        if base == "CAL?" && mode == WriteGateMode::MeterDatron1281CalUnlocked {
+            // Datron 1281 external calibration uses bare `CAL?` (zero / nominal) or
+            // `CAL? <exact_value>` (including negative DCV/DCI polarity points).
+            if tokens.len() == 1 {
+                return Ok(());
+            }
             if let Some(val_tok) = tokens.get(1).copied() {
                 if let Ok(v) = val_tok.parse::<f64>() {
-                    if v.is_finite() && (0.0..=2.0e9).contains(&v) {
+                    if v.is_finite() && (-2.0e9..=2.0e9).contains(&v) {
                         return Ok(());
                     }
                 }
@@ -265,6 +270,7 @@ fn check_single_subcommand(
                 "EXTRIG?",
                 "DUNIT?",
                 "SELFCORR?",
+                "EXT_DUE?",
                 "EXQ?",
                 "DDQ?",
                 "X?",
@@ -287,7 +293,8 @@ fn check_single_subcommand(
                 || is_safe_keithley_dmm_readonly(&uc)
                 || is_safe_hp34420a_readonly(&uc)
                 || is_safe_keithley182_readonly(&uc)
-                || is_safe_keithley2182_readonly(&uc);
+                || is_safe_keithley2182_readonly(&uc)
+                || is_safe_mil6010b_readonly(&uc);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -514,7 +521,9 @@ fn check_single_subcommand(
                 || is_safe_keithley182_readonly(&uc)
                 || is_safe_keithley182_config(&uc)
                 || is_safe_keithley2182_readonly(&uc)
-                || is_safe_keithley2182_config(&uc, base);
+                || is_safe_keithley2182_config(&uc, base)
+                || is_safe_mil6010b_readonly(&uc)
+                || is_safe_mil6010b_config(&uc);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -748,7 +757,9 @@ fn check_single_subcommand(
                 || is_safe_keithley182_readonly(&uc)
                 || is_safe_keithley182_config(&uc)
                 || is_safe_keithley2182_readonly(&uc)
-                || is_safe_keithley2182_config(&uc, base);
+                || is_safe_keithley2182_config(&uc, base)
+                || is_safe_mil6010b_readonly(&uc)
+                || is_safe_mil6010b_config(&uc);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -788,8 +799,7 @@ fn check_single_subcommand(
         }
         WriteGateMode::MeterDatron1281CalUnlocked => {
             if base == "ENBCAL" {
-                let scope_ok =
-                    matches!(tokens.get(1).copied(), Some("SELF" | "EXT" | "ALL" | "OFF"));
+                let scope_ok = matches!(tokens.get(1).copied(), Some("SELF" | "EXTNL" | "SPECIAL"));
                 if scope_ok {
                     return Ok(());
                 }
@@ -797,8 +807,18 @@ fn check_single_subcommand(
                     cmd: full_cmd.to_string(),
                     mode,
                     reason:
-                        "ENBCAL requires explicit scope SELF, EXT, ALL, or OFF in MeterDatron1281CalUnlocked"
+                        "ENBCAL requires explicit scope SELF, EXTNL, or SPECIAL in MeterDatron1281CalUnlocked"
                             .into(),
+                });
+            }
+            if base == "CLRMEM" {
+                if matches!(tokens.get(1).copied(), Some("SELF")) {
+                    return Ok(());
+                }
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: "Only CLRMEM SELF is permitted in MeterDatron1281CalUnlocked".into(),
                 });
             }
             let allowed_verbs = [
@@ -807,6 +827,7 @@ fn check_single_subcommand(
                 "INPUT",
                 "GUARD",
                 "SELFCORR",
+                "EXITCAL",
                 "DCV",
                 "ACV",
                 "OHMS",
@@ -825,7 +846,8 @@ fn check_single_subcommand(
                 "*OPC?",
                 "*ESR?",
                 "*CAL?",
-                "ZERO?",
+                "SRCE_CAL?",
+                "EXT_DUE?",
                 "EXQ?",
                 "DDQ?",
                 "ERR?",
@@ -2990,6 +3012,27 @@ where
     Ok(())
 }
 
+/// Read-only / safe-standby MIL 6010B DCC Resistance Bridge commands (`Q`, `S`, `L`).
+fn is_safe_mil6010b_readonly(uc: &str) -> bool {
+    matches!(uc, "Q" | "S" | "L")
+}
+
+/// Configuration and measurement trigger commands for the MIL 6010B DCC Resistance Bridge:
+/// `I<mA>`, `T<sec>`, `A<Rs>`, `B<Rx>`, `M<cnt>`, `J<stat_cnt>`.
+fn is_safe_mil6010b_config(uc: &str) -> bool {
+    if uc.len() < 2 {
+        return false;
+    }
+    let bytes = uc.as_bytes();
+    let prefix = bytes[0] as char;
+    let rest = &uc[1..];
+    match prefix {
+        'I' | 'A' | 'B' => rest.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0),
+        'T' | 'M' | 'J' => rest.parse::<u32>().is_ok_and(|v| v > 0),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3692,23 +3735,34 @@ mod tests {
 
         // Allowed in MeterDatron1281CalUnlocked
         for cmd in [
+            "ENBCAL SELF",
             "ENBCAL SELF,1281",
-            "ENBCAL EXT,1281",
-            "ENBCAL ALL,1281",
-            "ENBCAL OFF",
+            "ENBCAL EXTNL",
+            "ENBCAL EXTNL,1281",
+            "ENBCAL SPECIAL",
+            "ENBCAL SPECIAL,1281",
+            "CLRMEM SELF",
+            "SRCE_CAL?",
             "*CAL?",
-            "ZERO?",
-            "CAL 10.0000000",
-            "CAL 1.000000000E4",
+            "CAL?",
+            "CAL? 10.0000000",
+            "CAL? -10.0000000",
+            "CAL? 1.000000000E4",
+            "EXITCAL",
+            "EXITCAL \"122827\"",
+            "EXT_DUE?",
             "INPUT FRONT",
             "INPUT CH_A",
-            "DCV 10,RESL8,FAST_OFF,FILT_ON",
-            "OHMS 10000,RESL8,FAST_OFF,FILT_OFF,FWR",
-            "HI_OHMS 1E7,RESL6,FAST_OFF,FILT_OFF",
+            "DCV 10,RESL7,FAST_OFF,FILT_ON",
+            "ACV 10,RESL6,ACCP,FILT100HZ,TFER_ON",
+            "OHMS 1E7,RESL7,FAST_OFF,FILT_ON,LOI_OFF,FWR",
+            "TRUE_OHMS 10,RESL7,FAST_OFF,FILT_ON",
+            "HI_OHMS 1E8,FILT_ON,RESL6,FWR",
             "SELFCORR ON",
             "*TST?",
             "*OPC?",
             "EXQ?",
+            "DDQ?",
         ] {
             assert!(
                 check_gate(cmd, d1281_cal).is_ok(),
@@ -3719,10 +3773,12 @@ mod tests {
         // Blocked in ReadOnly and VerificationOutput
         for cmd in [
             "ENBCAL SELF,1281",
-            "ENBCAL EXT,1281",
+            "ENBCAL EXTNL,1281",
             "*CAL?",
-            "ZERO?",
-            "CAL 10.0",
+            "SRCE_CAL?",
+            "CLRMEM SELF",
+            "CAL?",
+            "EXITCAL",
         ] {
             assert!(check_gate(cmd, ro).is_err(), "`{cmd}` must fail ReadOnly");
             assert!(
@@ -3733,9 +3789,16 @@ mod tests {
 
         // Blocked even inside MeterDatron1281CalUnlocked
         for cmd in [
+            "ENBCAL EXT,1281",
+            "ENBCAL ALL,1281",
+            "ENBCAL OFF",
             "ENBCAL INVALID,1281",
+            "CLRMEM ALL",
+            "CLRMEM EXT",
+            "CALSEAL",
+            "ZERO?",
             "CAL",
-            "CAL -5.0",
+            "CAL 10.0",
             "FORMAT ALL",
             "OUT 10 V",
             "O1F0R5M+10.0=",

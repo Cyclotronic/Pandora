@@ -1476,70 +1476,227 @@ impl Default for Artifact3458AConfig {
     }
 }
 
-/// Parameters for Datron / Wavetek 1281 Service Manual Adjustment (`ENBCAL`, `*CAL?`, `ZERO?`, `CAL <val>`, `SELFCORR`).
+/// Stimulus mode for Datron / Wavetek 1281 external calibration adjustment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Datron1281AdjustmentMode {
+    /// Automated stimulus driven by the connected bench calibrator (Fluke 57xx or Datron 4708/4808),
+    /// automatically falling back to manual operator gates for external-only standards (`100 MΩ`, `1 GΩ`, shorts).
+    #[default]
+    CalibratorDriven,
+    /// Semi-manual adjustment using external standards / manual calibrator control with an operator
+    /// confirmation gate before each calibration point.
+    SemiManual,
+}
+
+impl Datron1281AdjustmentMode {
+    pub const ALL: [Self; 2] = [Self::CalibratorDriven, Self::SemiManual];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CalibratorDriven => "Calibrator-Driven (57xx / 4808)",
+            Self::SemiManual => "Semi-Manual (External Standards)",
+        }
+    }
+}
+
+/// One resolved Datron 1281 external calibration step (`<setup_cmd>` -> `CAL?` or `CAL? <val>`).
+#[derive(Debug, Clone)]
+pub struct Datron1281CalPointSpec {
+    pub function: String,
+    pub range_label: String,
+    pub point_label: String,
+    pub setup_cmd: String,
+    /// `None` => bare `CAL?` (zero/short); `Some(v)` => `CAL? <v>` (signed for DCV/DCI, positive RMS for ACV/ACI/Ohms).
+    pub cal_value: Option<f64>,
+    /// Stimulus value for Calibrator-Driven sourcing (`0.0` for short/zero, signed for DC, RMS for AC).
+    pub source_value: f64,
+    /// Stimulus frequency in Hz (`0.0` for DC / Ohms).
+    pub source_freq_hz: f64,
+    /// True when this step requires manual external standard / shorting plug even in Calibrator-Driven mode.
+    pub manual_only: bool,
+    /// True when stimulus uses the AUX / Current input terminals rather than HI/LO voltage/ohms terminals.
+    pub uses_aux_current_terminals: bool,
+    /// True when stimulus exceeds 100 V (requires HV interlock authorization).
+    pub requires_hv: bool,
+}
+
+/// Parameters for Datron / Wavetek 1281 External Calibration & Selfcal (`ENBCAL EXTNL|SELF|SPECIAL`,
+/// `CAL?`, `SRCE_CAL?`, `*CAL?`, `CLRMEM SELF`, `EXITCAL "<date>"`, `SELFCORR`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtifactDatron1281Config {
-    /// Datron 1281 `ENBCAL` passnumber (factory default `"1281"`).
+    /// Pre-start stimulus mode: Calibrator-Driven (57xx / 4808) vs Semi-Manual (external standards).
+    #[serde(default)]
+    pub mode: Datron1281AdjustmentMode,
+    /// Datron 1281 `ENBCAL` passnumber (`0..999999`, optional unless `LOCK NUM_ON` is active).
     pub passnumber: String,
-    /// Execute internal Selfcal (`ENBCAL SELF,<pass>` -> `*CAL?`) before external standards.
+    /// Optional 8-character calibration date stamp for quoted `EXITCAL "<date>"` (e.g. `"122827"`).
+    #[serde(default)]
+    pub cal_due_date_stamp: String,
+    /// Execute internal Selfcal (`ENBCAL SELF` -> `*CAL?`) before external standards.
     #[serde(default)]
     pub run_selfcal_before: bool,
-    /// Front-terminal 4-wire low-thermal short (`INPUT FRONT` -> `ZERO?`).
+    /// Front-terminal 4-wire low-thermal short (DCV/Ohms zero).
     #[serde(default = "default_true")]
     pub zero_front: bool,
-    /// Rear Channel A 4-wire low-thermal short (`INPUT CH_A` -> `ZERO?`, Option 40).
+    /// Rear Channel A 4-wire low-thermal short (`INPUT CH_A`, Option 40).
     #[serde(default)]
     pub zero_rear_ch_a: bool,
-    /// Rear Channel B 4-wire low-thermal short (`INPUT CH_B` -> `ZERO?`, Option 40).
+    /// Rear Channel B 4-wire low-thermal short (`INPUT CH_B`, Option 40).
     #[serde(default)]
     pub zero_rear_ch_b: bool,
-    /// Primary 10 V DC external standard (`DCV 10` -> `CAL <exact_10v>`).
+
+    // --- DCV per-range matrix (5 ranges x 3 pts: Zero, +FR, -FR; nominal 100% FR defaults, editable) ---
+    #[serde(default)]
+    pub cal_dcv_100mv_enabled: bool,
+    #[serde(default = "default_d1281_0p1")]
+    pub exact_dcv_100mv: f64,
+    #[serde(default)]
+    pub cal_dcv_1v_enabled: bool,
+    #[serde(default = "default_d1281_1p0")]
+    pub exact_dcv_1v: f64,
+    /// Primary 10 V DC external standard (`DCV 10` -> `CAL? ±<exact_10v>`).
     #[serde(default = "default_true")]
     pub cal_10v_enabled: bool,
     pub exact_10v: f64,
-    /// Primary 10 kΩ external standard (`OHMS 10000,FWR` -> `CAL <exact_10k_ohm>`).
-    #[serde(default = "default_true")]
-    pub cal_10k_enabled: bool,
-    pub exact_10k_ohm: f64,
-    /// Optional 10 Ω external resistance standard (`OHMS 10,FWR` -> `CAL <val>`).
     #[serde(default)]
-    pub cal_10_ohm_enabled: bool,
-    pub exact_10_ohm: f64,
-    /// Optional 100 Ω external resistance standard (`OHMS 100,FWR` -> `CAL <val>`).
+    pub cal_dcv_100v_enabled: bool,
+    #[serde(default = "default_d1281_100p0")]
+    pub exact_dcv_100v: f64,
     #[serde(default)]
-    pub cal_100_ohm_enabled: bool,
-    pub exact_100_ohm: f64,
-    /// Optional 1 kΩ external resistance standard (`OHMS 1000,FWR` -> `CAL <val>`).
+    pub cal_dcv_1000v_enabled: bool,
+    #[serde(default = "default_d1281_1000p0")]
+    pub exact_dcv_1000v: f64,
+
+    // --- ACV per-range matrix (5 ranges: LF 1 kHz Zero + LF 1 kHz FR + HF 60 kHz / 30 kHz FR) ---
     #[serde(default)]
-    pub cal_1k_ohm_enabled: bool,
-    pub exact_1k_ohm: f64,
-    /// Optional 100 kΩ external resistance standard (`OHMS 100000,FWR` -> `CAL <val>`).
+    pub cal_acv_100mv_enabled: bool,
+    #[serde(default = "default_d1281_0p1")]
+    pub exact_acv_100mv: f64,
     #[serde(default)]
-    pub cal_100k_ohm_enabled: bool,
-    pub exact_100k_ohm: f64,
-    /// Optional 1 MΩ external resistance standard (`OHMS 1E6,FWR` -> `CAL <val>`).
-    #[serde(default)]
-    pub cal_1m_ohm_enabled: bool,
-    pub exact_1m_ohm: f64,
-    /// Optional 10 MΩ external resistance standard (`HI_OHMS 1E7` -> `CAL <val>`).
-    #[serde(default)]
-    pub cal_10m_ohm_enabled: bool,
-    pub exact_10m_ohm: f64,
-    /// Optional 10 V RMS ACV external standard (`ACV 10,RESL6,ACCP,FILT40` -> `CAL <val>`).
+    pub cal_acv_1v_enabled: bool,
+    #[serde(default = "default_d1281_1p0")]
+    pub exact_acv_1v: f64,
+    /// 10 V RMS ACV external standard (`ACV 10,RESL6,ACCP,FILT100HZ,TFER_ON`).
     #[serde(default)]
     pub cal_acv_10v_enabled: bool,
     pub exact_acv_10v: f64,
     pub acv_10v_freq_hz: f64,
-    /// Optional 10 mA DCI external standard (`DCI 0.01` -> `CAL <val>`).
+    #[serde(default)]
+    pub cal_acv_100v_enabled: bool,
+    #[serde(default = "default_d1281_100p0")]
+    pub exact_acv_100v: f64,
+    #[serde(default)]
+    pub cal_acv_1000v_enabled: bool,
+    /// 1000 V ACV LF target (default `1000.0 V @ 1 kHz`, user-editable).
+    #[serde(default = "default_d1281_1000p0")]
+    pub exact_acv_1000v_lf: f64,
+    /// 1000 V ACV HF target (default `500.0 V @ 30 kHz`, below 3e7 V·Hz ceiling, user-editable).
+    #[serde(default = "default_d1281_500p0")]
+    pub exact_acv_1000v_hf: f64,
+    /// Include HF flatness points (60 kHz on 100 mV..100 V; 30 kHz on 1000 V) for enabled ACV ranges.
+    #[serde(default = "default_true")]
+    pub cal_acv_include_hf: bool,
+
+    // --- Resistance: TruΩ (10 Ω default + optional 100 Ω..100 kΩ), Normal OHMS (100 Ω..10 MΩ), HI_OHMS (100 MΩ, 1 GΩ) ---
+    /// 10 Ω TruΩ standard (`TRUE_OHMS 10,RESL7,FAST_OFF,FILT_ON`).
+    #[serde(default)]
+    pub cal_10_ohm_enabled: bool,
+    pub exact_10_ohm: f64,
+    /// Optional checkbox: also calibrate `TRUE_OHMS` on `100 Ω..100 kΩ` individually (normally covered by Normal Ohms).
+    #[serde(default)]
+    pub cal_true_ohms_extended: bool,
+    /// 100 Ω Normal Ohms standard (`OHMS 100,RESL7,FAST_OFF,FILT_ON,LOI_OFF,FWR`).
+    #[serde(default)]
+    pub cal_100_ohm_enabled: bool,
+    pub exact_100_ohm: f64,
+    /// 1 kΩ Normal Ohms standard (`OHMS 1000,RESL7,FAST_OFF,FILT_ON,LOI_OFF,FWR`).
+    #[serde(default)]
+    pub cal_1k_ohm_enabled: bool,
+    pub exact_1k_ohm: f64,
+    /// Primary 10 kΩ Normal Ohms standard (`OHMS 10000,RESL7,FAST_OFF,FILT_ON,LOI_OFF,FWR`).
+    #[serde(default = "default_true")]
+    pub cal_10k_enabled: bool,
+    pub exact_10k_ohm: f64,
+    /// 100 kΩ Normal Ohms standard (`OHMS 100000,RESL7,FAST_OFF,FILT_ON,LOI_OFF,FWR`).
+    #[serde(default)]
+    pub cal_100k_ohm_enabled: bool,
+    pub exact_100k_ohm: f64,
+    /// 1 MΩ Normal Ohms standard (`OHMS 1E6,RESL7,FAST_OFF,FILT_ON,LOI_OFF,FWR`).
+    #[serde(default)]
+    pub cal_1m_ohm_enabled: bool,
+    pub exact_1m_ohm: f64,
+    /// 10 MΩ Normal Ohms standard (`OHMS 1E7,RESL7,FAST_OFF,FILT_ON,LOI_OFF,FWR`).
+    #[serde(default)]
+    pub cal_10m_ohm_enabled: bool,
+    pub exact_10m_ohm: f64,
+    /// 100 MΩ High-Ohms external standard (`HI_OHMS 1E8,FILT_ON,RESL6,FWR`).
+    #[serde(default)]
+    pub cal_100m_ohm_enabled: bool,
+    #[serde(default = "default_d1281_100m_ohm")]
+    pub exact_100m_ohm: f64,
+    /// 1 GΩ High-Ohms external standard (`HI_OHMS 1E9,FILT_ON,RESL6,FWR`).
+    #[serde(default)]
+    pub cal_1g_ohm_enabled: bool,
+    #[serde(default = "default_d1281_1g_ohm")]
+    pub exact_1g_ohm: f64,
+
+    // --- DCI per-range matrix (5 ranges x 3 pts: Zero, +FR, -FR; AUX terminals) ---
+    #[serde(default)]
+    pub cal_dci_100ua_enabled: bool,
+    #[serde(default = "default_d1281_100ua")]
+    pub exact_dci_100ua: f64,
+    #[serde(default)]
+    pub cal_dci_1ma_enabled: bool,
+    #[serde(default = "default_d1281_1ma")]
+    pub exact_dci_1ma: f64,
+    /// 10 mA DCI range (`DCI 0.01,RESL6,FAST_OFF,FILT_ON`).
     #[serde(default)]
     pub cal_dci_10ma_enabled: bool,
     pub exact_dci_10ma: f64,
-    /// Optional 10 mA RMS ACI external standard (`ACI 0.01,RESL5,ACCP,FILT40` -> `CAL <val>`).
+    #[serde(default)]
+    pub cal_dci_100ma_enabled: bool,
+    #[serde(default = "default_d1281_100ma")]
+    pub exact_dci_100ma: f64,
+    #[serde(default)]
+    pub cal_dci_1a_enabled: bool,
+    #[serde(default = "default_d1281_1p0")]
+    pub exact_dci_1a: f64,
+
+    // --- ACI per-range matrix (5 ranges: LF 300 Hz Zero + LF 300 Hz FR + HF 5 kHz FR; AUX terminals) ---
+    #[serde(default)]
+    pub cal_aci_100ua_enabled: bool,
+    #[serde(default = "default_d1281_100ua")]
+    pub exact_aci_100ua: f64,
+    #[serde(default)]
+    pub cal_aci_1ma_enabled: bool,
+    #[serde(default = "default_d1281_1ma")]
+    pub exact_aci_1ma: f64,
+    /// 10 mA RMS ACI range (`ACI 0.01,RESL5,ACCP,FILT100HZ`).
     #[serde(default)]
     pub cal_aci_10ma_enabled: bool,
     pub exact_aci_10ma: f64,
     pub aci_10ma_freq_hz: f64,
-    /// Execute internal Selfcal (`*CAL?`) after external standard steps to propagate primary references.
+    #[serde(default)]
+    pub cal_aci_100ma_enabled: bool,
+    #[serde(default = "default_d1281_100ma")]
+    pub exact_aci_100ma: f64,
+    #[serde(default)]
+    pub cal_aci_1a_enabled: bool,
+    #[serde(default = "default_d1281_1p0")]
+    pub exact_aci_1a: f64,
+    /// Include 5 kHz HF points for enabled ACI ranges.
+    #[serde(default = "default_true")]
+    pub cal_aci_include_hf: bool,
+
+    // --- Post-External Internal Characterization & Selfcal Chain ---
+    /// Explicit opt-in: clear Selfcal memory (`ENBCAL SPECIAL` -> `CLRMEM SELF`) before `SRCE_CAL?`. Unchecked by default.
+    #[serde(default)]
+    pub clear_selfcal_memory: bool,
+    /// Run internal source characterization (`ENBCAL EXTNL` -> `SRCE_CAL?`, ~10-12 min) after external standards.
+    #[serde(default)]
+    pub run_source_cal: bool,
+    /// Execute internal Selfcal (`ENBCAL SELF` -> `*CAL?`) after external standard steps.
     #[serde(default = "default_true")]
     pub run_selfcal_after: bool,
     /// Ensure internal Selfcal corrections are enabled (`SELFCORR ON`) on completion.
@@ -1550,42 +1707,599 @@ pub struct ArtifactDatron1281Config {
     pub cal_notes_stamp: String,
 }
 
+fn default_d1281_0p1() -> f64 {
+    0.1
+}
+fn default_d1281_1p0() -> f64 {
+    1.0
+}
+fn default_d1281_100p0() -> f64 {
+    100.0
+}
+fn default_d1281_500p0() -> f64 {
+    500.0
+}
+fn default_d1281_1000p0() -> f64 {
+    1000.0
+}
+fn default_d1281_100m_ohm() -> f64 {
+    100_000_000.0
+}
+fn default_d1281_1g_ohm() -> f64 {
+    1_000_000_000.0
+}
+fn default_d1281_100ua() -> f64 {
+    0.000_1
+}
+fn default_d1281_1ma() -> f64 {
+    0.001
+}
+fn default_d1281_100ma() -> f64 {
+    0.1
+}
+
 impl Default for ArtifactDatron1281Config {
     fn default() -> Self {
         Self {
+            mode: Datron1281AdjustmentMode::CalibratorDriven,
             passnumber: "1281".to_string(),
+            cal_due_date_stamp: String::new(),
             run_selfcal_before: false,
             zero_front: true,
             zero_rear_ch_a: false,
             zero_rear_ch_b: false,
+            cal_dcv_100mv_enabled: false,
+            exact_dcv_100mv: 0.100_000_0,
+            cal_dcv_1v_enabled: false,
+            exact_dcv_1v: 1.000_000_0,
             cal_10v_enabled: true,
             exact_10v: 10.000_000,
-            cal_10k_enabled: true,
-            exact_10k_ohm: 10_000.000_0,
+            cal_dcv_100v_enabled: false,
+            exact_dcv_100v: 100.000_00,
+            cal_dcv_1000v_enabled: false,
+            exact_dcv_1000v: 1_000.0,
+            cal_acv_100mv_enabled: false,
+            exact_acv_100mv: 0.100_000_0,
+            cal_acv_1v_enabled: false,
+            exact_acv_1v: 1.000_000_0,
+            cal_acv_10v_enabled: false,
+            exact_acv_10v: 10.000_000,
+            acv_10v_freq_hz: 1_000.0,
+            cal_acv_100v_enabled: false,
+            exact_acv_100v: 100.000_00,
+            cal_acv_1000v_enabled: false,
+            exact_acv_1000v_lf: 1_000.0,
+            exact_acv_1000v_hf: 500.0,
+            cal_acv_include_hf: true,
             cal_10_ohm_enabled: false,
             exact_10_ohm: 10.000_000,
+            cal_true_ohms_extended: false,
             cal_100_ohm_enabled: false,
             exact_100_ohm: 100.000_00,
             cal_1k_ohm_enabled: false,
             exact_1k_ohm: 1_000.000_0,
+            cal_10k_enabled: true,
+            exact_10k_ohm: 10_000.000_0,
             cal_100k_ohm_enabled: false,
             exact_100k_ohm: 100_000.0,
             cal_1m_ohm_enabled: false,
             exact_1m_ohm: 1_000_000.0,
             cal_10m_ohm_enabled: false,
             exact_10m_ohm: 10_000_000.0,
-            cal_acv_10v_enabled: false,
-            exact_acv_10v: 10.000_000,
-            acv_10v_freq_hz: 1_000.0,
+            cal_100m_ohm_enabled: false,
+            exact_100m_ohm: 100_000_000.0,
+            cal_1g_ohm_enabled: false,
+            exact_1g_ohm: 1_000_000_000.0,
+            cal_dci_100ua_enabled: false,
+            exact_dci_100ua: 0.000_100_00,
+            cal_dci_1ma_enabled: false,
+            exact_dci_1ma: 0.001_000_00,
             cal_dci_10ma_enabled: false,
             exact_dci_10ma: 0.010_000_00,
+            cal_dci_100ma_enabled: false,
+            exact_dci_100ma: 0.100_000_00,
+            cal_dci_1a_enabled: false,
+            exact_dci_1a: 1.000_000_00,
+            cal_aci_100ua_enabled: false,
+            exact_aci_100ua: 0.000_100_00,
+            cal_aci_1ma_enabled: false,
+            exact_aci_1ma: 0.001_000_00,
             cal_aci_10ma_enabled: false,
             exact_aci_10ma: 0.010_000_00,
-            aci_10ma_freq_hz: 1_000.0,
+            aci_10ma_freq_hz: 300.0,
+            cal_aci_100ma_enabled: false,
+            exact_aci_100ma: 0.100_000_00,
+            cal_aci_1a_enabled: false,
+            exact_aci_1a: 1.000_000_00,
+            cal_aci_include_hf: true,
+            clear_selfcal_memory: false,
+            run_source_cal: false,
             run_selfcal_after: true,
             enable_selfcorr_after: true,
             cal_notes_stamp: String::new(),
         }
+    }
+}
+
+impl ArtifactDatron1281Config {
+    /// Expands all enabled Datron 1281 external calibration ranges into ordered stimulus/query points.
+    pub fn planned_external_points(&self) -> Vec<Datron1281CalPointSpec> {
+        let mut pts = Vec::new();
+        let is_manual = self.mode == Datron1281AdjustmentMode::SemiManual;
+
+        // 1. DCV (5 ranges: Zero, +FR, -FR)
+        let dcv_ranges = [
+            (
+                self.cal_dcv_100mv_enabled,
+                "0.1",
+                "100 mV",
+                self.exact_dcv_100mv,
+                false,
+            ),
+            (
+                self.cal_dcv_1v_enabled,
+                "1",
+                "1 V",
+                self.exact_dcv_1v,
+                false,
+            ),
+            (self.cal_10v_enabled, "10", "10 V", self.exact_10v, false),
+            (
+                self.cal_dcv_100v_enabled,
+                "100",
+                "100 V",
+                self.exact_dcv_100v,
+                false,
+            ),
+            (
+                self.cal_dcv_1000v_enabled,
+                "1000",
+                "1000 V",
+                self.exact_dcv_1000v,
+                true,
+            ),
+        ];
+        for (en, rng_tok, lbl, val, hv) in dcv_ranges {
+            if !en {
+                continue;
+            }
+            let setup = format!("DCV {rng_tok},RESL7,FAST_OFF,FILT_ON");
+            let v = val.abs();
+            pts.push(Datron1281CalPointSpec {
+                function: "DCV".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("DCV {lbl} Zero"),
+                setup_cmd: setup.clone(),
+                cal_value: None,
+                source_value: 0.0,
+                source_freq_hz: 0.0,
+                manual_only: is_manual,
+                uses_aux_current_terminals: false,
+                requires_hv: false,
+            });
+            pts.push(Datron1281CalPointSpec {
+                function: "DCV".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("DCV {lbl} +{v:.6} V"),
+                setup_cmd: setup.clone(),
+                cal_value: Some(v),
+                source_value: v,
+                source_freq_hz: 0.0,
+                manual_only: is_manual,
+                uses_aux_current_terminals: false,
+                requires_hv: hv || v > 100.0,
+            });
+            pts.push(Datron1281CalPointSpec {
+                function: "DCV".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("DCV {lbl} -{v:.6} V"),
+                setup_cmd: setup,
+                cal_value: Some(-v),
+                source_value: -v,
+                source_freq_hz: 0.0,
+                manual_only: is_manual,
+                uses_aux_current_terminals: false,
+                requires_hv: hv || v > 100.0,
+            });
+        }
+
+        // 2. ACV (5 ranges: LF 1 kHz Zero + LF 1 kHz FR + HF 60 kHz / 30 kHz FR; TFER_ON + RESL6)
+        let acv_ranges = [
+            (
+                self.cal_acv_100mv_enabled,
+                "0.1",
+                "100 mV",
+                0.01,
+                self.exact_acv_100mv,
+                1_000.0,
+                self.exact_acv_100mv,
+                60_000.0,
+                false,
+            ),
+            (
+                self.cal_acv_1v_enabled,
+                "1",
+                "1 V",
+                0.01,
+                self.exact_acv_1v,
+                1_000.0,
+                self.exact_acv_1v,
+                60_000.0,
+                false,
+            ),
+            (
+                self.cal_acv_10v_enabled,
+                "10",
+                "10 V",
+                0.1,
+                self.exact_acv_10v,
+                self.acv_10v_freq_hz.max(100.0),
+                self.exact_acv_10v,
+                60_000.0,
+                false,
+            ),
+            (
+                self.cal_acv_100v_enabled,
+                "100",
+                "100 V",
+                1.0,
+                self.exact_acv_100v,
+                1_000.0,
+                self.exact_acv_100v,
+                60_000.0,
+                false,
+            ),
+            (
+                self.cal_acv_1000v_enabled,
+                "1000",
+                "1000 V",
+                10.0,
+                self.exact_acv_1000v_lf,
+                1_000.0,
+                self.exact_acv_1000v_hf,
+                30_000.0,
+                true,
+            ),
+        ];
+        for (en, rng_tok, lbl, z_val, lf_val, lf_hz, hf_val, hf_hz, hv) in acv_ranges {
+            if !en {
+                continue;
+            }
+            let setup = format!("ACV {rng_tok},RESL6,ACCP,FILT100HZ,TFER_ON");
+            pts.push(Datron1281CalPointSpec {
+                function: "ACV".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("ACV {lbl} LF Zero ({z_val:.4} V @ {lf_hz:.0} Hz)"),
+                setup_cmd: setup.clone(),
+                cal_value: Some(z_val),
+                source_value: z_val,
+                source_freq_hz: lf_hz,
+                manual_only: is_manual,
+                uses_aux_current_terminals: false,
+                requires_hv: false,
+            });
+            pts.push(Datron1281CalPointSpec {
+                function: "ACV".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("ACV {lbl} LF Gain ({lf_val:.5} V @ {lf_hz:.0} Hz)"),
+                setup_cmd: setup.clone(),
+                cal_value: Some(lf_val.abs()),
+                source_value: lf_val.abs(),
+                source_freq_hz: lf_hz,
+                manual_only: is_manual,
+                uses_aux_current_terminals: false,
+                requires_hv: hv || lf_val.abs() > 100.0,
+            });
+            if self.cal_acv_include_hf {
+                pts.push(Datron1281CalPointSpec {
+                    function: "ACV".to_string(),
+                    range_label: lbl.to_string(),
+                    point_label: format!(
+                        "ACV {lbl} HF Gain ({hf_val:.5} V @ {:.0} kHz)",
+                        hf_hz / 1_000.0
+                    ),
+                    setup_cmd: setup,
+                    cal_value: Some(hf_val.abs()),
+                    source_value: hf_val.abs(),
+                    source_freq_hz: hf_hz,
+                    manual_only: is_manual,
+                    uses_aux_current_terminals: false,
+                    requires_hv: hv || hf_val.abs() > 100.0,
+                });
+            }
+        }
+
+        // 3. Normal Ohms 4W (100 Ω..10 MΩ via OHMS <rng>,RESL7,FAST_OFF,FILT_ON,LOI_OFF,FWR)
+        let normal_ohms = [
+            (self.cal_100_ohm_enabled, "100", "100 Ω", self.exact_100_ohm),
+            (self.cal_1k_ohm_enabled, "1000", "1 kΩ", self.exact_1k_ohm),
+            (self.cal_10k_enabled, "10000", "10 kΩ", self.exact_10k_ohm),
+            (
+                self.cal_100k_ohm_enabled,
+                "100000",
+                "100 kΩ",
+                self.exact_100k_ohm,
+            ),
+            (self.cal_1m_ohm_enabled, "1E6", "1 MΩ", self.exact_1m_ohm),
+            (self.cal_10m_ohm_enabled, "1E7", "10 MΩ", self.exact_10m_ohm),
+        ];
+        for (en, rng_tok, lbl, val) in normal_ohms {
+            if !en {
+                continue;
+            }
+            let setup = format!("OHMS {rng_tok},RESL7,FAST_OFF,FILT_ON,LOI_OFF,FWR");
+            pts.push(Datron1281CalPointSpec {
+                function: "OHMS".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("OHMS {lbl} Zero"),
+                setup_cmd: setup.clone(),
+                cal_value: None,
+                source_value: 0.0,
+                source_freq_hz: 0.0,
+                manual_only: is_manual,
+                uses_aux_current_terminals: false,
+                requires_hv: false,
+            });
+            pts.push(Datron1281CalPointSpec {
+                function: "OHMS".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("OHMS {lbl} ({val:.4} Ω)"),
+                setup_cmd: setup,
+                cal_value: Some(val.abs()),
+                source_value: val.abs(),
+                source_freq_hz: 0.0,
+                manual_only: is_manual,
+                uses_aux_current_terminals: false,
+                requires_hv: false,
+            });
+        }
+
+        // 4. TruΩ (10 Ω default + optional 100 Ω..100 kΩ)
+        let mut true_ohms_list: Vec<(bool, &str, &str, f64)> =
+            vec![(self.cal_10_ohm_enabled, "10", "10 Ω", self.exact_10_ohm)];
+        if self.cal_true_ohms_extended {
+            true_ohms_list.extend([
+                (self.cal_100_ohm_enabled, "100", "100 Ω", self.exact_100_ohm),
+                (self.cal_1k_ohm_enabled, "1000", "1 kΩ", self.exact_1k_ohm),
+                (self.cal_10k_enabled, "10000", "10 kΩ", self.exact_10k_ohm),
+                (
+                    self.cal_100k_ohm_enabled,
+                    "100000",
+                    "100 kΩ",
+                    self.exact_100k_ohm,
+                ),
+            ]);
+        }
+        for (en, rng_tok, lbl, val) in true_ohms_list {
+            if !en {
+                continue;
+            }
+            let setup = format!("TRUE_OHMS {rng_tok},RESL7,FAST_OFF,FILT_ON");
+            pts.push(Datron1281CalPointSpec {
+                function: "TRUE_OHMS".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("TruΩ {lbl} Zero"),
+                setup_cmd: setup.clone(),
+                cal_value: None,
+                source_value: 0.0,
+                source_freq_hz: 0.0,
+                manual_only: is_manual,
+                uses_aux_current_terminals: false,
+                requires_hv: false,
+            });
+            pts.push(Datron1281CalPointSpec {
+                function: "TRUE_OHMS".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("TruΩ {lbl} ({val:.5} Ω)"),
+                setup_cmd: setup,
+                cal_value: Some(val.abs()),
+                source_value: val.abs(),
+                source_freq_hz: 0.0,
+                manual_only: is_manual,
+                uses_aux_current_terminals: false,
+                requires_hv: false,
+            });
+        }
+
+        // 5. HiΩ (100 MΩ, 1 GΩ via HI_OHMS <rng>,FILT_ON,RESL6,FWR; always external standard)
+        for (en, rng_tok, lbl, val) in [
+            (
+                self.cal_100m_ohm_enabled,
+                "1E8",
+                "100 MΩ",
+                self.exact_100m_ohm,
+            ),
+            (self.cal_1g_ohm_enabled, "1E9", "1 GΩ", self.exact_1g_ohm),
+        ] {
+            if !en {
+                continue;
+            }
+            let setup = format!("HI_OHMS {rng_tok},FILT_ON,RESL6,FWR");
+            pts.push(Datron1281CalPointSpec {
+                function: "HI_OHMS".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("HiΩ {lbl} Zero"),
+                setup_cmd: setup.clone(),
+                cal_value: None,
+                source_value: 0.0,
+                source_freq_hz: 0.0,
+                manual_only: true,
+                uses_aux_current_terminals: false,
+                requires_hv: false,
+            });
+            pts.push(Datron1281CalPointSpec {
+                function: "HI_OHMS".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("HiΩ {lbl} ({val:.3E} Ω)"),
+                setup_cmd: setup,
+                cal_value: Some(val.abs()),
+                source_value: val.abs(),
+                source_freq_hz: 0.0,
+                manual_only: true,
+                uses_aux_current_terminals: false,
+                requires_hv: false,
+            });
+        }
+
+        // 6. DCI (5 ranges x 3 pts: Zero, +FR, -FR; AUX terminals)
+        for (en, rng_tok, lbl, val) in [
+            (
+                self.cal_dci_100ua_enabled,
+                "0.0001",
+                "100 µA",
+                self.exact_dci_100ua,
+            ),
+            (
+                self.cal_dci_1ma_enabled,
+                "0.001",
+                "1 mA",
+                self.exact_dci_1ma,
+            ),
+            (
+                self.cal_dci_10ma_enabled,
+                "0.01",
+                "10 mA",
+                self.exact_dci_10ma,
+            ),
+            (
+                self.cal_dci_100ma_enabled,
+                "0.1",
+                "100 mA",
+                self.exact_dci_100ma,
+            ),
+            (self.cal_dci_1a_enabled, "1", "1 A", self.exact_dci_1a),
+        ] {
+            if !en {
+                continue;
+            }
+            let setup = format!("DCI {rng_tok},RESL6,FAST_OFF,FILT_ON");
+            let v = val.abs();
+            pts.push(Datron1281CalPointSpec {
+                function: "DCI".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("DCI {lbl} Zero"),
+                setup_cmd: setup.clone(),
+                cal_value: None,
+                source_value: 0.0,
+                source_freq_hz: 0.0,
+                manual_only: is_manual,
+                uses_aux_current_terminals: true,
+                requires_hv: false,
+            });
+            pts.push(Datron1281CalPointSpec {
+                function: "DCI".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("DCI {lbl} +{v:.7} A"),
+                setup_cmd: setup.clone(),
+                cal_value: Some(v),
+                source_value: v,
+                source_freq_hz: 0.0,
+                manual_only: is_manual,
+                uses_aux_current_terminals: true,
+                requires_hv: false,
+            });
+            pts.push(Datron1281CalPointSpec {
+                function: "DCI".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("DCI {lbl} -{v:.7} A"),
+                setup_cmd: setup,
+                cal_value: Some(-v),
+                source_value: -v,
+                source_freq_hz: 0.0,
+                manual_only: is_manual,
+                uses_aux_current_terminals: true,
+                requires_hv: false,
+            });
+        }
+
+        // 7. ACI (5 ranges: LF 300 Hz Zero + LF 300 Hz FR + HF 5 kHz FR; AUX terminals)
+        for (en, rng_tok, lbl, z_val, lf_val, lf_hz) in [
+            (
+                self.cal_aci_100ua_enabled,
+                "0.0001",
+                "100 µA",
+                10e-6,
+                self.exact_aci_100ua,
+                300.0,
+            ),
+            (
+                self.cal_aci_1ma_enabled,
+                "0.001",
+                "1 mA",
+                10e-6,
+                self.exact_aci_1ma,
+                300.0,
+            ),
+            (
+                self.cal_aci_10ma_enabled,
+                "0.01",
+                "10 mA",
+                100e-6,
+                self.exact_aci_10ma,
+                self.aci_10ma_freq_hz.max(40.0),
+            ),
+            (
+                self.cal_aci_100ma_enabled,
+                "0.1",
+                "100 mA",
+                1e-3,
+                self.exact_aci_100ma,
+                300.0,
+            ),
+            (
+                self.cal_aci_1a_enabled,
+                "1",
+                "1 A",
+                10e-3,
+                self.exact_aci_1a,
+                300.0,
+            ),
+        ] {
+            if !en {
+                continue;
+            }
+            let setup = format!("ACI {rng_tok},RESL5,ACCP,FILT100HZ");
+            pts.push(Datron1281CalPointSpec {
+                function: "ACI".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("ACI {lbl} LF Zero ({z_val:.6} A @ {lf_hz:.0} Hz)"),
+                setup_cmd: setup.clone(),
+                cal_value: Some(z_val),
+                source_value: z_val,
+                source_freq_hz: lf_hz,
+                manual_only: is_manual,
+                uses_aux_current_terminals: true,
+                requires_hv: false,
+            });
+            pts.push(Datron1281CalPointSpec {
+                function: "ACI".to_string(),
+                range_label: lbl.to_string(),
+                point_label: format!("ACI {lbl} LF Gain ({lf_val:.6} A @ {lf_hz:.0} Hz)"),
+                setup_cmd: setup.clone(),
+                cal_value: Some(lf_val.abs()),
+                source_value: lf_val.abs(),
+                source_freq_hz: lf_hz,
+                manual_only: is_manual,
+                uses_aux_current_terminals: true,
+                requires_hv: false,
+            });
+            if self.cal_aci_include_hf {
+                pts.push(Datron1281CalPointSpec {
+                    function: "ACI".to_string(),
+                    range_label: lbl.to_string(),
+                    point_label: format!("ACI {lbl} HF Gain ({lf_val:.6} A @ 5 kHz)"),
+                    setup_cmd: setup,
+                    cal_value: Some(lf_val.abs()),
+                    source_value: lf_val.abs(),
+                    source_freq_hz: 5_000.0,
+                    manual_only: is_manual,
+                    uses_aux_current_terminals: true,
+                    requires_hv: false,
+                });
+            }
+        }
+
+        pts
     }
 }
 
@@ -1940,6 +2654,19 @@ pub struct RunConfiguration {
     /// External Precision Low-Voltage Divider profile (Keithley Model 262 or Custom/DIY, < 100 mV Extended Calibration Mode).
     #[serde(default)]
     pub precision_divider: crate::divider::PrecisionDividerProfile,
+    /// Optional Measurements International Model 6010B DCC Resistance Bridge endpoint.
+    #[serde(default)]
+    pub mil6010b_endpoint: Option<EndpointConfig>,
+    /// MIL 6010B DCC Resistance Bridge measurement setup (`Ix`, `T`, `Rs`, `Rx`, `M`, `J`).
+    #[serde(default)]
+    pub mil6010b_config: pandora_instruments::Mil6010bConfig,
+    /// Option A UI toggle: also expose MIL 6010B as a Resistance Reference in the Main Sequencer
+    /// alongside the dedicated DCC Bridge tab.
+    #[serde(default)]
+    pub mil6010b_in_main_sequencer: bool,
+    /// When `mil6010b_in_main_sequencer` is enabled, route resistance verification through MIL 6010B.
+    #[serde(default)]
+    pub use_mil6010b_for_ohms: bool,
 }
 
 impl RunConfiguration {
@@ -2129,6 +2856,10 @@ impl Default for RunConfiguration {
             siglent_sdm3065x_autozero: true,
             siglent_sdm3065x_high_z_10g: false,
             precision_divider: crate::divider::PrecisionDividerProfile::keithley_262_preset(),
+            mil6010b_endpoint: None,
+            mil6010b_config: pandora_instruments::Mil6010bConfig::default(),
+            mil6010b_in_main_sequencer: false,
+            use_mil6010b_for_ohms: false,
         }
     }
 }
@@ -4804,6 +5535,34 @@ pub enum EngineCommand {
     ClearInterfaces {
         config: RunConfiguration,
     },
+    /// Standalone Datron 1281 internal Selfcal (`*CAL?`) with optional `CLRMEM SELF` and `SRCE_CAL?`,
+    /// directly accessible from Service & Backups and Adjustments toolbar without full adjustment password.
+    RunDatron1281StandaloneSelfcal {
+        config: Box<RunConfiguration>,
+        passnumber: String,
+        clear_selfcal_memory: bool,
+        run_source_cal: bool,
+        enable_selfcorr_after: bool,
+    },
+    /// Toggle Datron 1281 `SELFCORR ON` / `SELFCORR OFF` standalone.
+    SetDatron1281Selfcorr {
+        config: Box<RunConfiguration>,
+        enable: bool,
+    },
+    /// Query MIL 6010B DCC Resistance Bridge status (`Q`).
+    QueryMil6010bStatus {
+        endpoint: EndpointConfig,
+    },
+    /// Configure and run a MIL 6010B DCC Resistance Bridge measurement batch.
+    StartMil6010bRun {
+        endpoint: EndpointConfig,
+        bridge_config: pandora_instruments::Mil6010bConfig,
+        target_samples: usize,
+    },
+    /// Place MIL 6010B DCC Resistance Bridge into Standby (`S`).
+    StandbyMil6010b {
+        endpoint: EndpointConfig,
+    },
 }
 
 /// Asynchronous telemetry, progress, and result events streamed from the Engine worker to the UI.
@@ -4953,6 +5712,20 @@ pub enum EngineEvent {
     Meter5790AState(pandora_instruments::Fluke5790ALiveState),
     Datron1271State(pandora_instruments::Datron1271LiveState),
     Datron1281State(pandora_instruments::Datron1281LiveState),
+    /// Result of a standalone Datron 1281 Selfcal (`*CAL?`) or `SELFCORR` command.
+    Datron1281SelfcalCompleted {
+        passed: bool,
+        message: String,
+    },
+    /// Live telemetry snapshot of the MIL 6010B DCC Resistance Bridge.
+    Mil6010bState(pandora_instruments::Mil6010bLiveState),
+    /// One acquired measurement sample from the MIL 6010B DCC Resistance Bridge.
+    Mil6010bSample(pandora_instruments::Mil6010bReading),
+    /// Completion notice for a MIL 6010B DCC Bridge measurement run.
+    Mil6010bRunFinished {
+        sample_count: usize,
+        message: String,
+    },
     Datron4950State(pandora_instruments::Datron4950LiveState),
     Fluke8508aState(pandora_instruments::Fluke8508aLiveState),
     Keithley2001State(pandora_instruments::Keithley2001LiveState),
@@ -6126,18 +6899,41 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
     if config.operation_mode == OperationMode::ArtifactAdjustment3458A {
         if config.primary_dmm == PrimaryReferenceDmm::Datron1281 {
             let d = &config.artifact_datron1281;
+            let pass_tok = if d.passnumber.trim().is_empty() {
+                String::new()
+            } else {
+                ",<PASSNUMBER>".to_string()
+            };
+            let exit_cmd = if d.cal_due_date_stamp.trim().is_empty() {
+                "EXITCAL".to_string()
+            } else {
+                format!("EXITCAL \"{}\"", d.cal_due_date_stamp.trim())
+            };
+            let cal_mode_note = match d.mode {
+                Datron1281AdjustmentMode::CalibratorDriven => {
+                    format!(
+                        "Calibrator-Driven ({}) with manual gates for external-only standards",
+                        config.calibrator_family.short_label()
+                    )
+                }
+                Datron1281AdjustmentMode::SemiManual => {
+                    "Semi-Manual (operator gate before each external standard point)".to_string()
+                }
+            };
             steps.push(SimulatedAdjustmentStep {
                 step_number: next_no,
                 group: "1281 Pre-Check".to_string(),
-                title: "Identify Datron 1281, Run *TST? & Save Pre-Adjustment Backup".to_string(),
+                title: format!(
+                    "Identify Datron 1281, Run *TST? & Save Backup [{}]",
+                    d.mode.label()
+                ),
                 standard: "Rear CAL ENABLE Key = ENABLE".to_string(),
-                wiring: "Disconnect external sources; set rear-panel CAL ENABLE switch to ENABLE"
-                    .to_string(),
+                wiring: format!(
+                    "{cal_mode_note}; confirm rear-panel CAL ENABLE switch is set to ENABLE"
+                ),
                 soak_secs: 5.0,
                 timeout_secs: 60,
-                calibrator_commands: vec![
-                    "(Calibrator not driven in Datron 1281 Adjustment Mode)".to_string()
-                ],
+                calibrator_commands: Vec::new(),
                 meter_commands: vec![
                     "*IDN?".to_string(),
                     "*OPT?".to_string(),
@@ -6160,41 +6956,34 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
                     timeout_secs: 900,
                     calibrator_commands: Vec::new(),
                     meter_commands: vec![
-                        "ENBCAL SELF,<PASSNUMBER>".to_string(),
+                        format!("ENBCAL SELF{pass_tok}"),
                         "*CAL?".to_string(),
-                        "EXQ?".to_string(),
+                        "EXQ?; DDQ?".to_string(),
+                        exit_cmd.clone(),
                     ],
                     nvm_write_effect: "WRITES Datron 1281 Selfcal NVM constants".to_string(),
                 });
                 next_no += 1;
             }
 
-            let any_external = d.zero_front
-                || d.zero_rear_ch_a
-                || d.zero_rear_ch_b
-                || d.cal_10v_enabled
-                || d.cal_10k_enabled
-                || d.cal_10_ohm_enabled
-                || d.cal_100_ohm_enabled
-                || d.cal_1k_ohm_enabled
-                || d.cal_100k_ohm_enabled
-                || d.cal_1m_ohm_enabled
-                || d.cal_10m_ohm_enabled
-                || d.cal_acv_10v_enabled
-                || d.cal_dci_10ma_enabled
-                || d.cal_aci_10ma_enabled;
+            let planned_pts = d.planned_external_points();
+            let any_external =
+                d.zero_front || d.zero_rear_ch_a || d.zero_rear_ch_b || !planned_pts.is_empty();
 
             if any_external {
                 steps.push(SimulatedAdjustmentStep {
                     step_number: next_no,
-                    group: "1281 Unlock EXT".to_string(),
-                    title: "Unlock External Standard Calibration (ENBCAL EXT)".to_string(),
-                    standard: "Rear CAL ENABLE Key + Passnumber".to_string(),
+                    group: "1281 Unlock EXTNL".to_string(),
+                    title: "Unlock External Standard Calibration (ENBCAL EXTNL)".to_string(),
+                    standard: "Rear CAL ENABLE Key + Optional Passnumber".to_string(),
                     wiring: "Confirm rear-panel CAL ENABLE switch is set to ENABLE".to_string(),
                     soak_secs: 1.0,
                     timeout_secs: io_to,
                     calibrator_commands: Vec::new(),
-                    meter_commands: vec!["ENBCAL EXT,<PASSNUMBER>".to_string(), "EXQ?".to_string()],
+                    meter_commands: vec![
+                        format!("ENBCAL EXTNL{pass_tok}"),
+                        "EXQ?; DDQ?".to_string(),
+                    ],
                     nvm_write_effect: "Arms Datron 1281 external calibration NVM write mode"
                         .to_string(),
                 });
@@ -6205,19 +6994,19 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
                 (
                     d.zero_front,
                     "1281 Front Zero",
-                    "Front Terminals 4-Wire Short (ZERO?)",
+                    "Front Terminals 4-Wire Short (CAL?)",
                     "INPUT FRONT",
                 ),
                 (
                     d.zero_rear_ch_a,
                     "1281 Rear Ch A Zero",
-                    "Rear Channel A 4-Wire Short (ZERO?)",
+                    "Rear Channel A 4-Wire Short (CAL?)",
                     "INPUT CH_A",
                 ),
                 (
                     d.zero_rear_ch_b,
                     "1281 Rear Ch B Zero",
-                    "Rear Channel B 4-Wire Short (ZERO?)",
+                    "Rear Channel B 4-Wire Short (CAL?)",
                     "INPUT CH_B",
                 ),
             ] {
@@ -6230,13 +7019,14 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
                         wiring: format!(
                             "Connect 4-wire low-thermal copper short across {label} HI, LO, SENSE HI, SENSE LO"
                         ),
-                        soak_secs: 30.0,
+                        soak_secs: 20.0,
                         timeout_secs: 300,
                         calibrator_commands: Vec::new(),
                         meter_commands: vec![
                             input_cmd.to_string(),
-                            "ZERO?".to_string(),
-                            "EXQ?".to_string(),
+                            "DCV 0.1,RESL7,FAST_OFF,FILT_ON".to_string(),
+                            "CAL?".to_string(),
+                            "EXQ?; DDQ?".to_string(),
                         ],
                         nvm_write_effect: "WRITES Datron 1281 external zero offsets to NVM"
                             .to_string(),
@@ -6245,167 +7035,95 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
                 }
             }
 
-            if d.cal_10v_enabled {
+            for pt in &planned_pts {
+                let cal_q = match pt.cal_value {
+                    None => "CAL?".to_string(),
+                    Some(v) => format!("CAL? {v:.9E}"),
+                };
+                let cal_cmds = if pt.manual_only {
+                    vec!["(Manual external standard / operator gate)".to_string()]
+                } else {
+                    vec![format!(
+                        "Source {} {} ({} Hz)",
+                        pt.source_value, pt.function, pt.source_freq_hz
+                    )]
+                };
                 steps.push(SimulatedAdjustmentStep {
                     step_number: next_no,
-                    group: "1281 10 V DC".to_string(),
-                    title: format!("10 V DC External Standard (CAL {:+.7} V)", d.exact_10v),
-                    standard: "Fluke 732B / 732C 10 V DC Reference".to_string(),
-                    wiring: "Low-thermal copper leads to Front INPUT HI / LO (Guard to Guard)"
-                        .to_string(),
-                    soak_secs: 60.0,
+                    group: format!("1281 {}", pt.function),
+                    title: pt.point_label.clone(),
+                    standard: if pt.manual_only {
+                        "External Standard (Manual Gate)".to_string()
+                    } else {
+                        format!(
+                            "{} Calibrator Stimulus",
+                            config.calibrator_family.short_label()
+                        )
+                    },
+                    wiring: if pt.uses_aux_current_terminals {
+                        "Connect current source to Front AUX / CURRENT I & LO terminals".to_string()
+                    } else {
+                        "Connect source/standard to Front INPUT HI / LO (+ 4W Sense for Ohms)"
+                            .to_string()
+                    },
+                    soak_secs: 15.0,
                     timeout_secs: 300,
-                    calibrator_commands: Vec::new(),
+                    calibrator_commands: cal_cmds,
                     meter_commands: vec![
                         "INPUT FRONT".to_string(),
-                        "DCV 10,RESL8,FAST_OFF,FILT_ON".to_string(),
-                        format!("CAL {:.9E}", d.exact_10v),
-                        "*OPC?; EXQ?".to_string(),
+                        pt.setup_cmd.clone(),
+                        cal_q,
+                        "EXQ?; DDQ?".to_string(),
                     ],
-                    nvm_write_effect: "WRITES Datron 1281 primary 10 V DC gain constant to NVM"
-                        .to_string(),
-                });
-                next_no += 1;
-            }
-
-            let ohm_steps: [(bool, &str, &str, f64); 7] = [
-                (
-                    d.cal_10_ohm_enabled,
-                    "10 Ω",
-                    "OHMS 10,RESL7,FAST_OFF,FILT_OFF,FWR",
-                    d.exact_10_ohm,
-                ),
-                (
-                    d.cal_100_ohm_enabled,
-                    "100 Ω",
-                    "OHMS 100,RESL7,FAST_OFF,FILT_OFF,FWR",
-                    d.exact_100_ohm,
-                ),
-                (
-                    d.cal_1k_ohm_enabled,
-                    "1 kΩ",
-                    "OHMS 1000,RESL7,FAST_OFF,FILT_OFF,FWR",
-                    d.exact_1k_ohm,
-                ),
-                (
-                    d.cal_10k_enabled,
-                    "10 kΩ",
-                    "OHMS 10000,RESL8,FAST_OFF,FILT_OFF,FWR",
-                    d.exact_10k_ohm,
-                ),
-                (
-                    d.cal_100k_ohm_enabled,
-                    "100 kΩ",
-                    "OHMS 100000,RESL8,FAST_OFF,FILT_OFF,FWR",
-                    d.exact_100k_ohm,
-                ),
-                (
-                    d.cal_1m_ohm_enabled,
-                    "1 MΩ",
-                    "OHMS 1E6,RESL7,FAST_OFF,FILT_OFF,FWR",
-                    d.exact_1m_ohm,
-                ),
-                (
-                    d.cal_10m_ohm_enabled,
-                    "10 MΩ",
-                    "HI_OHMS 1E7,RESL6,FAST_OFF,FILT_OFF",
-                    d.exact_10m_ohm,
-                ),
-            ];
-            for (enabled, nom_lbl, setup_cmd, exact_val) in ohm_steps {
-                if enabled {
-                    steps.push(SimulatedAdjustmentStep {
-                        step_number: next_no,
-                        group: format!("1281 {nom_lbl}"),
-                        title: format!("{nom_lbl} Resistance Standard (CAL {exact_val:.4} Ω)"),
-                        standard: format!("Certified {nom_lbl} Resistance Standard"),
-                        wiring: "4-Wire Kelvin shielded leads to Front HI, LO, SENSE HI, SENSE LO + Case Guard".to_string(),
-                        soak_secs: 60.0,
-                        timeout_secs: 300,
-                        calibrator_commands: Vec::new(),
-                        meter_commands: vec![
-                            "INPUT FRONT".to_string(),
-                            setup_cmd.to_string(),
-                            format!("CAL {exact_val:.9E}"),
-                            "*OPC?; EXQ?".to_string(),
-                        ],
-                        nvm_write_effect: format!(
-                            "WRITES Datron 1281 {nom_lbl} resistance calibration constant to NVM"
-                        ),
-                    });
-                    next_no += 1;
-                }
-            }
-
-            if d.cal_acv_10v_enabled {
-                steps.push(SimulatedAdjustmentStep {
-                    step_number: next_no,
-                    group: "1281 ACV 10 V".to_string(),
-                    title: format!(
-                        "10 V AC External Standard ({:.7} V @ {:.1} Hz)",
-                        d.exact_acv_10v, d.acv_10v_freq_hz
+                    nvm_write_effect: format!(
+                        "WRITES Datron 1281 {} calibration constant to NVM",
+                        pt.point_label
                     ),
-                    standard: "Certified AC Voltage Standard / Calibrator".to_string(),
-                    wiring: "Low-capacitance shielded leads to Front INPUT HI / LO".to_string(),
-                    soak_secs: 30.0,
-                    timeout_secs: 300,
+                });
+                next_no += 1;
+            }
+
+            if d.clear_selfcal_memory {
+                steps.push(SimulatedAdjustmentStep {
+                    step_number: next_no,
+                    group: "1281 Clear Selfcal".to_string(),
+                    title: "Clear Internal Selfcal Memory (CLRMEM SELF — Opt-In)".to_string(),
+                    standard: "ENBCAL SPECIAL".to_string(),
+                    wiring: "Disconnect external standards before clearing Selfcal memory"
+                        .to_string(),
+                    soak_secs: 2.0,
+                    timeout_secs: io_to,
                     calibrator_commands: Vec::new(),
                     meter_commands: vec![
-                        "INPUT FRONT".to_string(),
-                        "ACV 10,RESL6,ACCP,FILT40".to_string(),
-                        format!("CAL {:.9E}", d.exact_acv_10v),
-                        "*OPC?; EXQ?".to_string(),
+                        format!("ENBCAL SPECIAL{pass_tok}"),
+                        "CLRMEM SELF".to_string(),
+                        "EXQ?; DDQ?".to_string(),
+                        exit_cmd.clone(),
                     ],
-                    nvm_write_effect: "WRITES Datron 1281 ACV 10 V gain constant to NVM"
+                    nvm_write_effect: "Clears Datron 1281 Selfcal NVM constants prior to SRCE_CAL?"
                         .to_string(),
                 });
                 next_no += 1;
             }
 
-            if d.cal_dci_10ma_enabled {
+            if d.run_source_cal {
                 steps.push(SimulatedAdjustmentStep {
                     step_number: next_no,
-                    group: "1281 DCI 10 mA".to_string(),
-                    title: format!("10 mA DC Current Standard (CAL {:.8} A)", d.exact_dci_10ma),
-                    standard: "Certified 10 mA DC Current Standard".to_string(),
-                    wiring: "Connect precision 10 mA DC source to Front CURRENT I / LO terminals"
+                    group: "1281 Source Cal".to_string(),
+                    title: "Internal Source Characterization (SRCE_CAL?, ~12 min)".to_string(),
+                    standard: "ENBCAL EXTNL".to_string(),
+                    wiring: "Disconnect all external standards before running SRCE_CAL?"
                         .to_string(),
-                    soak_secs: 30.0,
-                    timeout_secs: 300,
+                    soak_secs: 10.0,
+                    timeout_secs: 900,
                     calibrator_commands: Vec::new(),
                     meter_commands: vec![
-                        "INPUT FRONT".to_string(),
-                        "DCI 0.01,RESL7,FAST_OFF,FILT_ON".to_string(),
-                        format!("CAL {:.9E}", d.exact_dci_10ma),
-                        "*OPC?; EXQ?".to_string(),
+                        format!("ENBCAL EXTNL{pass_tok}"),
+                        "SRCE_CAL?".to_string(),
+                        "EXQ?; DDQ?".to_string(),
+                        exit_cmd.clone(),
                     ],
-                    nvm_write_effect: "WRITES Datron 1281 DCI 10 mA gain constant to NVM"
-                        .to_string(),
-                });
-                next_no += 1;
-            }
-
-            if d.cal_aci_10ma_enabled {
-                steps.push(SimulatedAdjustmentStep {
-                    step_number: next_no,
-                    group: "1281 ACI 10 mA".to_string(),
-                    title: format!(
-                        "10 mA AC Current Standard ({:.8} A @ {:.1} Hz)",
-                        d.exact_aci_10ma, d.aci_10ma_freq_hz
-                    ),
-                    standard: "Certified 10 mA AC Current Standard".to_string(),
-                    wiring: "Connect precision 10 mA AC source to Front CURRENT I / LO terminals"
-                        .to_string(),
-                    soak_secs: 30.0,
-                    timeout_secs: 300,
-                    calibrator_commands: Vec::new(),
-                    meter_commands: vec![
-                        "INPUT FRONT".to_string(),
-                        "ACI 0.01,RESL5,ACCP,FILT40".to_string(),
-                        format!("CAL {:.9E}", d.exact_aci_10ma),
-                        "*OPC?; EXQ?".to_string(),
-                    ],
-                    nvm_write_effect: "WRITES Datron 1281 ACI 10 mA gain constant to NVM"
+                    nvm_write_effect: "Characterizes internal Datron 1281 calibration sources"
                         .to_string(),
                 });
                 next_no += 1;
@@ -6422,9 +7140,10 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
                     timeout_secs: 900,
                     calibrator_commands: Vec::new(),
                     meter_commands: vec![
-                        "ENBCAL SELF,<PASSNUMBER>".to_string(),
+                        format!("ENBCAL SELF{pass_tok}"),
                         "*CAL?".to_string(),
-                        "EXQ?".to_string(),
+                        "EXQ?; DDQ?".to_string(),
+                        exit_cmd.clone(),
                     ],
                     nvm_write_effect:
                         "Propagates primary external references to all derived Datron 1281 ranges"
@@ -6437,12 +7156,12 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
             if d.enable_selfcorr_after {
                 fin_cmds.push("SELFCORR ON".to_string());
             }
-            fin_cmds.push("ENBCAL OFF".to_string());
+            fin_cmds.push(exit_cmd.clone());
             fin_cmds.push("DCV 1000,RESL6,FAST_OFF,FILT_OFF".to_string());
             steps.push(SimulatedAdjustmentStep {
                 step_number: next_no,
                 group: "1281 Lock & Park".to_string(),
-                title: "Enable SELFCORR, Lock Calibration (ENBCAL OFF) & Park 1000 V".to_string(),
+                title: format!("Enable SELFCORR, Commit ({exit_cmd}) & Park 1000 V"),
                 standard: "Return rear CAL ENABLE key to NORMAL/DISABLE".to_string(),
                 wiring: "Return rear-panel CAL ENABLE switch to DISABLE after completion"
                     .to_string(),
@@ -6450,8 +7169,9 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
                 timeout_secs: io_to,
                 calibrator_commands: Vec::new(),
                 meter_commands: fin_cmds,
-                nvm_write_effect: "Re-locks Datron 1281 calibration memory (ENBCAL OFF)"
-                    .to_string(),
+                nvm_write_effect: format!(
+                    "Commits & locks Datron 1281 calibration memory ({exit_cmd})"
+                ),
             });
             return steps;
         }
@@ -8231,22 +8951,33 @@ mod tests {
         cfg.artifact_datron1281.run_selfcal_before = true;
         cfg.artifact_datron1281.cal_100_ohm_enabled = true;
         cfg.artifact_datron1281.cal_acv_10v_enabled = true;
+        cfg.artifact_datron1281.run_source_cal = true;
 
         let steps = simulate_adjustment_plan(&cfg);
-        assert!(steps.len() >= 8);
+        assert!(steps.len() >= 10);
         assert!(steps
             .iter()
             .any(|s| s.meter_commands.iter().any(|c| c == "*CAL?")));
         assert!(steps
             .iter()
-            .any(|s| s.meter_commands.iter().any(|c| c == "ZERO?")));
+            .any(|s| s.meter_commands.iter().any(|c| c == "CAL?")));
         assert!(steps.iter().any(|s| s
             .meter_commands
             .iter()
-            .any(|c| c == "ENBCAL EXT,<PASSNUMBER>")));
+            .any(|c| c.starts_with("CAL? -1.000000000E1"))));
         assert!(steps
             .iter()
-            .any(|s| s.meter_commands.iter().any(|c| c == "ENBCAL OFF")));
+            .any(|s| s.meter_commands.iter().any(|c| c.contains("TFER_ON"))));
+        assert!(steps
+            .iter()
+            .any(|s| s.meter_commands.iter().any(|c| c == "SRCE_CAL?")));
+        assert!(steps.iter().any(|s| s
+            .meter_commands
+            .iter()
+            .any(|c| c == "ENBCAL EXTNL,<PASSNUMBER>")));
+        assert!(steps
+            .iter()
+            .any(|s| s.meter_commands.iter().any(|c| c == "EXITCAL")));
         assert!(steps.iter().all(|s| !s.group.contains("3458A")));
 
         // Unsupported DMM produces a clear non-3458A informational preview

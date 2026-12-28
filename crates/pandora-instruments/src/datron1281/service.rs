@@ -8,20 +8,21 @@ use std::time::Duration;
 /// Calibration unlock scope for the Datron 1281 `ENBCAL` command.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Datron1281CalScope {
-    /// Internal Selfcal (`ENBCAL SELF,<pass>` -> `*CAL?`).
+    /// Internal Selfcal (`ENBCAL SELF[,<pass>]` -> `*CAL?`).
     SelfCal,
-    /// External standard calibration (`ENBCAL EXT,<pass>` -> `ZERO?`, `CAL <val>`).
+    /// External standard calibration & source characterization (`ENBCAL EXTNL[,<pass>]` -> `CAL?`, `SRCE_CAL?`).
+    #[serde(alias = "All")]
     External,
-    /// Both internal Selfcal and external calibration (`ENBCAL ALL,<pass>`).
-    All,
+    /// Special calibration scope (`ENBCAL SPECIAL[,<pass>]` -> `CLRMEM SELF`, `CHSE?`).
+    Special,
 }
 
 impl Datron1281CalScope {
     pub const fn token(self) -> &'static str {
         match self {
             Self::SelfCal => "SELF",
-            Self::External => "EXT",
-            Self::All => "ALL",
+            Self::External => "EXTNL",
+            Self::Special => "SPECIAL",
         }
     }
 }
@@ -82,8 +83,9 @@ impl Datron1281Driver {
         Ok(())
     }
 
-    /// Unlocks Datron 1281 calibration memory (`ENBCAL <SELF|EXT|ALL>,<passnumber>`).
+    /// Unlocks Datron 1281 calibration memory (`ENBCAL <SELF|EXTNL|SPECIAL>[,<passnumber>]`).
     ///
+    /// Passnumber (`0..=999999`) is optional unless `LOCK NUM_ON` is enabled on the instrument.
     /// Requires the rear-panel `CAL ENABLE` key/switch to be set to `ENABLE` and the session
     /// to be opened with `WriteGateMode::MeterDatron1281CalUnlocked`.
     pub fn enable_calibration(
@@ -92,13 +94,17 @@ impl Datron1281Driver {
         passnumber: &str,
     ) -> Result<(), Datron1281Error> {
         let pass = passnumber.trim();
-        if pass.is_empty() || !pass.chars().all(|c| c.is_ascii_alphanumeric()) {
-            return Err(Datron1281Error::InvalidParameter(
-                "Datron 1281 ENBCAL passnumber must be non-empty alphanumeric (default 1281)"
-                    .into(),
-            ));
-        }
-        let cmd = format!("ENBCAL {},{}", scope.token(), pass);
+        let cmd = if pass.is_empty() {
+            format!("ENBCAL {}", scope.token())
+        } else {
+            if !pass.chars().all(|c| c.is_ascii_digit()) || pass.len() > 6 {
+                return Err(Datron1281Error::InvalidParameter(
+                    "Datron 1281 ENBCAL passnumber must be empty or 1-6 numeric digits (0..999999)"
+                        .into(),
+                ));
+            }
+            format!("ENBCAL {},{}", scope.token(), pass)
+        };
         self.link.write(&cmd, self.io_timeout)?;
         let errors = self.drain_errors().unwrap_or_default();
         if !errors.is_empty() {
@@ -107,10 +113,77 @@ impl Datron1281Driver {
         Ok(())
     }
 
-    /// Re-locks Datron 1281 calibration memory (`ENBCAL OFF`).
-    pub fn disable_calibration(&mut self) -> Result<(), Datron1281Error> {
-        self.link.write("ENBCAL OFF", self.io_timeout)?;
+    /// Exits Datron 1281 calibration mode and optionally stamps an 8-character calibration date
+    /// (`EXITCAL` or `EXITCAL "<date>"`).
+    pub fn exit_calibration(&mut self, date_stamp: Option<&str>) -> Result<(), Datron1281Error> {
+        let cmd = match date_stamp.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(stamp) => {
+                let sanitized: String = stamp
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '.' | ' '))
+                    .take(8)
+                    .collect();
+                if sanitized.is_empty() {
+                    "EXITCAL".to_string()
+                } else {
+                    format!("EXITCAL \"{sanitized}\"")
+                }
+            }
+            None => "EXITCAL".to_string(),
+        };
+        self.link.write(&cmd, self.io_timeout)?;
         Ok(())
+    }
+
+    /// Re-locks Datron 1281 calibration memory (`EXITCAL`).
+    pub fn disable_calibration(&mut self) -> Result<(), Datron1281Error> {
+        self.exit_calibration(None)
+    }
+
+    /// Queries the Datron 1281 external calibration due date string (`EXT_DUE?`).
+    pub fn query_ext_due(&mut self) -> Result<String, Datron1281Error> {
+        let raw = self.link.query("EXT_DUE?", self.io_timeout)?;
+        Ok(raw.trim().trim_matches('"').to_string())
+    }
+
+    /// Clears internal Selfcal memory (`CLRMEM SELF`) under `ENBCAL SPECIAL`.
+    pub fn clear_selfcal_memory(&mut self) -> Result<(), Datron1281Error> {
+        self.link.write("CLRMEM SELF", self.io_timeout)?;
+        let errors = self.drain_errors().unwrap_or_default();
+        if !errors.is_empty() {
+            return Err(Datron1281Error::Errors(errors));
+        }
+        Ok(())
+    }
+
+    /// Runs Datron 1281 internal source characterization (`SRCE_CAL?`) under `ENBCAL EXTNL`.
+    /// Typically takes ~10-12 minutes on real hardware; uses a 15-minute I/O timeout.
+    pub fn run_source_cal(&mut self) -> Result<Datron1281CalStepResult, Datron1281Error> {
+        let tmo = if self.is_simulated_endpoint() {
+            Duration::from_secs(5)
+        } else {
+            self.io_timeout.max(Duration::from_secs(900))
+        };
+        let raw = self.link.query("SRCE_CAL?", tmo)?;
+        let code = raw.trim().parse::<i32>().unwrap_or(-1);
+        let errors = self.drain_errors().unwrap_or_default();
+        let passed = code == 0 && errors.is_empty();
+        if !passed {
+            if !errors.is_empty() {
+                return Err(Datron1281Error::Errors(errors));
+            }
+            return Err(Datron1281Error::Parse(format!(
+                "Datron 1281 SRCE_CAL? returned non-zero status `{}`",
+                raw.trim()
+            )));
+        }
+        Ok(Datron1281CalStepResult {
+            passed,
+            code,
+            raw_reply: raw.trim().to_string(),
+            errors,
+            timestamp: Utc::now(),
+        })
     }
 
     /// Executes Datron 1281 internal Selfcal (`*CAL?`) and drains the error queue.
@@ -144,20 +217,48 @@ impl Datron1281Driver {
         })
     }
 
-    /// Executes Datron 1281 external 4-wire zero calibration (`INPUT <terminal>` then `ZERO?`).
+    /// Executes a Datron 1281 external calibration zero point (`<setup_cmd>`, then `CAL?`).
     ///
-    /// Requires `ENBCAL EXT,<pass>` (or `ALL`) and a low-thermal 4-wire short connected to `terminal`.
-    pub fn run_external_zero(
+    /// Requires `ENBCAL EXTNL` and a low-thermal short (or open circuit for DCI) applied to the
+    /// active input terminals. Do NOT use `ZERO?` while calibration is enabled.
+    pub fn run_external_cal_zero(
         &mut self,
-        terminal: Datron1281InputTerminal,
+        setup_cmd: &str,
     ) -> Result<Datron1281CalStepResult, Datron1281Error> {
-        self.set_input_terminal(terminal)?;
+        self.run_external_cal_point(setup_cmd, None)
+    }
+
+    /// Executes a Datron 1281 external calibration step (`<setup_cmd>`, then `CAL?` or `CAL? <val>`).
+    ///
+    /// Supports both positive and negative signed values (`-2.0e9 ..= +2.0e9`) for DCV/DCI polarity
+    /// points, as well as `None` (bare `CAL?`) for nominal zero points.
+    pub fn run_external_cal_point(
+        &mut self,
+        setup_cmd: &str,
+        certified_value: Option<f64>,
+    ) -> Result<Datron1281CalStepResult, Datron1281Error> {
+        let cal_cmd = match certified_value {
+            None => "CAL?".to_string(),
+            Some(v) => {
+                if !v.is_finite() || v.abs() > 2.0e9 {
+                    return Err(Datron1281Error::InvalidParameter(format!(
+                        "certified standard value `{v}` is outside valid Datron 1281 range"
+                    )));
+                }
+                if v == 0.0 {
+                    "CAL?".to_string()
+                } else {
+                    format!("CAL? {v:.9E}")
+                }
+            }
+        };
+        self.link.write(setup_cmd, self.io_timeout)?;
         let tmo = if self.is_simulated_endpoint() {
             Duration::from_secs(5)
         } else {
             self.io_timeout.max(Duration::from_secs(300))
         };
-        let raw = self.link.query("ZERO?", tmo)?;
+        let raw = self.link.query(&cal_cmd, tmo)?;
         let code = raw.trim().parse::<i32>().unwrap_or(-1);
         let errors = self.drain_errors().unwrap_or_default();
         let passed = code == 0 && errors.is_empty();
@@ -166,8 +267,7 @@ impl Datron1281Driver {
                 return Err(Datron1281Error::Errors(errors));
             }
             return Err(Datron1281Error::Parse(format!(
-                "Datron 1281 ZERO? on {:?} returned non-zero status `{}`",
-                terminal,
+                "Datron 1281 `{cal_cmd}` returned non-zero status `{}`",
                 raw.trim()
             )));
         }
@@ -180,39 +280,21 @@ impl Datron1281Driver {
         })
     }
 
-    /// Executes a Datron 1281 external standard calibration point (`<setup_cmd>`, then `CAL <val>`).
-    ///
-    /// Requires `ENBCAL EXT,<pass>` (or `ALL`) and the certified external standard applied to the
-    /// active input terminals.
+    /// Executes Datron 1281 external 4-wire zero calibration on `terminal` using `CAL?`.
+    pub fn run_external_zero(
+        &mut self,
+        terminal: Datron1281InputTerminal,
+    ) -> Result<Datron1281CalStepResult, Datron1281Error> {
+        self.set_input_terminal(terminal)?;
+        self.run_external_cal_zero("DCV 0.1,RESL7,FAST_OFF,FILT_ON")
+    }
+
+    /// Executes a Datron 1281 external standard calibration point (`<setup_cmd>`, then `CAL? <val>`).
     pub fn run_external_standard_cal(
         &mut self,
         setup_cmd: &str,
         certified_value: f64,
     ) -> Result<Datron1281CalStepResult, Datron1281Error> {
-        if !certified_value.is_finite() || certified_value <= 0.0 || certified_value > 2.0e9 {
-            return Err(Datron1281Error::InvalidParameter(format!(
-                "certified standard value `{certified_value}` is outside valid Datron 1281 range"
-            )));
-        }
-        self.link.write(setup_cmd, self.io_timeout)?;
-        let cal_cmd = format!("CAL {certified_value:.9E}");
-        let tmo = if self.is_simulated_endpoint() {
-            Duration::from_secs(5)
-        } else {
-            self.io_timeout.max(Duration::from_secs(300))
-        };
-        self.link.write(&cal_cmd, tmo)?;
-        let _ = self.link.query("*OPC?", tmo);
-        let errors = self.drain_errors().unwrap_or_default();
-        if !errors.is_empty() {
-            return Err(Datron1281Error::Errors(errors));
-        }
-        Ok(Datron1281CalStepResult {
-            passed: true,
-            code: 0,
-            raw_reply: "0".to_string(),
-            errors,
-            timestamp: Utc::now(),
-        })
+        self.run_external_cal_point(setup_cmd, Some(certified_value))
     }
 }

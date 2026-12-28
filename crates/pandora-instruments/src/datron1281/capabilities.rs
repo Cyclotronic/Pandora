@@ -11,17 +11,17 @@ pub const DATRON1281_DEFAULT_GPIB_PAD: u8 = 16;
 /// Maximum rated DC voltage input HI to LO (`±1000 V` DC).
 pub const DATRON1281_MAX_DCV_VOLTS: f64 = 1000.0;
 
-/// Maximum rated AC RMS voltage input HI to LO (`1000 V rms`, `1414 V peak`, `2×10^7 V·Hz`).
+/// Maximum rated AC RMS voltage input HI to LO (`1000 V rms`, `1414 V peak`, `3×10^7 V·Hz`).
 pub const DATRON1281_MAX_ACV_RMS_V: f64 = 1000.0;
 
-/// Maximum rated AC voltage × frequency product (`2 × 10^7 V·Hz`).
-pub const DATRON1281_MAX_ACV_VOLT_HZ: f64 = 2.0e7;
+/// Maximum rated AC voltage × frequency product (`3 × 10^7 V·Hz`).
+pub const DATRON1281_MAX_ACV_VOLT_HZ: f64 = 3.0e7;
 
 /// Maximum rated direct current input (`1 A` fused).
 pub const DATRON1281_MAX_CURRENT_A: f64 = 1.0;
 
 /// Maximum resistance range supporting True-Ohms (thermal EMF offset compensation).
-pub const DATRON1281_MAX_TRUE_OHMS: f64 = 10e3;
+pub const DATRON1281_MAX_TRUE_OHMS: f64 = 100e3;
 
 /// Threshold above which an ASCII reading is treated as an instrument overload
 /// (Datron 1281 returns `±199.999999E+33` / `±2e35`, SCPI `+9.9E37`, or `OVLD`).
@@ -58,12 +58,13 @@ pub const DATRON1281_OHM_RANGES: &[(f64, &str)] = &[
     (1e9, "1 GΩ"),
 ];
 
-/// Datron 1281 True-Ohms (offset-compensated) ranges (`10 Ω` through `10 kΩ`, Option 20).
+/// Datron 1281 True-Ohms (offset-compensated) ranges (`10 Ω` through `100 kΩ`, Option 20).
 pub const DATRON1281_TRUE_OHM_RANGES: &[(f64, &str)] = &[
     (10.0, "10 Ω"),
     (100.0, "100 Ω"),
     (1e3, "1 kΩ"),
     (10e3, "10 kΩ"),
+    (100e3, "100 kΩ"),
 ];
 
 /// Datron 1281 DC current ranges (`100 µA` through `1 A`, Options 20 & 30).
@@ -638,7 +639,7 @@ pub fn validate_input_limits(
         }
         Datron1281Function::TrueOhms if mag > DATRON1281_MAX_TRUE_OHMS * 2.0 => {
             return Err(Datron1281Error::InvalidParameter(format!(
-                "{mag} Ω exceeds Datron 1281 True-Ohms range ceiling (10 kΩ range)"
+                "{mag} Ω exceeds Datron 1281 True-Ohms range ceiling (100 kΩ range)"
             )));
         }
         _ => {}

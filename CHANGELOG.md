@@ -4,6 +4,24 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.24] - 2026-12-28
+
+### Added
+- **Datron / Wavetek 1281 Full Per-Function / Per-Range External Calibration Matrix & Standalone Selfcal (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added a pre-start stimulus mode selector (**Calibrator-Driven** via Fluke 57xx / Datron 4808 with automatic manual-gate fallback for external-only standards, or **Semi-Manual** with operator confirmation gates per point).
+  - Implemented full per-function, per-range Datron 1281 external calibration coverage with user-editable exact target values: **DCV** (5 ranges × Zero / +FR / -FR, nominal 100% FR defaults), **ACV** (5 ranges × LF 1 kHz Zero / LF FR / optional HF 60 kHz & 30 kHz flatness with `TFER_ON` and `1000 V @ 1 kHz` LF / `500 V @ 30 kHz` HF defaults), **Normal Ohms 4W** (`100 Ω..10 MΩ`), **TruΩ** (`10 Ω` default plus optional `100 Ω..100 kΩ` checkbox), **HiΩ** (`100 MΩ`, `1 GΩ` via `HI_OHMS ...,FILT_ON,RESL6,FWR`), **DCI** (5 ranges × Zero / +FR / -FR on AUX terminals), and **ACI** (5 ranges × LF 300 Hz Zero / LF FR / optional 5 kHz HF on AUX terminals).
+  - Added optional post-external **Clear Selfcal Memory** (`ENBCAL SPECIAL` -> `CLRMEM SELF`, explicit unchecked opt-in), **Internal Source Characterization** (`ENBCAL EXTNL` -> `SRCE_CAL?`), **Post-Adjustment Selfcal** (`ENBCAL SELF` -> `*CAL?`), and quoted 8-character **`EXITCAL "<date>"`** commit/lock support.
+  - Added standalone **Run Selfcal (`*CAL?`)** and **`SELFCORR ON` / `SELFCORR OFF`** controls directly in **Service & Backups** and the **Adjustments** toolbar without requiring the full adjustment unlock password.
+- **Measurements International Model 6010B DCC Resistance Bridge Integration (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added a clean-room IEEE-488 GPIB driver (`Mil6010bDriver`), write-gate allowlist, and simulated bench responder for the **MIL 6010B** Direct Current Comparator (DCC) Resistance Bridge (`S`, `Q`, `I`, `T`, `A`, `B`, `M`, `J`, `L`), supporting ratio (`Rx/Rs`) and direct resistance acquisition with live rolling mean, median, stddev, min, and max statistics in Ohms and ppm.
+  - Added a dedicated **DCC Bridge (6010B)** left-rail workspace tab with full endpoint setup, parameter controls, live readout bezel, sample table, and CSV export.
+  - Added an **Options** drawer toggle (**"Also expose MIL 6010B as Resistance Reference in Main Sequencer"**) so users can A/B test both the dedicated DCC Bridge tab and Main Sequencer integration within a single binary.
+
+### Fixed
+- **Datron 1281 Calibration Protocol & Capability Limits (`pandora-instruments`, `pandora-transport`)**:
+  - Corrected `ENBCAL` scopes to `SELF`, `EXTNL`, and `SPECIAL` with optional passnumber (`0..999999`), switched external calibration zero/gain steps to query-form `CAL?` / `CAL? <exact_value>` (supporting negative DCV/DCI polarity points and eliminating invalid `ZERO?` calls while calibration is enabled), and replaced invalid `ENBCAL OFF` with `EXITCAL` / `EXITCAL "<date>"`.
+  - Fixed `HI_OHMS` command syntax (omitting unsupported `FAST_OFF` and emitting `FWR`/`TWR`), routed `10 MΩ` via `OHMS 1E7,...` and `100 MΩ`/`1 GΩ` via `HI_OHMS`, updated `DATRON1281_MAX_ACV_VOLT_HZ` to `3.0e7 V·Hz`, and extended `DATRON1281_MAX_TRUE_OHMS` / `DATRON1281_TRUE_OHM_RANGES` to `100 kΩ`.
+
 ## [0.7.23] - 2026-12-28
 
 ### Fixed

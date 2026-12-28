@@ -355,6 +355,19 @@ impl OptionsDrawerPanel {
                             }
                         });
                 });
+                ui.add_space(5.0);
+                if ui
+                    .checkbox(
+                        &mut app.config.mil6010b_in_main_sequencer,
+                        "Also expose MIL 6010B as Resistance Reference in Main Sequencer",
+                    )
+                    .on_hover_text(
+                        "Option A A/B UI toggle: keeps the dedicated DCC Bridge tab active while also exposing MIL 6010B controls inside the Main Sequencer workflow.",
+                    )
+                    .changed()
+                {
+                    app.persist_local_state();
+                }
             }
 
             ui.add_space(6.0);
@@ -1173,8 +1186,8 @@ mod tests {
         app.service_status_queried_once = true;
         assert_eq!(
             crate::WorkspaceTab::ALL_CALIBRATOR.len(),
-            11,
-            "duplicate Web & OS Service workspace tab must be removed"
+            12,
+            "calibrator tabs include the dedicated MIL 6010B DCC Bridge tab without duplicate Web & OS Service tab"
         );
         assert!(!app.options_drawer_open);
         app.open_web_and_service_tab();

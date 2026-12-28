@@ -347,6 +347,7 @@ pub struct SimBench {
     pub keithley182: SimKeithley182State,
     pub keithley2182: SimKeithley2182State,
     pub siglent_sdm3065x: SimSiglentSdm3065xState,
+    pub mil6010b: SimMil6010bState,
 }
 
 impl Default for SimBench {
@@ -383,6 +384,7 @@ impl SimBench {
             keithley182: SimKeithley182State::new(seed ^ 0x0182_BBBB_6666_0051),
             keithley2182: SimKeithley2182State::new(seed ^ 0x2182_AAAA_5555_0063),
             siglent_sdm3065x: SimSiglentSdm3065xState::new(seed ^ 0x3065_CCCC_1111_0077),
+            mil6010b: SimMil6010bState::new(seed ^ 0x6010_BBBB_2222_0099),
         }
     }
 
@@ -4599,6 +4601,17 @@ impl SimSession {
         t.contains("SDM3065") || t.contains("3065X")
     }
 
+    fn is_mil6010b(&self) -> bool {
+        if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
+            let p = profile.to_ascii_uppercase();
+            if p.contains("6010") || p.contains("DCC") {
+                return true;
+            }
+        }
+        let t = self.target_name.to_ascii_uppercase();
+        t.contains("6010") || t.contains("DCC")
+    }
+
     fn is_datron(&self) -> bool {
         if self.is_datron1271()
             || self.is_datron1281()
@@ -4610,6 +4623,7 @@ impl SimSession {
             || self.is_keithley182()
             || self.is_keithley2182()
             || self.is_siglent_sdm3065x()
+            || self.is_mil6010b()
         {
             return false;
         }
@@ -4648,6 +4662,7 @@ impl SimSession {
             || self.is_keithley182()
             || self.is_keithley2182()
             || self.is_siglent_sdm3065x()
+            || self.is_mil6010b()
             || self.is_5790a()
         {
             return false;
@@ -4877,6 +4892,8 @@ impl GpibSession for SimSession {
                     (None, 0.0)
                 };
                 b.siglent_sdm3065x.process_commands(cmd, src_val, src_freq);
+            } else if self.is_mil6010b() {
+                b.mil6010b.process_command(cmd);
             } else if self.is_datron() {
                 b.datron.handle_command_chain(cmd);
             } else if self.is_5790a() {
@@ -4952,6 +4969,8 @@ impl GpibSession for SimSession {
                 b.keithley2182.tx_queue.pop_front()
             } else if self.is_siglent_sdm3065x() {
                 b.siglent_sdm3065x.tx_queue.pop_front()
+            } else if self.is_mil6010b() {
+                b.mil6010b.next_reply()
             } else if self.is_datron() {
                 b.datron.tx_queue.pop_front()
             } else if self.is_5790a() {
@@ -5062,6 +5081,12 @@ impl GpibSession for SimSession {
                 } else {
                     0x90
                 }
+            } else if self.is_mil6010b() {
+                if b.mil6010b.measuring || !b.mil6010b.tx_queue.is_empty() {
+                    0x40
+                } else {
+                    0x00
+                }
             } else if self.is_datron() {
                 b.datron.stb_byte()
             } else if self.is_5790a() {
@@ -5117,6 +5142,9 @@ impl GpibSession for SimSession {
                 b.keithley2182.tx_queue.clear();
             } else if self.is_siglent_sdm3065x() {
                 b.siglent_sdm3065x.tx_queue.clear();
+            } else if self.is_mil6010b() {
+                b.mil6010b.tx_queue.clear();
+                b.mil6010b.measuring = false;
             } else if self.is_datron() {
                 b.datron.clear_io();
             } else if self.is_5790a() {
@@ -6108,18 +6136,40 @@ impl SimDatron1271State {
                 ));
             } else if let Some(arg) = up.strip_prefix("SELFCORR ") {
                 self.selfcorr = arg.trim() == "ON" || arg.trim() == "1";
+            } else if up == "EXT_DUE?" {
+                self.tx_queue
+                    .push_back(SimReply::Message("\"12/28/27\"".to_string()));
             } else if let Some(arg) = up.strip_prefix("ENBCAL ") {
                 let scope = arg.split(',').next().unwrap_or("").trim();
-                if scope == "OFF" {
-                    self.cal_enabled_scope = None;
-                } else if matches!(scope, "SELF" | "EXT" | "ALL") {
+                if matches!(scope, "SELF" | "EXTNL" | "SPECIAL") {
                     self.cal_enabled_scope = Some(scope.to_string());
                 } else {
                     self.errors
                         .push_back((102, format!("Invalid ENBCAL scope: {scope}")));
                 }
+            } else if up == "EXITCAL" || up.starts_with("EXITCAL ") {
+                self.cal_enabled_scope = None;
+            } else if up == "CLRMEM SELF" {
+                if self.cal_enabled_scope.as_deref() == Some("SPECIAL") {
+                    self.selfcal_count = 0;
+                } else {
+                    self.errors.push_back((
+                        503,
+                        "Special cal not enabled (ENBCAL SPECIAL required)".to_string(),
+                    ));
+                }
+            } else if up == "SRCE_CAL?" {
+                if self.cal_enabled_scope.as_deref() == Some("EXTNL") {
+                    self.tx_queue.push_back(SimReply::Message("0".to_string()));
+                } else {
+                    self.errors.push_back((
+                        502,
+                        "External cal not enabled (ENBCAL EXTNL required)".to_string(),
+                    ));
+                    self.tx_queue.push_back(SimReply::Message("1".to_string()));
+                }
             } else if up == "*CAL?" {
-                if matches!(self.cal_enabled_scope.as_deref(), Some("SELF" | "ALL")) {
+                if self.cal_enabled_scope.as_deref() == Some("SELF") {
                     self.selfcal_count += 1;
                     self.tx_queue.push_back(SimReply::Message("0".to_string()));
                 } else {
@@ -6129,30 +6179,27 @@ impl SimDatron1271State {
                     ));
                     self.tx_queue.push_back(SimReply::Message("1".to_string()));
                 }
-            } else if up == "ZERO?" {
-                if matches!(self.cal_enabled_scope.as_deref(), Some("EXT" | "ALL")) {
-                    self.zero_count += 1;
-                    self.tx_queue.push_back(SimReply::Message("0".to_string()));
-                } else {
-                    self.errors.push_back((
-                        502,
-                        "External cal not enabled (ENBCAL EXT required)".to_string(),
-                    ));
-                    self.tx_queue.push_back(SimReply::Message("1".to_string()));
-                }
-            } else if let Some(arg) = up.strip_prefix("CAL ") {
-                if matches!(self.cal_enabled_scope.as_deref(), Some("EXT" | "ALL")) {
-                    if let Ok(v) = arg.trim().parse::<f64>() {
+            } else if up == "CAL?" || up.starts_with("CAL? ") {
+                if self.cal_enabled_scope.as_deref() == Some("EXTNL") {
+                    let arg = up.strip_prefix("CAL?").unwrap_or("").trim();
+                    if arg.is_empty() {
+                        self.zero_count += 1;
+                        self.last_cal_value = Some(0.0);
+                        self.tx_queue.push_back(SimReply::Message("0".to_string()));
+                    } else if let Ok(v) = arg.parse::<f64>() {
                         self.last_cal_value = Some(v);
+                        self.tx_queue.push_back(SimReply::Message("0".to_string()));
                     } else {
                         self.errors
-                            .push_back((104, format!("Invalid CAL value: {}", arg.trim())));
+                            .push_back((104, format!("Invalid CAL? value: {arg}")));
+                        self.tx_queue.push_back(SimReply::Message("1".to_string()));
                     }
                 } else {
                     self.errors.push_back((
                         502,
-                        "External cal not enabled (ENBCAL EXT required)".to_string(),
+                        "External cal not enabled (ENBCAL EXTNL required)".to_string(),
                     ));
+                    self.tx_queue.push_back(SimReply::Message("1".to_string()));
                 }
             } else if up == "X?" || up == "RDG?" {
                 let base = source_val.unwrap_or(0.0);
@@ -6419,18 +6466,40 @@ impl SimDatron1281State {
                 ));
             } else if let Some(arg) = up.strip_prefix("SELFCORR ") {
                 self.selfcorr = arg.trim() == "ON" || arg.trim() == "1";
+            } else if up == "EXT_DUE?" {
+                self.tx_queue
+                    .push_back(SimReply::Message("\"12/28/27\"".to_string()));
             } else if let Some(arg) = up.strip_prefix("ENBCAL ") {
                 let scope = arg.split(',').next().unwrap_or("").trim();
-                if scope == "OFF" {
-                    self.cal_enabled_scope = None;
-                } else if matches!(scope, "SELF" | "EXT" | "ALL") {
+                if matches!(scope, "SELF" | "EXTNL" | "SPECIAL") {
                     self.cal_enabled_scope = Some(scope.to_string());
                 } else {
                     self.errors
                         .push_back((102, format!("Invalid ENBCAL scope: {scope}")));
                 }
+            } else if up == "EXITCAL" || up.starts_with("EXITCAL ") {
+                self.cal_enabled_scope = None;
+            } else if up == "CLRMEM SELF" {
+                if self.cal_enabled_scope.as_deref() == Some("SPECIAL") {
+                    self.selfcal_count = 0;
+                } else {
+                    self.errors.push_back((
+                        503,
+                        "Special cal not enabled (ENBCAL SPECIAL required)".to_string(),
+                    ));
+                }
+            } else if up == "SRCE_CAL?" {
+                if self.cal_enabled_scope.as_deref() == Some("EXTNL") {
+                    self.tx_queue.push_back(SimReply::Message("0".to_string()));
+                } else {
+                    self.errors.push_back((
+                        502,
+                        "External cal not enabled (ENBCAL EXTNL required)".to_string(),
+                    ));
+                    self.tx_queue.push_back(SimReply::Message("1".to_string()));
+                }
             } else if up == "*CAL?" {
-                if matches!(self.cal_enabled_scope.as_deref(), Some("SELF" | "ALL")) {
+                if self.cal_enabled_scope.as_deref() == Some("SELF") {
                     self.selfcal_count += 1;
                     self.tx_queue.push_back(SimReply::Message("0".to_string()));
                 } else {
@@ -6440,30 +6509,27 @@ impl SimDatron1281State {
                     ));
                     self.tx_queue.push_back(SimReply::Message("1".to_string()));
                 }
-            } else if up == "ZERO?" {
-                if matches!(self.cal_enabled_scope.as_deref(), Some("EXT" | "ALL")) {
-                    self.zero_count += 1;
-                    self.tx_queue.push_back(SimReply::Message("0".to_string()));
-                } else {
-                    self.errors.push_back((
-                        502,
-                        "External cal not enabled (ENBCAL EXT required)".to_string(),
-                    ));
-                    self.tx_queue.push_back(SimReply::Message("1".to_string()));
-                }
-            } else if let Some(arg) = up.strip_prefix("CAL ") {
-                if matches!(self.cal_enabled_scope.as_deref(), Some("EXT" | "ALL")) {
-                    if let Ok(v) = arg.trim().parse::<f64>() {
+            } else if up == "CAL?" || up.starts_with("CAL? ") {
+                if self.cal_enabled_scope.as_deref() == Some("EXTNL") {
+                    let arg = up.strip_prefix("CAL?").unwrap_or("").trim();
+                    if arg.is_empty() {
+                        self.zero_count += 1;
+                        self.last_cal_value = Some(0.0);
+                        self.tx_queue.push_back(SimReply::Message("0".to_string()));
+                    } else if let Ok(v) = arg.parse::<f64>() {
                         self.last_cal_value = Some(v);
+                        self.tx_queue.push_back(SimReply::Message("0".to_string()));
                     } else {
                         self.errors
-                            .push_back((104, format!("Invalid CAL value: {}", arg.trim())));
+                            .push_back((104, format!("Invalid CAL? value: {arg}")));
+                        self.tx_queue.push_back(SimReply::Message("1".to_string()));
                     }
                 } else {
                     self.errors.push_back((
                         502,
-                        "External cal not enabled (ENBCAL EXT required)".to_string(),
+                        "External cal not enabled (ENBCAL EXTNL required)".to_string(),
                     ));
+                    self.tx_queue.push_back(SimReply::Message("1".to_string()));
                 }
             } else if up == "X?" || up == "RDG?" {
                 let base = source_val.unwrap_or(0.0);
@@ -6956,6 +7022,94 @@ impl Sim5790AState {
 // ============================================================================
 // 6. Comprehensive Behavioral Simulation Unit Tests
 // ============================================================================
+
+/// Simulated Measurements International Model 6010B DCC Resistance Bridge.
+pub struct SimMil6010bState {
+    pub standby: bool,
+    pub measuring: bool,
+    pub ix_ma: f64,
+    pub reversal_secs: u32,
+    pub rs_ohms: f64,
+    pub rx_ohms: f64,
+    pub meas_count: u32,
+    pub stat_count: u32,
+    pub rng: SimRng,
+    pub(crate) tx_queue: VecDeque<SimReply>,
+}
+
+impl SimMil6010bState {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            standby: true,
+            measuring: false,
+            ix_ma: 10.0,
+            reversal_secs: 8,
+            rs_ohms: 100.0,
+            rx_ohms: 100.0,
+            meas_count: 10,
+            stat_count: 10,
+            rng: SimRng::new(seed),
+            tx_queue: VecDeque::new(),
+        }
+    }
+
+    pub fn process_command(&mut self, cmd: &str) {
+        let up = cmd.trim().to_ascii_uppercase();
+        if up.is_empty() {
+            return;
+        }
+        if up == "S" {
+            self.standby = true;
+            self.measuring = false;
+            self.tx_queue.clear();
+        } else if up == "L" {
+            self.measuring = false;
+        } else if up == "Q" {
+            let status = if self.standby { "0S00" } else { "0M00" };
+            self.tx_queue
+                .push_back(SimReply::Message(status.to_string()));
+        } else if let Some(rest) = up.strip_prefix('I') {
+            if let Ok(v) = rest.parse::<f64>() {
+                self.ix_ma = v;
+            }
+        } else if let Some(rest) = up.strip_prefix('T') {
+            if let Ok(v) = rest.parse::<u32>() {
+                self.reversal_secs = v;
+            }
+        } else if let Some(rest) = up.strip_prefix('A') {
+            if let Ok(v) = rest.parse::<f64>() {
+                self.rs_ohms = v.max(1e-6);
+            }
+        } else if let Some(rest) = up.strip_prefix('B') {
+            if let Ok(v) = rest.parse::<f64>() {
+                self.rx_ohms = v.max(1e-6);
+            }
+        } else if let Some(rest) = up.strip_prefix('M') {
+            if let Ok(v) = rest.parse::<u32>() {
+                self.meas_count = v.max(1);
+            }
+        } else if let Some(rest) = up.strip_prefix('J') {
+            if let Ok(v) = rest.parse::<u32>() {
+                self.stat_count = v.max(1);
+            }
+            self.standby = false;
+            self.measuring = true;
+        }
+    }
+
+    pub(crate) fn next_reply(&mut self) -> Option<SimReply> {
+        if let Some(r) = self.tx_queue.pop_front() {
+            return Some(r);
+        }
+        if self.measuring {
+            let nominal_ratio = (self.rx_ohms / self.rs_ohms).max(1e-9);
+            // Simulate realistic ~0.15 ppm bridge repeatability + +1.2 ppm offset
+            let ratio = nominal_ratio * (1.0 + 1.2e-6 + self.rng.gauss(0.0, 1.5e-7));
+            return Some(SimReply::Message(format!("R{ratio:.9}")));
+        }
+        None
+    }
+}
 
 #[cfg(test)]
 mod tests {

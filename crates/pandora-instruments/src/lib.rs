@@ -18,6 +18,7 @@ pub mod keithley182;
 pub mod keithley2001;
 pub mod keithley2002;
 pub mod keithley2182;
+pub mod mil6010b;
 pub mod probe;
 pub mod scanner;
 pub mod siglent_sdm3065x;
@@ -137,6 +138,11 @@ pub use keithley2182::{
     Keithley2182ThermalReversalReading, Keithley2182Uncertainty, Keithley2182Variant,
     KEITHLEY2182_CH1_DCV_RANGES_V, KEITHLEY2182_CH1_MAX_INPUT_V, KEITHLEY2182_CH2_DCV_RANGES_V,
     KEITHLEY2182_CH2_MAX_INPUT_V, KEITHLEY2182_DEFAULT_SECURITY_CODE,
+};
+pub use mil6010b::{
+    compute_bridge_values, is_status_standby_busy, parse_measurement_reply as parse_mil6010b_reply,
+    Mil6010bConfig, Mil6010bDriver, Mil6010bError, Mil6010bLiveState, Mil6010bReading,
+    MIL6010B_DEFAULT_GPIB_PAD, MIL6010B_MAX_IX_MA, MIL6010B_MIN_IX_MA,
 };
 pub use pandora_transport::TransportError;
 pub use probe::{

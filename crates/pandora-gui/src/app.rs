@@ -4,9 +4,10 @@
 use crate::panels::{
     ac_flatness::AcFlatnessPanel, cal72_analyzer_ui::compute_deep_for_slot,
     cal72_monitor::Cal72MonitorPanel, calcheck_service::CalCheckAndLinearityWorkspace,
-    config_modal::ConfigModal, connection::ConnectionPanel, gpib_monitor::GpibMonitor,
-    header::HeaderPanel, modals::Modals, options_drawer::OptionsDrawerPanel, plots::PlotsPanel,
-    results::ResultsPanel, sequencer::SequencerPanel, vault::VaultPanel,
+    config_modal::ConfigModal, connection::ConnectionPanel, dcc_bridge::DccBridgePanel,
+    gpib_monitor::GpibMonitor, header::HeaderPanel, modals::Modals,
+    options_drawer::OptionsDrawerPanel, plots::PlotsPanel, results::ResultsPanel,
+    sequencer::SequencerPanel, vault::VaultPanel,
 };
 use crate::presets::{
     LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
@@ -72,11 +73,12 @@ pub enum WorkspaceTab {
     WbvTest = 7,
     Vault = 8,
     DeepCalAnalyzer = 9,
-    GpibMonitor = 10,
+    DccBridge = 10,
+    GpibMonitor = 11,
 }
 
 impl WorkspaceTab {
-    pub const ALL_CALIBRATOR: [Self; 11] = [
+    pub const ALL_CALIBRATOR: [Self; 12] = [
         Self::Connect,
         Self::Workflow,
         Self::TestPointProtocol,
@@ -87,6 +89,7 @@ impl WorkspaceTab {
         Self::WbvTest,
         Self::Vault,
         Self::DeepCalAnalyzer,
+        Self::DccBridge,
         Self::GpibMonitor,
     ];
 }
@@ -176,6 +179,35 @@ impl EndpointFormState {
             vxi11_sad: 0,
             sim_profile: "fluke5720a".to_string(),
             sim_pad: 4,
+            lxi_host: String::new(),
+            lxi_port: default_lxi_raw_port_form(),
+            lxi_terminator: pandora_transport::LxiTerminator::Lf,
+            lxi_vxi11_device: default_lxi_vxi11_device_form(),
+        }
+    }
+
+    pub fn default_mil6010b(sim: bool) -> Self {
+        Self {
+            backend_idx: if sim { 4 } else { 3 },
+            visa_resource: format!(
+                "GPIB0::{}::INSTR",
+                pandora_instruments::MIL6010B_DEFAULT_GPIB_PAD
+            ),
+            prologix_host: "127.0.0.1".to_string(),
+            prologix_port: 1234,
+            prologix_pad: pandora_instruments::MIL6010B_DEFAULT_GPIB_PAD,
+            prologix_sad_enabled: false,
+            prologix_sad: 0,
+            usb_port_name: "COM3".to_string(),
+            usb_baud_rate: 115_200,
+            usb_pad: pandora_instruments::MIL6010B_DEFAULT_GPIB_PAD,
+            vxi11_host: String::new(),
+            vxi11_interface: "gpib0".to_string(),
+            vxi11_pad: pandora_instruments::MIL6010B_DEFAULT_GPIB_PAD,
+            vxi11_sad_enabled: false,
+            vxi11_sad: 0,
+            sim_profile: "mil6010b".to_string(),
+            sim_pad: pandora_instruments::MIL6010B_DEFAULT_GPIB_PAD,
             lxi_host: String::new(),
             lxi_port: default_lxi_raw_port_form(),
             lxi_terminator: pandora_transport::LxiTerminator::Lf,
@@ -709,6 +741,14 @@ pub struct Cal5700App {
     pub last_cal_backup_path: Option<PathBuf>,
     pub last_meter_backup_path: Option<PathBuf>,
     pub last_dmm_self_test: Option<(String, bool, String)>,
+    pub last_d1281_selfcal_status: Option<(bool, String)>,
+    // MIL 6010B DCC Resistance Bridge state
+    pub mil6010b_ep_form: EndpointFormState,
+    pub mil6010b_state: pandora_instruments::Mil6010bLiveState,
+    pub mil6010b_samples: Vec<pandora_instruments::Mil6010bReading>,
+    pub mil6010b_target_samples: usize,
+    pub mil6010b_running: bool,
+    pub mil6010b_last_status: Option<String>,
     pub include_u132_nvram: bool,
     pub diff_left_path: String,
     pub diff_right_path: String,
@@ -1484,6 +1524,13 @@ impl Cal5700App {
             last_cal_backup_path: None,
             last_meter_backup_path: None,
             last_dmm_self_test: None,
+            last_d1281_selfcal_status: None,
+            mil6010b_ep_form: EndpointFormState::default_mil6010b(true),
+            mil6010b_state: pandora_instruments::Mil6010bLiveState::default(),
+            mil6010b_samples: Vec::new(),
+            mil6010b_target_samples: 10,
+            mil6010b_running: false,
+            mil6010b_last_status: None,
             include_u132_nvram: false,
             diff_left_path: String::new(),
             diff_right_path: String::new(),
@@ -5697,7 +5744,7 @@ impl Cal5700App {
             .iter()
             .filter(|p| p.enabled)
             .count();
-        let nav_items: [(WorkspaceTab, &str, Option<String>); 11] = [
+        let nav_items: [(WorkspaceTab, &str, Option<String>); 12] = [
             (
                 WorkspaceTab::Connect,
                 "Bench Connection",
@@ -5775,6 +5822,17 @@ impl Cal5700App {
                 } else {
                     format!("{} S/N", self.deep_cal_analyzer.discovered_stores.len())
                 }),
+            ),
+            (
+                WorkspaceTab::DccBridge,
+                "DCC Bridge (6010B)",
+                if self.mil6010b_running {
+                    Some("RUN".to_string())
+                } else if !self.mil6010b_samples.is_empty() {
+                    Some(format!("{} pts", self.mil6010b_samples.len()))
+                } else {
+                    Some("DCC".to_string())
+                },
             ),
             (
                 WorkspaceTab::GpibMonitor,
@@ -6598,6 +6656,7 @@ impl Cal5700App {
                                     &active_serial,
                                 );
                             }
+                            WorkspaceTab::DccBridge => DccBridgePanel::show(self, ui, &pal),
                             WorkspaceTab::GpibMonitor => GpibMonitor::show(self, ui, &pal),
                         }
                     }
@@ -6815,6 +6874,22 @@ impl Cal5700App {
             }
             EngineEvent::Datron1281State(s) => {
                 self.meter_1281_state = Some(s);
+            }
+            EngineEvent::Datron1281SelfcalCompleted { passed, message } => {
+                self.last_d1281_selfcal_status = Some((passed, message));
+            }
+            EngineEvent::Mil6010bState(s) => {
+                self.mil6010b_state = s;
+            }
+            EngineEvent::Mil6010bSample(rdg) => {
+                self.mil6010b_samples.push(rdg);
+            }
+            EngineEvent::Mil6010bRunFinished {
+                sample_count: _,
+                message,
+            } => {
+                self.mil6010b_running = false;
+                self.mil6010b_last_status = Some(message);
             }
             EngineEvent::Datron4950State(s) => {
                 self.meter_4950_state = Some(s);

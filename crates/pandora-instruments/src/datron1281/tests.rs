@@ -219,7 +219,22 @@ fn builds_high_res_acv_and_ratio_commands() {
         true,
         Datron1281GuardMode::Internal,
     );
-    assert_eq!(hi_ohms, "HI_OHMS 1E8,RESL6,FAST_OFF,FILT_ON");
+    assert_eq!(hi_ohms, "HI_OHMS 1E8,FILT_ON,RESL6,FWR");
+
+    let ten_meg = build_measure_command(
+        Datron1281Function::Resistance4W,
+        Some(10e6),
+        Datron1281Resolution::Res7_5,
+        false,
+        Datron1281Coupling::AcCoupled,
+        Datron1281AcFilterBand::Auto,
+        None,
+        true,
+        false,
+        true,
+        Datron1281GuardMode::Internal,
+    );
+    assert_eq!(ten_meg, "OHMS 1E7,RESL7,FAST_OFF,FILT_ON,FWR");
 
     assert_eq!(
         format_guard_command(Datron1281GuardMode::Internal),
@@ -498,13 +513,23 @@ fn datron1281_selfcal_zero_and_external_standard_cal_sequence() {
         "0,\"No error\"",
         "0,\"No error\"", // drain_errors after *CAL?
         "0,\"No error\"",
-        "0,\"No error\"", // drain_errors after ENBCAL EXT,1281
-        "0",              // ZERO?
+        "0,\"No error\"", // drain_errors after ENBCAL EXTNL,1281
+        "0",              // CAL? (zero)
         "0,\"No error\"",
-        "0,\"No error\"", // drain_errors after ZERO?
-        "1",              // *OPC? after CAL 10V
+        "0,\"No error\"", // drain_errors after CAL? zero
+        "0",              // CAL? +10V
         "0,\"No error\"",
-        "0,\"No error\"", // drain_errors after CAL 10V
+        "0,\"No error\"", // drain_errors after CAL? +10V
+        "0",              // CAL? -10V
+        "0,\"No error\"",
+        "0,\"No error\"", // drain_errors after CAL? -10V
+        "0",              // SRCE_CAL?
+        "0,\"No error\"",
+        "0,\"No error\"", // drain_errors after SRCE_CAL?
+        "0,\"No error\"",
+        "0,\"No error\"", // drain_errors after ENBCAL SPECIAL
+        "0,\"No error\"",
+        "0,\"No error\"", // drain_errors after CLRMEM SELF
     ]);
     let mut drv = Datron1281Driver::new(Box::new(sess));
 
@@ -520,28 +545,44 @@ fn datron1281_selfcal_zero_and_external_standard_cal_sequence() {
         .unwrap();
     assert!(zr.passed);
 
-    let ext = drv
-        .run_external_standard_cal("DCV 10,RESL8,FAST_OFF,FILT_ON", 10.000_012)
+    let ext_pos = drv
+        .run_external_standard_cal("DCV 10,RESL7,FAST_OFF,FILT_ON", 10.000_012)
         .unwrap();
-    assert!(ext.passed);
+    assert!(ext_pos.passed);
 
-    drv.disable_calibration().unwrap();
+    let ext_neg = drv
+        .run_external_standard_cal("DCV 10,RESL7,FAST_OFF,FILT_ON", -10.000_012)
+        .unwrap();
+    assert!(ext_neg.passed);
+
+    let srce = drv.run_source_cal().unwrap();
+    assert!(srce.passed);
+
+    drv.enable_calibration(Datron1281CalScope::Special, "")
+        .unwrap();
+    drv.clear_selfcal_memory().unwrap();
+
+    drv.exit_calibration(Some("122827")).unwrap();
 
     let sent = writes.lock().clone();
     assert!(sent.iter().any(|c| c == "ENBCAL SELF,1281"));
     assert!(sent.iter().any(|c| c == "*CAL?"));
-    assert!(sent.iter().any(|c| c == "ENBCAL EXT,1281"));
+    assert!(sent.iter().any(|c| c == "ENBCAL EXTNL,1281"));
     assert!(sent.iter().any(|c| c == "INPUT FRONT"));
-    assert!(sent.iter().any(|c| c == "ZERO?"));
-    assert!(sent.iter().any(|c| c == "DCV 10,RESL8,FAST_OFF,FILT_ON"));
-    assert!(sent.iter().any(|c| c.starts_with("CAL 1.000001200E1")));
-    assert!(sent.iter().any(|c| c == "ENBCAL OFF"));
+    assert!(sent.iter().any(|c| c == "CAL?"));
+    assert!(sent.iter().any(|c| c == "DCV 10,RESL7,FAST_OFF,FILT_ON"));
+    assert!(sent.iter().any(|c| c.starts_with("CAL? 1.000001200E1")));
+    assert!(sent.iter().any(|c| c.starts_with("CAL? -1.000001200E1")));
+    assert!(sent.iter().any(|c| c == "SRCE_CAL?"));
+    assert!(sent.iter().any(|c| c == "ENBCAL SPECIAL"));
+    assert!(sent.iter().any(|c| c == "CLRMEM SELF"));
+    assert!(sent.iter().any(|c| c == "EXITCAL \"122827\""));
 
-    // Invalid passnumber is rejected before bus I/O
-    assert!(drv
-        .enable_calibration(Datron1281CalScope::SelfCal, "")
-        .is_err());
+    // Invalid passnumber is rejected before bus I/O (empty is allowed when LOCK NUM_OFF)
     assert!(drv
         .enable_calibration(Datron1281CalScope::SelfCal, "1281;BAD")
+        .is_err());
+    assert!(drv
+        .enable_calibration(Datron1281CalScope::SelfCal, "1234567")
         .is_err());
 }

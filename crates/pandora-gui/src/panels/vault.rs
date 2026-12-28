@@ -256,6 +256,84 @@ impl VaultPanel {
                     });
                 }
 
+                if dmm_kind == pandora_core::PrimaryReferenceDmm::Datron1281 {
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Datron 1281 Standalone Selfcal & SELFCORR")
+                            .size(13.0)
+                            .strong(),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        let sc_btn = egui::Button::new(
+                            RichText::new("Run Selfcal (*CAL?)")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.accent);
+                        if ui
+                            .add_enabled(app.config.meter_3458a_enabled, sc_btn)
+                            .on_hover_text(
+                                "Runs ENBCAL SELF -> *CAL? -> EXITCAL -> SELFCORR ON (requires rear-panel CAL ENABLE = ENABLE; no full adjustment password required)",
+                            )
+                            .clicked()
+                        {
+                            app.sync_config_from_forms();
+                            let pass = app.config.artifact_datron1281.passnumber.clone();
+                            let _ = app.channels.cmd_tx.send(
+                                EngineCommand::RunDatron1281StandaloneSelfcal {
+                                    config: Box::new(app.config.clone()),
+                                    passnumber: pass,
+                                    clear_selfcal_memory: false,
+                                    run_source_cal: false,
+                                    enable_selfcorr_after: true,
+                                },
+                            );
+                        }
+                        if ui
+                            .add_enabled(
+                                app.config.meter_3458a_enabled,
+                                egui::Button::new("SELFCORR ON"),
+                            )
+                            .clicked()
+                        {
+                            app.sync_config_from_forms();
+                            let _ =
+                                app.channels
+                                    .cmd_tx
+                                    .send(EngineCommand::SetDatron1281Selfcorr {
+                                        config: Box::new(app.config.clone()),
+                                        enable: true,
+                                    });
+                        }
+                        if ui
+                            .add_enabled(
+                                app.config.meter_3458a_enabled,
+                                egui::Button::new("SELFCORR OFF"),
+                            )
+                            .clicked()
+                        {
+                            app.sync_config_from_forms();
+                            let _ =
+                                app.channels
+                                    .cmd_tx
+                                    .send(EngineCommand::SetDatron1281Selfcorr {
+                                        config: Box::new(app.config.clone()),
+                                        enable: false,
+                                    });
+                        }
+                    });
+                    if let Some((passed, ref msg)) = app.last_d1281_selfcal_status {
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(msg)
+                                .size(11.5)
+                                .color(if passed { pal.good } else { pal.hv_danger }),
+                        );
+                    }
+                }
+
                 if let Some(ref p) = app.last_meter_backup_path {
                     ui.add_space(6.0);
                     ui.label(

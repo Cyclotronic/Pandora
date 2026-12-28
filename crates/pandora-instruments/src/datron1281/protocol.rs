@@ -77,7 +77,7 @@ pub fn build_measure_command(
     let is_hi_ohms = func == Datron1281Function::HighVoltageOhms
         || (func.is_resistance()
             && func != Datron1281Function::TrueOhms
-            && range.is_some_and(|r| r > 2.0e6));
+            && range.is_some_and(|r| r >= 20.0e6));
     let root = if is_hi_ohms {
         "HI_OHMS"
     } else {
@@ -97,17 +97,23 @@ pub fn build_measure_command(
         parts.push(eff_res.command_token().to_string());
         parts.push(acv_coupling.command_token().to_string());
         parts.push(acv_filter.resolve_token(expected_freq_hz).to_string());
-    } else {
-        let max_res = if is_hi_ohms {
-            Datron1281Resolution::Res6_5
-        } else {
-            func.max_resolution()
+    } else if is_hi_ohms {
+        // HI_OHMS syntax: HI_OHMS <range>,FILT_ON|OFF,RESL4..6,FWR|TWR (does not accept FAST_ON/OFF).
+        let eff_res = resolution.clamp_max(Datron1281Resolution::Res6_5);
+        parts.push(if dc_filter_on { "FILT_ON" } else { "FILT_OFF" }.to_string());
+        parts.push(eff_res.command_token().to_string());
+        let use_4w = match func {
+            Datron1281Function::Resistance2W => false,
+            Datron1281Function::Resistance4W | Datron1281Function::HighVoltageOhms => true,
+            _ => four_wire,
         };
-        let eff_res = resolution.clamp_max(max_res);
+        parts.push(if use_4w { "FWR" } else { "TWR" }.to_string());
+    } else {
+        let eff_res = resolution.clamp_max(func.max_resolution());
         parts.push(eff_res.command_token().to_string());
         parts.push(if fast_mode { "FAST_ON" } else { "FAST_OFF" }.to_string());
         parts.push(if dc_filter_on { "FILT_ON" } else { "FILT_OFF" }.to_string());
-        if func.is_resistance() && func != Datron1281Function::TrueOhms && !is_hi_ohms {
+        if func.is_resistance() && func != Datron1281Function::TrueOhms {
             let use_4w = match func {
                 Datron1281Function::Resistance2W => false,
                 Datron1281Function::Resistance4W => true,

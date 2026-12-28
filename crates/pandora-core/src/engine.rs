@@ -3825,6 +3825,37 @@ impl EngineWorker {
             EngineCommand::ClearInterfaces { config } => {
                 self.handle_clear_bus_interfaces(config, None);
             }
+            EngineCommand::RunDatron1281StandaloneSelfcal {
+                config,
+                passnumber,
+                clear_selfcal_memory,
+                run_source_cal,
+                enable_selfcorr_after,
+            } => {
+                self.handle_datron1281_standalone_selfcal(
+                    &config,
+                    &passnumber,
+                    clear_selfcal_memory,
+                    run_source_cal,
+                    enable_selfcorr_after,
+                );
+            }
+            EngineCommand::SetDatron1281Selfcorr { config, enable } => {
+                self.handle_datron1281_set_selfcorr(&config, enable);
+            }
+            EngineCommand::QueryMil6010bStatus { endpoint } => {
+                self.handle_mil6010b_query_status(endpoint);
+            }
+            EngineCommand::StartMil6010bRun {
+                endpoint,
+                bridge_config,
+                target_samples,
+            } => {
+                self.handle_mil6010b_run(endpoint, bridge_config, target_samples);
+            }
+            EngineCommand::StandbyMil6010b { endpoint } => {
+                self.handle_mil6010b_standby(endpoint);
+            }
             EngineCommand::ScanGpibBus {
                 template_endpoint,
                 start_pad,
@@ -8685,12 +8716,14 @@ impl EngineWorker {
         let auto_gate = is_sim && config.auto_confirm_gates_in_sim;
         let d = &config.artifact_datron1281;
         let pass = d.passnumber.trim();
-        if pass.is_empty() || !pass.chars().all(|c| c.is_ascii_alphanumeric()) {
+        if !pass.is_empty() && (!pass.chars().all(|c| c.is_ascii_digit()) || pass.len() > 6) {
             return Err(CampaignAbort::Error(
-                "Datron 1281 ENBCAL passnumber must be non-empty alphanumeric (default 1281)."
+                "Datron 1281 ENBCAL passnumber must be empty or 1-6 numeric digits (0..999999)."
                     .to_string(),
             ));
         }
+        let date_stamp = d.cal_due_date_stamp.trim();
+        let date_stamp_opt = (!date_stamp.is_empty()).then_some(date_stamp);
 
         self.emit_phase(
             Some(CalibrationPhase::Meter3458AArtifactCal),
@@ -8786,6 +8819,225 @@ impl EngineWorker {
             _ => {}
         }
 
+        // Optional Calibrator session when running in Calibrator-Driven mode.
+        enum D1281CalSource {
+            Fluke(Box<Fluke5700Driver>),
+            Datron(Box<dyn pandora_transport::GpibSession>, Duration),
+        }
+        impl D1281CalSource {
+            fn standby(&mut self) {
+                match self {
+                    Self::Fluke(f) => {
+                        let _ = f.standby();
+                    }
+                    Self::Datron(sess, tmo) => {
+                        let mut drv =
+                            pandora_instruments::datron4708::Datron4708Driver::with_timeout(
+                                sess.as_mut(),
+                                *tmo,
+                            );
+                        let _ = drv.standby();
+                    }
+                }
+            }
+            fn source_point(
+                &mut self,
+                func_str: &str,
+                value: f64,
+                freq_hz: f64,
+                is_zero_step: bool,
+            ) -> Result<(), String> {
+                match self {
+                    Self::Fluke(f) => {
+                        let _ = f.standby();
+                        if is_zero_step && matches!(func_str, "DCI" | "ACI") {
+                            return Ok(());
+                        }
+                        let cal_fn = match func_str {
+                            "DCV" => CalFunction::DcVolts,
+                            "ACV" => CalFunction::AcVolts,
+                            "OHMS" | "TRUE_OHMS" | "HI_OHMS" => CalFunction::Resistance4W,
+                            "DCI" => CalFunction::DcCurrent,
+                            "ACI" => CalFunction::AcCurrent,
+                            _ => CalFunction::DcVolts,
+                        };
+                        let ext_sense = matches!(func_str, "OHMS" | "TRUE_OHMS" | "HI_OHMS");
+                        f.program_and_verify_output(
+                            cal_fn,
+                            if is_zero_step { 0.0 } else { value },
+                            freq_hz,
+                            ext_sense,
+                            false,
+                            false,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        f.operate().map_err(|e| e.to_string())?;
+                        Ok(())
+                    }
+                    Self::Datron(sess, tmo) => {
+                        let mut drv =
+                            pandora_instruments::datron4708::Datron4708Driver::with_timeout(
+                                sess.as_mut(),
+                                *tmo,
+                            );
+                        let _ = drv.standby();
+                        if is_zero_step && matches!(func_str, "DCI" | "ACI") {
+                            return Ok(());
+                        }
+                        let mag = value.abs();
+                        let req = match func_str {
+                            "DCV" => {
+                                let r = if mag <= 0.15 {
+                                    4
+                                } else if mag <= 1.5 {
+                                    5
+                                } else if mag <= 15.0 {
+                                    6
+                                } else if mag <= 150.0 {
+                                    7
+                                } else {
+                                    8
+                                };
+                                pandora_instruments::datron4708::DatronOutputRequest::dcv(
+                                    r,
+                                    if is_zero_step { 0.0 } else { value },
+                                    false,
+                                    true,
+                                )
+                            }
+                            "ACV" => {
+                                let r = if mag <= 0.15 {
+                                    4
+                                } else if mag <= 1.5 {
+                                    5
+                                } else if mag <= 15.0 {
+                                    6
+                                } else if mag <= 150.0 {
+                                    7
+                                } else {
+                                    8
+                                };
+                                pandora_instruments::datron4708::DatronOutputRequest::acv(
+                                    r, mag, freq_hz, false, true,
+                                )
+                            }
+                            "DCI" => {
+                                let r = if mag <= 1.5e-4 {
+                                    3
+                                } else if mag <= 1.5e-3 {
+                                    4
+                                } else if mag <= 1.5e-2 {
+                                    5
+                                } else if mag <= 1.5e-1 {
+                                    6
+                                } else {
+                                    7
+                                };
+                                pandora_instruments::datron4708::DatronOutputRequest::dci(
+                                    r, value, true,
+                                )
+                            }
+                            "ACI" => {
+                                let r = if mag <= 1.5e-4 {
+                                    3
+                                } else if mag <= 1.5e-3 {
+                                    4
+                                } else if mag <= 1.5e-2 {
+                                    5
+                                } else if mag <= 1.5e-1 {
+                                    6
+                                } else {
+                                    7
+                                };
+                                pandora_instruments::datron4708::DatronOutputRequest::aci(
+                                    r, mag, freq_hz, true,
+                                )
+                            }
+                            "OHMS" | "TRUE_OHMS" | "HI_OHMS" => {
+                                let (r, card) = if is_zero_step || mag < 5.0 {
+                                    (2, 0)
+                                } else if mag <= 20.0 {
+                                    (2, 1)
+                                } else if mag <= 200.0 {
+                                    (3, 1)
+                                } else if mag <= 2_000.0 {
+                                    (4, 1)
+                                } else if mag <= 20_000.0 {
+                                    (5, 1)
+                                } else if mag <= 200_000.0 {
+                                    (6, 1)
+                                } else if mag <= 2_000_000.0 {
+                                    (7, 1)
+                                } else {
+                                    (8, 1)
+                                };
+                                pandora_instruments::datron4708::DatronOutputRequest::resistance_cardinal(
+                                    r, card == 0, true, true,
+                                )
+                            }
+                            _ => pandora_instruments::datron4708::DatronOutputRequest::dcv(
+                                6, value, false, true,
+                            ),
+                        };
+                        drv.program_and_verify_output(&req)
+                            .map_err(|e| e.to_string())?;
+                        Ok(())
+                    }
+                }
+            }
+        }
+
+        let mut cal_driver: Option<D1281CalSource> = if d.mode
+            == crate::Datron1281AdjustmentMode::CalibratorDriven
+        {
+            let cal_tmo = config.io_timeout();
+            let cal_gate = WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: config.allow_hv_above_100v,
+            };
+            let cal_label = config.calibrator_family.short_label();
+            let cal_tgt = config
+                .calibrator_endpoint
+                .format_bus_target(cal_label, true);
+            match self.hub.open_session_with_timeout(
+                &cal_tgt,
+                config.calibrator_endpoint.clone(),
+                cal_gate,
+                cal_tmo,
+            ) {
+                Ok(sess) => {
+                    let mut drv = match config.calibrator_family {
+                        CalibratorFamily::Datron4808 | CalibratorFamily::Datron4708 => {
+                            D1281CalSource::Datron(sess, cal_tmo)
+                        }
+                        _ => D1281CalSource::Fluke(Box::new(
+                            Fluke5700Driver::new(sess).with_io_timeout(cal_tmo),
+                        )),
+                    };
+                    drv.standby();
+                    self.log(
+                        LogLevel::Info,
+                        format!(
+                            "Datron 1281 Calibrator-Driven mode: connected to {} on {}",
+                            cal_label,
+                            config.calibrator_endpoint.bus_summary()
+                        ),
+                    );
+                    Some(drv)
+                }
+                Err(e) => {
+                    self.log(
+                        LogLevel::Warn,
+                        format!(
+                            "Calibrator connect failed ({e}); falling back to Semi-Manual operator gates for Datron 1281 adjustment."
+                        ),
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let step_res: Result<(), CampaignAbort> = (|| {
             // Optional Pre-Adjustment Selfcal
             if d.run_selfcal_before {
@@ -8793,7 +9045,7 @@ impl EngineWorker {
                 self.emit_phase(
                     Some(CalibrationPhase::Meter3458AArtifactCal),
                     "Running Datron 1281 Pre-Adjustment Selfcal (*CAL?)...",
-                    0.15,
+                    0.12,
                     true,
                 );
                 meter
@@ -8802,6 +9054,7 @@ impl EngineWorker {
                 meter
                     .run_selfcal()
                     .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                let _ = meter.exit_calibration(date_stamp_opt);
                 completed_steps.push("Pre-Adjustment Selfcal (*CAL?)".to_string());
                 self.log(
                     LogLevel::Success,
@@ -8809,20 +9062,9 @@ impl EngineWorker {
                 );
             }
 
-            let any_external = d.zero_front
-                || d.zero_rear_ch_a
-                || d.zero_rear_ch_b
-                || d.cal_10v_enabled
-                || d.cal_10k_enabled
-                || d.cal_10_ohm_enabled
-                || d.cal_100_ohm_enabled
-                || d.cal_1k_ohm_enabled
-                || d.cal_100k_ohm_enabled
-                || d.cal_1m_ohm_enabled
-                || d.cal_10m_ohm_enabled
-                || d.cal_acv_10v_enabled
-                || d.cal_dci_10ma_enabled
-                || d.cal_aci_10ma_enabled;
+            let planned_pts = d.planned_external_points();
+            let any_external =
+                d.zero_front || d.zero_rear_ch_a || d.zero_rear_ch_b || !planned_pts.is_empty();
 
             if any_external {
                 self.check_abort_no_stby()?;
@@ -8831,25 +9073,25 @@ impl EngineWorker {
                     .map_err(|e| CampaignAbort::Error(e.to_string()))?;
             }
 
-            // External 4-wire zero shorts (Front / Rear Ch A / Rear Ch B)
+            // External 4-wire zero shorts (Front / Rear Ch A / Rear Ch B) using CAL?
             for (enabled, ch_idx, term, label) in [
                 (
                     d.zero_front,
                     0u8,
                     Datron1281InputTerminal::Front,
-                    "Front ZERO?",
+                    "Front Short Zero (CAL?)",
                 ),
                 (
                     d.zero_rear_ch_a,
                     1u8,
                     Datron1281InputTerminal::RearChA,
-                    "Rear Ch A ZERO?",
+                    "Rear Ch A Short Zero (CAL?)",
                 ),
                 (
                     d.zero_rear_ch_b,
                     2u8,
                     Datron1281InputTerminal::RearChB,
-                    "Rear Ch B ZERO?",
+                    "Rear Ch B Short Zero (CAL?)",
                 ),
             ] {
                 if !enabled {
@@ -8875,7 +9117,7 @@ impl EngineWorker {
                         self.emit_phase(
                             Some(CalibrationPhase::Meter3458AArtifactCal),
                             &format!("Running Datron 1281 {label}..."),
-                            0.30,
+                            0.20,
                             true,
                         );
                         meter
@@ -8887,200 +9129,235 @@ impl EngineWorker {
                 }
             }
 
-            // 10 V DC External Reference
-            if d.cal_10v_enabled {
+            // Full per-function / per-range external calibration points
+            let total_pts = planned_pts.len().max(1);
+            let mut last_aux_wiring: Option<bool> = None;
+            for (idx, pt) in planned_pts.iter().enumerate() {
                 self.check_abort_no_stby()?;
-                let grp = WiringGroup::MeterDatron1281Artifact10V;
-                let (title, instructions) = describe_wiring_group(grp);
-                match self.await_meter_only_gate(
-                    OperatorGate::WiringChange {
-                        group: grp,
-                        title: format!("{title} ({:+.7} V)", d.exact_10v),
-                        instructions,
-                    },
-                    auto_gate,
-                    self.gate_context(GateCalibrator::NotUsed, false),
-                )? {
-                    GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
-                    GateDecision::SkipStep => {
-                        skipped_steps
-                            .push("10 V DC External Standard (skipped at gate)".to_string());
-                    }
-                    _ => {
-                        self.emit_phase(
-                            Some(CalibrationPhase::Meter3458AArtifactCal),
-                            &format!("Running Datron 1281 10 V DC CAL ({:+.7} V)...", d.exact_10v),
-                            0.45,
-                            true,
-                        );
-                        meter
-                            .set_input_terminal(Datron1281InputTerminal::Front)
-                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                        meter
-                            .run_external_standard_cal("DCV 10,RESL8,FAST_OFF,FILT_ON", d.exact_10v)
-                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                        completed_steps.push(format!("DCV 10 V ({:+.7} V)", d.exact_10v));
-                        self.log(
-                            LogLevel::Success,
-                            format!("Completed Datron 1281 10 V DC CAL ({:+.7} V)", d.exact_10v),
-                        );
-                    }
-                }
-            }
+                let frac = 0.22 + 0.58 * ((idx as f32) / (total_pts as f32));
 
-            // Resistance External Standards (10 kOhm primary + optional decade standards)
-            let ohm_steps: [(bool, &str, &str, f64); 7] = [
-                (
-                    d.cal_10_ohm_enabled,
-                    "10 Ohm",
-                    "OHMS 10,RESL7,FAST_OFF,FILT_OFF,FWR",
-                    d.exact_10_ohm,
-                ),
-                (
-                    d.cal_100_ohm_enabled,
-                    "100 Ohm",
-                    "OHMS 100,RESL7,FAST_OFF,FILT_OFF,FWR",
-                    d.exact_100_ohm,
-                ),
-                (
-                    d.cal_1k_ohm_enabled,
-                    "1 kOhm",
-                    "OHMS 1000,RESL7,FAST_OFF,FILT_OFF,FWR",
-                    d.exact_1k_ohm,
-                ),
-                (
-                    d.cal_10k_enabled,
-                    "10 kOhm",
-                    "OHMS 10000,RESL8,FAST_OFF,FILT_OFF,FWR",
-                    d.exact_10k_ohm,
-                ),
-                (
-                    d.cal_100k_ohm_enabled,
-                    "100 kOhm",
-                    "OHMS 100000,RESL8,FAST_OFF,FILT_OFF,FWR",
-                    d.exact_100k_ohm,
-                ),
-                (
-                    d.cal_1m_ohm_enabled,
-                    "1 MOhm",
-                    "OHMS 1E6,RESL7,FAST_OFF,FILT_OFF,FWR",
-                    d.exact_1m_ohm,
-                ),
-                (
-                    d.cal_10m_ohm_enabled,
-                    "10 MOhm",
-                    "HI_OHMS 1E7,RESL6,FAST_OFF,FILT_OFF",
-                    d.exact_10m_ohm,
-                ),
-            ];
-            for (enabled, nom_lbl, setup_cmd, exact_val) in ohm_steps {
-                if !enabled {
-                    continue;
-                }
-                self.check_abort_no_stby()?;
-                let grp = WiringGroup::MeterDatron1281ArtifactOhms;
-                let (_, instructions) = describe_wiring_group(grp);
-                match self.await_meter_only_gate(
-                    OperatorGate::WiringChange {
-                        group: grp,
-                        title: format!(
-                            "Datron 1281 {nom_lbl} Resistance Standard (CAL {exact_val:.4} Ohm)"
+                if pt.requires_hv && !config.allow_hv_above_100v {
+                    skipped_steps.push(format!(
+                        "{} (skipped: >100 V HV interlock locked)",
+                        pt.point_label
+                    ));
+                    self.log(
+                        LogLevel::Warn,
+                        format!(
+                            "Skipping Datron 1281 {} because >100 V High-Voltage interlock is not authorized.",
+                            pt.point_label
                         ),
-                        instructions,
-                    },
-                    auto_gate,
-                    self.gate_context(GateCalibrator::NotUsed, false),
-                )? {
-                    GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
-                    GateDecision::SkipStep => {
-                        skipped_steps.push(format!("{nom_lbl} Standard (skipped at gate)"));
-                    }
-                    _ => {
-                        self.emit_phase(
-                            Some(CalibrationPhase::Meter3458AArtifactCal),
-                            &format!("Running Datron 1281 {nom_lbl} CAL ({exact_val:.4} Ohm)..."),
-                            0.60,
-                            true,
-                        );
-                        meter
-                            .set_input_terminal(Datron1281InputTerminal::Front)
-                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                        meter
-                            .run_external_standard_cal(setup_cmd, exact_val)
-                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                        completed_steps.push(format!("{nom_lbl} ({exact_val:.4} Ohm)"));
-                        self.log(
-                            LogLevel::Success,
-                            format!("Completed Datron 1281 {nom_lbl} CAL ({exact_val:.4} Ohm)"),
-                        );
-                    }
-                }
-            }
-
-            // Optional ACV / DCI / ACI External Standards
-            let ext_sources: [(bool, String, &str, f64); 3] = [
-                (
-                    d.cal_acv_10v_enabled,
-                    format!(
-                        "ACV 10 V ({:.7} V @ {:.1} Hz)",
-                        d.exact_acv_10v, d.acv_10v_freq_hz
-                    ),
-                    "ACV 10,RESL6,ACCP,FILT40",
-                    d.exact_acv_10v,
-                ),
-                (
-                    d.cal_dci_10ma_enabled,
-                    format!("DCI 10 mA ({:.8} A)", d.exact_dci_10ma),
-                    "DCI 0.01,RESL7,FAST_OFF,FILT_ON",
-                    d.exact_dci_10ma,
-                ),
-                (
-                    d.cal_aci_10ma_enabled,
-                    format!(
-                        "ACI 10 mA ({:.8} A @ {:.1} Hz)",
-                        d.exact_aci_10ma, d.aci_10ma_freq_hz
-                    ),
-                    "ACI 0.01,RESL5,ACCP,FILT40",
-                    d.exact_aci_10ma,
-                ),
-            ];
-            for (enabled, label, setup_cmd, exact_val) in ext_sources {
-                if !enabled {
+                    );
                     continue;
                 }
+
+                let use_calibrator = !pt.manual_only && cal_driver.is_some();
+                if use_calibrator {
+                    // Prompt operator once when switching between HI/LO Voltage/Ohms and AUX Current terminals.
+                    if last_aux_wiring != Some(pt.uses_aux_current_terminals) {
+                        if let Some(ref mut cdrv) = cal_driver {
+                            cdrv.standby();
+                        }
+                        let (title, instructions) = if pt.uses_aux_current_terminals {
+                            (
+                                format!(
+                                    "Datron 1281 Current Calibration ({}): Connect Calibrator to AUX/CURRENT Terminals",
+                                    pt.function
+                                ),
+                                "1. Verify calibrator is in STANDBY.\n2. Connect calibrator current output to Datron 1281 Front CURRENT (I / LO) terminals.\n3. Confirm before automated current stimulus begins.".to_string(),
+                            )
+                        } else {
+                            (
+                                format!(
+                                    "Datron 1281 {} Calibration: Connect Calibrator to Front INPUT Terminals",
+                                    pt.function
+                                ),
+                                "1. Verify calibrator is in STANDBY.\n2. Connect calibrator output (and 4W Sense leads for Ohms) to Datron 1281 Front INPUT HI / LO / SENSE terminals.\n3. Confirm before automated stimulus begins.".to_string(),
+                            )
+                        };
+                        match self.await_meter_only_gate(
+                            OperatorGate::WiringChange {
+                                group: WiringGroup::MeterDatron1281ExternalSource,
+                                title,
+                                instructions,
+                            },
+                            auto_gate,
+                            self.gate_context(GateCalibrator::NotUsed, false),
+                        )? {
+                            GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
+                            GateDecision::SkipStep => {
+                                skipped_steps
+                                    .push(format!("{} (skipped at wiring gate)", pt.point_label));
+                                continue;
+                            }
+                            _ => {
+                                last_aux_wiring = Some(pt.uses_aux_current_terminals);
+                            }
+                        }
+                    }
+
+                    // Program calibrator stimulus for this point.
+                    if let Some(ref mut cdrv) = cal_driver {
+                        cdrv.source_point(
+                            &pt.function,
+                            pt.source_value,
+                            pt.source_freq_hz,
+                            pt.cal_value.is_none(),
+                        )
+                        .map_err(|e| {
+                            CampaignAbort::Error(format!(
+                                "Calibrator source failed for {}: {e}",
+                                pt.point_label
+                            ))
+                        })?;
+                        let settle_ms = if is_sim && config.sim_fast_settle {
+                            20
+                        } else if pt.source_freq_hz > 0.0 {
+                            3_000
+                        } else {
+                            2_000
+                        };
+                        std::thread::sleep(Duration::from_millis(settle_ms));
+                    }
+                } else {
+                    if let Some(ref mut cdrv) = cal_driver {
+                        cdrv.standby();
+                    }
+                    let grp = match pt.function.as_str() {
+                        "DCV" => WiringGroup::MeterDatron1281Artifact10V,
+                        "OHMS" | "TRUE_OHMS" | "HI_OHMS" => {
+                            WiringGroup::MeterDatron1281ArtifactOhms
+                        }
+                        _ => WiringGroup::MeterDatron1281ExternalSource,
+                    };
+                    let (_, instructions) = describe_wiring_group(grp);
+                    let cal_cmd_hint = match pt.cal_value {
+                        None => "CAL?".to_string(),
+                        Some(v) => format!("CAL? {v:.9E}"),
+                    };
+                    match self.await_meter_only_gate(
+                        OperatorGate::WiringChange {
+                            group: grp,
+                            title: format!("Datron 1281 Semi-Manual Step: {} ({cal_cmd_hint})", pt.point_label),
+                            instructions: format!(
+                                "Apply the exact certified stimulus for {} to the Datron 1281 ({}).\nSetup: `{}`\n\n{}",
+                                pt.point_label,
+                                if pt.uses_aux_current_terminals {
+                                    "Front AUX / CURRENT I & LO terminals"
+                                } else {
+                                    "Front INPUT HI / LO (+ 4W Sense for Ohms)"
+                                },
+                                pt.setup_cmd,
+                                instructions
+                            ),
+                        },
+                        auto_gate,
+                        self.gate_context(GateCalibrator::NotUsed, false),
+                    )? {
+                        GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
+                        GateDecision::SkipStep => {
+                            skipped_steps.push(format!("{} (skipped at gate)", pt.point_label));
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+
+                self.emit_phase(
+                    Some(CalibrationPhase::Meter3458AArtifactCal),
+                    &format!(
+                        "Running Datron 1281 {} ({}/{})...",
+                        pt.point_label,
+                        idx + 1,
+                        total_pts
+                    ),
+                    frac,
+                    true,
+                );
+                meter
+                    .set_input_terminal(Datron1281InputTerminal::Front)
+                    .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                meter
+                    .run_external_cal_point(&pt.setup_cmd, pt.cal_value)
+                    .map_err(|e| {
+                        if let Some(ref mut cdrv) = cal_driver {
+                            cdrv.standby();
+                        }
+                        CampaignAbort::Error(format!("Datron 1281 {} failed: {e}", pt.point_label))
+                    })?;
+                if let Some(ref mut cdrv) = cal_driver {
+                    cdrv.standby();
+                }
+                completed_steps.push(pt.point_label.clone());
+                self.log(
+                    LogLevel::Success,
+                    format!("Completed Datron 1281 {}", pt.point_label),
+                );
+            }
+
+            if any_external {
+                let _ = meter.exit_calibration(date_stamp_opt);
+            }
+
+            // Optional Opt-In CLRMEM SELF (ENBCAL SPECIAL -> CLRMEM SELF -> EXITCAL)
+            if d.clear_selfcal_memory {
                 self.check_abort_no_stby()?;
-                let grp = WiringGroup::MeterDatron1281ExternalSource;
-                let (_, instructions) = describe_wiring_group(grp);
+                self.emit_phase(
+                    Some(CalibrationPhase::Meter3458AArtifactCal),
+                    "Clearing Datron 1281 Selfcal memory (CLRMEM SELF)...",
+                    0.82,
+                    true,
+                );
+                meter
+                    .enable_calibration(Datron1281CalScope::Special, pass)
+                    .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                meter
+                    .clear_selfcal_memory()
+                    .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                let _ = meter.exit_calibration(date_stamp_opt);
+                completed_steps.push("CLRMEM SELF".to_string());
+                self.log(
+                    LogLevel::Success,
+                    "Cleared Datron 1281 Selfcal memory (CLRMEM SELF)".to_string(),
+                );
+            }
+
+            // Optional Internal Source Characterization (ENBCAL EXTNL -> SRCE_CAL? -> EXITCAL)
+            if d.run_source_cal {
+                self.check_abort_no_stby()?;
                 match self.await_meter_only_gate(
                     OperatorGate::WiringChange {
-                        group: grp,
-                        title: format!("Datron 1281 {label} External Standard"),
-                        instructions,
+                        group: WiringGroup::OpenTerminals,
+                        title: "Datron 1281 Internal Source Characterization (SRCE_CAL?): Disconnect Standards"
+                            .to_string(),
+                        instructions: "Disconnect all external standards and calibrator leads from the Datron 1281 before running `SRCE_CAL?` (~10-12 minutes)."
+                            .to_string(),
                     },
                     auto_gate,
                     self.gate_context(GateCalibrator::NotUsed, false),
                 )? {
                     GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
                     GateDecision::SkipStep => {
-                        skipped_steps.push(format!("{label} (skipped at gate)"));
+                        skipped_steps.push("SRCE_CAL? (skipped)".to_string());
                     }
                     _ => {
                         self.emit_phase(
                             Some(CalibrationPhase::Meter3458AArtifactCal),
-                            &format!("Running Datron 1281 {label} CAL..."),
-                            0.75,
+                            "Running Datron 1281 Internal Source Characterization (SRCE_CAL?, ~12 min)...",
+                            0.86,
                             true,
                         );
                         meter
-                            .set_input_terminal(Datron1281InputTerminal::Front)
+                            .enable_calibration(Datron1281CalScope::External, pass)
                             .map_err(|e| CampaignAbort::Error(e.to_string()))?;
                         meter
-                            .run_external_standard_cal(setup_cmd, exact_val)
+                            .run_source_cal()
                             .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-                        completed_steps.push(label.clone());
+                        let _ = meter.exit_calibration(date_stamp_opt);
+                        completed_steps.push("Internal Source Cal (SRCE_CAL?)".to_string());
                         self.log(
                             LogLevel::Success,
-                            format!("Completed Datron 1281 {label} CAL"),
+                            "Completed Datron 1281 Internal Source Characterization (SRCE_CAL?)".to_string(),
                         );
                     }
                 }
@@ -9108,7 +9385,7 @@ impl EngineWorker {
                         self.emit_phase(
                             Some(CalibrationPhase::Meter3458AArtifactCal),
                             "Running Datron 1281 Post-Adjustment Selfcal (*CAL?)...",
-                            0.90,
+                            0.92,
                             true,
                         );
                         meter
@@ -9117,6 +9394,7 @@ impl EngineWorker {
                         meter
                             .run_selfcal()
                             .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        let _ = meter.exit_calibration(date_stamp_opt);
                         completed_steps.push("Post-Adjustment Selfcal (*CAL?)".to_string());
                         self.log(
                             LogLevel::Success,
@@ -9135,11 +9413,14 @@ impl EngineWorker {
             Ok(())
         })();
 
-        // Unconditionally re-lock calibration memory before returning.
-        if let Err(e) = meter.disable_calibration() {
+        // Unconditionally place calibrator in STANDBY and commit/lock 1281 calibration memory.
+        if let Some(ref mut cdrv) = cal_driver {
+            cdrv.standby();
+        }
+        if let Err(e) = meter.exit_calibration(date_stamp_opt) {
             self.log(
                 LogLevel::Warn,
-                format!("Warning: Datron 1281 ENBCAL OFF failed during cleanup: {e}"),
+                format!("Warning: Datron 1281 EXITCAL failed during cleanup: {e}"),
             );
         }
         let _ = self
@@ -9150,12 +9431,12 @@ impl EngineWorker {
 
         self.emit_phase(
             Some(CalibrationPhase::Meter3458AArtifactCal),
-            "Datron 1281 Adjustment complete (ENBCAL OFF). Return rear CAL ENABLE switch to DISABLE.",
+            "Datron 1281 Adjustment complete (EXITCAL). Return rear CAL ENABLE switch to DISABLE.",
             1.0,
             false,
         );
         let summary = format!(
-            "Datron 1281 Adjustment complete: {} step(s) executed ({}), {} skipped. Calibration memory locked (ENBCAL OFF).",
+            "Datron 1281 Adjustment complete: {} step(s) executed ({}), {} skipped. Calibration memory committed & locked (EXITCAL).",
             completed_steps.len(),
             if completed_steps.is_empty() {
                 "none".to_string()
@@ -9166,6 +9447,314 @@ impl EngineWorker {
         );
         self.log(LogLevel::Success, summary.clone());
         Ok(summary)
+    }
+
+    fn handle_datron1281_standalone_selfcal(
+        &mut self,
+        config: &RunConfiguration,
+        passnumber: &str,
+        clear_selfcal_memory: bool,
+        run_source_cal: bool,
+        enable_selfcorr_after: bool,
+    ) {
+        use pandora_instruments::datron1281::Datron1281CalScope;
+
+        let tmo = config.io_timeout();
+        let dmm_tgt = config.meter_endpoint.format_bus_target("Datron 1281", true);
+        let sess = match self.hub.open_session_with_timeout(
+            &dmm_tgt,
+            config.meter_endpoint.clone(),
+            WriteGateMode::MeterDatron1281CalUnlocked,
+            tmo,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                let msg = format!("Datron 1281 connect failed for Selfcal: {e}");
+                self.log(LogLevel::Error, msg.clone());
+                let _ = self.ev_tx.send(EngineEvent::Datron1281SelfcalCompleted {
+                    passed: false,
+                    message: msg,
+                });
+                return;
+            }
+        };
+        let mut meter =
+            pandora_instruments::datron1281::Datron1281Driver::new(sess).with_io_timeout(tmo);
+        let pass = passnumber.trim();
+        let mut notes: Vec<String> = Vec::new();
+        let run_res: Result<(), String> = (|| {
+            if clear_selfcal_memory {
+                self.log(
+                    LogLevel::Info,
+                    "Datron 1281: Clearing Selfcal memory (ENBCAL SPECIAL -> CLRMEM SELF)..."
+                        .to_string(),
+                );
+                meter
+                    .enable_calibration(Datron1281CalScope::Special, pass)
+                    .map_err(|e| e.to_string())?;
+                meter.clear_selfcal_memory().map_err(|e| e.to_string())?;
+                let _ = meter.exit_calibration(None);
+                notes.push("CLRMEM SELF".to_string());
+            }
+            if run_source_cal {
+                self.log(
+                    LogLevel::Info,
+                    "Datron 1281: Running Internal Source Characterization (ENBCAL EXTNL -> SRCE_CAL?)..."
+                        .to_string(),
+                );
+                meter
+                    .enable_calibration(Datron1281CalScope::External, pass)
+                    .map_err(|e| e.to_string())?;
+                meter.run_source_cal().map_err(|e| e.to_string())?;
+                let _ = meter.exit_calibration(None);
+                notes.push("SRCE_CAL?".to_string());
+            }
+            self.log(
+                LogLevel::Info,
+                "Datron 1281: Running Standalone Selfcal (ENBCAL SELF -> *CAL?)...".to_string(),
+            );
+            meter
+                .enable_calibration(Datron1281CalScope::SelfCal, pass)
+                .map_err(|e| e.to_string())?;
+            meter.run_selfcal().map_err(|e| e.to_string())?;
+            let _ = meter.exit_calibration(None);
+            notes.push("*CAL?".to_string());
+
+            if enable_selfcorr_after {
+                meter.set_selfcorr(true).map_err(|e| e.to_string())?;
+                notes.push("SELFCORR ON".to_string());
+            }
+            Ok(())
+        })();
+
+        let _ = meter.exit_calibration(None);
+        let _ = self
+            .ev_tx
+            .send(EngineEvent::Datron1281State(meter.live_state().clone()));
+        match run_res {
+            Ok(()) => {
+                let msg = format!("Datron 1281 Selfcal PASSED ({})", notes.join(" -> "));
+                self.log(LogLevel::Success, msg.clone());
+                let _ = self.ev_tx.send(EngineEvent::Datron1281SelfcalCompleted {
+                    passed: true,
+                    message: msg,
+                });
+            }
+            Err(err) => {
+                let msg = format!("Datron 1281 Selfcal FAILED: {err}");
+                self.log(LogLevel::Error, msg.clone());
+                let _ = self.ev_tx.send(EngineEvent::Datron1281SelfcalCompleted {
+                    passed: false,
+                    message: msg,
+                });
+            }
+        }
+    }
+
+    fn handle_datron1281_set_selfcorr(&mut self, config: &RunConfiguration, enable: bool) {
+        let tmo = config.io_timeout();
+        let dmm_tgt = config.meter_endpoint.format_bus_target("Datron 1281", true);
+        let sess = match self.hub.open_session_with_timeout(
+            &dmm_tgt,
+            config.meter_endpoint.clone(),
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: false,
+            },
+            tmo,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                let msg = format!("Datron 1281 connect failed for SELFCORR: {e}");
+                self.log(LogLevel::Error, msg.clone());
+                let _ = self.ev_tx.send(EngineEvent::Datron1281SelfcalCompleted {
+                    passed: false,
+                    message: msg,
+                });
+                return;
+            }
+        };
+        let mut meter =
+            pandora_instruments::datron1281::Datron1281Driver::new(sess).with_io_timeout(tmo);
+        match meter.set_selfcorr(enable) {
+            Ok(()) => {
+                let tok = if enable { "ON" } else { "OFF" };
+                let msg = format!("Datron 1281 SELFCORR {tok} applied.");
+                self.log(LogLevel::Success, msg.clone());
+                let _ = self
+                    .ev_tx
+                    .send(EngineEvent::Datron1281State(meter.live_state().clone()));
+                let _ = self.ev_tx.send(EngineEvent::Datron1281SelfcalCompleted {
+                    passed: true,
+                    message: msg,
+                });
+            }
+            Err(e) => {
+                let msg = format!("Datron 1281 SELFCORR failed: {e}");
+                self.log(LogLevel::Error, msg.clone());
+                let _ = self.ev_tx.send(EngineEvent::Datron1281SelfcalCompleted {
+                    passed: false,
+                    message: msg,
+                });
+            }
+        }
+    }
+
+    fn handle_mil6010b_query_status(&mut self, endpoint: EndpointConfig) {
+        let tgt = endpoint.format_bus_target("MIL 6010B", true);
+        let sess = match self.hub.open_session_with_timeout(
+            &tgt,
+            endpoint.clone(),
+            WriteGateMode::ReadOnly,
+            Duration::from_secs(10),
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                self.log(
+                    LogLevel::Error,
+                    format!(
+                        "MIL 6010B connect failed on {}: {e}",
+                        endpoint.bus_summary()
+                    ),
+                );
+                return;
+            }
+        };
+        let mut bridge = pandora_instruments::Mil6010bDriver::new(sess);
+        match bridge.query_status() {
+            Ok(st) => {
+                self.log(
+                    LogLevel::Success,
+                    format!("MIL 6010B status (Q): `{st}` on {}", endpoint.bus_summary()),
+                );
+                let _ = self
+                    .ev_tx
+                    .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
+            }
+            Err(e) => {
+                self.log(
+                    LogLevel::Error,
+                    format!("MIL 6010B status query failed: {e}"),
+                );
+            }
+        }
+    }
+
+    fn handle_mil6010b_standby(&mut self, endpoint: EndpointConfig) {
+        let tgt = endpoint.format_bus_target("MIL 6010B", true);
+        let sess = match self.hub.open_session_with_timeout(
+            &tgt,
+            endpoint.clone(),
+            WriteGateMode::ReadOnly,
+            Duration::from_secs(10),
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                self.log(
+                    LogLevel::Error,
+                    format!("MIL 6010B standby connect failed: {e}"),
+                );
+                return;
+            }
+        };
+        let mut bridge = pandora_instruments::Mil6010bDriver::new(sess);
+        match bridge.standby() {
+            Ok(st) => {
+                self.log(
+                    LogLevel::Success,
+                    format!("MIL 6010B placed in Standby (S) — status `{st}`"),
+                );
+                let _ = self
+                    .ev_tx
+                    .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
+            }
+            Err(e) => {
+                self.log(LogLevel::Error, format!("MIL 6010B Standby failed: {e}"));
+            }
+        }
+    }
+
+    fn handle_mil6010b_run(
+        &mut self,
+        endpoint: EndpointConfig,
+        bridge_config: pandora_instruments::Mil6010bConfig,
+        target_samples: usize,
+    ) {
+        self.emergency_stop.store(false, Ordering::SeqCst);
+        let tgt = endpoint.format_bus_target("MIL 6010B", true);
+        let sess = match self.hub.open_session_with_timeout(
+            &tgt,
+            endpoint.clone(),
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: false,
+            },
+            Duration::from_secs(15),
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                let msg = format!(
+                    "MIL 6010B connect failed on {}: {e}",
+                    endpoint.bus_summary()
+                );
+                self.log(LogLevel::Error, msg.clone());
+                let _ = self.ev_tx.send(EngineEvent::Mil6010bRunFinished {
+                    sample_count: 0,
+                    message: msg,
+                });
+                return;
+            }
+        };
+        let mut bridge = pandora_instruments::Mil6010bDriver::new(sess);
+        let count = target_samples.max(1);
+        let run_res: Result<usize, String> = (|| {
+            bridge.standby().map_err(|e| e.to_string())?;
+            bridge
+                .configure(&bridge_config)
+                .map_err(|e| e.to_string())?;
+            bridge
+                .start_measurement(bridge_config.stat_count)
+                .map_err(|e| e.to_string())?;
+            let _ = self
+                .ev_tx
+                .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
+            let mut acquired = 0usize;
+            for _ in 0..count {
+                if self.emergency_stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let sample = bridge.read_next_sample().map_err(|e| e.to_string())?;
+                acquired += 1;
+                let _ = self.ev_tx.send(EngineEvent::Mil6010bSample(sample));
+                let _ = self
+                    .ev_tx
+                    .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
+            }
+            Ok(acquired)
+        })();
+
+        // Always return bridge to Standby cleanly when finished or stopped.
+        let _ = bridge.standby();
+        let _ = self
+            .ev_tx
+            .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
+        match run_res {
+            Ok(n) => {
+                let msg =
+                    format!("MIL 6010B run complete ({n} sample(s), bridge returned to Standby)");
+                self.log(LogLevel::Success, msg.clone());
+                let _ = self.ev_tx.send(EngineEvent::Mil6010bRunFinished {
+                    sample_count: n,
+                    message: msg,
+                });
+            }
+            Err(err) => {
+                let msg = format!("MIL 6010B run stopped with error: {err}");
+                self.log(LogLevel::Error, msg.clone());
+                let _ = self.ev_tx.send(EngineEvent::Mil6010bRunFinished {
+                    sample_count: bridge.live_state().sample_count,
+                    message: msg,
+                });
+            }
+        }
     }
 
     fn run_3458a_artifact_adjustment(

@@ -2395,7 +2395,7 @@ impl SequencerPanel {
                                                 app.config.meter_3458a_enabled,
                                                 egui::Checkbox::new(
                                                     &mut app.config.datron1281_true_ohms,
-                                                    "Use True-Ohms (≤ 10 kΩ)",
+                                                    "Use True-Ohms (≤ 100 kΩ)",
                                                 ),
                                             );
                                             ui.add_enabled(
@@ -2438,6 +2438,64 @@ impl SequencerPanel {
                                         ui.end_row();
                                     }
                                     _ => {}
+                                }
+
+                                if app.config.mil6010b_in_main_sequencer {
+                                    ui.label("MIL 6010B DCC Ref:");
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.checkbox(
+                                            &mut app.config.use_mil6010b_for_ohms,
+                                            "Use MIL 6010B as Resistance Reference",
+                                        );
+                                        ui.add(
+                                            egui::DragValue::new(
+                                                &mut app.config.mil6010b_config.rs_ohms,
+                                            )
+                                            .speed(1e-3)
+                                            .range(1e-4..=1e9)
+                                            .prefix("Rs=")
+                                            .suffix(" Ω"),
+                                        );
+                                        ui.add(
+                                            egui::DragValue::new(
+                                                &mut app.config.mil6010b_config.ix_ma,
+                                            )
+                                            .speed(0.1)
+                                            .range(
+                                                pandora_instruments::MIL6010B_MIN_IX_MA
+                                                    ..=pandora_instruments::MIL6010B_MAX_IX_MA,
+                                            )
+                                            .prefix("Ix=")
+                                            .suffix(" mA"),
+                                        );
+                                        if ui
+                                            .add_enabled(
+                                                !app.mil6010b_running,
+                                                egui::Button::new("Run DCC Batch"),
+                                            )
+                                            .clicked()
+                                        {
+                                            let ep = app.mil6010b_ep_form.to_endpoint();
+                                            app.config.mil6010b_endpoint = Some(ep.clone());
+                                            app.mil6010b_samples.clear();
+                                            app.mil6010b_running = true;
+                                            let _ = app.channels.cmd_tx.send(
+                                                EngineCommand::StartMil6010bRun {
+                                                    endpoint: ep,
+                                                    bridge_config: app
+                                                        .config
+                                                        .mil6010b_config
+                                                        .clone(),
+                                                    target_samples: app.mil6010b_target_samples,
+                                                },
+                                            );
+                                        }
+                                        if ui.button("Open DCC Tab ->").clicked() {
+                                            app.active_workspace =
+                                                crate::app::WorkspaceTab::DccBridge;
+                                        }
+                                    });
+                                    ui.end_row();
                                 }
 
                                 ui.label("GPIB I/O Timeout:");
@@ -4982,22 +5040,102 @@ impl SequencerPanel {
                                     );
                                     ui.label(
                                         RichText::new(
-                                            "Requires rear-panel CAL ENABLE key = ENABLE and ENBCAL passnumber. Supports Selfcal (*CAL?), 4-wire ZERO?, and certified 10 V / Ohms / ACV / Current standards.",
+                                            "Requires rear-panel CAL ENABLE key = ENABLE (passnumber optional unless LOCK NUM_ON). Supports Calibrator-Driven (57xx/4808) & Semi-Manual modes, full per-function/per-range matrix, SRCE_CAL?, *CAL?, and quoted EXITCAL.",
                                         )
                                         .size(12.2)
                                         .color(pal.text_muted),
                                     );
-                                    ui.add_space(8.0);
+                                    ui.add_space(6.0);
+
+                                    // Standalone Selfcal & SELFCORR toolbar (accessible directly here too)
+                                    ui.horizontal_wrapped(|ui| {
+                                        let sc_btn = egui::Button::new(
+                                            RichText::new("Run Standalone Selfcal (*CAL?)")
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(pal.accent);
+                                        if ui.add(sc_btn).clicked() {
+                                            app.sync_config_from_forms();
+                                            let pass =
+                                                app.config.artifact_datron1281.passnumber.clone();
+                                            let clear_mem =
+                                                app.config.artifact_datron1281.clear_selfcal_memory;
+                                            let srce =
+                                                app.config.artifact_datron1281.run_source_cal;
+                                            let selfcorr =
+                                                app.config.artifact_datron1281.enable_selfcorr_after;
+                                            let _ = app.channels.cmd_tx.send(
+                                                EngineCommand::RunDatron1281StandaloneSelfcal {
+                                                    config: Box::new(app.config.clone()),
+                                                    passnumber: pass,
+                                                    clear_selfcal_memory: clear_mem,
+                                                    run_source_cal: srce,
+                                                    enable_selfcorr_after: selfcorr,
+                                                },
+                                            );
+                                        }
+                                        if ui.button("SELFCORR ON").clicked() {
+                                            app.sync_config_from_forms();
+                                            let _ = app.channels.cmd_tx.send(
+                                                EngineCommand::SetDatron1281Selfcorr {
+                                                    config: Box::new(app.config.clone()),
+                                                    enable: true,
+                                                },
+                                            );
+                                        }
+                                        if ui.button("SELFCORR OFF").clicked() {
+                                            app.sync_config_from_forms();
+                                            let _ = app.channels.cmd_tx.send(
+                                                EngineCommand::SetDatron1281Selfcorr {
+                                                    config: Box::new(app.config.clone()),
+                                                    enable: false,
+                                                },
+                                            );
+                                        }
+                                    });
+                                    if let Some((passed, ref msg)) = app.last_d1281_selfcal_status {
+                                        ui.label(
+                                            RichText::new(msg)
+                                                .size(11.6)
+                                                .color(if passed { pal.good } else { pal.hv_danger }),
+                                        );
+                                    }
+
+                                    ui.add_space(6.0);
                                     let d1281 = &mut app.config.artifact_datron1281;
                                     egui::Grid::new("adj_1281_sec_grid")
                                         .num_columns(2)
                                         .spacing([10.0, 6.0])
                                         .show(ui, |ui| {
+                                            ui.label("Stimulus Mode:");
+                                            egui::ComboBox::from_id_salt("adj_1281_mode_combo")
+                                                .selected_text(d1281.mode.label())
+                                                .width(240.0)
+                                                .show_ui(ui, |ui| {
+                                                    for m in pandora_core::Datron1281AdjustmentMode::ALL {
+                                                        ui.selectable_value(
+                                                            &mut d1281.mode,
+                                                            m,
+                                                            m.label(),
+                                                        );
+                                                    }
+                                                });
+                                            ui.end_row();
                                             ui.label("1281 ENBCAL Passnumber:");
                                             ui.add(
                                                 egui::TextEdit::singleline(&mut d1281.passnumber)
-                                                    .hint_text("1281 (factory default)")
-                                                    .desired_width(140.0),
+                                                    .hint_text("Optional (0..999999; 1281 default)")
+                                                    .desired_width(180.0),
+                                            );
+                                            ui.end_row();
+                                            ui.label("EXITCAL Date Stamp (8 char):");
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut d1281.cal_due_date_stamp,
+                                                )
+                                                .hint_text("e.g. 122827 (optional)")
+                                                .desired_width(140.0),
                                             );
                                             ui.end_row();
                                             ui.label("Calibration Audit Note:");
@@ -5005,74 +5143,209 @@ impl SequencerPanel {
                                                 egui::TextEdit::singleline(
                                                     &mut d1281.cal_notes_stamp,
                                                 )
-                                                .hint_text("e.g. 2026-12-28 732B / 742A-10k")
+                                                .hint_text("e.g. 2026-12-28 5720A / 732B")
                                                 .desired_width(210.0),
                                             );
                                             ui.end_row();
                                         });
+
                                     ui.add_space(6.0);
                                     ui.checkbox(
                                         &mut d1281.run_selfcal_before,
                                         "Run Pre-Adjustment Selfcal (*CAL?) before external steps",
                                     );
-                                    ui.checkbox(
-                                        &mut d1281.zero_front,
-                                        "Front Terminals 4-Wire Low-Thermal Short (INPUT FRONT; ZERO?)",
-                                    );
-                                    ui.checkbox(
-                                        &mut d1281.zero_rear_ch_a,
-                                        "Rear Channel A 4-Wire Short (INPUT CH_A; ZERO? — Opt 40)",
-                                    );
-                                    ui.checkbox(
-                                        &mut d1281.zero_rear_ch_b,
-                                        "Rear Channel B 4-Wire Short (INPUT CH_B; ZERO? — Opt 40)",
-                                    );
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.checkbox(&mut d1281.zero_front, "Front Short (CAL?)");
+                                        ui.checkbox(
+                                            &mut d1281.zero_rear_ch_a,
+                                            "Rear Ch A Short (Opt 40)",
+                                        );
+                                        ui.checkbox(
+                                            &mut d1281.zero_rear_ch_b,
+                                            "Rear Ch B Short (Opt 40)",
+                                        );
+                                    });
+
                                     ui.add_space(6.0);
-                                    ui.horizontal(|ui| {
-                                        ui.checkbox(
-                                            &mut d1281.cal_10v_enabled,
-                                            "10 V DC External Reference (DCV 10; CAL):",
-                                        );
-                                        ui.add_enabled(
-                                            d1281.cal_10v_enabled,
-                                            egui::DragValue::new(&mut d1281.exact_10v)
-                                                .speed(1e-6)
-                                                .range(
-                                                    crate::limits::ARTIFACT_10V_MIN
-                                                        ..=crate::limits::ARTIFACT_10V_MAX,
-                                                )
-                                                .fixed_decimals(7)
-                                                .suffix(" V"),
-                                        );
-                                    });
-                                    ui.horizontal(|ui| {
-                                        ui.checkbox(
-                                            &mut d1281.cal_10k_enabled,
-                                            "10 kΩ Resistance Standard (OHMS 10000,FWR; CAL):",
-                                        );
-                                        ui.add_enabled(
-                                            d1281.cal_10k_enabled,
-                                            egui::DragValue::new(&mut d1281.exact_10k_ohm)
-                                                .speed(1e-3)
-                                                .range(
-                                                    crate::limits::ARTIFACT_10K_OHM_MIN
-                                                        ..=crate::limits::ARTIFACT_10K_OHM_MAX,
-                                                )
-                                                .fixed_decimals(4)
-                                                .suffix(" Ω"),
-                                        );
-                                    });
-                                    ui.add_space(4.0);
+                                    // DCV 5-range matrix (Zero, +FR, -FR)
                                     egui::CollapsingHeader::new(
-                                        "Optional Decade Resistance & ACV / DCI / ACI Standards",
+                                        "DCV Ranges (5 ranges × 3 pts: Zero, +FR, -FR; nominal 100% FR editable)",
+                                    )
+                                    .default_open(true)
+                                    .show(ui, |ui| {
+                                        egui::Grid::new("adj_1281_dcv_grid")
+                                            .num_columns(3)
+                                            .spacing([10.0, 4.0])
+                                            .show(ui, |ui| {
+                                                ui.checkbox(&mut d1281.cal_dcv_100mv_enabled, "100 mV:");
+                                                ui.add_enabled(
+                                                    d1281.cal_dcv_100mv_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_dcv_100mv)
+                                                        .speed(1e-6)
+                                                        .range(0.05..=0.195)
+                                                        .fixed_decimals(7)
+                                                        .suffix(" V"),
+                                                );
+                                                ui.label("DCV 0.1 (0, ±FR)");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_dcv_1v_enabled, "1 V:");
+                                                ui.add_enabled(
+                                                    d1281.cal_dcv_1v_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_dcv_1v)
+                                                        .speed(1e-6)
+                                                        .range(0.5..=1.95)
+                                                        .fixed_decimals(7)
+                                                        .suffix(" V"),
+                                                );
+                                                ui.label("DCV 1 (0, ±FR)");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_10v_enabled, "10 V:");
+                                                ui.add_enabled(
+                                                    d1281.cal_10v_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_10v)
+                                                        .speed(1e-6)
+                                                        .range(5.0..=19.5)
+                                                        .fixed_decimals(7)
+                                                        .suffix(" V"),
+                                                );
+                                                ui.label("DCV 10 (0, ±FR)");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_dcv_100v_enabled, "100 V:");
+                                                ui.add_enabled(
+                                                    d1281.cal_dcv_100v_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_dcv_100v)
+                                                        .speed(1e-4)
+                                                        .range(50.0..=195.0)
+                                                        .fixed_decimals(5)
+                                                        .suffix(" V"),
+                                                );
+                                                ui.label("DCV 100 (0, ±FR)");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_dcv_1000v_enabled, "1000 V (HV):");
+                                                ui.add_enabled(
+                                                    d1281.cal_dcv_1000v_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_dcv_1000v)
+                                                        .speed(1e-3)
+                                                        .range(500.0..=1000.0)
+                                                        .fixed_decimals(4)
+                                                        .suffix(" V"),
+                                                );
+                                                ui.label("DCV 1000 (0, ±FR)");
+                                                ui.end_row();
+                                            });
+                                    });
+
+                                    // ACV 5-range matrix (LF 1 kHz Zero + LF FR + HF 60 kHz / 30 kHz; TFER_ON)
+                                    egui::CollapsingHeader::new(
+                                        "ACV Ranges (5 ranges: LF 1 kHz Zero/FR + HF 60 kHz / 30 kHz, TFER_ON)",
                                     )
                                     .default_open(false)
                                     .show(ui, |ui| {
+                                        ui.checkbox(
+                                            &mut d1281.cal_acv_include_hf,
+                                            "Include HF flatness points (60 kHz on 100 mV..100 V; 30 kHz on 1000 V)",
+                                        );
+                                        egui::Grid::new("adj_1281_acv_grid")
+                                            .num_columns(3)
+                                            .spacing([10.0, 4.0])
+                                            .show(ui, |ui| {
+                                                ui.checkbox(&mut d1281.cal_acv_100mv_enabled, "100 mV:");
+                                                ui.add_enabled(
+                                                    d1281.cal_acv_100mv_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_acv_100mv)
+                                                        .speed(1e-5)
+                                                        .range(0.05..=0.19)
+                                                        .fixed_decimals(6)
+                                                        .suffix(" V"),
+                                                );
+                                                ui.label("1 kHz / 60 kHz");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_acv_1v_enabled, "1 V:");
+                                                ui.add_enabled(
+                                                    d1281.cal_acv_1v_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_acv_1v)
+                                                        .speed(1e-5)
+                                                        .range(0.5..=1.9)
+                                                        .fixed_decimals(6)
+                                                        .suffix(" V"),
+                                                );
+                                                ui.label("1 kHz / 60 kHz");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_acv_10v_enabled, "10 V:");
+                                                ui.add_enabled(
+                                                    d1281.cal_acv_10v_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_acv_10v)
+                                                        .speed(1e-5)
+                                                        .range(5.0..=19.0)
+                                                        .fixed_decimals(6)
+                                                        .suffix(" V"),
+                                                );
+                                                ui.label("1 kHz / 60 kHz");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_acv_100v_enabled, "100 V:");
+                                                ui.add_enabled(
+                                                    d1281.cal_acv_100v_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_acv_100v)
+                                                        .speed(1e-3)
+                                                        .range(50.0..=190.0)
+                                                        .fixed_decimals(4)
+                                                        .suffix(" V"),
+                                                );
+                                                ui.label("1 kHz / 60 kHz");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_acv_1000v_enabled, "1000 V (HV):");
+                                                ui.horizontal(|ui| {
+                                                    ui.add_enabled(
+                                                        d1281.cal_acv_1000v_enabled,
+                                                        egui::DragValue::new(
+                                                            &mut d1281.exact_acv_1000v_lf,
+                                                        )
+                                                        .speed(1.0)
+                                                        .range(100.0..=1000.0)
+                                                        .fixed_decimals(1)
+                                                        .prefix("LF ")
+                                                        .suffix(" V"),
+                                                    );
+                                                    ui.add_enabled(
+                                                        d1281.cal_acv_1000v_enabled,
+                                                        egui::DragValue::new(
+                                                            &mut d1281.exact_acv_1000v_hf,
+                                                        )
+                                                        .speed(1.0)
+                                                        .range(100.0..=1000.0)
+                                                        .fixed_decimals(1)
+                                                        .prefix("HF ")
+                                                        .suffix(" V"),
+                                                    );
+                                                });
+                                                ui.label("1 kHz / 30 kHz");
+                                                ui.end_row();
+                                            });
+                                    });
+
+                                    // Resistance matrix: Normal OHMS (100 Ω..10 MΩ), TruΩ (10 Ω + optional 100 Ω..100 kΩ), HiΩ (100 MΩ, 1 GΩ)
+                                    egui::CollapsingHeader::new(
+                                        "Resistance Ranges (Normal OHMS 100 Ω..10 MΩ, TruΩ 10 Ω, HiΩ 100 MΩ / 1 GΩ)",
+                                    )
+                                    .default_open(false)
+                                    .show(ui, |ui| {
+                                        ui.checkbox(
+                                            &mut d1281.cal_true_ohms_extended,
+                                            "Also calibrate TruΩ 100 Ω..100 kΩ individually (default: TruΩ 10 Ω only; Normal Ohms covers 100 Ω..100 kΩ)",
+                                        );
                                         egui::Grid::new("adj_1281_opt_std_grid")
                                             .num_columns(3)
-                                            .spacing([10.0, 6.0])
+                                            .spacing([10.0, 4.0])
                                             .show(ui, |ui| {
-                                                ui.checkbox(&mut d1281.cal_10_ohm_enabled, "10 Ω:");
+                                                ui.checkbox(&mut d1281.cal_10_ohm_enabled, "10 Ω (TruΩ):");
                                                 ui.add_enabled(
                                                     d1281.cal_10_ohm_enabled,
                                                     egui::DragValue::new(&mut d1281.exact_10_ohm)
@@ -5081,7 +5354,7 @@ impl SequencerPanel {
                                                         .fixed_decimals(6)
                                                         .suffix(" Ω"),
                                                 );
-                                                ui.label("OHMS 10,FWR");
+                                                ui.label("TRUE_OHMS 10");
                                                 ui.end_row();
 
                                                 ui.checkbox(&mut d1281.cal_100_ohm_enabled, "100 Ω:");
@@ -5108,10 +5381,19 @@ impl SequencerPanel {
                                                 ui.label("OHMS 1000,FWR");
                                                 ui.end_row();
 
-                                                ui.checkbox(
-                                                    &mut d1281.cal_100k_ohm_enabled,
-                                                    "100 kΩ:",
+                                                ui.checkbox(&mut d1281.cal_10k_enabled, "10 kΩ:");
+                                                ui.add_enabled(
+                                                    d1281.cal_10k_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_10k_ohm)
+                                                        .speed(1e-3)
+                                                        .range(9_000.0..=11_000.0)
+                                                        .fixed_decimals(4)
+                                                        .suffix(" Ω"),
                                                 );
+                                                ui.label("OHMS 10000,FWR");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_100k_ohm_enabled, "100 kΩ:");
                                                 ui.add_enabled(
                                                     d1281.cal_100k_ohm_enabled,
                                                     egui::DragValue::new(&mut d1281.exact_100k_ohm)
@@ -5144,79 +5426,167 @@ impl SequencerPanel {
                                                         .fixed_decimals(1)
                                                         .suffix(" Ω"),
                                                 );
-                                                ui.label("HI_OHMS 1E7");
+                                                ui.label("OHMS 1E7,FWR");
                                                 ui.end_row();
 
-                                                ui.checkbox(
-                                                    &mut d1281.cal_acv_10v_enabled,
-                                                    "ACV 10 V:",
-                                                );
+                                                ui.checkbox(&mut d1281.cal_100m_ohm_enabled, "100 MΩ (HiΩ):");
                                                 ui.add_enabled(
-                                                    d1281.cal_acv_10v_enabled,
-                                                    egui::DragValue::new(&mut d1281.exact_acv_10v)
-                                                        .speed(1e-5)
-                                                        .range(9.0..=11.0)
-                                                        .fixed_decimals(6)
-                                                        .suffix(" V"),
+                                                    d1281.cal_100m_ohm_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_100m_ohm)
+                                                        .speed(100.0)
+                                                        .range(90_000_000.0..=110_000_000.0)
+                                                        .fixed_decimals(0)
+                                                        .suffix(" Ω"),
                                                 );
+                                                ui.label("HI_OHMS 1E8,FWR (Ext Std)");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_1g_ohm_enabled, "1 GΩ (HiΩ):");
                                                 ui.add_enabled(
-                                                    d1281.cal_acv_10v_enabled,
-                                                    egui::DragValue::new(&mut d1281.acv_10v_freq_hz)
-                                                        .speed(10.0)
-                                                        .range(10.0..=100_000.0)
-                                                        .fixed_decimals(1)
-                                                        .suffix(" Hz"),
+                                                    d1281.cal_1g_ohm_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_1g_ohm)
+                                                        .speed(1_000.0)
+                                                        .range(900_000_000.0..=1_100_000_000.0)
+                                                        .fixed_decimals(0)
+                                                        .suffix(" Ω"),
+                                                );
+                                                ui.label("HI_OHMS 1E9,FWR (Ext Std)");
+                                                ui.end_row();
+                                            });
+                                    });
+
+                                    // DCI & ACI 5-range matrices (AUX terminals)
+                                    egui::CollapsingHeader::new(
+                                        "Current Ranges — DCI & ACI (5 ranges each, AUX terminals)",
+                                    )
+                                    .default_open(false)
+                                    .show(ui, |ui| {
+                                        ui.checkbox(
+                                            &mut d1281.cal_aci_include_hf,
+                                            "Include ACI 5 kHz HF points across enabled ranges",
+                                        );
+                                        egui::Grid::new("adj_1281_curr_grid")
+                                            .num_columns(4)
+                                            .spacing([10.0, 4.0])
+                                            .show(ui, |ui| {
+                                                ui.checkbox(&mut d1281.cal_dci_100ua_enabled, "DCI 100 µA");
+                                                ui.add_enabled(
+                                                    d1281.cal_dci_100ua_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_dci_100ua)
+                                                        .speed(1e-8)
+                                                        .range(5e-5..=1.9e-4)
+                                                        .fixed_decimals(8)
+                                                        .suffix(" A"),
+                                                );
+                                                ui.checkbox(&mut d1281.cal_aci_100ua_enabled, "ACI 100 µA");
+                                                ui.add_enabled(
+                                                    d1281.cal_aci_100ua_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_aci_100ua)
+                                                        .speed(1e-8)
+                                                        .range(5e-5..=1.9e-4)
+                                                        .fixed_decimals(8)
+                                                        .suffix(" A"),
                                                 );
                                                 ui.end_row();
 
-                                                ui.checkbox(
-                                                    &mut d1281.cal_dci_10ma_enabled,
-                                                    "DCI 10 mA:",
+                                                ui.checkbox(&mut d1281.cal_dci_1ma_enabled, "DCI 1 mA");
+                                                ui.add_enabled(
+                                                    d1281.cal_dci_1ma_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_dci_1ma)
+                                                        .speed(1e-7)
+                                                        .range(5e-4..=1.9e-3)
+                                                        .fixed_decimals(7)
+                                                        .suffix(" A"),
                                                 );
+                                                ui.checkbox(&mut d1281.cal_aci_1ma_enabled, "ACI 1 mA");
+                                                ui.add_enabled(
+                                                    d1281.cal_aci_1ma_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_aci_1ma)
+                                                        .speed(1e-7)
+                                                        .range(5e-4..=1.9e-3)
+                                                        .fixed_decimals(7)
+                                                        .suffix(" A"),
+                                                );
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_dci_10ma_enabled, "DCI 10 mA");
                                                 ui.add_enabled(
                                                     d1281.cal_dci_10ma_enabled,
                                                     egui::DragValue::new(&mut d1281.exact_dci_10ma)
                                                         .speed(1e-7)
-                                                        .range(0.009..=0.011)
-                                                        .fixed_decimals(8)
+                                                        .range(5e-3..=1.9e-2)
+                                                        .fixed_decimals(7)
                                                         .suffix(" A"),
                                                 );
-                                                ui.label("DCI 0.01");
-                                                ui.end_row();
-
-                                                ui.checkbox(
-                                                    &mut d1281.cal_aci_10ma_enabled,
-                                                    "ACI 10 mA:",
-                                                );
+                                                ui.checkbox(&mut d1281.cal_aci_10ma_enabled, "ACI 10 mA");
                                                 ui.add_enabled(
                                                     d1281.cal_aci_10ma_enabled,
                                                     egui::DragValue::new(&mut d1281.exact_aci_10ma)
                                                         .speed(1e-7)
-                                                        .range(0.009..=0.011)
-                                                        .fixed_decimals(8)
+                                                        .range(5e-3..=1.9e-2)
+                                                        .fixed_decimals(7)
                                                         .suffix(" A"),
                                                 );
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_dci_100ma_enabled, "DCI 100 mA");
                                                 ui.add_enabled(
-                                                    d1281.cal_aci_10ma_enabled,
-                                                    egui::DragValue::new(
-                                                        &mut d1281.aci_10ma_freq_hz,
-                                                    )
-                                                    .speed(10.0)
-                                                    .range(10.0..=10_000.0)
-                                                    .fixed_decimals(1)
-                                                    .suffix(" Hz"),
+                                                    d1281.cal_dci_100ma_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_dci_100ma)
+                                                        .speed(1e-6)
+                                                        .range(5e-2..=1.9e-1)
+                                                        .fixed_decimals(6)
+                                                        .suffix(" A"),
+                                                );
+                                                ui.checkbox(&mut d1281.cal_aci_100ma_enabled, "ACI 100 mA");
+                                                ui.add_enabled(
+                                                    d1281.cal_aci_100ma_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_aci_100ma)
+                                                        .speed(1e-6)
+                                                        .range(5e-2..=1.9e-1)
+                                                        .fixed_decimals(6)
+                                                        .suffix(" A"),
+                                                );
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_dci_1a_enabled, "DCI 1 A");
+                                                ui.add_enabled(
+                                                    d1281.cal_dci_1a_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_dci_1a)
+                                                        .speed(1e-5)
+                                                        .range(0.5..=1.0)
+                                                        .fixed_decimals(5)
+                                                        .suffix(" A"),
+                                                );
+                                                ui.checkbox(&mut d1281.cal_aci_1a_enabled, "ACI 1 A");
+                                                ui.add_enabled(
+                                                    d1281.cal_aci_1a_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_aci_1a)
+                                                        .speed(1e-5)
+                                                        .range(0.5..=1.0)
+                                                        .fixed_decimals(5)
+                                                        .suffix(" A"),
                                                 );
                                                 ui.end_row();
                                             });
                                     });
+
                                     ui.add_space(6.0);
+                                    ui.checkbox(
+                                        &mut d1281.clear_selfcal_memory,
+                                        "Clear Selfcal Memory (CLRMEM SELF — explicit opt-in before SRCE_CAL?)",
+                                    );
+                                    ui.checkbox(
+                                        &mut d1281.run_source_cal,
+                                        "Run Internal Source Characterization (SRCE_CAL?, ~12 min)",
+                                    );
                                     ui.checkbox(
                                         &mut d1281.run_selfcal_after,
                                         "Run Post-Adjustment Internal Selfcal (*CAL?) after external steps",
                                     );
                                     ui.checkbox(
                                         &mut d1281.enable_selfcorr_after,
-                                        "Enable Selfcal Corrections (SELFCORR ON) & re-lock ENBCAL OFF",
+                                        "Enable Selfcal Corrections (SELFCORR ON) & commit via EXITCAL",
                                     );
                                 }
                                 pandora_core::PrimaryReferenceDmm::Hp3458A => {
