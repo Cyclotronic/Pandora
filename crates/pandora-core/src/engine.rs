@@ -567,6 +567,8 @@ pub fn spawn_engine() -> EngineChannels {
     spawn_engine_with_hub(TransportHub::new())
 }
 
+type LastPhaseStatus = Arc<std::sync::Mutex<(Option<CalibrationPhase>, String, f32, bool)>>;
+
 pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
     let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
     let (ev_tx, event_rx) = crossbeam_channel::unbounded();
@@ -615,29 +617,61 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
     let paused_router = paused.clone();
     let meter_blank_display_flag = Arc::new(AtomicBool::new(false));
     let meter_blank_display_router = meter_blank_display_flag.clone();
-    let last_phase_status: Arc<std::sync::Mutex<(Option<CalibrationPhase>, f32, bool)>> =
-        Arc::new(std::sync::Mutex::new((None, 0.0, false)));
+    let last_phase_status: LastPhaseStatus =
+        Arc::new(std::sync::Mutex::new((None, String::new(), 0.0, false)));
     let last_phase_router = last_phase_status.clone();
 
     let _ = thread::Builder::new()
         .name("cal5700-cmd-router".into())
         .spawn(move || {
+            let mut paused_at: Option<(Instant, String)> = None;
             while let Ok(cmd) = cmd_rx.recv() {
                 match cmd {
                     EngineCommand::SetPaused { paused: p } => {
-                        paused_router.store(p, Ordering::SeqCst);
+                        let was_paused = paused_router.swap(p, Ordering::SeqCst);
                         let _ = ev_tx_router.send(EngineEvent::PausedStateChanged { paused: p });
                         if p {
+                            let step_lbl = if let Ok(lp) = last_phase_router.lock() {
+                                if lp.1.trim().is_empty() {
+                                    "active run".to_string()
+                                } else {
+                                    lp.1.clone()
+                                }
+                            } else {
+                                "active run".to_string()
+                            };
+                            if !was_paused {
+                                paused_at = Some((Instant::now(), step_lbl.clone()));
+                                let _ = ev_tx_router.send(EngineEvent::Log {
+                                    timestamp: Utc::now(),
+                                    level: LogLevel::Warn,
+                                    message: format!("Campaign paused by operator at: {step_lbl}"),
+                                });
+                            }
                             if let Ok(lp) = last_phase_router.lock() {
-                                if lp.2 {
+                                if lp.3 {
                                     let _ = ev_tx_router.send(EngineEvent::PhaseStatus {
                                         phase: lp.0,
                                         step_title: "Paused — click Resume to continue".to_string(),
-                                        progress_0_to_1: lp.1,
+                                        progress_0_to_1: lp.2,
                                         running: true,
                                     });
                                 }
                             }
+                        } else if was_paused {
+                            let msg = if let Some((started, step_lbl)) = paused_at.take() {
+                                let held_secs = started.elapsed().as_secs_f64();
+                                format!(
+                                    "Campaign resumed by operator after {held_secs:.1} s hold (paused at: {step_lbl})"
+                                )
+                            } else {
+                                "Campaign resumed by operator".to_string()
+                            };
+                            let _ = ev_tx_router.send(EngineEvent::Log {
+                                timestamp: Utc::now(),
+                                level: LogLevel::Info,
+                                message: msg,
+                            });
                         }
                     }
                     EngineCommand::Shutdown => {
@@ -651,6 +685,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                     EngineCommand::EmergencyStandby => {
                         let _epoch = reset_epoch_router.fetch_add(1, Ordering::SeqCst) + 1;
                         paused_router.store(false, Ordering::SeqCst);
+                        paused_at = None;
                         emergency_stop_router.store(true, Ordering::SeqCst);
                         // Reset All (Esc) aborts all active hardware workers, including the
                         // 3458A stability monitor and datalogger, clears `monitoring_active`
@@ -1027,8 +1062,7 @@ struct EngineWorker {
     diag_bundle_fault_active: AtomicBool,
     last_calibrator_ep: Option<EndpointConfig>,
     last_config: RunConfiguration,
-    #[allow(dead_code)]
-    last_phase_status: Arc<std::sync::Mutex<(Option<CalibrationPhase>, f32, bool)>>,
+    last_phase_status: LastPhaseStatus,
     paused: Arc<AtomicBool>,
     parked_5790a_in_run: bool,
     meter_blank_display_flag: Arc<AtomicBool>,
@@ -13824,10 +13858,14 @@ impl EngineWorker {
         progress_0_to_1: f32,
         running: bool,
     ) {
+        let clamped = progress_0_to_1.clamp(0.0, 1.0);
+        if let Ok(mut lp) = self.last_phase_status.lock() {
+            *lp = (phase, step_title.to_string(), clamped, running);
+        }
         let _ = self.ev_tx.send(EngineEvent::PhaseStatus {
             phase,
             step_title: step_title.to_string(),
-            progress_0_to_1: progress_0_to_1.clamp(0.0, 1.0),
+            progress_0_to_1: clamped,
             running,
         });
     }
@@ -18508,20 +18546,53 @@ mod tests {
             ..Default::default()
         };
 
-        // Test SetPaused
+        // Test SetPaused -> Resume emits both PausedStateChanged and activity log lines
         ch.cmd_tx
             .send(EngineCommand::SetPaused { paused: true })
             .unwrap();
         let mut saw_paused = false;
-        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_millis(500)) {
-            if let EngineEvent::PausedStateChanged { paused } = ev {
-                if paused {
-                    saw_paused = true;
-                    break;
+        let mut saw_pause_log = false;
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < deadline && !(saw_paused && saw_pause_log) {
+            if let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_millis(100)) {
+                match ev {
+                    EngineEvent::PausedStateChanged { paused: true } => saw_paused = true,
+                    EngineEvent::Log { message, .. }
+                        if message.contains("Campaign paused by operator") =>
+                    {
+                        saw_pause_log = true;
+                    }
+                    _ => {}
                 }
             }
         }
-        assert!(saw_paused, "Should emit PausedStateChanged");
+        assert!(saw_paused, "Should emit PausedStateChanged(true)");
+        assert!(saw_pause_log, "Should log pause to activity log");
+
+        ch.cmd_tx
+            .send(EngineCommand::SetPaused { paused: false })
+            .unwrap();
+        let mut saw_resumed = false;
+        let mut saw_resume_log = false;
+        let deadline2 = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < deadline2 && !(saw_resumed && saw_resume_log) {
+            if let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_millis(100)) {
+                match ev {
+                    EngineEvent::PausedStateChanged { paused: false } => saw_resumed = true,
+                    EngineEvent::Log { message, .. }
+                        if message.contains("Campaign resumed by operator") =>
+                    {
+                        saw_resume_log = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_resumed, "Should emit PausedStateChanged(false)");
+        assert!(
+            saw_resume_log,
+            "Should log resume with hold duration to activity log"
+        );
 
         // RunCalCheck
         ch.cmd_tx
@@ -19627,7 +19698,7 @@ mod tests {
             diag_bundle_fault_active: AtomicBool::new(false),
             last_calibrator_ep: None,
             last_config: cfg2.clone(),
-            last_phase_status: Arc::new(std::sync::Mutex::new((None, 0.0, false))),
+            last_phase_status: Arc::new(std::sync::Mutex::new((None, String::new(), 0.0, false))),
             paused: paused2.clone(),
             parked_5790a_in_run: false,
             meter_blank_display_flag: Arc::new(AtomicBool::new(false)),

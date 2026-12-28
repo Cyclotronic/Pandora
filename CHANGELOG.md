@@ -1,8 +1,19 @@
 # Changelog
 
-All notable changes to the **Pandora** metrology suite (`Pandora-57xx`, `Pandora-Datron`, `Pandora-3458A`, `Pandora-PPA`, and `Pandora-Gateway`) are documented in this file.
+All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandora-PPA`, and `Pandora-Gateway` on `0.6.x`; `Pandora-Calibration` on `0.7.x`) are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
+
+## [0.6.144] - 2026-12-28
+
+### Fixed
+- **Datron 4808 AC Voltage Broadband Specification Cells (`pandora-core`)**:
+  - Restored the six Datron 4808 AC voltage Broadband cells in `crates/pandora-core/src/datron_specs.rs` (`1 mV`, `10 mV`, and `100 mV` ranges for 1-year `100..330 kHz` at `0.1% + 50 ppm FS + 5 µV` and 90-day `330 kHz..1 MHz` at `0.15% + 500 ppm FS + 20 µV`) to match the printed Broadband accuracy column in the Datron / Wavetek 4808 User's Handbook (Section 6.3, p. 6.3-5), and updated `datron_specs::tests` accordingly.
+- **Pause & Resume Activity Logging (`pandora-core`)**:
+  - Updated `EngineCommand::SetPaused` in `crates/pandora-core/src/engine.rs` to record an activity-log entry when an operator pauses a run (including the held step) and when the run resumes (including the elapsed hold duration and paused step), across desktop, web, TUI, and MCP controls.
+- **`0.6.x` Documentation Alignment (`README.md`)**:
+  - Updated `README.md` on `main` (`0.6.x`) to document the published `0.6.x` binaries (`Pandora-3458A` and `Pandora-PPA`, plus the `Pandora-Gateway` workspace utility) and direct calibrator users to `Pandora-Calibration` on `0.7.x`, removing stale `Pandora-57xx` and `Pandora-Datron` download, build, service, and launch commands.
+  - Added a link-selection note in `README.md` explaining that raw TCP SCPI sockets (`port 5025`) lack IEEE-488.2 Device Clear and Status Byte (`MAV`) post-timeout recovery, recommending VXI-11 or GPIB where timeout recovery is required.
 
 ## [0.6.143] - 2026-12-27
 

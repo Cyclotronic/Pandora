@@ -702,11 +702,11 @@ fn acv_spec(model: DatronModel, mag_v: f64, freq_hz: f64) -> Option<ThreeInterva
                     )
                 } else if freq_hz <= 330_000.0 {
                     spec_from_fs(
-                        fs_v, 80.0, 10.0, 5.0e-6, 750.0, 50.0, 10.0e-6, 250.0, 50.0, 5.0e-6,
+                        fs_v, 80.0, 10.0, 5.0e-6, 750.0, 50.0, 10.0e-6, 1000.0, 50.0, 5.0e-6,
                     )
                 } else {
                     spec_from_fs(
-                        fs_v, 130.0, 10.0, 5.0e-6, 750.0, 50.0, 5.0e-6, 2000.0, 500.0, 5.0e-6,
+                        fs_v, 130.0, 10.0, 5.0e-6, 1500.0, 500.0, 20.0e-6, 2000.0, 500.0, 5.0e-6,
                     )
                 }
             }
@@ -2351,8 +2351,8 @@ mod tests {
         .unwrap();
         assert!((acv_4708_100v_hi.total_ppm.unwrap() - 50.0).abs() < 1e-6);
 
-        // Datron 4808 1 y ACV 1/10/100 mV @ 100..330 kHz: 350 ppm + 5 uV -> 5350 / 850 / 400 ppm
-        for (v, expected_ppm) in [(1.0e-3, 5350.0), (10.0e-3, 850.0), (100.0e-3, 400.0)] {
+        // Datron 4808 1 y ACV 1/10/100 mV @ 100..330 kHz (Broadband: 0.1% + 50 ppm FS + 5 uV -> 6100 / 1600 / 1150 ppm)
+        for (v, expected_ppm) in [(1.0e-3, 6100.0), (10.0e-3, 1600.0), (100.0e-3, 1150.0)] {
             let tol = lookup_datron_spec(
                 DatronModel::Datron4808,
                 DatronSpecInterval::Year1,
@@ -2368,8 +2368,8 @@ mod tests {
             );
         }
 
-        // Datron 4808 90 d ACV 1/10/100 mV @ 330 kHz..1 MHz: 850 ppm + 5 uV -> 5850 / 1350 / 900 ppm
-        for (v, expected_ppm) in [(1.0e-3, 5850.0), (10.0e-3, 1350.0), (100.0e-3, 900.0)] {
+        // Datron 4808 90 d ACV 1/10/100 mV @ 330 kHz..1 MHz (Broadband: 0.15% + 500 ppm FS + 20 uV -> 22500 / 4500 / 2700 ppm)
+        for (v, expected_ppm) in [(1.0e-3, 22500.0), (10.0e-3, 4500.0), (100.0e-3, 2700.0)] {
             let tol = lookup_datron_spec(
                 DatronModel::Datron4808,
                 DatronSpecInterval::Days90,
