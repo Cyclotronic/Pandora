@@ -2422,7 +2422,7 @@ pub fn primary_dmm_uncertainty_ppm(
                 "DCI" => SiglentSdm3065xFunction::DcCurrent,
                 "ACI" => SiglentSdm3065xFunction::AcCurrent,
                 "OHM2W" => SiglentSdm3065xFunction::Resistance2W,
-                "OHM" | "OHMF" | "RES" => SiglentSdm3065xFunction::Resistance4W,
+                "OHM" | "OHMF" | "OHM4W" | "OHMS" | "RES" => SiglentSdm3065xFunction::Resistance4W,
                 _ => return None,
             };
             let win = match interval {
@@ -2436,7 +2436,210 @@ pub fn primary_dmm_uncertainty_ppm(
                 .ok()
                 .and_then(|u| u.uncertainty_ppm)
         }
-        _ => None,
+        PrimaryReferenceDmm::Datron1281 => {
+            let df = match fc.as_str() {
+                "DCV" => Datron1281Function::DcVolts,
+                "ACV" | "WB" => Datron1281Function::AcVolts,
+                "DCI" => Datron1281Function::DcCurrent,
+                "ACI" => Datron1281Function::AcCurrent,
+                "OHM2W" => Datron1281Function::Resistance2W,
+                "OHM" | "OHMF" | "OHM4W" | "OHMS" | "RES" | "TRUE_OHMS" | "HI_OHMS" => {
+                    Datron1281Function::Resistance4W
+                }
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::datron1281::Datron1281CalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::datron1281::Datron1281CalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::datron1281::Datron1281CalWindow::Year1
+                }
+            };
+            pandora_instruments::datron1281::datron1281_uncertainty_for_value(
+                df,
+                value,
+                freq_opt,
+                win,
+                fixed_range,
+            )
+            .and_then(|u| u.ppm_uncertainty)
+        }
+        PrimaryReferenceDmm::Datron1271 => {
+            let df = match fc.as_str() {
+                "DCV" => Datron1271Function::DcVolts,
+                "ACV" | "WB" => Datron1271Function::AcVolts,
+                "DCI" => Datron1271Function::DcCurrent,
+                "ACI" => Datron1271Function::AcCurrent,
+                "OHM2W" => Datron1271Function::Resistance2W,
+                "OHM" | "OHMF" | "OHM4W" | "OHMS" | "RES" | "TRUE_OHMS" | "HI_OHMS" => {
+                    Datron1271Function::Resistance4W
+                }
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::datron1271::Datron1271CalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::datron1271::Datron1271CalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::datron1271::Datron1271CalWindow::Year1
+                }
+            };
+            pandora_instruments::datron1271::datron1271_uncertainty_for_value(
+                df,
+                value,
+                freq_opt,
+                win,
+                fixed_range,
+            )
+            .and_then(|u| u.ppm_uncertainty)
+        }
+        PrimaryReferenceDmm::Datron4950 => {
+            let df = match fc.as_str() {
+                "DCV" => Datron4950Function::DcVolts,
+                "ACV" | "WB" => Datron4950Function::AcVolts,
+                "DCI" => Datron4950Function::DcCurrent,
+                "ACI" => Datron4950Function::AcCurrent,
+                "OHM2W" => Datron4950Function::Resistance2W,
+                "OHM" | "OHMF" | "OHM4W" | "OHMS" | "RES" | "TRUE_OHMS" | "HI_OHMS" => {
+                    Datron4950Function::Resistance4W
+                }
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::datron4950::Datron4950CalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::datron4950::Datron4950CalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::datron4950::Datron4950CalWindow::Year1
+                }
+            };
+            pandora_instruments::datron4950::datron4950_uncertainty_for_value(
+                df,
+                value,
+                freq_opt,
+                win,
+                fixed_range,
+            )
+            .and_then(|u| u.ppm_uncertainty)
+        }
+        PrimaryReferenceDmm::Fluke8508a => {
+            let ff = match fc.as_str() {
+                "DCV" => Fluke8508aFunction::DcVolts,
+                "ACV" | "WB" => Fluke8508aFunction::AcVolts,
+                "DCI" => Fluke8508aFunction::DcCurrent,
+                "ACI" => Fluke8508aFunction::AcCurrent,
+                "OHM2W" => Fluke8508aFunction::Resistance2W,
+                "OHM" | "OHMF" | "OHM4W" | "OHMS" | "RES" | "TRUE_OHMS" | "HI_OHMS" => {
+                    Fluke8508aFunction::Resistance4W
+                }
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::fluke8508a::Fluke8508aCalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::fluke8508a::Fluke8508aCalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::fluke8508a::Fluke8508aCalWindow::Year1
+                }
+            };
+            pandora_instruments::fluke8508a::fluke8508a_uncertainty_for_value(
+                ff,
+                value,
+                freq_opt,
+                win,
+                fixed_range,
+            )
+            .and_then(|u| u.ppm_uncertainty)
+        }
+        PrimaryReferenceDmm::Hp34420a => {
+            let hf = match fc.as_str() {
+                "DCV" => Hp34420aFunction::DcVoltsCh1,
+                "OHM2W" => Hp34420aFunction::Ohms2W,
+                "OHM" | "OHMF" | "OHM4W" | "OHMS" | "RES" => Hp34420aFunction::Ohms4W,
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::hp34420a::Hp34420aCalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::hp34420a::Hp34420aCalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::hp34420a::Hp34420aCalWindow::Year1
+                }
+            };
+            pandora_instruments::hp34420a::hp34420a_uncertainty_for_value(hf, value, win)
+                .map(|u| u.total_ppm)
+        }
+        PrimaryReferenceDmm::Keithley182 => {
+            if fc != "DCV" {
+                return None;
+            }
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::keithley182::Keithley182CalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::keithley182::Keithley182CalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::keithley182::Keithley182CalWindow::Year1
+                }
+            };
+            pandora_instruments::keithley182::keithley182_uncertainty_for_value(value, win)
+                .map(|u| u.total_ppm)
+        }
+        PrimaryReferenceDmm::Keithley2182 => {
+            if fc != "DCV" {
+                return None;
+            }
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::keithley2182::Keithley2182CalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::keithley2182::Keithley2182CalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::keithley2182::Keithley2182CalWindow::Year1
+                }
+            };
+            pandora_instruments::keithley2182::keithley2182_uncertainty_for_value(
+                pandora_instruments::keithley2182::Keithley2182Variant::Model2182A,
+                Keithley2182Function::DcVoltsCh1,
+                value,
+                win,
+            )
+            .map(|u| u.total_ppm)
+        }
     }
 }
 
@@ -2550,6 +2753,282 @@ pub fn primary_dmm_zero_uncertainty_ppm_fs(
             .ok()?;
             Some((u.uncertainty_abs / zero_ref_scale.abs()) * 1e6)
         }
-        _ => None,
+        PrimaryReferenceDmm::Datron1281 => {
+            let df = match fc.as_str() {
+                "DCV" => Datron1281Function::DcVolts,
+                "DCI" => Datron1281Function::DcCurrent,
+                "OHM2W" => Datron1281Function::Resistance2W,
+                "OHM" | "OHMF" | "OHM4W" | "OHMS" | "RES" | "TRUE_OHMS" | "HI_OHMS" => {
+                    Datron1281Function::Resistance4W
+                }
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::datron1281::Datron1281CalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::datron1281::Datron1281CalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::datron1281::Datron1281CalWindow::Year1
+                }
+            };
+            let u = pandora_instruments::datron1281::datron1281_uncertainty_for_value(
+                df,
+                0.0,
+                None,
+                win,
+                Some(dmm_range_si.abs().max(1e-9)),
+            )?;
+            Some((u.abs_uncertainty / zero_ref_scale.abs()) * 1e6)
+        }
+        PrimaryReferenceDmm::Datron1271 => {
+            let df = match fc.as_str() {
+                "DCV" => Datron1271Function::DcVolts,
+                "DCI" => Datron1271Function::DcCurrent,
+                "OHM2W" => Datron1271Function::Resistance2W,
+                "OHM" | "OHMF" | "OHM4W" | "OHMS" | "RES" | "TRUE_OHMS" | "HI_OHMS" => {
+                    Datron1271Function::Resistance4W
+                }
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::datron1271::Datron1271CalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::datron1271::Datron1271CalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::datron1271::Datron1271CalWindow::Year1
+                }
+            };
+            let u = pandora_instruments::datron1271::datron1271_uncertainty_for_value(
+                df,
+                0.0,
+                None,
+                win,
+                Some(dmm_range_si.abs().max(1e-9)),
+            )?;
+            Some((u.abs_uncertainty / zero_ref_scale.abs()) * 1e6)
+        }
+        PrimaryReferenceDmm::Datron4950 => {
+            let df = match fc.as_str() {
+                "DCV" => Datron4950Function::DcVolts,
+                "DCI" => Datron4950Function::DcCurrent,
+                "OHM2W" => Datron4950Function::Resistance2W,
+                "OHM" | "OHMF" | "OHM4W" | "OHMS" | "RES" | "TRUE_OHMS" | "HI_OHMS" => {
+                    Datron4950Function::Resistance4W
+                }
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::datron4950::Datron4950CalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::datron4950::Datron4950CalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::datron4950::Datron4950CalWindow::Year1
+                }
+            };
+            let u = pandora_instruments::datron4950::datron4950_uncertainty_for_value(
+                df,
+                0.0,
+                None,
+                win,
+                Some(dmm_range_si.abs().max(1e-9)),
+            )?;
+            Some((u.abs_uncertainty / zero_ref_scale.abs()) * 1e6)
+        }
+        PrimaryReferenceDmm::Fluke8508a => {
+            let ff = match fc.as_str() {
+                "DCV" => Fluke8508aFunction::DcVolts,
+                "DCI" => Fluke8508aFunction::DcCurrent,
+                "OHM2W" => Fluke8508aFunction::Resistance2W,
+                "OHM" | "OHMF" | "OHM4W" | "OHMS" | "RES" | "TRUE_OHMS" | "HI_OHMS" => {
+                    Fluke8508aFunction::Resistance4W
+                }
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::fluke8508a::Fluke8508aCalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::fluke8508a::Fluke8508aCalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::fluke8508a::Fluke8508aCalWindow::Year1
+                }
+            };
+            let u = pandora_instruments::fluke8508a::fluke8508a_uncertainty_for_value(
+                ff,
+                0.0,
+                None,
+                win,
+                Some(dmm_range_si.abs().max(1e-9)),
+            )?;
+            Some((u.abs_uncertainty / zero_ref_scale.abs()) * 1e6)
+        }
+        PrimaryReferenceDmm::Hp34420a => {
+            let hf = match fc.as_str() {
+                "DCV" => Hp34420aFunction::DcVoltsCh1,
+                "OHM2W" => Hp34420aFunction::Ohms2W,
+                "OHM" | "OHMF" | "OHM4W" | "OHMS" | "RES" => Hp34420aFunction::Ohms4W,
+                _ => return None,
+            };
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::hp34420a::Hp34420aCalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::hp34420a::Hp34420aCalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::hp34420a::Hp34420aCalWindow::Year1
+                }
+            };
+            let u = pandora_instruments::hp34420a::hp34420a_uncertainty_for_value(
+                hf,
+                dmm_range_si.abs().max(1e-9),
+                win,
+            )?;
+            let abs_u = (u.ppm_of_range * 1e-6) * u.range;
+            Some((abs_u / zero_ref_scale.abs()) * 1e6)
+        }
+        PrimaryReferenceDmm::Keithley182 => {
+            if fc != "DCV" {
+                return None;
+            }
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::keithley182::Keithley182CalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::keithley182::Keithley182CalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::keithley182::Keithley182CalWindow::Year1
+                }
+            };
+            let u = pandora_instruments::keithley182::keithley182_uncertainty_for_value(
+                dmm_range_si.abs().max(1e-9),
+                win,
+            )?;
+            let abs_u = (u.ppm_of_range * 1e-6) * u.range_v;
+            Some((abs_u / zero_ref_scale.abs()) * 1e6)
+        }
+        PrimaryReferenceDmm::Keithley2182 => {
+            if fc != "DCV" {
+                return None;
+            }
+            let win = match interval {
+                crate::manual_specs::CalInterval::Hours24 => {
+                    pandora_instruments::keithley2182::Keithley2182CalWindow::Hours24
+                }
+                crate::manual_specs::CalInterval::Days90 => {
+                    pandora_instruments::keithley2182::Keithley2182CalWindow::Days90
+                }
+                crate::manual_specs::CalInterval::Days180
+                | crate::manual_specs::CalInterval::Year1
+                | crate::manual_specs::CalInterval::Years2 => {
+                    pandora_instruments::keithley2182::Keithley2182CalWindow::Year1
+                }
+            };
+            let u = pandora_instruments::keithley2182::keithley2182_uncertainty_for_value(
+                pandora_instruments::keithley2182::Keithley2182Variant::Model2182A,
+                Keithley2182Function::DcVoltsCh1,
+                dmm_range_si.abs().max(1e-9),
+                win,
+            )?;
+            let abs_u = (u.ppm_of_range * 1e-6) * u.range;
+            Some((abs_u / zero_ref_scale.abs()) * 1e6)
+        }
+    }
+}
+
+#[cfg(test)]
+mod primary_dmm_uncertainty_tests {
+    use super::*;
+    use crate::manual_specs::{CalInterval, Meter3458ARefTier};
+
+    #[test]
+    fn all_eleven_dmms_return_published_dcv_uncertainty() {
+        let all = [
+            PrimaryReferenceDmm::Hp3458A,
+            PrimaryReferenceDmm::Keithley2002,
+            PrimaryReferenceDmm::Keithley2001,
+            PrimaryReferenceDmm::Fluke8508a,
+            PrimaryReferenceDmm::Datron1281,
+            PrimaryReferenceDmm::Datron1271,
+            PrimaryReferenceDmm::Datron4950,
+            PrimaryReferenceDmm::Hp34420a,
+            PrimaryReferenceDmm::Keithley182,
+            PrimaryReferenceDmm::Keithley2182,
+            PrimaryReferenceDmm::SiglentSdm3065x,
+        ];
+        for dmm in all {
+            let val = match dmm {
+                PrimaryReferenceDmm::Keithley182 => 1.0,
+                _ => 10.0,
+            };
+            let u = primary_dmm_uncertainty_ppm(
+                dmm,
+                "DCV",
+                val,
+                0.0,
+                CalInterval::Year1,
+                Meter3458ARefTier::Standard,
+                None,
+            );
+            assert!(
+                u.is_some_and(|ppm| ppm.is_finite() && ppm > 0.0),
+                "{dmm:?} returned no DCV uncertainty: {u:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn datron1281_resistance_and_zero_uncertainty_are_computed() {
+        let u_100 = primary_dmm_uncertainty_ppm(
+            PrimaryReferenceDmm::Datron1281,
+            "OHM",
+            100.0,
+            0.0,
+            CalInterval::Year1,
+            Meter3458ARefTier::Standard,
+            Some(100.0),
+        );
+        assert!(
+            u_100.is_some_and(|ppm| ppm.is_finite() && ppm > 0.0),
+            "Datron 1281 100 Ohm uncertainty must be Some(>0), got {u_100:?}"
+        );
+        let u_zero = primary_dmm_zero_uncertainty_ppm_fs(
+            PrimaryReferenceDmm::Datron1281,
+            "OHM",
+            100.0,
+            100.0,
+            CalInterval::Year1,
+            Meter3458ARefTier::Standard,
+        );
+        assert!(
+            u_zero.is_some_and(|ppm| ppm.is_finite() && ppm > 0.0),
+            "Datron 1281 0 Ohm on 100 Ohm range uncertainty must be Some(>0), got {u_zero:?}"
+        );
     }
 }

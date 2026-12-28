@@ -146,6 +146,19 @@ impl Fluke8508aFunction {
         }
     }
 
+    pub const fn unit(self) -> &'static str {
+        match self {
+            Self::DcVolts | Self::AcVolts => "V",
+            Self::DcCurrent | Self::AcCurrent => "A",
+            Self::Resistance2W
+            | Self::Resistance4W
+            | Self::TrueOhms
+            | Self::LowCurrentOhms
+            | Self::HighVoltageOhms => "Ω",
+            Self::PrtTemperature => "°C",
+        }
+    }
+
     pub const fn is_resistance(self) -> bool {
         matches!(
             self,

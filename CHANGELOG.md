@@ -4,6 +4,20 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.22] - 2026-12-28
+
+### Added
+- **Live Reference DMM Status Window Statistics (`pandora-gui`)**:
+  - Restored live burst statistics (**MEDIAN**, **STDDEV**, **MIN**, and **MAX**) in the top Reference DMM VFD status bezel across all 11 supported Reference DMMs (both HP 3458A and non-3458A meters), displaying each metric simultaneously in absolute SI units and relative ppm (or ppm FS on zero points) alongside live **UNCERT**, **Period**, and **ETA**.
+- **Published Uncertainty Spec Dispatch for All 11 Reference DMMs (`pandora-core`)**:
+  - Wired published manufacturer uncertainty lookup tables in `primary_dmm_uncertainty_ppm` and `primary_dmm_zero_uncertainty_ppm_fs` for **Datron 1281**, **Datron 1271**, **Datron 4950**, **Fluke 8508A**, **HP 34420A**, **Keithley 182**, and **Keithley 2182A** (joining HP 3458A, Keithley 2002, Keithley 2001, and Siglent SDM3065X) so live status-bezel uncertainty and downstream uncertainty calculations resolve accurately across every supported Reference DMM.
+
+### Fixed
+- **Reference DMM Unit & Range Display Mismatches (`pandora-instruments`, `pandora-gui`)**:
+  - Added canonical `unit()` helpers to `Datron1281Function`, `Datron1271Function`, `Datron4950Function`, and `Fluke8508aFunction` and replaced hardcoded empty unit strings in `HeaderPanel` so resistance (`Ω`) and current (`A`) readings and ranges no longer fall back to `V` on Datron 1281 / 1271 / 4950 and Fluke 8508A.
+  - Added `HeaderPanel::resolve_dmm_unit_hint` so descriptive unit labels from **Siglent SDM3065X** (`"Ω (2W)"`, `"Ω (4W)"`, `"A DC"`, `"A AC"`) and extended function tokens (`OHM2W`, `OHM4W`, `TRUE_OHMS`, `HI_OHMS`, `PRT`, `FREQ`) resolve to the exact SI unit instead of falling back to `V`.
+  - Added explicit VFD bezel state arms and range-unit formatting for **HP 34420A**, **Keithley 182**, and **Keithley 2182A** so HP 34420A resistance mode displays `Ω` and active range instead of falling back to `DCV` / `V`.
+
 ## [0.7.21] - 2026-12-28
 
 ### Fixed

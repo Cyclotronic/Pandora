@@ -1064,6 +1064,211 @@ impl HeaderPanel {
         }
     }
 
+    /// Resolves a canonical unit hint (`"OHM"`, `"A"`, `"V"`, `"Hz"`, `"°C"`, `"F"`, `"s"`)
+    /// from either a driver's unit string (e.g. `"Ω"`, `"Ω (4W)"`, `"A DC"`) or a function token
+    /// (e.g. `"OHM"`, `"OHMF"`, `"TRUE_OHMS"`, `"True-Ω"`, `"DCI"`, `"ACI"`).
+    pub(crate) fn resolve_dmm_unit_hint(unit_s: &str, func_s: &str) -> &'static str {
+        fn classify(token: &str) -> Option<&'static str> {
+            let t = token.trim();
+            if t.is_empty() {
+                return None;
+            }
+            if t.contains('Ω') {
+                return Some("OHM");
+            }
+            if t.contains("°C") {
+                return Some("°C");
+            }
+            let up = t.to_ascii_uppercase();
+            if matches!(
+                up.as_str(),
+                "OHM"
+                    | "OHMS"
+                    | "OHMF"
+                    | "OHM2W"
+                    | "OHM4W"
+                    | "RES"
+                    | "TRUE_OHMS"
+                    | "HI_OHMS"
+                    | "FRES"
+            ) || up.contains("OHM")
+                || up.contains("RES")
+            {
+                return Some("OHM");
+            }
+            if matches!(up.as_str(), "A" | "A DC" | "A AC" | "DCI" | "ACI")
+                || up.starts_with("A ")
+                || up.starts_with("CURR")
+            {
+                return Some("A");
+            }
+            if matches!(up.as_str(), "HZ" | "FREQ") {
+                return Some("Hz");
+            }
+            if matches!(up.as_str(), "PRT" | "TEMP" | "C") {
+                return Some("°C");
+            }
+            if matches!(up.as_str(), "F" | "CAP") {
+                return Some("F");
+            }
+            if matches!(up.as_str(), "S" | "PER") {
+                return Some("s");
+            }
+            if matches!(up.as_str(), "V" | "V DC" | "V AC" | "DCV" | "ACV" | "WB")
+                || up.starts_with("V ")
+                || up.starts_with("VOLT")
+            {
+                return Some("V");
+            }
+            None
+        }
+
+        classify(unit_s).or_else(|| classify(func_s)).unwrap_or("V")
+    }
+
+    pub(crate) fn unit_symbol_from_hint(unit_hint: &str) -> &'static str {
+        match unit_hint {
+            "OHM" | "Ω" => "Ω",
+            "A" => "A",
+            "Hz" => "Hz",
+            "°C" => "°C",
+            "F" => "F",
+            "s" => "s",
+            _ => "V",
+        }
+    }
+
+    fn format_plus_minus_si(u_si: f64, unit_hint: &str) -> String {
+        let u_sym = Self::unit_symbol_from_hint(unit_hint);
+        let mag = u_si.abs();
+        if mag >= 1e6 {
+            format!("±{:.3} M{u_sym}", mag * 1e-6)
+        } else if mag >= 1e3 && u_sym == "Ω" {
+            format!("±{:.3} k{u_sym}", mag * 1e-3)
+        } else if mag >= 1.0 {
+            format!("±{mag:.3} {u_sym}")
+        } else if mag >= 1e-3 {
+            format!("±{:.3} m{u_sym}", mag * 1e3)
+        } else if mag >= 1e-6 {
+            format!("±{:.2} µ{u_sym}", mag * 1e6)
+        } else if mag >= 1e-9 {
+            format!("±{:.2} n{u_sym}", mag * 1e9)
+        } else if mag == 0.0 {
+            format!("±0.00 {u_sym}")
+        } else {
+            format!("±{mag:.2e} {u_sym}")
+        }
+    }
+
+    /// Computes live burst statistics (`min`, `max`, `median`, sample `std_dev`) over kept
+    /// (non-settling, finite) samples in the active measurement burst.
+    pub(crate) fn compute_live_burst_stats(
+        samples: &[pandora_core::LiveSampleEvent],
+    ) -> Option<(usize, f64, f64, f64, Option<f64>)> {
+        let mut vals: Vec<f64> = samples
+            .iter()
+            .filter(|s| s.stage != pandora_core::SampleStage::Settling && s.raw_reading.is_finite())
+            .map(|s| s.raw_reading)
+            .collect();
+        let n = vals.len();
+        if n == 0 {
+            return None;
+        }
+        vals.sort_by(|a, b| a.total_cmp(b));
+        let min_v = vals[0];
+        let max_v = vals[n - 1];
+        let median_v = if n % 2 == 1 {
+            vals[n / 2]
+        } else {
+            0.5 * (vals[n / 2 - 1] + vals[n / 2])
+        };
+        let std_dev = if n >= 2 {
+            let mean = vals.iter().sum::<f64>() / (n as f64);
+            let var = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / ((n - 1) as f64);
+            Some(var.sqrt())
+        } else {
+            None
+        };
+        Some((n, min_v, max_v, median_v, std_dev))
+    }
+
+    /// Formats a burst statistic (`MIN`, `MAX`, `MEDIAN`) in both absolute SI units and ppm.
+    pub(crate) fn format_live_stat_abs_and_ppm(
+        val: f64,
+        nom_opt: Option<f64>,
+        range_si: Option<f64>,
+        unit_hint: &str,
+        raw_sci: bool,
+    ) -> String {
+        let abs_s = format_metrology_reading(val, unit_hint, 8, true, raw_sci);
+        if let Some(nom) = nom_opt.filter(|n| n.is_finite() && n.abs() > 1e-12) {
+            let ppm = ((val - nom) / nom.abs()) * 1e6;
+            if ppm.is_finite() {
+                return format!("{abs_s} ({ppm:+.2} ppm)");
+            }
+        } else if let Some(rng) = range_si.filter(|r| r.is_finite() && *r > 1e-12) {
+            let ppm_fs = (val / rng) * 1e6;
+            if ppm_fs.is_finite() {
+                return format!("{abs_s} ({ppm_fs:+.2} ppm FS)");
+            }
+        }
+        abs_s
+    }
+
+    /// Formats the burst sample standard deviation in both absolute SI units and ppm.
+    pub(crate) fn format_live_stddev_abs_and_ppm(
+        sd: f64,
+        nom_opt: Option<f64>,
+        range_si: Option<f64>,
+        unit_hint: &str,
+    ) -> String {
+        let abs_s = Self::format_plus_minus_si(sd, unit_hint);
+        if let Some(nom) = nom_opt.filter(|n| n.is_finite() && n.abs() > 1e-12) {
+            let ppm = (sd / nom.abs()) * 1e6;
+            if ppm.is_finite() {
+                return format!("{abs_s} (±{ppm:.2} ppm)");
+            }
+        } else if let Some(rng) = range_si.filter(|r| r.is_finite() && *r > 1e-12) {
+            let ppm_fs = (sd / rng) * 1e6;
+            if ppm_fs.is_finite() {
+                return format!("{abs_s} (±{ppm_fs:.2} ppm FS)");
+            }
+        }
+        abs_s
+    }
+
+    fn draw_vfd_aux_kv_compact(
+        ui: &mut egui::Ui,
+        vfd: &VfdPalette,
+        key: &str,
+        val: &str,
+        val_col: Color32,
+    ) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.add_sized(
+                [50.0, 15.0],
+                egui::Label::new(
+                    RichText::new(key)
+                        .size(10.0)
+                        .strong()
+                        .color(vfd.label_muted),
+                )
+                .truncate(),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(val)
+                        .monospace()
+                        .size(11.6)
+                        .strong()
+                        .color(val_col),
+                )
+                .truncate(),
+            );
+        });
+    }
+
     /// Computes the live manufacturer-specification uncertainty for the currently arriving
     /// Reference DMM sample using value, current range, and the user-selected Reference spec interval.
     fn format_live_dmm_uncertainty(
@@ -1108,22 +1313,7 @@ impl HeaderPanel {
             range_si.unwrap_or(1.0)
         };
         let u_si = (u_ppm * 1e-6) * scale;
-        let u_sym = match unit_hint {
-            "OHM" => "Ω",
-            "A" => "A",
-            _ => "V",
-        };
-        let abs_str = if u_si >= 1.0 {
-            format!("±{u_si:.3} {u_sym}")
-        } else if u_si >= 1e-3 {
-            format!("±{:.3} m{u_sym}", u_si * 1e3)
-        } else if u_si >= 1e-6 {
-            format!("±{:.2} µ{u_sym}", u_si * 1e6)
-        } else if u_si >= 1e-9 {
-            format!("±{:.2} n{u_sym}", u_si * 1e9)
-        } else {
-            format!("±{u_si:.2e} {u_sym}")
-        };
+        let abs_str = Self::format_plus_minus_si(u_si, unit_hint);
         if reading.abs() > 1e-12 {
             Some(format!("{abs_str} ({u_ppm:.1} ppm)"))
         } else {
@@ -1311,9 +1501,9 @@ impl HeaderPanel {
         let total_w = ui.available_width();
         let gap = 6.0_f32;
         let inst_w = ((total_w - gap).max(360.0) * 0.5).floor();
-        let deck_h = 184.0_f32;
+        let deck_h = 204.0_f32;
         let inner_w = (inst_w - 24.0_f32).max(160.0);
-        let glass_h = 92.0_f32;
+        let glass_h = 112.0_f32;
         let mut cal_bezel_h = deck_h;
         let mut ref_bezel_h = deck_h;
         let primary_digit_sz = if inst_w >= 620.0 {
@@ -1992,10 +2182,14 @@ impl HeaderPanel {
                                                 _ => String::new(),
                                             };
                                             let title = format!("Fluke {} ({})", s.identity.model, s.identity.firmware);
+                                            let u = s.active_function.unit();
                                             let rng_txt = if s.autorange {
                                                 "AUTO".to_string()
                                             } else if s.meter_range > 0.0 {
-                                                pandora_instruments::units::format_trimmed_value(s.meter_range, 4)
+                                                format!(
+                                                    "{} {u}",
+                                                    pandora_instruments::units::format_trimmed_value(s.meter_range, 4)
+                                                )
                                             } else {
                                                 "—".to_string()
                                             };
@@ -2003,7 +2197,7 @@ impl HeaderPanel {
                                                 title, unk, loc, reason,
                                                 s.input_terminal.label().to_string(),
                                                 s.latest_reading.or_else(|| app.live_pre_samples.last().map(|p| p.raw_reading)),
-                                                "",
+                                                u,
                                                 s.active_function.short_label().to_string(),
                                                 rng_txt,
                                                 s.resolution.short_label().to_string(),
@@ -2020,10 +2214,14 @@ impl HeaderPanel {
                                                 _ => String::new(),
                                             };
                                             let title = format!("Datron {} ({})", s.identity.model, s.identity.firmware);
+                                            let u = s.active_function.unit();
                                             let rng_txt = if s.autorange {
                                                 "AUTO".to_string()
                                             } else if s.meter_range > 0.0 {
-                                                pandora_instruments::units::format_trimmed_value(s.meter_range, 4)
+                                                format!(
+                                                    "{} {u}",
+                                                    pandora_instruments::units::format_trimmed_value(s.meter_range, 4)
+                                                )
                                             } else {
                                                 "—".to_string()
                                             };
@@ -2031,7 +2229,7 @@ impl HeaderPanel {
                                                 title, unk, loc, reason,
                                                 if s.selfcorr_enabled { "SELFCORR ON" } else { "SELFCORR OFF" }.to_string(),
                                                 s.latest_reading.or_else(|| app.live_pre_samples.last().map(|p| p.raw_reading)),
-                                                "",
+                                                u,
                                                 s.active_function.short_label().to_string(),
                                                 rng_txt,
                                                 s.resolution.short_label().to_string(),
@@ -2048,10 +2246,14 @@ impl HeaderPanel {
                                                 _ => String::new(),
                                             };
                                             let title = format!("Datron {} ({})", s.identity.model, s.identity.firmware);
+                                            let u = s.active_function.unit();
                                             let rng_txt = if s.autorange {
                                                 "AUTO".to_string()
                                             } else if s.meter_range > 0.0 {
-                                                pandora_instruments::units::format_trimmed_value(s.meter_range, 4)
+                                                format!(
+                                                    "{} {u}",
+                                                    pandora_instruments::units::format_trimmed_value(s.meter_range, 4)
+                                                )
                                             } else {
                                                 "—".to_string()
                                             };
@@ -2059,7 +2261,7 @@ impl HeaderPanel {
                                                 title, unk, loc, reason,
                                                 if s.selfcorr_enabled { "SELFCORR ON" } else { "SELFCORR OFF" }.to_string(),
                                                 s.latest_reading.or_else(|| app.live_pre_samples.last().map(|p| p.raw_reading)),
-                                                "",
+                                                u,
                                                 s.active_function.short_label().to_string(),
                                                 rng_txt,
                                                 s.resolution.short_label().to_string(),
@@ -2076,10 +2278,14 @@ impl HeaderPanel {
                                                 _ => String::new(),
                                             };
                                             let title = format!("Datron {} ({})", s.identity.model, s.identity.firmware);
+                                            let u = s.active_function.unit();
                                             let rng_txt = if s.autorange {
                                                 "AUTO".to_string()
                                             } else if s.meter_range > 0.0 {
-                                                pandora_instruments::units::format_trimmed_value(s.meter_range, 4)
+                                                format!(
+                                                    "{} {u}",
+                                                    pandora_instruments::units::format_trimmed_value(s.meter_range, 4)
+                                                )
                                             } else {
                                                 "—".to_string()
                                             };
@@ -2087,12 +2293,115 @@ impl HeaderPanel {
                                                 title, unk, loc, reason,
                                                 if s.selfcorr_enabled { "SELFCORR ON" } else { "SELFCORR OFF" }.to_string(),
                                                 s.latest_reading.or_else(|| app.live_pre_samples.last().map(|p| p.raw_reading)),
-                                                "",
+                                                u,
                                                 s.active_function.short_label().to_string(),
                                                 rng_txt,
                                                 s.resolution.short_label().to_string(),
                                                 s.input_terminal.command_arg().to_string(),
                                                 "READY".to_string(),
+                                            )
+                                        }
+                                        pandora_core::PrimaryReferenceDmm::Hp34420a => {
+                                            let s = app.meter_34420a_state.as_ref().unwrap();
+                                            let unk = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::Unknown { .. });
+                                            let loc = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::LocalControlUnknown);
+                                            let reason = match &s.state_certainty {
+                                                pandora_instruments::HardwareStateCertainty::Unknown { reason } => reason.clone(),
+                                                _ => String::new(),
+                                            };
+                                            let title = if s.identity.model.is_empty() {
+                                                "HP / Agilent 34420A NanoVolt/Micro-Ohm".to_string()
+                                            } else {
+                                                format!("HP {} ({})", s.identity.model, s.identity.firmware)
+                                            };
+                                            let u = if s.active_function.is_resistance() { "Ω" } else { "V" };
+                                            let rng_txt = if s.autorange {
+                                                "AUTO".to_string()
+                                            } else if s.meter_range > 0.0 {
+                                                format!(
+                                                    "{} {u}",
+                                                    pandora_instruments::units::format_trimmed_value(s.meter_range, 4)
+                                                )
+                                            } else {
+                                                "—".to_string()
+                                            };
+                                            (
+                                                title, unk, loc, reason,
+                                                s.active_channel.label().to_string(),
+                                                s.latest_reading.or_else(|| app.live_pre_samples.last().map(|p| p.raw_reading)),
+                                                u,
+                                                s.active_function.scpi_func().to_string(),
+                                                rng_txt,
+                                                format!("{:.2} NPLC", s.nplc),
+                                                s.active_channel.scpi_token().to_string(),
+                                                if s.ocomp_on { "OCOMP".to_string() } else { "READY".to_string() },
+                                            )
+                                        }
+                                        pandora_core::PrimaryReferenceDmm::Keithley182 => {
+                                            let s = app.meter_182_state.as_ref().unwrap();
+                                            let unk = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::Unknown { .. });
+                                            let loc = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::LocalControlUnknown);
+                                            let reason = match &s.state_certainty {
+                                                pandora_instruments::HardwareStateCertainty::Unknown { reason } => reason.clone(),
+                                                _ => String::new(),
+                                            };
+                                            let title = if s.identity.model.is_empty() {
+                                                "Keithley 182 Sensitive Digital Voltmeter".to_string()
+                                            } else {
+                                                format!("Keithley {} ({})", s.identity.model, s.identity.firmware)
+                                            };
+                                            let rng_txt = if s.autorange {
+                                                "AUTO".to_string()
+                                            } else if s.meter_range_v > 0.0 {
+                                                format!(
+                                                    "{} V",
+                                                    pandora_instruments::units::format_trimmed_value(s.meter_range_v, 4)
+                                                )
+                                            } else {
+                                                "—".to_string()
+                                            };
+                                            (
+                                                title, unk, loc, reason,
+                                                if s.analog_filter { "AFILT ON" } else { "NANOVOLT" }.to_string(),
+                                                s.latest_reading_v.or_else(|| app.live_pre_samples.last().map(|p| p.raw_reading)),
+                                                "V",
+                                                "DCV".to_string(),
+                                                rng_txt,
+                                                format!("{:?}", s.integration_rate),
+                                                "FRONT".to_string(),
+                                                if s.rel_enabled { "REL ON".to_string() } else { "READY".to_string() },
+                                            )
+                                        }
+                                        pandora_core::PrimaryReferenceDmm::Keithley2182 => {
+                                            let s = app.meter_2182_state.as_ref().unwrap();
+                                            let unk = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::Unknown { .. });
+                                            let loc = matches!(s.state_certainty, pandora_instruments::HardwareStateCertainty::LocalControlUnknown);
+                                            let reason = match &s.state_certainty {
+                                                pandora_instruments::HardwareStateCertainty::Unknown { reason } => reason.clone(),
+                                                _ => String::new(),
+                                            };
+                                            let title = if s.identity.model.is_empty() {
+                                                "Keithley 2182A Nanovoltmeter".to_string()
+                                            } else {
+                                                format!("Keithley {} ({})", s.identity.model, s.identity.firmware)
+                                            };
+                                            let rng_txt = if s.autorange {
+                                                "AUTO".to_string()
+                                            } else if s.meter_range > 0.0 {
+                                                pandora_instruments::keithley2182::format_2182_range_label(s.meter_range)
+                                            } else {
+                                                "—".to_string()
+                                            };
+                                            (
+                                                title, unk, loc, reason,
+                                                s.active_channel.label().to_string(),
+                                                s.latest_reading.or_else(|| app.live_pre_samples.last().map(|p| p.raw_reading)),
+                                                "V",
+                                                s.active_function.label().to_string(),
+                                                rng_txt,
+                                                format!("{:.2} NPLC • {}d", s.nplc, s.resolution_digits),
+                                                s.active_channel.label().to_string(),
+                                                if s.autozero_enabled { "AZERO ON".to_string() } else { "READY".to_string() },
                                             )
                                         }
                                         pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => {
@@ -2203,11 +2512,6 @@ impl HeaderPanel {
                                                     ui.label(RichText::new("Released to front-panel local control").size(12.0).color(vfd.label_muted));
                                                 });
                                             } else {
-                                                let unit_hint = match unit_s {
-                                                    "Ω" | "OHM" => "OHM",
-                                                    "A" => "A",
-                                                    _ => "V",
-                                                };
                                                 let active_samples: &[pandora_core::LiveSampleEvent] =
                                                     if !app.live_post_samples.is_empty() {
                                                         &app.live_post_samples
@@ -2218,6 +2522,18 @@ impl HeaderPanel {
                                                     active_samples.last()
                                                 } else {
                                                     None
+                                                };
+                                                let unit_hint = if let Some(ls) = live_sample {
+                                                    if !ls.function.trim().is_empty() {
+                                                        Self::resolve_dmm_unit_hint(
+                                                            unit_s,
+                                                            &ls.function,
+                                                        )
+                                                    } else {
+                                                        Self::resolve_dmm_unit_hint(unit_s, &func_s)
+                                                    }
+                                                } else {
+                                                    Self::resolve_dmm_unit_hint(unit_s, &func_s)
                                                 };
                                                 let live_rdg_opt = live_sample
                                                     .map(|s| s.raw_reading)
@@ -2244,6 +2560,8 @@ impl HeaderPanel {
                                                     pandora_core::PrimaryReferenceDmm::Datron1271 => app.meter_1271_state.as_ref().map(|s| s.meter_range),
                                                     pandora_core::PrimaryReferenceDmm::Datron4950 => app.meter_4950_state.as_ref().map(|s| s.meter_range),
                                                     pandora_core::PrimaryReferenceDmm::Hp34420a => app.meter_34420a_state.as_ref().map(|s| s.meter_range),
+                                                    pandora_core::PrimaryReferenceDmm::Keithley182 => app.meter_182_state.as_ref().map(|s| s.meter_range_v),
+                                                    pandora_core::PrimaryReferenceDmm::Keithley2182 => app.meter_2182_state.as_ref().map(|s| s.meter_range),
                                                     pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => app.meter_sdm3065x_state.as_ref().map(|s| s.meter_range),
                                                     _ => None,
                                                 }
@@ -2267,9 +2585,17 @@ impl HeaderPanel {
                                                 } else {
                                                     ("—".to_string(), "—".to_string())
                                                 };
-                                                let left_pane_w = (gw * 0.58).floor();
+                                                let burst_stats = if live_sample.is_some() {
+                                                    Self::compute_live_burst_stats(active_samples)
+                                                } else {
+                                                    None
+                                                };
+                                                let stat_nom_opt = live_sample
+                                                    .map(|s| s.nominal)
+                                                    .or(ref_nom_opt);
+                                                let left_pane_w = (gw * 0.48).floor();
                                                 let right_pane_w =
-                                                    (gw - left_pane_w - 14.0).max(90.0);
+                                                    (gw - left_pane_w - 14.0).max(110.0);
 
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -2302,11 +2628,24 @@ impl HeaderPanel {
                                                                 egui::Label::new(
                                                                     RichText::new(sub_s)
                                                                         .monospace()
-                                                                        .size(12.6)
+                                                                        .size(12.4)
                                                                         .color(vfd.secondary),
                                                                 )
                                                                 .truncate(),
                                                             );
+                                                            if live_sample.is_some() {
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        RichText::new(format!(
+                                                                            "Period {period_txt}  •  ETA {eta_txt}"
+                                                                        ))
+                                                                        .monospace()
+                                                                        .size(11.4)
+                                                                        .color(vfd.tile_active_fg),
+                                                                    )
+                                                                    .truncate(),
+                                                                );
+                                                            }
                                                         },
                                                     );
 
@@ -2326,9 +2665,9 @@ impl HeaderPanel {
                                                         egui::vec2(right_pane_w, gh),
                                                         egui::Layout::top_down(egui::Align::LEFT),
                                                         |ui| {
-                                                            ui.spacing_mut().item_spacing.y = 3.5;
                                                             if live_sample.is_some() {
-                                                                Self::draw_vfd_aux_kv(
+                                                                ui.spacing_mut().item_spacing.y = 2.0;
+                                                                Self::draw_vfd_aux_kv_compact(
                                                                     ui,
                                                                     &vfd,
                                                                     "UNCERT",
@@ -2337,21 +2676,81 @@ impl HeaderPanel {
                                                                         .unwrap_or("—"),
                                                                     vfd.secondary,
                                                                 );
-                                                                Self::draw_vfd_aux_kv(
+                                                                let (med_s, sd_s, min_s, max_s) =
+                                                                    if let Some((_, min_v, max_v, med_v, sd_opt)) =
+                                                                        burst_stats
+                                                                    {
+                                                                        (
+                                                                            Self::format_live_stat_abs_and_ppm(
+                                                                                med_v,
+                                                                                stat_nom_opt,
+                                                                                cur_range_si,
+                                                                                unit_hint,
+                                                                                app.raw_scientific_readout,
+                                                                            ),
+                                                                            sd_opt
+                                                                                .map(|sd| {
+                                                                                    Self::format_live_stddev_abs_and_ppm(
+                                                                                        sd,
+                                                                                        stat_nom_opt,
+                                                                                        cur_range_si,
+                                                                                        unit_hint,
+                                                                                    )
+                                                                                })
+                                                                                .unwrap_or_else(|| "—".to_string()),
+                                                                            Self::format_live_stat_abs_and_ppm(
+                                                                                min_v,
+                                                                                stat_nom_opt,
+                                                                                cur_range_si,
+                                                                                unit_hint,
+                                                                                app.raw_scientific_readout,
+                                                                            ),
+                                                                            Self::format_live_stat_abs_and_ppm(
+                                                                                max_v,
+                                                                                stat_nom_opt,
+                                                                                cur_range_si,
+                                                                                unit_hint,
+                                                                                app.raw_scientific_readout,
+                                                                            ),
+                                                                        )
+                                                                    } else {
+                                                                        (
+                                                                            "settling…".to_string(),
+                                                                            "—".to_string(),
+                                                                            "settling…".to_string(),
+                                                                            "settling…".to_string(),
+                                                                        )
+                                                                    };
+                                                                Self::draw_vfd_aux_kv_compact(
                                                                     ui,
                                                                     &vfd,
-                                                                    "PERIOD",
-                                                                    &period_txt,
+                                                                    "MEDIAN",
+                                                                    &med_s,
                                                                     vfd.title_fg,
                                                                 );
-                                                                Self::draw_vfd_aux_kv(
+                                                                Self::draw_vfd_aux_kv_compact(
                                                                     ui,
                                                                     &vfd,
-                                                                    "ETA",
-                                                                    &eta_txt,
+                                                                    "STDDEV",
+                                                                    &sd_s,
                                                                     vfd.tile_active_fg,
                                                                 );
+                                                                Self::draw_vfd_aux_kv_compact(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "MIN",
+                                                                    &min_s,
+                                                                    vfd.secondary,
+                                                                );
+                                                                Self::draw_vfd_aux_kv_compact(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "MAX",
+                                                                    &max_s,
+                                                                    vfd.secondary,
+                                                                );
                                                             } else {
+                                                                ui.spacing_mut().item_spacing.y = 3.5;
                                                                 Self::draw_vfd_aux_kv(
                                                                     ui,
                                                                     &vfd,
@@ -2541,11 +2940,6 @@ impl HeaderPanel {
                                                     );
                                                 });
                                             } else {
-                                                let unit_hint = match ms.active_function.as_str() {
-                                                    "OHM" | "OHMF" => "OHM",
-                                                    "DCI" | "ACI" => "A",
-                                                    _ => "V",
-                                                };
                                                 let active_samples: &[pandora_core::LiveSampleEvent] =
                                                     if !app.live_post_samples.is_empty() {
                                                         &app.live_post_samples
@@ -2556,6 +2950,17 @@ impl HeaderPanel {
                                                     active_samples.last()
                                                 } else {
                                                     None
+                                                };
+                                                let unit_hint = if let Some(ls) = live_sample {
+                                                    Self::resolve_dmm_unit_hint(
+                                                        &ms.active_function,
+                                                        &ls.function,
+                                                    )
+                                                } else {
+                                                    Self::resolve_dmm_unit_hint(
+                                                        &ms.active_function,
+                                                        "",
+                                                    )
                                                 };
                                                 let live_rdg_opt = live_sample
                                                     .map(|s| s.raw_reading)
@@ -2595,9 +3000,17 @@ impl HeaderPanel {
                                                 } else {
                                                     ("—".to_string(), "—".to_string())
                                                 };
-                                                let left_pane_w = (gw * 0.58).floor();
+                                                let burst_stats = if live_sample.is_some() {
+                                                    Self::compute_live_burst_stats(active_samples)
+                                                } else {
+                                                    None
+                                                };
+                                                let stat_nom_opt = live_sample
+                                                    .map(|s| s.nominal)
+                                                    .or(ref_nom_opt);
+                                                let left_pane_w = (gw * 0.48).floor();
                                                 let right_pane_w =
-                                                    (gw - left_pane_w - 14.0).max(90.0);
+                                                    (gw - left_pane_w - 14.0).max(110.0);
 
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -2652,11 +3065,24 @@ impl HeaderPanel {
                                                                 egui::Label::new(
                                                                     RichText::new(sub_s)
                                                                         .monospace()
-                                                                        .size(12.6)
+                                                                        .size(12.4)
                                                                         .color(vfd.secondary),
                                                                 )
                                                                 .truncate(),
                                                             );
+                                                            if live_sample.is_some() {
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        RichText::new(format!(
+                                                                            "Period {period_txt}  •  ETA {eta_txt}"
+                                                                        ))
+                                                                        .monospace()
+                                                                        .size(11.4)
+                                                                        .color(vfd.tile_active_fg),
+                                                                    )
+                                                                    .truncate(),
+                                                                );
+                                                            }
                                                         },
                                                     );
 
@@ -2676,9 +3102,9 @@ impl HeaderPanel {
                                                         egui::vec2(right_pane_w, gh),
                                                         egui::Layout::top_down(egui::Align::LEFT),
                                                         |ui| {
-                                                            ui.spacing_mut().item_spacing.y = 3.5;
                                                             if live_sample.is_some() {
-                                                                Self::draw_vfd_aux_kv(
+                                                                ui.spacing_mut().item_spacing.y = 2.0;
+                                                                Self::draw_vfd_aux_kv_compact(
                                                                     ui,
                                                                     &vfd,
                                                                     "UNCERT",
@@ -2687,21 +3113,81 @@ impl HeaderPanel {
                                                                         .unwrap_or("—"),
                                                                     vfd.secondary,
                                                                 );
-                                                                Self::draw_vfd_aux_kv(
+                                                                let (med_s, sd_s, min_s, max_s) =
+                                                                    if let Some((_, min_v, max_v, med_v, sd_opt)) =
+                                                                        burst_stats
+                                                                    {
+                                                                        (
+                                                                            Self::format_live_stat_abs_and_ppm(
+                                                                                med_v,
+                                                                                stat_nom_opt,
+                                                                                cur_range_si,
+                                                                                unit_hint,
+                                                                                app.raw_scientific_readout,
+                                                                            ),
+                                                                            sd_opt
+                                                                                .map(|sd| {
+                                                                                    Self::format_live_stddev_abs_and_ppm(
+                                                                                        sd,
+                                                                                        stat_nom_opt,
+                                                                                        cur_range_si,
+                                                                                        unit_hint,
+                                                                                    )
+                                                                                })
+                                                                                .unwrap_or_else(|| "—".to_string()),
+                                                                            Self::format_live_stat_abs_and_ppm(
+                                                                                min_v,
+                                                                                stat_nom_opt,
+                                                                                cur_range_si,
+                                                                                unit_hint,
+                                                                                app.raw_scientific_readout,
+                                                                            ),
+                                                                            Self::format_live_stat_abs_and_ppm(
+                                                                                max_v,
+                                                                                stat_nom_opt,
+                                                                                cur_range_si,
+                                                                                unit_hint,
+                                                                                app.raw_scientific_readout,
+                                                                            ),
+                                                                        )
+                                                                    } else {
+                                                                        (
+                                                                            "settling…".to_string(),
+                                                                            "—".to_string(),
+                                                                            "settling…".to_string(),
+                                                                            "settling…".to_string(),
+                                                                        )
+                                                                    };
+                                                                Self::draw_vfd_aux_kv_compact(
                                                                     ui,
                                                                     &vfd,
-                                                                    "PERIOD",
-                                                                    &period_txt,
+                                                                    "MEDIAN",
+                                                                    &med_s,
                                                                     vfd.title_fg,
                                                                 );
-                                                                Self::draw_vfd_aux_kv(
+                                                                Self::draw_vfd_aux_kv_compact(
                                                                     ui,
                                                                     &vfd,
-                                                                    "ETA",
-                                                                    &eta_txt,
+                                                                    "STDDEV",
+                                                                    &sd_s,
                                                                     vfd.tile_active_fg,
                                                                 );
+                                                                Self::draw_vfd_aux_kv_compact(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "MIN",
+                                                                    &min_s,
+                                                                    vfd.secondary,
+                                                                );
+                                                                Self::draw_vfd_aux_kv_compact(
+                                                                    ui,
+                                                                    &vfd,
+                                                                    "MAX",
+                                                                    &max_s,
+                                                                    vfd.secondary,
+                                                                );
                                                             } else {
+                                                                ui.spacing_mut().item_spacing.y = 3.5;
                                                                 let t_txt = match ms.internal_temp_c
                                                                 {
                                                                     Some(t) => format!("{t:.1} °C"),
@@ -2763,11 +3249,10 @@ impl HeaderPanel {
                                             ms.meter_range,
                                             6
                                         ),
-                                        match ms.active_function.as_str() {
-                                            "OHM" | "OHMF" => "Ω",
-                                            "DCI" | "ACI" => "A",
-                                            _ => "V",
-                                        }
+                                        Self::unit_symbol_from_hint(Self::resolve_dmm_unit_hint(
+                                            &ms.active_function,
+                                            "",
+                                        ))
                                     );
                                     let cond_str = if ms.ocomp_on {
                                         ("OCOMP ON".to_string(), true)
@@ -3392,5 +3877,94 @@ mod tests {
             study3458a_daemon_status_badge(true, true, true, Some(due), now);
         assert_eq!(k_run_both, "RUNNING");
         assert_eq!(t_run_both, "RUNNING • ACAL + Datalogger");
+    }
+
+    #[test]
+    fn resolve_dmm_unit_hint_handles_all_dmm_unit_and_function_tokens() {
+        // Datron 1281 / 1271 / 4950 & Fluke 8508A resistance & current tokens
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("Ω", "True-Ω"), "OHM");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("", "True-Ω"), "OHM");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("", "OHM"), "OHM");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("", "TRUE_OHMS"), "OHM");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("A", "DCI"), "A");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("", "ACI"), "A");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("°C", "PRT"), "°C");
+        // Siglent SDM3065X descriptive unit_label() strings
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("Ω (4W)", "FRES"), "OHM");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("Ω (2W)", "RES"), "OHM");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("A DC", "CURR:DC"), "A");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("A AC", "CURR:AC"), "A");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("V DC", "VOLT:DC"), "V");
+        // HP 3458A & HP 34420A tokens
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("OHMF", ""), "OHM");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("OHM2W", ""), "OHM");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("DCI", ""), "A");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("DCV", ""), "V");
+    }
+
+    #[test]
+    fn compute_live_burst_stats_and_formatting_cover_abs_and_ppm() {
+        let mk = |idx: usize, stage: pandora_core::SampleStage, val: f64| {
+            pandora_core::LiveSampleEvent {
+                point_label: "100 OHM".into(),
+                function: "OHM".into(),
+                stage,
+                sample_index: idx,
+                target_samples: 4,
+                elapsed_secs: idx as f64,
+                nominal: 100.0,
+                raw_reading: val,
+                error_ppm: ((val - 100.0) / 100.0) * 1e6,
+                spec_ppm: 20.0,
+                tur: None,
+                meter_temp_c: None,
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
+                measured_freq_hz: None,
+            }
+        };
+        let samples = vec![
+            mk(0, pandora_core::SampleStage::Settling, 99.0),
+            mk(1, pandora_core::SampleStage::Pre, 100.0040),
+            mk(2, pandora_core::SampleStage::Pre, 100.0046),
+            mk(3, pandora_core::SampleStage::Pre, 100.0052),
+        ];
+        let (n, min_v, max_v, med_v, sd_opt) =
+            HeaderPanel::compute_live_burst_stats(&samples).expect("3 kept samples");
+        assert_eq!(n, 3);
+        assert!((min_v - 100.0040).abs() < 1e-12);
+        assert!((max_v - 100.0052).abs() < 1e-12);
+        assert!((med_v - 100.0046).abs() < 1e-12);
+        let sd = sd_opt.expect("stddev for n=3");
+        assert!((sd - 0.0006).abs() < 1e-9);
+
+        let med_txt = HeaderPanel::format_live_stat_abs_and_ppm(
+            med_v,
+            Some(100.0),
+            Some(100.0),
+            "OHM",
+            false,
+        );
+        assert!(med_txt.contains('Ω'), "expected Ω in {med_txt}");
+        assert!(
+            med_txt.contains("+46.00 ppm"),
+            "expected +46.00 ppm in {med_txt}"
+        );
+
+        let sd_txt =
+            HeaderPanel::format_live_stddev_abs_and_ppm(sd, Some(100.0), Some(100.0), "OHM");
+        assert!(sd_txt.contains("µΩ"), "expected µΩ in {sd_txt}");
+        assert!(
+            sd_txt.contains("±6.00 ppm"),
+            "expected ±6.00 ppm in {sd_txt}"
+        );
+
+        let zero_sd_txt =
+            HeaderPanel::format_live_stddev_abs_and_ppm(0.0001, Some(0.0), Some(100.0), "OHM");
+        assert!(
+            zero_sd_txt.contains("±1.00 ppm FS"),
+            "expected ±1.00 ppm FS in {zero_sd_txt}"
+        );
     }
 }
