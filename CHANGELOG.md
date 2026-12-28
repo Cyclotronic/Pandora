@@ -4,6 +4,12 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.23] - 2026-12-28
+
+### Fixed
+- **Release Publishing Reliability (`.github/workflows/publish-release.yml`)**:
+  - Replaced `softprops/action-gh-release@v2` concurrent asset uploads with a sequential `gh release` workflow featuring exponential-backoff retries (up to 5 attempts per API call/asset), `--clobber` idempotency, draft-state clearance (`--draft=false`), and post-upload asset completeness verification so transient GitHub 5xx errors cannot leave a release stuck in draft or missing binaries.
+
 ## [0.7.22] - 2026-12-28
 
 ### Added
