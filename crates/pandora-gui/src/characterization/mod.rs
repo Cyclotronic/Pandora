@@ -1571,7 +1571,7 @@ impl CharacterizationApp {
                     }
                     ui.separator();
                     ui.label("Topology:");
-                    egui::ComboBox::from_id_salt("vi_topo_combo")
+                    crate::theme::combo_box("vi_topo_combo")
                         .selected_text(self.config.topology.label())
                         .show_ui(ui, |ui| {
                             for t in ViTestTopology::ALL {
@@ -1586,7 +1586,7 @@ impl CharacterizationApp {
 
                     if matches!(self.config.endpoint, EndpointConfig::Simulated { .. }) {
                         ui.label("Sim DUT:");
-                        egui::ComboBox::from_id_salt("vi_sim_dut_combo")
+                        crate::theme::combo_box("vi_sim_dut_combo")
                             .selected_text(self.config.sim_dut.label())
                             .show_ui(ui, |ui| {
                                 for d in SimDutProfile::ALL {
@@ -1596,7 +1596,7 @@ impl CharacterizationApp {
                     }
 
                     ui.label("Scale:");
-                    egui::ComboBox::from_id_salt("vi_scale_combo")
+                    crate::theme::combo_box("vi_scale_combo")
                         .selected_text(self.config.primary.scale.label())
                         .show_ui(ui, |ui| {
                             for s in SweepScale::ALL {
@@ -1639,7 +1639,7 @@ impl CharacterizationApp {
                             .speed(0.05)
                             .range(0.001..=255.0),
                     );
-                    egui::ComboBox::from_id_salt("vi_sense_combo")
+                    crate::theme::combo_box("vi_sense_combo")
                         .selected_text(self.config.primary.sense_mode.label())
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
@@ -1763,7 +1763,7 @@ impl CharacterizationApp {
                     }
                 }
                 ui.separator();
-                egui::ComboBox::from_id_salt("ppa_quick_add_dmm_kind")
+                crate::theme::combo_box("ppa_quick_add_dmm_kind")
                     .selected_text(self.add_dmm_kind.short_label())
                     .width(165.0)
                     .show_ui(ui, |ui| {
@@ -1838,7 +1838,7 @@ impl CharacterizationApp {
                             .color(pal.cyan),
                         );
                         ui.separator();
-                        egui::ComboBox::from_id_salt("ppa_add_inst_family")
+                        crate::theme::combo_box("ppa_add_inst_family")
                             .selected_text(self.add_inst_family.short_label())
                             .width(175.0)
                             .show_ui(ui, |ui| {
@@ -1850,7 +1850,7 @@ impl CharacterizationApp {
                                     );
                                 }
                             });
-                        egui::ComboBox::from_id_salt("ppa_add_inst_role")
+                        crate::theme::combo_box("ppa_add_inst_role")
                             .selected_text(self.add_inst_role.label())
                             .width(165.0)
                             .show_ui(ui, |ui| {
@@ -1963,7 +1963,7 @@ impl CharacterizationApp {
                                             rack_changed = true;
                                         }
                                         ui.label(inst.display_summary());
-                                        egui::ComboBox::from_id_salt(format!(
+                                        crate::theme::combo_box(format!(
                                             "ppa_inst_role_{}",
                                             inst.id
                                         ))
@@ -2071,7 +2071,7 @@ impl CharacterizationApp {
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Transport:");
-                        egui::ComboBox::from_id_salt("char_ep_kind")
+                        crate::theme::combo_box("char_ep_kind")
                             .selected_text(format!("{:?}", self.endpoint_kind))
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
@@ -2146,7 +2146,7 @@ impl CharacterizationApp {
                                 ui.label("Port:");
                                 ui.add(egui::DragValue::new(&mut self.lxi_port).range(1..=65535));
                                 ui.label("Terminator:");
-                                egui::ComboBox::from_id_salt("char_lxi_term")
+                                crate::theme::combo_box("char_lxi_term")
                                     .selected_text(self.lxi_terminator.short_label())
                                     .show_ui(ui, |ui| {
                                         for term in LxiTerminator::ALL {
@@ -2184,7 +2184,7 @@ impl CharacterizationApp {
                     );
                     ui.horizontal(|ui| {
                         ui.label("Hardware Safety Interlock:");
-                        egui::ComboBox::from_id_salt("char_interlock_combo")
+                        crate::theme::combo_box("char_interlock_combo")
                             .selected_text(self.config.interlock_state.label())
                             .show_ui(ui, |ui| {
                                 for st in [
@@ -2221,7 +2221,7 @@ impl CharacterizationApp {
                         let mut changed = false;
                         ui.horizontal_wrapped(|ui| {
                             ui.label("Model:");
-                            egui::ComboBox::from_id_salt("k2450_model_sel")
+                            crate::theme::combo_box("k2450_model_sel")
                                 .selected_text(self.config.k2450_config.model.label())
                                 .show_ui(ui, |ui| {
                                     for m in Keithley2450Model::ALL {
@@ -2238,7 +2238,7 @@ impl CharacterizationApp {
                                     }
                                 });
                             ui.label("Command Set:");
-                            egui::ComboBox::from_id_salt("k2450_cmd_set_sel")
+                            crate::theme::combo_box("k2450_cmd_set_sel")
                                 .selected_text(self.config.k2450_config.command_set.label())
                                 .show_ui(ui, |ui| {
                                     for cs in Keithley2450CommandSet::ALL {
@@ -2255,7 +2255,7 @@ impl CharacterizationApp {
                                     }
                                 });
                             ui.label("Terminals:");
-                            egui::ComboBox::from_id_salt("k2450_term_sel")
+                            crate::theme::combo_box("k2450_term_sel")
                                 .selected_text(self.config.k2450_config.terminals.label())
                                 .show_ui(ui, |ui| {
                                     for t in Keithley2450Terminals::ALL {
@@ -2272,7 +2272,7 @@ impl CharacterizationApp {
                                     }
                                 });
                             ui.label("Output Off-Mode:");
-                            egui::ComboBox::from_id_salt("k2450_offmode_sel")
+                            crate::theme::combo_box("k2450_offmode_sel")
                                 .selected_text(self.config.k2450_config.off_mode.label())
                                 .show_ui(ui, |ui| {
                                     for om in Keithley2450OffMode::ALL {
@@ -2299,7 +2299,7 @@ impl CharacterizationApp {
                                 .source_range
                                 .map(|r| format!("{r} V"))
                                 .unwrap_or_else(|| "Auto".into());
-                            egui::ComboBox::from_id_salt("k2450_src_rng_sel")
+                            crate::theme::combo_box("k2450_src_rng_sel")
                                 .selected_text(src_lbl)
                                 .show_ui(ui, |ui| {
                                     if ui
@@ -2332,7 +2332,7 @@ impl CharacterizationApp {
                                 .measure_range
                                 .map(|r| format!("{r:.1e} A"))
                                 .unwrap_or_else(|| "Auto".into());
-                            egui::ComboBox::from_id_salt("k2450_meas_rng_sel")
+                            crate::theme::combo_box("k2450_meas_rng_sel")
                                 .selected_text(meas_lbl)
                                 .show_ui(ui, |ui| {
                                     if ui
@@ -2383,7 +2383,7 @@ impl CharacterizationApp {
                                 changed = true;
                             }
                             if self.config.k2450_config.filter_enabled {
-                                egui::ComboBox::from_id_salt("k2450_flt_type")
+                                crate::theme::combo_box("k2450_flt_type")
                                     .selected_text(self.config.k2450_config.filter_type.label())
                                     .show_ui(ui, |ui| {
                                         for ft in Keithley2450FilterType::ALL {
@@ -2444,7 +2444,7 @@ impl CharacterizationApp {
                         ui.horizontal_wrapped(|ui| {
                             if !inst.family.is_smu() {
                                 ui.label("Function:");
-                                egui::ComboBox::from_id_salt(format!("hw_fn_{}", inst.id))
+                                crate::theme::combo_box(format!("hw_fn_{}", inst.id))
                                     .selected_text(inst.datalog_function.label())
                                     .show_ui(ui, |ui| {
                                         for &f in pandora_core::datalogger::DatalogFunction::ALL {
@@ -2468,7 +2468,7 @@ impl CharacterizationApp {
                                     .map(|r| format!("{r}"))
                                     .unwrap_or_else(|| "Auto".into());
                                 ui.label("Fixed Range:");
-                                egui::ComboBox::from_id_salt(format!("hw_mrng_{}", inst.id))
+                                crate::theme::combo_box(format!("hw_mrng_{}", inst.id))
                                     .selected_text(rng_lbl)
                                     .show_ui(ui, |ui| {
                                         if ui
@@ -2499,7 +2499,7 @@ impl CharacterizationApp {
                                 let nplcs =
                                     PpaHardwareParamConfig::dmm_nplc_steps(inst.detector_kind);
                                 ui.label("NPLC:");
-                                egui::ComboBox::from_id_salt(format!("hw_nplc_{}", inst.id))
+                                crate::theme::combo_box(format!("hw_nplc_{}", inst.id))
                                     .selected_text(format!("{}", inst.hw_params.nplc))
                                     .show_ui(ui, |ui| {
                                         for &n in nplcs {
@@ -2519,7 +2519,7 @@ impl CharacterizationApp {
                             } else {
                                 let nplcs = PpaHardwareParamConfig::smu_nplc_steps(inst.family);
                                 ui.label("NPLC:");
-                                egui::ComboBox::from_id_salt(format!("hw_smu_nplc_{}", inst.id))
+                                crate::theme::combo_box(format!("hw_smu_nplc_{}", inst.id))
                                     .selected_text(format!("{}", inst.hw_params.nplc))
                                     .show_ui(ui, |ui| {
                                         for &n in nplcs {
@@ -2651,7 +2651,7 @@ impl CharacterizationApp {
                                     self.config.k2400_series.units.iter_mut().enumerate()
                                 {
                                     ui.label(format!("CH{} (Unit {})", i + 1, i + 1));
-                                    egui::ComboBox::from_id_salt(format!("k2400_model_{i}"))
+                                    crate::theme::combo_box(format!("k2400_model_{i}"))
                                         .selected_text(unit.model.label())
                                         .show_ui(ui, |ui| {
                                             for m in Keithley2400Model::ALL {
@@ -2738,7 +2738,7 @@ impl CharacterizationApp {
                                     self.config.k2600_series.nodes.iter_mut().enumerate()
                                 {
                                     ui.label(format!("node[{}]", node.node_id));
-                                    egui::ComboBox::from_id_salt(format!("k2600_model_{i}"))
+                                    crate::theme::combo_box(format!("k2600_model_{i}"))
                                         .selected_text(node.model.label())
                                         .show_ui(ui, |ui| {
                                             for m in Keithley2600Model::ALL {
@@ -2876,7 +2876,7 @@ impl CharacterizationApp {
                                     self.config.hp4142_slots.slots.iter_mut().enumerate()
                                 {
                                     ui.label(format!("Slot {}", i + 1));
-                                    egui::ComboBox::from_id_salt(format!("hp4142_slot_{i}"))
+                                    crate::theme::combo_box(format!("hp4142_slot_{i}"))
                                         .selected_text(slot.label())
                                         .show_ui(ui, |ui| {
                                             for m in Hp4142ModuleKind::ALL_PLUGINS {
@@ -2924,7 +2924,7 @@ impl CharacterizationApp {
                     if self.config.delta_mode.enabled {
                         ui.horizontal_wrapped(|ui| {
                             ui.label("External Detector:");
-                            egui::ComboBox::from_id_salt("delta_det_kind")
+                            crate::theme::combo_box("delta_det_kind")
                                 .selected_text(self.config.delta_mode.detector.label())
                                 .show_ui(ui, |ui| {
                                     for d in DeltaDetectorKind::ALL {
@@ -2963,7 +2963,7 @@ impl CharacterizationApp {
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label("Detector Link:");
-                            egui::ComboBox::from_id_salt("delta_det_ep_kind")
+                            crate::theme::combo_box("delta_det_ep_kind")
                                 .selected_text(format!("{:?}", self.det_endpoint_kind))
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(
@@ -3036,7 +3036,7 @@ impl CharacterizationApp {
                                         egui::DragValue::new(&mut self.det_lxi_port)
                                             .range(1..=65535),
                                     );
-                                    egui::ComboBox::from_id_salt("char_det_lxi_term")
+                                    crate::theme::combo_box("char_det_lxi_term")
                                         .selected_text(self.det_lxi_terminator.short_label())
                                         .show_ui(ui, |ui| {
                                             for term in LxiTerminator::ALL {
@@ -3182,7 +3182,7 @@ impl CharacterizationApp {
 
                             // 1. Primary Force/Sweep Channel
                             ui.label(RichText::new("Primary Sweep / Force").strong());
-                            egui::ComboBox::from_id_salt("map_primary_ch")
+                            crate::theme::combo_box("map_primary_ch")
                                 .selected_text(ch_label(self.config.primary.channel_id))
                                 .show_ui(ui, |ui| {
                                     for ch in &channels {
@@ -3209,7 +3209,7 @@ impl CharacterizationApp {
 
                             // 2. Secondary Step/Bias Channel
                             ui.label(RichText::new("Secondary Step / Bias").strong());
-                            egui::ComboBox::from_id_salt("map_secondary_ch")
+                            crate::theme::combo_box("map_secondary_ch")
                                 .selected_text(ch_label(self.config.secondary.channel_id))
                                 .show_ui(ui, |ui| {
                                     for ch in &channels {
@@ -3243,7 +3243,7 @@ impl CharacterizationApp {
                                 .common_return_channel
                                 .map(ch_label)
                                 .unwrap_or_else(|| "Chassis LO / GNDU (Default)".to_string());
-                            egui::ComboBox::from_id_salt("map_common_ch")
+                            crate::theme::combo_box("map_common_ch")
                                 .selected_text(ret_text)
                                 .show_ui(ui, |ui| {
                                     if ui
@@ -3289,7 +3289,7 @@ impl CharacterizationApp {
                                         "Internal Primary Sense (Default)".to_string()
                                     }
                                 });
-                            egui::ComboBox::from_id_salt("map_sense_ch")
+                            crate::theme::combo_box("map_sense_ch")
                                 .selected_text(sens_text)
                                 .show_ui(ui, |ui| {
                                     if ui
@@ -4039,7 +4039,7 @@ impl CharacterizationApp {
                     if self.manual_target_idx >= targets.len() {
                         self.manual_target_idx = 0;
                     }
-                    egui::ComboBox::from_id_salt("ppa_manual_target")
+                    crate::theme::combo_box("ppa_manual_target")
                         .selected_text(&targets[self.manual_target_idx].0)
                         .show_ui(ui, |ui| {
                             for (idx, (lbl, _)) in targets.iter().enumerate() {
@@ -4477,7 +4477,7 @@ impl CharacterizationApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Target Instrument:").strong());
                     let mut next_idx = sel_idx;
-                    egui::ComboBox::from_id_salt("ppa_service_target_inst")
+                    crate::theme::combo_box("ppa_service_target_inst")
                         .selected_text(&sel_summary)
                         .width(420.0)
                         .show_ui(ui, |ui| {

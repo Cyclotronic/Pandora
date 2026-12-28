@@ -492,7 +492,7 @@ impl GatewayWorkbenchApp {
 
         ui.horizontal(|ui| {
             ui.label("Saved Profile:");
-            egui::ComboBox::from_id_salt("gw_profile_combo")
+            crate::theme::combo_box("gw_profile_combo")
                 .selected_text(self.config.active_profile().name.clone())
                 .show_ui(ui, |ui| {
                     for (idx, p) in self.config.profiles.iter().enumerate() {
@@ -519,7 +519,7 @@ impl GatewayWorkbenchApp {
                 ui.end_row();
 
                 ui.label("Gateway Profile:");
-                egui::ComboBox::from_id_salt("gw_kind_combo")
+                crate::theme::combo_box("gw_kind_combo")
                     .selected_text(prof.profile_kind.display_name())
                     .show_ui(ui, |ui| {
                         for kind in GatewayProfileKind::ALL {
@@ -684,7 +684,7 @@ impl GatewayWorkbenchApp {
                 ui.add(egui::DragValue::new(&mut self.selected_sad).range(96..=126));
             }
             ui.label("Termination:");
-            egui::ComboBox::from_id_salt("io_term_combo")
+            crate::theme::combo_box("io_term_combo")
                 .selected_text(self.io_termination.label())
                 .show_ui(ui, |ui| {
                     for t in [IoTermination::Lf, IoTermination::CrLf, IoTermination::None] {

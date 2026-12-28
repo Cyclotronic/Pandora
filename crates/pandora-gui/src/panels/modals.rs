@@ -2089,12 +2089,13 @@ impl Modals {
                 AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                     ui.horizontal_wrapped(|ui| {
                         draw_pill(ui, "INTEGRATED HELP MANUAL", Color32::WHITE, pal.accent);
+                        let dmm_lbl = app.config.primary_dmm.label().to_ascii_uppercase();
                         let badge_lbl = if app.is_datron_active() {
-                            "DATRON 4708 / 4808 <-> HP 3458A"
+                            format!("DATRON 4708 / 4808 <-> {dmm_lbl}")
                         } else {
-                            "FLUKE 5700 / 5720 / 5730A <-> HP 3458A"
+                            format!("FLUKE 5700 / 5720 / 5730A <-> {dmm_lbl}")
                         };
-                        draw_pill(ui, badge_lbl, Color32::WHITE, pal.good);
+                        draw_pill(ui, &badge_lbl, Color32::WHITE, pal.good);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("Close (Esc)").clicked() {
                                 app.wiring_guide_modal_open = false;

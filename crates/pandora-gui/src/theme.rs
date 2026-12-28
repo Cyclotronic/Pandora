@@ -9,6 +9,36 @@ use pandora_core::SpecGrade;
 use pandora_transport::BusDirection;
 use serde::{Deserialize, Serialize};
 
+/// Custom downward-only dropdown arrow icon painter for `egui::ComboBox::icon(...)` so
+/// selector triangles never flip upward when resizing the window leaves less space below.
+pub fn paint_downward_combo_icon(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    widget_visuals: &egui::style::WidgetVisuals,
+    _is_open: bool,
+    _above_or_below: egui::AboveOrBelow,
+) {
+    let rect = egui::Rect::from_center_size(
+        rect.center(),
+        egui::vec2(rect.width() * 0.7, rect.height() * 0.45),
+    );
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(rect.left(), rect.top()),
+            egui::pos2(rect.right(), rect.top()),
+            egui::pos2(rect.center().x, rect.bottom()),
+        ],
+        widget_visuals.fg_stroke.color,
+        egui::Stroke::NONE,
+    ));
+}
+
+/// Builds an `egui::ComboBox` whose dropdown indicator always points downward regardless of
+/// window height or resize position.
+pub fn combo_box(id_salt: impl std::hash::Hash) -> egui::ComboBox {
+    egui::ComboBox::from_id_salt(id_salt).icon(paint_downward_combo_icon)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
     Dark,

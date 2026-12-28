@@ -1120,8 +1120,9 @@ impl Fluke5700Driver {
         self.unlock_5730a_if_needed()?;
         let t_sw = self.post_switch_timeout();
         let opc_t = self.io_timeout.max(Duration::from_secs(120));
+        let val_nr3 = crate::units::format_nr3(true_value, 8);
         self.sess_mut()?.write(
-            &format!("CAL_REF {true_value:.8} {unit}; *WAI"),
+            &format!("CAL_REF {val_nr3} {unit}; *WAI"),
             t_sw.max(Duration::from_secs(60)),
         )?;
         let _ = self.sess_mut()?.query("*OPC?", opc_t)?;

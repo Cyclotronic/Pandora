@@ -136,8 +136,9 @@ impl Fluke5790ADriver {
         }
 
         let t = self.io_timeout.max(Duration::from_secs(4));
+        let range_nr3 = crate::units::format_nr3(best_r, 6);
         self.link
-            .write(&format!("INPUT {}; RANGE {best_r:.6} V", input.as_str()), t)?;
+            .write(&format!("INPUT {}; RANGE {range_nr3} V", input.as_str()), t)?;
         self.link.write(
             &format!(
                 "DFILT {dfilt},{restart}; HIRES {}; EXTRIG ON",

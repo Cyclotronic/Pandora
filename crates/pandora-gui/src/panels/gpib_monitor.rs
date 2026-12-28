@@ -241,8 +241,8 @@ impl GpibMonitor {
             0 => (app.cal_ep_form.to_endpoint(), cal_name.to_string(), false),
             1 => (
                 app.meter_ep_form.to_endpoint(),
-                "HP 3458A".to_string(),
-                true,
+                app.config.primary_dmm.label().to_string(),
+                app.config.primary_dmm == pandora_core::PrimaryReferenceDmm::Hp3458A,
             ),
             2 => (
                 app.meter_5790a_form.to_endpoint(),
@@ -384,7 +384,7 @@ impl GpibMonitor {
                                 app.console_custom_ep.to_endpoint().bus_summary()
                             )
                         };
-                        egui::ComboBox::from_id_salt("gpib_q_study_tgt")
+                        crate::theme::combo_box("gpib_q_study_tgt")
                             .selected_text(sel_txt)
                             .width(340.0)
                             .show_ui(ui, |ui| {
@@ -429,7 +429,7 @@ impl GpibMonitor {
                         };
                         let (sel_ep, sel_lbl, _) = Self::resolve_cal_console_target(app);
                         let cur_lbl = format!("{sel_lbl}  [{}]", sel_ep.bus_summary());
-                        egui::ComboBox::from_id_salt("gpib_q_tgt")
+                        crate::theme::combo_box("gpib_q_tgt")
                             .selected_text(cur_lbl)
                             .width(335.0)
                             .show_ui(ui, |ui| {
@@ -562,7 +562,7 @@ impl GpibMonitor {
                         "Simulated",
                     ];
                     let cur_b = app.console_custom_ep.backend_idx.min(4);
-                    egui::ComboBox::from_id_salt("gpib_custom_bk")
+                    crate::theme::combo_box("gpib_custom_bk")
                         .selected_text(b_names[cur_b])
                         .width(115.0)
                         .show_ui(ui, |ui| {
@@ -750,7 +750,7 @@ impl GpibMonitor {
                         app.gpib_target_filter = 0;
                         "Instrument: All Units".to_string()
                     };
-                    egui::ComboBox::from_id_salt("gpib_tgt_flt_study")
+                    crate::theme::combo_box("gpib_tgt_flt_study")
                         .selected_text(cur_flt_lbl)
                         .width(195.0)
                         .show_ui(ui, |ui| {
@@ -773,7 +773,7 @@ impl GpibMonitor {
                         });
                 }
                 AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
-                    egui::ComboBox::from_id_salt("gpib_tgt_flt")
+                    crate::theme::combo_box("gpib_tgt_flt")
                         .selected_text(match app.gpib_target_filter {
                             1 => "Instrument: Calibrator",
                             2 => "Instrument: HP 3458A",
@@ -796,7 +796,7 @@ impl GpibMonitor {
                 }
             }
 
-            egui::ComboBox::from_id_salt("gpib_dir_flt")
+            crate::theme::combo_box("gpib_dir_flt")
                 .selected_text(match app.gpib_dir_filter {
                     1 => "Direction: TX Only",
                     2 => "Direction: RX Only",
@@ -1219,7 +1219,7 @@ impl GpibMonitor {
                 "Simulated",
             ];
             let cur_b = app.gpib_scan_template_form.backend_idx.min(4);
-            egui::ComboBox::from_id_salt("gpib_scan_bk")
+            crate::theme::combo_box("gpib_scan_bk")
                 .selected_text(b_names[cur_b])
                 .width(125.0)
                 .show_ui(ui, |ui| {
@@ -1319,7 +1319,7 @@ impl GpibMonitor {
                 );
             } else {
                 let scan_btn = egui::Button::new(
-                    RichText::new("Scan GPIB Bus (2 s timeout)")
+                    RichText::new("Scan GPIB Bus (1.5 s timeout)")
                         .strong()
                         .color(Color32::WHITE),
                 )
@@ -1327,7 +1327,7 @@ impl GpibMonitor {
                 if ui
                     .add(scan_btn)
                     .on_hover_text(
-                        "Probes PADs 1..Max with a strict 2-second timeout per address (sends clear first, then END ALWAYS; ID? and optional *IDN?)",
+                        "Probes PADs 1..Max with a strict 1.5-second timeout per address (passive serial poll, then END ALWAYS; ID? and optional *IDN?)",
                     )
                     .clicked()
                 {
@@ -1337,7 +1337,7 @@ impl GpibMonitor {
                         start_pad: 1,
                         end_pad: max_pad,
                         probe_idn: app.gpib_scan_probe_idn,
-                        timeout_ms: 2_000,
+                        timeout_ms: 1_500,
                     });
                     app.gpib_scan_hits.clear();
                     app.gpib_scan_running = true;
@@ -1379,13 +1379,13 @@ impl GpibMonitor {
                     .resizable(true)
                     .min_scrolled_height(80.0)
                     .max_scroll_height(scan_tbl_h)
-                    .column(Column::initial(52.0))
-                    .column(Column::initial(155.0))
-                    .column(Column::initial(220.0))
-                    .column(Column::initial(110.0))
-                    .column(Column::initial(80.0))
-                    .column(Column::initial(80.0))
-                    .column(Column::remainder().at_least(180.0))
+                    .column(Column::initial(56.0).at_least(48.0))
+                    .column(Column::initial(155.0).at_least(120.0))
+                    .column(Column::remainder().at_least(240.0))
+                    .column(Column::initial(140.0).at_least(100.0))
+                    .column(Column::initial(95.0).at_least(75.0))
+                    .column(Column::initial(80.0).at_least(68.0))
+                    .column(Column::initial(260.0).at_least(210.0))
             .header(24.0, |mut h| {
                 for col in [
                     "PAD",
@@ -1533,14 +1533,14 @@ impl GpibMonitor {
 
                                 let dmm_btn = if is_3458a {
                                     egui::Button::new(
-                                        RichText::new("Use as 3458A")
+                                        RichText::new("Use as DMM")
                                             .size(12.0)
                                             .strong()
                                             .color(Color32::WHITE),
                                     )
                                     .fill(pal.good)
                                 } else {
-                                    egui::Button::new(RichText::new("Use as 3458A").size(12.0))
+                                    egui::Button::new(RichText::new("Use as DMM").size(12.0))
                                 };
                                 if ui.add(dmm_btn).clicked() {
                                     app.meter_ep_form =
@@ -1549,7 +1549,7 @@ impl GpibMonitor {
                                     app.sync_config_from_forms();
                                     app.persist_local_state();
                                     app.gpib_scanner_last_assigned = Some(format!(
-                                        "PAD {} -> Reference 3458A",
+                                        "PAD {} -> Reference",
                                         hit.pad
                                     ));
                                     if app.gpib_scanner_return_target.is_some() {

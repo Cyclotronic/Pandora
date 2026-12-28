@@ -645,7 +645,7 @@ impl Service3458aPanel {
         );
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Target 3458A:").strong());
-            let cb = egui::ComboBox::from_id_salt(id_salt)
+            let cb = crate::theme::combo_box(id_salt)
                 .selected_text(&cur_lbl)
                 .width(300.0)
                 .show_ui(ui, |ui| {
@@ -1498,7 +1498,7 @@ impl Service3458aPanel {
                                 .data_mut(|d| d.remove::<CachedCalramBins>(bins_cache_id));
                         }
                         if !existing_bins.is_empty() {
-                            egui::ComboBox::from_id_salt("calram_backup_picker")
+                            crate::theme::combo_box("calram_backup_picker")
                                 .selected_text("Pick backup...")
                                 .width(150.0)
                                 .show_ui(ui, |ui| {

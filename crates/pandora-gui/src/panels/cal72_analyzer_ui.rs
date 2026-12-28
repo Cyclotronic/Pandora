@@ -406,7 +406,7 @@ impl Cal72AnalyzerPanel {
                     .filter(|(_, _, cnt)| !app.cal72_const_populated_only || *cnt > 0)
                     .map(|(k, _, _)| k.clone())
                     .collect();
-                let const_cb = egui::ComboBox::from_id_salt("deep_const_selector")
+                let const_cb = crate::theme::combo_box("deep_const_selector")
                     .selected_text(&deep.active_constant_label)
                     .width(255.0)
                     .height(420.0)
@@ -4005,7 +4005,7 @@ impl Cal72AnalyzerPanel {
                     ui.set_max_width(IMP_W);
                     ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Source Log Format:").strong());
-                    egui::ComboBox::from_id_salt("modal_imp_fmt")
+                    crate::theme::combo_box("modal_imp_fmt")
                         .selected_text(app.cal72_import_format.menu_label())
                         .width(290.0)
                         .show_ui(ui, |ui| {
@@ -4168,7 +4168,7 @@ impl Cal72AnalyzerPanel {
                         .get(app.cal72_import_slot_idx)
                         .map(|s| s.label.clone())
                         .unwrap_or_else(|| "Slot 1".into());
-                    egui::ComboBox::from_id_salt("modal_imp_slot")
+                    crate::theme::combo_box("modal_imp_slot")
                         .selected_text(format!("Target: {slot_lbl}"))
                         .width(195.0)
                         .show_ui(ui, |ui| {

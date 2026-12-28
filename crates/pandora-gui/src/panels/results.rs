@@ -324,7 +324,7 @@ impl ResultsPanel {
                     app.sync_capture_stage_from_view(true);
                 }
                 ui.separator();
-                egui::ComboBox::from_id_salt("res_fn_filter")
+                crate::theme::combo_box("res_fn_filter")
                     .selected_text(func_filter_label(&app.results_func_filter))
                     .width(114.0)
                     .show_ui(ui, |ui| {
@@ -336,7 +336,7 @@ impl ResultsPanel {
                             );
                         }
                     });
-                egui::ComboBox::from_id_salt("res_grade_filter")
+                crate::theme::combo_box("res_grade_filter")
                     .selected_text(match app.results_grade_filter {
                         1 => "Grade: Good",
                         2 => "Grade: Pass",
@@ -701,27 +701,6 @@ impl ResultsPanel {
                     std::thread::spawn(move || {
                         let out = pick_open_dataset_json(Some(&out_dir));
                         let _ = tx.send((crate::app::DatasetDialogKind::ImportRaw, fallback, out));
-                        ctx.request_repaint();
-                    });
-                }
-
-                // Upgrade file...: writes an upgraded copy of an older results file next to it.
-                if ui
-                    .add_enabled(!is_running && !dialog_busy, egui::Button::new("Upgrade file..."))
-                    .on_hover_text(
-                        "Write a copy of an older saved results file in the current file format, next to the original (named <name>.v<N>.json). The original is not changed. Older files also open directly with 'Load Data...'.",
-                    )
-                    .clicked()
-                {
-                    app.sync_config_from_forms();
-                    let out_dir = pandora_transport::resolve_app_path(&app.config.output_dir);
-                    let fallback = out_dir.join("pandora_results.json");
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let ctx = ui.ctx().clone();
-                    app.pending_dataset_dialog = Some(rx);
-                    std::thread::spawn(move || {
-                        let out = pick_open_dataset_json(Some(&out_dir));
-                        let _ = tx.send((crate::app::DatasetDialogKind::Upgrade, fallback, out));
                         ctx.request_repaint();
                     });
                 }

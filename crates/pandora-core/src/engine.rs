@@ -13140,6 +13140,7 @@ impl EngineWorker {
                 .collect();
             let mut prev_datron_kept_live = false;
             let mut active_lead: Option<(DatronLeadSetup, WiringGroup)> = None;
+            let mut last_noted_lead: Option<(DatronLeadSetup, WiringGroup)> = None;
             let mut skipped_lead: Option<DatronLeadSetup> = None;
             let mut hv_unlocked_in_run = config.allow_hv_above_100v;
             let mut hv_declined_in_run = false;
@@ -14069,10 +14070,18 @@ impl EngineWorker {
                     });
                 let pct_pre = (pre_stats.mean_ppm / spec_ppm.abs().max(1e-9)) * 100.0;
                 let pre_grade = SpecGrade::from_pct_of_spec(pct_pre);
-                let std_note = if use_live_5790a {
-                    format!("Lead setup {} | Std: Fluke 5790A", pt.lead_setup.code())
-                } else {
-                    format!("Lead setup {}", pt.lead_setup.code())
+                let cur_lead_key = (pt.lead_setup, grp);
+                let show_lead_note = last_noted_lead != Some(cur_lead_key);
+                if show_lead_note {
+                    last_noted_lead = Some(cur_lead_key);
+                }
+                let std_note = match (show_lead_note, use_live_5790a) {
+                    (true, true) => {
+                        format!("Lead setup {} | Std: Fluke 5790A", pt.lead_setup.code())
+                    }
+                    (true, false) => format!("Lead setup {}", pt.lead_setup.code()),
+                    (false, true) => "Std: Fluke 5790A".to_string(),
+                    (false, false) => String::new(),
                 };
 
                 self.emit_point(RangePointResult {

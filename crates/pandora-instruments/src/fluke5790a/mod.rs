@@ -255,7 +255,10 @@ impl Fluke5790ADriver {
             .clamp(Duration::from_secs(5), Duration::from_secs(30));
         self.link.write("*CLS; EXTRIG ON", park_t)?;
         self.link.write(
-            &format!("INPUT {}; RANGE 1000; EXTGUARD OFF", safe_inp.as_str()),
+            &format!(
+                "INPUT {}; RANGE 1.000000E+03 V; EXTGUARD OFF",
+                safe_inp.as_str()
+            ),
             park_t,
         )?;
         let _ = self.drain_errors();

@@ -173,10 +173,11 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                 self.write_single_r2d2(&fxrx)?;
                 self.write_single_r2d2("S1=")?;
             }
+            let settle_ms = if target_range >= 8 { 400 } else { 120 };
             if !self.is_simulated() {
-                std::thread::sleep(Duration::from_millis(120));
+                std::thread::sleep(Duration::from_millis(settle_ms));
             }
-            let post_f = self.query_status_v2()?;
+            let mut post_f = self.query_status_v2()?;
             if post_f.function != target_func {
                 let _ = self.write_single_r2d2("O0=");
                 let opt_hint = match target_func {
@@ -194,6 +195,31 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                     post_f.function
                 )));
             }
+            // Verify target range latched (especially R8 1000 V HV range on 4808).
+            for attempt in 0..2 {
+                if post_f.range_code == target_range {
+                    break;
+                }
+                self.write_single_r2d2(&fxrx)?;
+                if eff_sense {
+                    self.write_single_r2d2("S1=")?;
+                }
+                if !self.is_simulated() {
+                    std::thread::sleep(Duration::from_millis(if target_range >= 8 {
+                        400
+                    } else {
+                        200
+                    }));
+                }
+                post_f = self.query_status_v2()?;
+                if post_f.range_code != target_range && attempt == 1 {
+                    let _ = self.write_single_r2d2("O0=");
+                    return Err(DatronError::Protocol(format!(
+                        "Datron range mismatch after {fxrx}: expected R{target_range}, got R{} ({})",
+                        post_f.range_code, post_f.raw
+                    )));
+                }
+            }
         } else if cur_range != target_range {
             if !eff_sense {
                 // Always clear `S0=` BEFORE `FxRx=` while in `O0=` (4808 Maintenance Handbook p. 1-6).
@@ -207,6 +233,30 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                 // select `FxRx=` first and then `S1=` immediately before `M...=` while still in `O0=`.
                 self.write_single_r2d2(&fxrx)?;
                 self.write_single_r2d2("S1=")?;
+            }
+            // Wait for range relays (especially R8 1000 V HV range) to latch and verify via V2=
+            // before sending M...= and O1=, retrying FxRx= up to 2 times if needed.
+            let settle_ms = if target_range >= 8 { 400 } else { 200 };
+            for attempt in 0..3 {
+                if !self.is_simulated() {
+                    std::thread::sleep(Duration::from_millis(settle_ms));
+                }
+                let post_r = self.query_status_v2()?;
+                if post_r.function == target_func && post_r.range_code == target_range {
+                    break;
+                }
+                if attempt < 2 {
+                    self.write_single_r2d2(&fxrx)?;
+                    if eff_sense {
+                        self.write_single_r2d2("S1=")?;
+                    }
+                } else {
+                    let _ = self.write_single_r2d2("O0=");
+                    return Err(DatronError::Protocol(format!(
+                        "Datron range mismatch after {fxrx}: expected R{target_range}, got R{} ({})",
+                        post_r.range_code, post_r.raw
+                    )));
+                }
             }
         } else {
             // Same function and same range: only assert sense (`S0=` / `S1=`) without disturbing the range register.

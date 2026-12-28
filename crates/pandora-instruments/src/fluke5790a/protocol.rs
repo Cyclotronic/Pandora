@@ -51,10 +51,10 @@ impl Fluke5790ADriver {
         // or any other non-1000 V input, and lock onto `RANGE 1000` before any source is energized.
         if !active_inp.eq_ignore_ascii_case("INPUT1") && !active_inp.eq_ignore_ascii_case("INPUT2")
         {
-            let _ = self.link.write("INPUT INPUT2; RANGE 1000", t);
+            let _ = self.link.write("INPUT INPUT2; RANGE 1.000000E+03 V", t);
             active_inp = "INPUT2".to_string();
         } else {
-            let _ = self.link.write("RANGE 1000", t);
+            let _ = self.link.write("RANGE 1.000000E+03 V", t);
         }
 
         let isr = self

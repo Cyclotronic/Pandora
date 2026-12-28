@@ -362,7 +362,7 @@ fn show_lab_sensors_card(
 
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Sensor Setup:").strong());
-            egui::ComboBox::from_id_salt("lab_sensor_topology_cb")
+            crate::theme::combo_box("lab_sensor_topology_cb")
                 .selected_text(cfg.sensors.topology.label())
                 .width(300.0)
                 .show_ui(ui, |ui| {
@@ -409,7 +409,7 @@ fn show_lab_sensors_card(
                     .spacing([10.0, 5.0])
                     .show(ui, |ui| {
                         ui.label("Protocol:");
-                        egui::ComboBox::from_id_salt("combined_proto_cb")
+                        crate::theme::combo_box("combined_proto_cb")
                             .selected_text(cfg.sensors.combined.protocol.label())
                             .width(240.0)
                             .show_ui(ui, |ui| {
@@ -701,7 +701,7 @@ fn show_channel_editor(
             changed = true;
         }
         ui.add_enabled_ui(ch.enabled, |ui| {
-            egui::ComboBox::from_id_salt(format!("{id_salt}_proto"))
+            crate::theme::combo_box(format!("{id_salt}_proto"))
                 .selected_text(ch.protocol.label())
                 .width(175.0)
                 .show_ui(ui, |ui| {

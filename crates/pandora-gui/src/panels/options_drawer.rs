@@ -341,7 +341,7 @@ impl OptionsDrawerPanel {
                 ui.add_space(5.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Live Readout Bezel:").strong());
-                    egui::ComboBox::from_id_salt("opt_drawer_disp_theme")
+                    crate::theme::combo_box("opt_drawer_disp_theme")
                         .selected_text(app.display_theme.short_label())
                         .width(210.0)
                         .show_ui(ui, |ui| {

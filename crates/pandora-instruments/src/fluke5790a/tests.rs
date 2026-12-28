@@ -187,8 +187,8 @@ fn non_overload_range_clamping_input_ceilings_and_extguard_hv_transition_refresh
         }
     }
     assert!(
-        !clamp_tx.iter().any(|c| c.contains("RANGE 2.200000"))
-            && !clamp_tx.iter().any(|c| c.contains("RANGE 0.220000")),
+        !clamp_tx.iter().any(|c| c.contains("RANGE 2.200000E+00"))
+            && !clamp_tx.iter().any(|c| c.contains("RANGE 2.200000E-01")),
         "driver must never emit an overloading smaller RANGE command: {clamp_tx:?}"
     );
 
@@ -496,8 +496,9 @@ fn identify_recognizes_5790b_wbex_wbaf_options_and_protects_aux_input() {
         assert_eq!(st.active_input, "INPUT2");
         let log = writes.lock().unwrap().clone();
         assert!(
-            log.iter().any(|c| c == "INPUT INPUT2; RANGE 1000"),
-            "AUX input must switch to INPUT2 before RANGE 1000: {log:?}"
+            log.iter()
+                .any(|c| c == "INPUT INPUT2; RANGE 1.000000E+03 V"),
+            "AUX input must switch to INPUT2 before RANGE 1.000000E+03 V: {log:?}"
         );
     }
 }

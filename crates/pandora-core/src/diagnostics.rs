@@ -137,7 +137,7 @@ pub fn write_debug_capture_bundle_with_tags(
             parts.push(format!("Calibrator=\"{}\"", tags.calibrator.trim()));
         }
         if !tags.meter_3458a.trim().is_empty() {
-            parts.push(format!("3458A=\"{}\"", tags.meter_3458a.trim()));
+            parts.push(format!("DMM=\"{}\"", tags.meter_3458a.trim()));
         }
         if !tags.meter_5790a.trim().is_empty() {
             parts.push(format!("5790A=\"{}\"", tags.meter_5790a.trim()));
@@ -181,15 +181,15 @@ pub fn write_debug_capture_bundle_with_tags(
         );
     }
     if let Some(m) = meter {
+        let model = if m.id_string.trim().is_empty() {
+            "Unknown DMM"
+        } else {
+            m.id_string.trim()
+        };
         let _ = writeln!(
             clipboard,
-            "# HP 3458A: {}{m3458_tag_suffix} | Func={} Range={} NPLC={} | Temp={:?} C | State={:?}",
-            m.id_string,
-            m.active_function,
-            m.meter_range,
-            m.nplc,
-            m.internal_temp_c,
-            m.state_certainty
+            "# DMM {model}{m3458_tag_suffix} | Func={} Range={} NPLC={} | Temp={:?} C | State={:?}",
+            m.active_function, m.meter_range, m.nplc, m.internal_temp_c, m.state_certainty
         );
     }
     if let Some(f) = fluke_5790a {

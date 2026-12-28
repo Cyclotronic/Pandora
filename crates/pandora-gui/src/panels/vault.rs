@@ -232,7 +232,7 @@ impl VaultPanel {
 
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Constant Comparison Matrix").size(16.0).strong());
-                egui::ComboBox::from_id_salt("vault_cat_flt")
+                crate::theme::combo_box("vault_cat_flt")
                     .selected_text(match app.vault_cat_filter {
                         1 => "Filter: Range Constants (TW1..TW60)",
                         2 => "Filter: Artifact Refs (A6FJ..L)",

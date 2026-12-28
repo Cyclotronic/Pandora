@@ -717,7 +717,7 @@ impl Cal72MonitorPanel {
                     Cal72PollMode::AcalAllAndQuery,
                     Cal72PollMode::PassiveReadOnly,
                 ];
-                let poll_cb = egui::ComboBox::from_id_salt("cal72_poll_mode")
+                let poll_cb = crate::theme::combo_box("cal72_poll_mode")
                     .selected_text(match app.cal72_poll_mode {
                         Cal72PollMode::AcalDcvAndQuery => "Parallel ACAL DCV + All CAL? Constants",
                         Cal72PollMode::AcalAllAndQuery => "Parallel ACAL ALL + All CAL? Constants",
@@ -1281,7 +1281,7 @@ impl Cal72MonitorPanel {
                         "LXI VXI-11",
                     ];
                     let cur_b = slot.ep_form.backend_idx.min(6);
-                    egui::ComboBox::from_id_salt(format!("c72_bk_{idx}"))
+                    crate::theme::combo_box(format!("c72_bk_{idx}"))
                         .selected_text(b_names[cur_b])
                         .width(108.0)
                         .show_ui(ui, |ui| {
@@ -1298,7 +1298,7 @@ impl Cal72MonitorPanel {
                                     .desired_width(155.0),
                             );
                             if !discovered.is_empty() {
-                                egui::ComboBox::from_id_salt(format!("c72_vp_{idx}"))
+                                crate::theme::combo_box(format!("c72_vp_{idx}"))
                                     .selected_text("Pick...")
                                     .width(70.0)
                                     .show_ui(ui, |ui| {
@@ -1360,7 +1360,7 @@ impl Cal72MonitorPanel {
                             ui.add(
                                 egui::DragValue::new(&mut slot.ep_form.lxi_port).range(1..=65535),
                             );
-                            egui::ComboBox::from_id_salt(format!("c72_lxi_t_{idx}"))
+                            crate::theme::combo_box(format!("c72_lxi_t_{idx}"))
                                 .selected_text(slot.ep_form.lxi_terminator.short_label())
                                 .width(68.0)
                                 .show_ui(ui, |ui| {
@@ -1391,7 +1391,7 @@ impl Cal72MonitorPanel {
                                 .find(|(k, _)| slot.ep_form.sim_profile.eq_ignore_ascii_case(k))
                                 .map(|(_, desc)| *desc)
                                 .unwrap_or(slot.ep_form.sim_profile.as_str());
-                            egui::ComboBox::from_id_salt(format!("c72_sp_{idx}"))
+                            crate::theme::combo_box(format!("c72_sp_{idx}"))
                                 .selected_text(cur_prof)
                                 .width(205.0)
                                 .show_ui(ui, |ui| {
@@ -1873,7 +1873,7 @@ impl Cal72MonitorPanel {
                     .filter(|(_, _, cnt)| !app.cal72_const_populated_only || *cnt > 0)
                     .map(|(k, _, _)| k.clone())
                     .collect();
-                let stack_cb = egui::ComboBox::from_id_salt("stack_const_sel")
+                let stack_cb = crate::theme::combo_box("stack_const_sel")
                     .selected_text(&cur_c_lbl)
                     .width(245.0)
                     .height(420.0)
@@ -4377,7 +4377,7 @@ impl Cal72MonitorPanel {
                         .get(app.cal72_selected_slot_idx)
                         .map(|s| s.label.clone())
                         .unwrap_or_default();
-                    let focus_cb = egui::ComboBox::from_id_salt("cal72_focus_unit")
+                    let focus_cb = crate::theme::combo_box("cal72_focus_unit")
                         .selected_text(format!("Focus: {cur_name}"))
                         .width(195.0)
                         .show_ui(ui, |ui| {

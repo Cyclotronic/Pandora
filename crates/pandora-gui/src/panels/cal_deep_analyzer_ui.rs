@@ -301,7 +301,7 @@ impl CalDeepAnalyzerPanel {
                             .map(|s| s.display_label())
                             .unwrap_or_else(|| "No isolated S/N stores yet".to_string());
                         let prev_idx = self.selected_store_idx;
-                        egui::ComboBox::from_id_salt("deep_cal_sn_store_combo")
+                        crate::theme::combo_box("deep_cal_sn_store_combo")
                             .selected_text(sel_lbl)
                             .width(260.0)
                             .show_ui(ui, |ui| {
@@ -866,7 +866,7 @@ impl CalDeepAnalyzerPanel {
                     .selected_constant
                     .clone()
                     .unwrap_or_else(|| "Select constant".to_string());
-                egui::ComboBox::from_id_salt("deep_cal_thermal_const_combo")
+                crate::theme::combo_box("deep_cal_thermal_const_combo")
                     .selected_text(cur)
                     .width(220.0)
                     .show_ui(ui, |ui| {
@@ -1011,7 +1011,7 @@ impl CalDeepAnalyzerPanel {
                                 .get(self.ab_time_idx_a)
                                 .cloned()
                                 .unwrap_or_default();
-                            egui::ComboBox::from_id_salt("ab_time_a")
+                            crate::theme::combo_box("ab_time_a")
                                 .selected_text(la)
                                 .width(210.0)
                                 .show_ui(ui, |ui| {
@@ -1029,7 +1029,7 @@ impl CalDeepAnalyzerPanel {
                                 .get(self.ab_time_idx_b)
                                 .cloned()
                                 .unwrap_or_default();
-                            egui::ComboBox::from_id_salt("ab_time_b")
+                            crate::theme::combo_box("ab_time_b")
                                 .selected_text(lb)
                                 .width(210.0)
                                 .show_ui(ui, |ui| {
@@ -1061,7 +1061,7 @@ impl CalDeepAnalyzerPanel {
                                 .get(self.ab_store_idx_a)
                                 .map(|s| s.display_label())
                                 .unwrap_or_default();
-                            egui::ComboBox::from_id_salt("ab_store_a")
+                            crate::theme::combo_box("ab_store_a")
                                 .selected_text(la)
                                 .width(230.0)
                                 .show_ui(ui, |ui| {
@@ -1084,7 +1084,7 @@ impl CalDeepAnalyzerPanel {
                                 .get(self.ab_store_idx_b)
                                 .map(|s| s.display_label())
                                 .unwrap_or_default();
-                            egui::ComboBox::from_id_salt("ab_store_b")
+                            crate::theme::combo_box("ab_store_b")
                                 .selected_text(lb)
                                 .width(230.0)
                                 .show_ui(ui, |ui| {

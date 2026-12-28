@@ -295,6 +295,14 @@ fn detector_label(
         Fluke5790Model::Fluke5790A => "Fluke 5790A",
         Fluke5790Model::Fluke5790B => "Fluke 5790B",
     };
+    let primary_dmm_label = {
+        let lbl = config.primary_dmm.label().trim();
+        if lbl.is_empty() {
+            "Unknown DMM"
+        } else {
+            lbl
+        }
+    };
     match choice {
         PointDetectorChoice::Fluke5790A => model_5790.to_string(),
         PointDetectorChoice::Hp3458ADcv
@@ -302,7 +310,7 @@ fn detector_label(
         | PointDetectorChoice::Hp3458AOhmf4W
         | PointDetectorChoice::Hp3458AOhm2W
         | PointDetectorChoice::Hp3458ADci
-        | PointDetectorChoice::Hp3458AAci => "HP 3458A".to_string(),
+        | PointDetectorChoice::Hp3458AAci => primary_dmm_label.to_string(),
         PointDetectorChoice::Auto => {
             if (!config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some())
                 || (config.point_profile == VerificationPointProfile::Fluke5790AAcv
@@ -310,7 +318,7 @@ fn detector_label(
             {
                 model_5790.to_string()
             } else {
-                "HP 3458A".to_string()
+                primary_dmm_label.to_string()
             }
         }
     }

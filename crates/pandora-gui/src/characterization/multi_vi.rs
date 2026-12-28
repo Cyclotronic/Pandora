@@ -511,7 +511,7 @@ fn draw_single_vi_pane(
                     });
                     ui.horizontal(|ui| {
                         ui.label("Channel:");
-                        egui::ComboBox::from_id_salt(format!("vi_pane_ch_{}", pane.pane_index))
+                        crate::theme::combo_box(format!("vi_pane_ch_{}", pane.pane_index))
                             .selected_text(if pane.bound_channel_id == 0 {
                                 "Active Primary".to_string()
                             } else {
@@ -534,7 +534,7 @@ fn draw_single_vi_pane(
                     });
                     ui.horizontal(|ui| {
                         ui.label("X Axis:");
-                        egui::ComboBox::from_id_salt(format!("vi_pane_x_{}", pane.pane_index))
+                        crate::theme::combo_box(format!("vi_pane_x_{}", pane.pane_index))
                             .selected_text(pane.x_quantity.short_label())
                             .show_ui(ui, |ui| {
                                 for q in ViAxisQuantity::ALL {
@@ -544,7 +544,7 @@ fn draw_single_vi_pane(
                     });
                     ui.horizontal(|ui| {
                         ui.label("Y Axis:");
-                        egui::ComboBox::from_id_salt(format!("vi_pane_y_{}", pane.pane_index))
+                        crate::theme::combo_box(format!("vi_pane_y_{}", pane.pane_index))
                             .selected_text(pane.y_quantity.short_label())
                             .show_ui(ui, |ui| {
                                 for q in ViAxisQuantity::ALL {

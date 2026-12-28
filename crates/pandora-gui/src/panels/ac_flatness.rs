@@ -563,7 +563,7 @@ impl AcFlatnessPanel {
                         "Wideband (WBV) flatness test only supports Fluke 5790A / 5790B AC Measurement Standards (Option 03 WBND); additional DMMs are not supported.",
                     );
                 } else {
-                    egui::ComboBox::from_id_salt((id_pfx, "ref_meter_sel"))
+                    crate::theme::combo_box((id_pfx, "ref_meter_sel"))
                         .selected_text(self.sweep.ref_meter.label())
                         .width(180.0)
                         .show_ui(ui, |ui| {
@@ -658,7 +658,7 @@ impl AcFlatnessPanel {
                         pandora_instruments::format_sdm3065x_range_label(sfn, v)
                     }
                 };
-                egui::ComboBox::from_id_salt("ac_flat_mtr_range")
+                crate::theme::combo_box("ac_flat_mtr_range")
                     .selected_text(sel_mtr_rng)
                     .width(105.0)
                     .show_ui(ui, |ui| {
@@ -831,7 +831,7 @@ impl AcFlatnessPanel {
 
                 if self.sweep.ref_meter == LinearityRefMeter::Fluke5790A {
                     ui.separator();
-                    egui::ComboBox::from_id_salt((id_pfx, "5790a_in"))
+                    crate::theme::combo_box((id_pfx, "5790a_in"))
                         .selected_text(self.sweep.meter_5790a_input.label())
                         .width(112.0)
                         .show_ui(ui, |ui| {
@@ -864,7 +864,7 @@ impl AcFlatnessPanel {
                 } else {
                     ui.separator();
                     ui.label("Pre-ACAL:");
-                    egui::ComboBox::from_id_salt("ac_flat_pre_acal")
+                    crate::theme::combo_box("ac_flat_pre_acal")
                         .selected_text(self.sweep.pre_acal.label())
                         .width(92.0)
                         .show_ui(ui, |ui| {
@@ -889,7 +889,7 @@ impl AcFlatnessPanel {
                     .find(|(tok, _)| *tok == self.sweep.range_token)
                     .map(|(_, lbl)| (*lbl).to_string())
                     .unwrap_or_else(|| self.sweep.range_token.clone());
-                egui::ComboBox::from_id_salt((id_pfx, "ac_flat_cal_range"))
+                crate::theme::combo_box((id_pfx, "ac_flat_cal_range"))
                     .selected_text(cur_cal_lbl)
                     .width(155.0)
                     .show_ui(ui, |ui| {

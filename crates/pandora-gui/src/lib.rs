@@ -82,7 +82,7 @@ impl AppFlavor {
 
     pub fn header_subtitle(self) -> &'static str {
         match self {
-            Self::Calibration => "Fluke 5700A / 5720A / 5730A • Datron 4708 / 4808",
+            Self::Calibration => "Calibration",
             Self::Cal57xx => "5700A / 5720A / 5730A Metrology",
             Self::Study3458a => "3458A Stability Lab",
             Self::Datron4708 => "Datron 4708 / 4808 Metrology",

@@ -2207,6 +2207,22 @@ impl Cal5700App {
             datron_opt_70_wideband: self.config.datron_opt_70_wideband,
             capture_stage: self.config.capture_stage,
             global_soak_delay_secs: self.config.global_soak_delay_secs,
+            primary_dmm: self.config.primary_dmm,
+            fluke_5790_model: self.config.fluke_5790_model,
+            keithley2002_nplc: self.config.keithley2002_nplc,
+            keithley2002_autozero_type: self.config.keithley2002_autozero_type,
+            keithley2002_line_sync: self.config.keithley2002_line_sync,
+            keithley2002_ocomp: self.config.keithley2002_ocomp,
+            keithley2001_nplc: self.config.keithley2001_nplc,
+            keithley2001_ocomp: self.config.keithley2001_ocomp,
+            keithley2001_preamp_1801: self.config.keithley2001_preamp_1801,
+            point_profile: self.config.point_profile,
+            custom_points: self.config.custom_points.clone(),
+            novice_mode: self.novice_mode,
+            selected_adjustment_mode: Some(self.selected_adjustment_mode),
+            linearity_sweep: Some(self.service_linearity_ws.linearity.sweep.clone()),
+            ac_flatness_sweep: Some(self.ac_flatness_ws.sweep.clone()),
+            wbv_test_sweep: Some(self.wbv_test_ws.sweep.clone()),
         }
     }
 
@@ -2663,6 +2679,34 @@ impl Cal5700App {
                 snap.capture_stage == pandora_core::protocol::CaptureStageMode::AsReturned;
             self.config.global_soak_delay_secs =
                 snap.global_soak_delay_secs.map(|v| v.clamp(0.0, 600.0));
+            self.config.primary_dmm = snap.primary_dmm;
+            self.config.fluke_5790_model = snap.fluke_5790_model;
+            self.config.keithley2002_nplc = snap.keithley2002_nplc.clamp(0.01, 50.0);
+            self.config.keithley2002_autozero_type = snap.keithley2002_autozero_type;
+            self.config.keithley2002_line_sync = snap.keithley2002_line_sync;
+            self.config.keithley2002_ocomp = snap.keithley2002_ocomp;
+            self.config.keithley2001_nplc = snap.keithley2001_nplc.clamp(0.01, 10.0);
+            self.config.keithley2001_ocomp = snap.keithley2001_ocomp;
+            self.config.keithley2001_preamp_1801 = snap.keithley2001_preamp_1801;
+            self.config.point_profile = snap.point_profile;
+            if !snap.custom_points.is_empty() {
+                self.config.custom_points = snap.custom_points.clone();
+            }
+            self.novice_mode = snap.novice_mode;
+            if let Some(adj_mode) = snap.selected_adjustment_mode {
+                if adj_mode.writes_nvm() {
+                    self.selected_adjustment_mode = adj_mode;
+                }
+            }
+            if let Some(ref lin) = snap.linearity_sweep {
+                self.service_linearity_ws.linearity.sweep = lin.clone();
+            }
+            if let Some(ref ac) = snap.ac_flatness_sweep {
+                self.ac_flatness_ws.sweep = ac.clone();
+            }
+            if let Some(ref wbv) = snap.wbv_test_sweep {
+                self.wbv_test_ws.sweep = wbv.clone();
+            }
             self.sync_config_from_forms();
         }
         self.profiles_store = store;
@@ -3837,7 +3881,7 @@ impl Cal5700App {
             self.push_log(
                 LogLevel::Info,
                 format!(
-                    "{} was saved in an older file format (version {file_version}) and was upgraded in memory; the file itself is unchanged. Use 'Upgrade file...' to write an upgraded copy.",
+                    "{} was saved in an older file format (version {file_version}) and was upgraded in memory; the file itself is unchanged.",
                     path.display()
                 ),
             );
@@ -5525,9 +5569,9 @@ impl Cal5700App {
             .inner_margin(Margin::symmetric(
                 11,
                 if ui.ctx().screen_rect().height() < 820.0 {
-                    4
+                    2
                 } else {
-                    8
+                    4
                 },
             ))
             .show(ui, |ui| {
@@ -5641,25 +5685,9 @@ impl Cal5700App {
             });
         }
 
-        ui.add_space(10.0);
-        ui.separator();
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("CALIBRATION WORKFLOW")
-                    .size(11.5)
-                    .strong()
-                    .color(pal.text_muted),
-            );
-        });
-        let rail_sub = match self.flavor {
-            AppFlavor::Datron4708 => "Datron / Wavetek 4708 & 4808",
-            _ => "Fluke 5700 / 5720 / 5730A",
-        };
-        ui.label(RichText::new(rail_sub).size(12.0).color(pal.text_secondary));
-        ui.add_space(8.0);
         ui.separator();
-        ui.add_space(6.0);
+        ui.add_space(4.0);
 
         let meter_ok = if self.config.meter_3458a_enabled {
             self.meter_state.is_some()
@@ -5692,7 +5720,7 @@ impl Cal5700App {
             ),
             (
                 WorkspaceTab::Workflow,
-                "Calibration Settings",
+                "Setup and settings",
                 self.phase_status
                     .3
                     .then(|| format!("{:.0}%", self.phase_status.2 * 100.0)),
@@ -5772,42 +5800,46 @@ impl Cal5700App {
             ),
         ];
 
-        for (tab, label, badge) in nav_items {
-            if self.novice_mode
-                && matches!(
-                    tab,
-                    WorkspaceTab::TestPointProtocol
-                        | WorkspaceTab::Adjustments
-                        | WorkspaceTab::AcFlatness
-                        | WorkspaceTab::WbvTest
-                        | WorkspaceTab::Vault
-                        | WorkspaceTab::GpibMonitor
-                        | WorkspaceTab::WebAndService
-                )
-            {
-                continue;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y *= 0.5;
+            for (tab, label, badge) in nav_items {
+                if self.novice_mode
+                    && matches!(
+                        tab,
+                        WorkspaceTab::TestPointProtocol
+                            | WorkspaceTab::Adjustments
+                            | WorkspaceTab::AcFlatness
+                            | WorkspaceTab::WbvTest
+                            | WorkspaceTab::Vault
+                            | WorkspaceTab::DeepCalAnalyzer
+                            | WorkspaceTab::GpibMonitor
+                            | WorkspaceTab::WebAndService
+                    )
+                {
+                    continue;
+                }
+                if tab == WorkspaceTab::WbvTest && !self.wbv_option_available() {
+                    ui.add_enabled_ui(false, |ui| {
+                        let _ = Self::draw_rail_item(ui, pal, false, label, Some("NO OPT"), None);
+                    })
+                    .response
+                    .on_disabled_hover_text(
+                        "Requires Wideband option on either the Calibrator or Reference Meter",
+                    );
+                    continue;
+                }
+                if Self::draw_rail_item(
+                    ui,
+                    pal,
+                    self.active_workspace == tab,
+                    label,
+                    badge.as_deref(),
+                    None,
+                ) {
+                    self.active_workspace = tab;
+                }
             }
-            if tab == WorkspaceTab::WbvTest && !self.wbv_option_available() {
-                ui.add_enabled_ui(false, |ui| {
-                    let _ = Self::draw_rail_item(ui, pal, false, label, Some("NO OPT"), None);
-                })
-                .response
-                .on_disabled_hover_text(
-                    "Requires Wideband option on either the Calibrator or Reference Meter",
-                );
-                continue;
-            }
-            if Self::draw_rail_item(
-                ui,
-                pal,
-                self.active_workspace == tab,
-                label,
-                badge.as_deref(),
-                None,
-            ) {
-                self.active_workspace = tab;
-            }
-        }
+        });
 
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             ui.add_space(8.0);

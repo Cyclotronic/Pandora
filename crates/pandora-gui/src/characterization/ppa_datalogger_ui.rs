@@ -312,7 +312,7 @@ impl PpaDataloggerUiState {
                             } else {
                                 RichText::new(inst.detector_kind.short_label()).color(pal.cyan)
                             });
-                            egui::ComboBox::from_id_salt(format!("ppa_dl_fn_{}", inst.id))
+                            crate::theme::combo_box(format!("ppa_dl_fn_{}", inst.id))
                                 .selected_text(inst.datalog_function.short_label())
                                 .show_ui(ui, |ui| {
                                     for &f in DatalogFunction::ALL {

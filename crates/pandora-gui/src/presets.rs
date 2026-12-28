@@ -242,6 +242,46 @@ pub struct LastSessionSnapshot {
     pub capture_stage: CaptureStageMode,
     #[serde(default)]
     pub global_soak_delay_secs: Option<f64>,
+    #[serde(default)]
+    pub primary_dmm: pandora_core::PrimaryReferenceDmm,
+    #[serde(default)]
+    pub fluke_5790_model: pandora_instruments::Fluke5790Model,
+    #[serde(default = "default_keithley2002_nplc")]
+    pub keithley2002_nplc: f64,
+    #[serde(default)]
+    pub keithley2002_autozero_type: pandora_instruments::Keithley2002AutozeroType,
+    #[serde(default = "default_true")]
+    pub keithley2002_line_sync: bool,
+    #[serde(default = "default_true")]
+    pub keithley2002_ocomp: bool,
+    #[serde(default = "default_keithley2001_nplc")]
+    pub keithley2001_nplc: f64,
+    #[serde(default = "default_true")]
+    pub keithley2001_ocomp: bool,
+    #[serde(default)]
+    pub keithley2001_preamp_1801: bool,
+    #[serde(default)]
+    pub point_profile: pandora_core::manual_specs::VerificationPointProfile,
+    #[serde(default)]
+    pub custom_points: Vec<pandora_core::EditableTestPoint>,
+    #[serde(default)]
+    pub novice_mode: bool,
+    #[serde(default)]
+    pub selected_adjustment_mode: Option<OperationMode>,
+    #[serde(default)]
+    pub linearity_sweep: Option<pandora_core::LinearitySweepConfig>,
+    #[serde(default)]
+    pub ac_flatness_sweep: Option<pandora_core::AcFlatnessSweepConfig>,
+    #[serde(default)]
+    pub wbv_test_sweep: Option<pandora_core::AcFlatnessSweepConfig>,
+}
+
+fn default_keithley2002_nplc() -> f64 {
+    10.0
+}
+
+fn default_keithley2001_nplc() -> f64 {
+    10.0
 }
 
 fn default_datron_installed_opt() -> bool {

@@ -7,9 +7,7 @@ use crate::app::{Cal5700App, EndpointFormState, GpibScannerReturnTarget, Workspa
 use crate::theme::{card_frame, draw_pill, Palette};
 use crate::AppFlavor;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
-use pandora_core::manual_specs::Meter3458ARefTier;
 use pandora_core::{CalibratorFamily, EngineCommand};
-use pandora_instruments::MeterOcompMode;
 use pandora_transport::{DiscoveredResource, EndpointConfig, LxiTerminator};
 
 pub struct ConnectionPanel;
@@ -187,7 +185,7 @@ impl ConnectionPanel {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "HP 3458A disabled — Fluke 5790A AC/DC Transfer Mode active (DCV >= 600 µV, ACV, ACI; OHM / OHM 2W unavailable).",
+                        "Reference DMM disabled — Fluke 5790A AC/DC Transfer Mode active (DCV >= 600 µV, ACV, ACI; OHM / OHM 2W unavailable).",
                     )
                     .size(12.0)
                     .color(pal.text_muted),
@@ -198,7 +196,7 @@ impl ConnectionPanel {
             ui.add_space(8.0);
             ui.label(RichText::new("Transport Backend").strong());
             let idx = form.backend_idx.min(6);
-            egui::ComboBox::from_id_salt(format!("{id_prefix}_backend"))
+            crate::theme::combo_box(format!("{id_prefix}_backend"))
                 .selected_text(BACKEND_CHOICES[idx].0)
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
@@ -225,7 +223,7 @@ impl ConnectionPanel {
                     );
                     if !discovered_visa.is_empty() {
                         ui.add_space(4.0);
-                        egui::ComboBox::from_id_salt(format!("{id_prefix}_visa_pick"))
+                        crate::theme::combo_box(format!("{id_prefix}_visa_pick"))
                             .selected_text("Choose from discovered Host VISA instruments...")
                             .width(ui.available_width())
                             .show_ui(ui, |ui| {
@@ -340,7 +338,7 @@ impl ConnectionPanel {
                             ui.end_row();
 
                             ui.label("Line Terminator:");
-                            egui::ComboBox::from_id_salt(format!("{id_prefix}_lxi_term"))
+                            crate::theme::combo_box(format!("{id_prefix}_lxi_term"))
                                 .selected_text(form.lxi_terminator.display_label())
                                 .width(140.0)
                                 .show_ui(ui, |ui| {
@@ -412,7 +410,7 @@ impl ConnectionPanel {
                                                     })
                                                     .map(|(_, d, _)| *d)
                                                     .unwrap_or(DATRON_SIM_PROFILES[0].1);
-                                                egui::ComboBox::from_id_salt(format!("{id_prefix}_sim_prof_cb"))
+                                                crate::theme::combo_box(format!("{id_prefix}_sim_prof_cb"))
                                                     .selected_text(cur_desc)
                                                     .width((ui.available_width() - 8.0).max(160.0))
                                                     .show_ui(ui, |ui| {
@@ -436,7 +434,7 @@ impl ConnectionPanel {
                                                     })
                                                     .map(|(_, d, _)| *d)
                                                     .unwrap_or(FLUKE_SIM_PROFILES[0].1);
-                                                egui::ComboBox::from_id_salt(format!("{id_prefix}_sim_prof_cb"))
+                                                crate::theme::combo_box(format!("{id_prefix}_sim_prof_cb"))
                                                     .selected_text(cur_desc)
                                                     .width((ui.available_width() - 8.0).max(160.0))
                                                     .show_ui(ui, |ui| {
@@ -525,7 +523,7 @@ impl ConnectionPanel {
                                                 .find(|(k, _)| form.sim_profile.eq_ignore_ascii_case(k))
                                                 .map(|(_, d)| *d)
                                                 .unwrap_or(HP3458A_SIM_PROFILES[0].1);
-                                            egui::ComboBox::from_id_salt(format!("{id_prefix}_sim_dmm_cb"))
+                                            crate::theme::combo_box(format!("{id_prefix}_sim_dmm_cb"))
                                                 .selected_text(cur_desc)
                                                 .width((ui.available_width() - 8.0).max(160.0))
                                                 .show_ui(ui, |ui| {
@@ -715,6 +713,7 @@ impl ConnectionPanel {
         meta_changed
     }
 
+    #[allow(dead_code)]
     fn show_lan_thp_sensor_card(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) -> bool {
         let latest_env = app
             .live_post_samples
@@ -811,7 +810,7 @@ impl ConnectionPanel {
                         ui.horizontal_wrapped(|ui| {
                             draw_pill(ui, "ACTIVE CALIBRATOR", Color32::WHITE, pal.accent);
                             let mut selected_fam = app.config.calibrator_family;
-                            egui::ComboBox::from_id_salt("conn_active_calibrator_sel")
+                            crate::theme::combo_box("conn_active_calibrator_sel")
                                 .selected_text(selected_fam.label())
                                 .width(230.0)
                                 .show_ui(ui, |ui| {
@@ -949,7 +948,7 @@ impl ConnectionPanel {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("Primary DMM:").strong().size(12.0));
                             let prev_dmm = app.config.primary_dmm;
-                            egui::ComboBox::from_id_salt("bench_primary_dmm_sel")
+                            crate::theme::combo_box("bench_primary_dmm_sel")
                                 .selected_text(app.config.primary_dmm.label())
                                 .width(210.0)
                                 .show_ui(ui, |ui| {
@@ -1154,7 +1153,7 @@ impl ConnectionPanel {
                                     );
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label("Input Terminals:");
-                                        egui::ComboBox::from_id_salt("d1271_input_term")
+                                        crate::theme::combo_box("d1271_input_term")
                                             .selected_text(
                                                 app.config.datron1271_input_terminal.label(),
                                             )
@@ -1174,7 +1173,7 @@ impl ConnectionPanel {
                                                 }
                                             });
                                         ui.label("Resolution:");
-                                        egui::ComboBox::from_id_salt("d1271_resl")
+                                        crate::theme::combo_box("d1271_resl")
                                             .selected_text(
                                                 app.config.datron1271_resolution.short_label(),
                                             )
@@ -1204,7 +1203,7 @@ impl ConnectionPanel {
                                         {
                                             meta_changed = true;
                                         }
-                                        egui::ComboBox::from_id_salt("d1271_ac_coup")
+                                        crate::theme::combo_box("d1271_ac_coup")
                                             .selected_text(
                                                 app.config.datron1271_acv_coupling.command_token(),
                                             )
@@ -1223,7 +1222,7 @@ impl ConnectionPanel {
                                                     }
                                                 }
                                             });
-                                        egui::ComboBox::from_id_salt("d1271_ac_filt")
+                                        crate::theme::combo_box("d1271_ac_filt")
                                             .selected_text(app.config.datron1271_acv_filter.label())
                                             .width(120.0)
                                             .show_ui(ui, |ui| {
@@ -1286,7 +1285,7 @@ impl ConnectionPanel {
                                     );
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label(RichText::new("Input:").size(11.0));
-                                        egui::ComboBox::from_id_salt("d4950_input_term")
+                                        crate::theme::combo_box("d4950_input_term")
                                             .selected_text(
                                                 app.config.datron4950_input_terminal.label(),
                                             )
@@ -1310,7 +1309,7 @@ impl ConnectionPanel {
                                                 }
                                             });
                                         ui.label(RichText::new("Res:").size(11.0));
-                                        egui::ComboBox::from_id_salt("d4950_res")
+                                        crate::theme::combo_box("d4950_res")
                                             .selected_text(
                                                 app.config.datron4950_resolution.short_label(),
                                             )
@@ -1342,7 +1341,7 @@ impl ConnectionPanel {
                                         {
                                             meta_changed = true;
                                         }
-                                        egui::ComboBox::from_id_salt("d4950_ac_coup")
+                                        crate::theme::combo_box("d4950_ac_coup")
                                             .selected_text(
                                                 app.config.datron4950_acv_coupling.command_token(),
                                             )
@@ -1363,7 +1362,7 @@ impl ConnectionPanel {
                                                     }
                                                 }
                                             });
-                                        egui::ComboBox::from_id_salt("d4950_ac_filt")
+                                        crate::theme::combo_box("d4950_ac_filt")
                                             .selected_text(app.config.datron4950_acv_filter.label())
                                             .width(120.0)
                                             .show_ui(ui, |ui| {
@@ -1437,7 +1436,7 @@ impl ConnectionPanel {
                                     );
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label("Input Routing:");
-                                        egui::ComboBox::from_id_salt("f8508a_input_term")
+                                        crate::theme::combo_box("f8508a_input_term")
                                             .selected_text(
                                                 app.config.fluke8508a_input_terminal.label(),
                                             )
@@ -1457,7 +1456,7 @@ impl ConnectionPanel {
                                                 }
                                             });
                                         ui.label("Resolution:");
-                                        egui::ComboBox::from_id_salt("f8508a_resl")
+                                        crate::theme::combo_box("f8508a_resl")
                                             .selected_text(
                                                 app.config.fluke8508a_resolution.short_label(),
                                             )
@@ -1487,7 +1486,7 @@ impl ConnectionPanel {
                                         {
                                             meta_changed = true;
                                         }
-                                        egui::ComboBox::from_id_salt("f8508a_ac_coup")
+                                        crate::theme::combo_box("f8508a_ac_coup")
                                             .selected_text(
                                                 app.config.fluke8508a_acv_coupling.command_token(),
                                             )
@@ -1506,7 +1505,7 @@ impl ConnectionPanel {
                                                     }
                                                 }
                                             });
-                                        egui::ComboBox::from_id_salt("f8508a_ac_filt")
+                                        crate::theme::combo_box("f8508a_ac_filt")
                                             .selected_text(app.config.fluke8508a_acv_filter.label())
                                             .width(120.0)
                                             .show_ui(ui, |ui| {
@@ -1560,7 +1559,7 @@ impl ConnectionPanel {
                                     );
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label("Input / Ratio:");
-                                        egui::ComboBox::from_id_salt("d1281_input_term")
+                                        crate::theme::combo_box("d1281_input_term")
                                             .selected_text(
                                                 app.config.datron1281_input_terminal.label(),
                                             )
@@ -1580,7 +1579,7 @@ impl ConnectionPanel {
                                                 }
                                             });
                                         ui.label("Resolution:");
-                                        egui::ComboBox::from_id_salt("d1281_resl")
+                                        crate::theme::combo_box("d1281_resl")
                                             .selected_text(
                                                 app.config.datron1281_resolution.short_label(),
                                             )
@@ -1610,7 +1609,7 @@ impl ConnectionPanel {
                                         {
                                             meta_changed = true;
                                         }
-                                        egui::ComboBox::from_id_salt("d1281_ac_coup")
+                                        crate::theme::combo_box("d1281_ac_coup")
                                             .selected_text(
                                                 app.config.datron1281_acv_coupling.command_token(),
                                             )
@@ -1629,7 +1628,7 @@ impl ConnectionPanel {
                                                     }
                                                 }
                                             });
-                                        egui::ComboBox::from_id_salt("d1281_ac_filt")
+                                        crate::theme::combo_box("d1281_ac_filt")
                                             .selected_text(app.config.datron1281_acv_filter.label())
                                             .width(120.0)
                                             .show_ui(ui, |ui| {
@@ -1729,7 +1728,7 @@ impl ConnectionPanel {
                                             {
                                                 meta_changed = true;
                                             }
-                                            egui::ComboBox::from_id_salt("k1801_filt")
+                                            crate::theme::combo_box("k1801_filt")
                                                 .selected_text(
                                                     app.config.keithley2001_preamp_filter.label(),
                                                 )
@@ -1768,101 +1767,6 @@ impl ConnectionPanel {
                                     });
                                 });
                         }
-                        if is_2002 && app.config.meter_3458a_enabled {
-                            ui.add_space(4.0);
-                            egui::Frame::group(ui.style())
-                                .fill(pal.card_bg)
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("Keithley 2002 8½-Digit DMM Controls")
-                                            .strong()
-                                            .size(12.0),
-                                    );
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label("NPLC:");
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut app.config.keithley2002_nplc)
-                                                    .range(0.01..=50.0)
-                                                    .speed(0.1)
-                                                    .max_decimals(2),
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.keithley2002_ocomp,
-                                                "OCOMP (<= 200 kOhm)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.keithley2002_line_sync,
-                                                "Line Sync",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label("Autozero:");
-                                        let az_label = match app.config.keithley2002_autozero_type {
-                                            pandora_instruments::Keithley2002AutozeroType::Normal => {
-                                                "Normal"
-                                            }
-                                            pandora_instruments::Keithley2002AutozeroType::Synchronous => {
-                                                "Synchronous"
-                                            }
-                                        };
-                                        egui::ComboBox::from_id_salt("k2002_az_type")
-                                            .selected_text(az_label)
-                                            .width(120.0)
-                                            .show_ui(ui, |ui| {
-                                                if ui
-                                                    .selectable_value(
-                                                        &mut app.config.keithley2002_autozero_type,
-                                                        pandora_instruments::Keithley2002AutozeroType::Normal,
-                                                        "Normal",
-                                                    )
-                                                    .changed()
-                                                {
-                                                    meta_changed = true;
-                                                }
-                                                if ui
-                                                    .selectable_value(
-                                                        &mut app.config.keithley2002_autozero_type,
-                                                        pandora_instruments::Keithley2002AutozeroType::Synchronous,
-                                                        "Synchronous",
-                                                    )
-                                                    .changed()
-                                                {
-                                                    meta_changed = true;
-                                                }
-                                            });
-                                        let info_note = match app.meter_2002_state.as_ref() {
-                                            Some(s) => format!(
-                                                "FW {} • {}",
-                                                s.identity.firmware_display_str(),
-                                                s.options.memory.label()
-                                            ),
-                                            None => "Connect to inspect FW & *OPT? memory/scanner"
-                                                .to_string(),
-                                        };
-                                        ui.label(
-                                            RichText::new(info_note)
-                                                .size(11.0)
-                                                .color(pal.text_muted),
-                                        );
-                                    });
-                                });
-                        }
                         if is_34420a && app.config.meter_3458a_enabled {
                             ui.add_space(4.0);
                             egui::Frame::group(ui.style())
@@ -1876,7 +1780,7 @@ impl ConnectionPanel {
                                     );
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label("Channel / Mode:");
-                                        egui::ComboBox::from_id_salt("hp34420a_func")
+                                        crate::theme::combo_box("hp34420a_func")
                                             .selected_text(app.config.hp34420a_function.label())
                                             .width(180.0)
                                             .show_ui(ui, |ui| {
@@ -1916,7 +1820,7 @@ impl ConnectionPanel {
                                             meta_changed = true;
                                         }
                                         if app.config.hp34420a_filter_enabled {
-                                            egui::ComboBox::from_id_salt("hp34420a_filt_type")
+                                            crate::theme::combo_box("hp34420a_filt_type")
                                                 .selected_text(
                                                     app.config.hp34420a_filter_type.label(),
                                                 )
@@ -1974,7 +1878,7 @@ impl ConnectionPanel {
                                     );
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label("Resolution:");
-                                        egui::ComboBox::from_id_salt("k182_res")
+                                        crate::theme::combo_box("k182_res")
                                             .selected_text(app.config.keithley182_resolution.label())
                                             .width(125.0)
                                             .show_ui(ui, |ui| {
@@ -1992,7 +1896,7 @@ impl ConnectionPanel {
                                                 }
                                             });
                                         ui.label("Integration:");
-                                        egui::ComboBox::from_id_salt("k182_speed")
+                                        crate::theme::combo_box("k182_speed")
                                             .selected_text(
                                                 app.config.keithley182_integration_rate.label(),
                                             )
@@ -2012,7 +1916,7 @@ impl ConnectionPanel {
                                                 }
                                             });
                                         ui.label("Digital Filter:");
-                                        egui::ComboBox::from_id_salt("k182_dfilt")
+                                        crate::theme::combo_box("k182_dfilt")
                                             .selected_text(
                                                 app.config.keithley182_digital_filter.label(),
                                             )
@@ -2076,7 +1980,7 @@ impl ConnectionPanel {
                                     );
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label("Channel:");
-                                        egui::ComboBox::from_id_salt("k2182_ch")
+                                        crate::theme::combo_box("k2182_ch")
                                             .selected_text(app.config.keithley2182_channel.label())
                                             .width(155.0)
                                             .show_ui(ui, |ui| {
@@ -2150,7 +2054,7 @@ impl ConnectionPanel {
                                     );
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label("NPLC:");
-                                        egui::ComboBox::from_id_salt("sdm3065x_nplc")
+                                        crate::theme::combo_box("sdm3065x_nplc")
                                             .selected_text(format!(
                                                 "{} PLC",
                                                 pandora_instruments::snap_sdm3065x_nplc(
@@ -2292,7 +2196,7 @@ impl ConnectionPanel {
                                                 app.config.precision_divider.taps[idx].label.clone();
                                             ui.horizontal_wrapped(|ui| {
                                                 ui.label("Active Tap:");
-                                                egui::ComboBox::from_id_salt("prec_div_tap")
+                                                crate::theme::combo_box("prec_div_tap")
                                                     .selected_text(tap_lbl)
                                                     .width(135.0)
                                                     .show_ui(ui, |ui| {
@@ -2495,7 +2399,7 @@ impl ConnectionPanel {
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(
-                            "Calibrator-only mode (HP 3458A and Fluke 5790A disabled) — suitable for calibrator diagnostics, self-tests, and calibration backups without reference meters.",
+                            "Calibrator-only mode — suitable for calibrator diagnostics, self-tests, and calibration backups without reference meters.",
                         )
                         .size(12.2)
                         .color(pal.text_muted),
@@ -2511,7 +2415,7 @@ impl ConnectionPanel {
 
                 ui.add_space(10.0);
 
-                // 2. Chevron Collapsible Optional Configurations (Fluke 5790A/B, Datron Options, LAN THP Sensor, HP 3458A Metrology Settings)
+                // 2. Chevron Collapsible Optional Configurations (Fluke 5790A/B AC Standard)
                 let mut active_opt_tags = Vec::new();
                 if app.meter_5790a_enabled
                     || app.config.use_5790a_for_acv
@@ -2519,15 +2423,8 @@ impl ConnectionPanel {
                 {
                     active_opt_tags.push("5790A Enabled");
                 }
-                if app.config.env_sensor.enabled {
-                    active_opt_tags.push("LAN THP Enabled");
-                }
                 let opt_header = if active_opt_tags.is_empty() {
-                    if is_datron {
-                        "Optional Configurations (Fluke 5790A/B AC Standard, Datron Options, LAN THP Sensor & HP 3458A Metrology Settings)".to_string()
-                    } else {
-                        "Optional Configurations (Fluke 5790A/B AC Standard, LAN THP Sensor & HP 3458A Metrology Settings)".to_string()
-                    }
+                    "Optional Configurations (Fluke 5790A/B AC Measurement Standard)".to_string()
                 } else {
                     format!(
                         "Optional Configurations  [{}]",
@@ -2567,7 +2464,7 @@ impl ConnectionPanel {
                                 {
                                     ui.add_space(8.0);
                                     ui.label(RichText::new("Model:").strong());
-                                    egui::ComboBox::from_id_salt("conn_5790_model_sel")
+                                    crate::theme::combo_box("conn_5790_model_sel")
                                         .selected_text(app.config.fluke_5790_model.display_name())
                                         .width(120.0)
                                         .show_ui(ui, |ui| {
@@ -2669,343 +2566,7 @@ impl ConnectionPanel {
                                 }
                             }
                         }
-                        ui.add_space(8.0);
-                        if is_datron {
-                            card_frame(pal).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(
-                                    RichText::new("Datron Model & Installed Options")
-                                        .size(15.0)
-                                        .strong(),
-                                );
-                                ui.add_space(4.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label("Hardware Model:");
-                                    let mut picked = app.config.calibrator_family;
-                                    egui::ComboBox::from_id_salt("conn_datron_hw_model_sel")
-                                        .selected_text(match picked {
-                                            CalibratorFamily::Datron4708 => "Datron 4708",
-                                            _ => "Datron / Wavetek 4808",
-                                        })
-                                        .width(210.0)
-                                        .show_ui(ui, |ui| {
-                                            ui.selectable_value(
-                                                &mut picked,
-                                                CalibratorFamily::Datron4808,
-                                                "Datron / Wavetek 4808",
-                                            );
-                                            ui.selectable_value(
-                                                &mut picked,
-                                                CalibratorFamily::Datron4708,
-                                                "Datron 4708",
-                                            );
-                                        });
-                                    if picked != app.config.calibrator_family {
-                                        app.switch_calibrator_family(picked);
-                                        meta_changed = true;
-                                    }
-                                });
-                                ui.horizontal_wrapped(|ui| {
-                                    meta_changed |= ui
-                                        .checkbox(&mut app.config.datron_opt_20_acv, "Opt 20 (ACV)")
-                                        .changed();
-                                    meta_changed |= ui
-                                        .checkbox(
-                                            &mut app.config.datron_opt_30_hv_1000v,
-                                            "Opt 30 (1000 V)",
-                                        )
-                                        .changed();
-                                    meta_changed |= ui
-                                        .checkbox(
-                                            &mut app.config.datron_opt_40_current,
-                                            "Opt 40 (Current)",
-                                        )
-                                        .changed();
-                                    meta_changed |= ui
-                                        .checkbox(
-                                            &mut app.config.datron_opt_50_resistance,
-                                            "Opt 50 (Resistance)",
-                                        )
-                                        .changed();
-                                    meta_changed |= ui
-                                        .checkbox(
-                                            &mut app.config.datron_opt_60_current_10a,
-                                            "Opt 60 (10 A / 4600)",
-                                        )
-                                        .changed();
-                                    meta_changed |= ui
-                                        .checkbox(
-                                            &mut app.config.datron_opt_70_wideband,
-                                            "Opt 70 (Wideband)",
-                                        )
-                                        .changed();
-                                });
-                            });
-                            ui.add_space(8.0);
-                        }
-
-                        meta_changed |= Self::show_lan_thp_sensor_card(app, ui, pal);
-                        ui.add_space(8.0);
-
-                        card_frame(pal).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            let dmm_kind = app.config.primary_dmm;
-                            ui.label(
-                                RichText::new(format!("{} Metrology Settings", dmm_kind.label()))
-                                    .size(15.0)
-                                    .strong(),
-                            );
-                            ui.add_space(6.0);
-                            ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
-                                egui::Grid::new("conn_3458a_settings_grid")
-                                    .num_columns(2)
-                                    .spacing([12.0, 7.0])
-                                    .show(ui, |ui| match dmm_kind {
-                                        pandora_core::PrimaryReferenceDmm::Hp3458A => {
-                                            ui.label("Reference Spec Tier:");
-                                            egui::ComboBox::from_id_salt("conn_3458a_ref_tier")
-                                                .selected_text(app.config.meter_ref_tier.label())
-                                                .width(235.0)
-                                                .show_ui(ui, |ui| {
-                                                    for tier in [
-                                                        Meter3458ARefTier::Standard,
-                                                        Meter3458ARefTier::Opt002,
-                                                        Meter3458ARefTier::Hfl,
-                                                    ] {
-                                                        if ui
-                                                            .selectable_value(
-                                                                &mut app.config.meter_ref_tier,
-                                                                tier,
-                                                                tier.label(),
-                                                            )
-                                                            .changed()
-                                                        {
-                                                            meta_changed = true;
-                                                        }
-                                                    }
-                                                });
-                                            ui.end_row();
-
-                                            ui.label("4W Ohms OCOMP & DELAY:");
-                                            ui.horizontal(|ui| {
-                                                for m in MeterOcompMode::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.meter_ocomp_mode,
-                                                            m,
-                                                            m.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                                if ui
-                                                    .add_enabled(
-                                                        app.config.meter_ocomp_mode
-                                                            != MeterOcompMode::Off,
-                                                        egui::DragValue::new(
-                                                            &mut app.config.meter_ocomp_delay_secs,
-                                                        )
-                                                        .speed(0.05)
-                                                        .range(
-                                                            crate::limits::OCOMP_DELAY_MIN_SECS
-                                                                ..=crate::limits::OCOMP_DELAY_MAX_SECS,
-                                                        )
-                                                        .fixed_decimals(2)
-                                                        .prefix("DELAY ")
-                                                        .suffix(" s"),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    meta_changed = true;
-                                                }
-                                            });
-                                            ui.end_row();
-
-                                            ui.label("Front Panel VFD:");
-                                            let hw_vfd = app.meter_vfd_state.or_else(|| {
-                                                app.meter_state
-                                                    .as_ref()
-                                                    .and_then(|m| m.display_state)
-                                            });
-                                            if crate::theme::draw_vfd_toggle(
-                                                ui,
-                                                pal,
-                                                &mut app.config.meter_3458a_blank_display,
-                                                hw_vfd,
-                                                app.meter_vfd_pending,
-                                                app.phase_status.3,
-                                                "Toggle the HP 3458A front-panel VFD between ON (`DISP ON`) and OFF (`DISP OFF,' '`). Verified live via `DISP?`; automatically restores `DISP ON` on Stop, Abort, Disconnect, and Release to Local.",
-                                            )
-                                            .is_some()
-                                            {
-                                                meta_changed = true;
-                                                app.meter_vfd_pending = true;
-                                                let _ = app.channels.cmd_tx.send(
-                                                    EngineCommand::SetMeter3458ADisplayBlank {
-                                                        endpoint: app.meter_ep_form.to_endpoint(),
-                                                        blank_display: app
-                                                            .config
-                                                            .meter_3458a_blank_display,
-                                                    },
-                                                );
-                                            }
-                                            ui.end_row();
-                                        }
-                                        pandora_core::PrimaryReferenceDmm::Keithley2002 => {
-                                            ui.label("Integration (NPLC):");
-                                            if ui
-                                                .add(
-                                                    egui::DragValue::new(
-                                                        &mut app.config.keithley2002_nplc,
-                                                    )
-                                                    .speed(0.5)
-                                                    .range(0.01..=50.0)
-                                                    .fixed_decimals(2)
-                                                    .suffix(" NPLC (0.01..50)"),
-                                                )
-                                                .changed()
-                                            {
-                                                app.config.nplc = app.config.keithley2002_nplc;
-                                                meta_changed = true;
-                                            }
-                                            ui.end_row();
-
-                                            ui.label("AutoZero & Line Sync:");
-                                            ui.horizontal(|ui| {
-                                                if ui
-                                                    .selectable_value(
-                                                        &mut app.config.keithley2002_autozero_type,
-                                                        pandora_instruments::Keithley2002AutozeroType::Synchronous,
-                                                        "SYNC",
-                                                    )
-                                                    .changed()
-                                                {
-                                                    meta_changed = true;
-                                                }
-                                                if ui
-                                                    .selectable_value(
-                                                        &mut app.config.keithley2002_autozero_type,
-                                                        pandora_instruments::Keithley2002AutozeroType::Normal,
-                                                        "NORM",
-                                                    )
-                                                    .changed()
-                                                {
-                                                    meta_changed = true;
-                                                }
-                                                if ui
-                                                    .checkbox(
-                                                        &mut app.config.keithley2002_line_sync,
-                                                        "LSYN",
-                                                    )
-                                                    .changed()
-                                                {
-                                                    meta_changed = true;
-                                                }
-                                                if ui
-                                                    .checkbox(
-                                                        &mut app.config.keithley2002_ocomp,
-                                                        "OCOMP (≤200kΩ)",
-                                                    )
-                                                    .changed()
-                                                {
-                                                    meta_changed = true;
-                                                }
-                                            });
-                                            ui.end_row();
-
-                                            ui.label("Front Panel VFD:");
-                                            let hw_vfd = app.meter_vfd_state.or_else(|| {
-                                                app.meter_2002_state.as_ref().map(|s| {
-                                                    if s.display_enabled {
-                                                        pandora_instruments::Hp3458ADisplayState::On
-                                                    } else {
-                                                        pandora_instruments::Hp3458ADisplayState::Off
-                                                    }
-                                                })
-                                            });
-                                            if crate::theme::draw_vfd_toggle(
-                                                ui,
-                                                pal,
-                                                &mut app.config.meter_3458a_blank_display,
-                                                hw_vfd,
-                                                app.meter_vfd_pending,
-                                                app.phase_status.3,
-                                                "Toggle Keithley 2002 VFD via `:DISP:ENAB ON` / `:DISP:ENAB OFF`.",
-                                            )
-                                            .is_some()
-                                            {
-                                                meta_changed = true;
-                                                app.meter_vfd_pending = true;
-                                                let _ = app.channels.cmd_tx.send(
-                                                    EngineCommand::SetMeter3458ADisplayBlank {
-                                                        endpoint: app.meter_ep_form.to_endpoint(),
-                                                        blank_display: app
-                                                            .config
-                                                            .meter_3458a_blank_display,
-                                                    },
-                                                );
-                                            }
-                                            ui.end_row();
-                                        }
-                                        pandora_core::PrimaryReferenceDmm::Keithley2001 => {
-                                            ui.label("Integration (NPLC):");
-                                            if ui
-                                                .add(
-                                                    egui::DragValue::new(
-                                                        &mut app.config.keithley2001_nplc,
-                                                    )
-                                                    .speed(0.5)
-                                                    .range(0.01..=10.0)
-                                                    .fixed_decimals(2)
-                                                    .suffix(" NPLC (0.01..10)"),
-                                                )
-                                                .changed()
-                                            {
-                                                app.config.nplc = app.config.keithley2001_nplc;
-                                                meta_changed = true;
-                                            }
-                                            ui.end_row();
-
-                                            ui.label("Ohms & 1801 Preamp:");
-                                            ui.horizontal(|ui| {
-                                                if ui
-                                                    .checkbox(
-                                                        &mut app.config.keithley2001_ocomp,
-                                                        "OCOMP (≤20kΩ)",
-                                                    )
-                                                    .changed()
-                                                {
-                                                    meta_changed = true;
-                                                }
-                                                if ui
-                                                    .checkbox(
-                                                        &mut app.config.keithley2001_preamp_1801,
-                                                        "1801 Preamp (B-fw)",
-                                                    )
-                                                    .changed()
-                                                {
-                                                    meta_changed = true;
-                                                }
-                                            });
-                                            ui.end_row();
-                                        }
-                                        _ => {
-                                            ui.label("Active Profile:");
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "{} native protocol active (see Reference Measurement & Bus Timing in 2. Calibration Settings)",
-                                                    dmm_kind.label()
-                                                ))
-                                                .size(12.0)
-                                                .color(pal.text_muted),
-                                            );
-                                            ui.end_row();
-                                        }
-                                    });
-                            });
-                        });
+                        let _ = is_datron;
                     });
 
                 if app.cal_ep_form != cal_form_before {

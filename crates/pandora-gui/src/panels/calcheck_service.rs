@@ -2519,7 +2519,7 @@ impl LinearitySweepPanel {
                 // Reference Meter Selector (#9: Primary Reference DMM vs Fluke 5790A when DCV / ACV / ACI)
                 ui.label(RichText::new("Reference Meter:").strong());
                 if can_use_5790a {
-                    egui::ComboBox::from_id_salt("lin_ref_meter_sel")
+                    crate::theme::combo_box("lin_ref_meter_sel")
                         .selected_text(self.sweep.ref_meter.label())
                         .width(180.0)
                         .show_ui(ui, |ui| {
@@ -2626,7 +2626,7 @@ impl LinearitySweepPanel {
                             self.sweep.range_token, self.sweep.full_scale_value, self.sweep.unit
                         )
                     });
-                egui::ComboBox::from_id_salt("linearity_range_dropdown")
+                crate::theme::combo_box("linearity_range_dropdown")
                     .selected_text(cur_range_lbl)
                     .width(168.0)
                     .show_ui(ui, |ui| {
@@ -2660,7 +2660,7 @@ impl LinearitySweepPanel {
                         .dmm_range_override
                         .map(format_5790a_range_label)
                         .unwrap_or_else(|| "Auto".to_string());
-                    egui::ComboBox::from_id_salt("lin_5790a_rng_ovr")
+                    crate::theme::combo_box("lin_5790a_rng_ovr")
                         .selected_text(sel_mtr)
                         .width(110.0)
                         .show_ui(ui, |ui| {
@@ -2677,7 +2677,7 @@ impl LinearitySweepPanel {
                                 );
                             }
                         });
-                    egui::ComboBox::from_id_salt("lin_5790a_input")
+                    crate::theme::combo_box("lin_5790a_input")
                         .selected_text(self.sweep.meter_5790a_input.label())
                         .width(86.0)
                         .show_ui(ui, |ui| {
@@ -2709,7 +2709,7 @@ impl LinearitySweepPanel {
                                 .unwrap_or_else(|| format_3458a_range_label(cal_fn_for_mtr, rv))
                         })
                         .unwrap_or_else(|| "Auto-lock FS".to_string());
-                    egui::ComboBox::from_id_salt("lin_dmm_rng_ovr")
+                    crate::theme::combo_box("lin_dmm_rng_ovr")
                         .selected_text(sel_mtr)
                         .width(120.0)
                         .show_ui(ui, |ui| {
@@ -2730,7 +2730,7 @@ impl LinearitySweepPanel {
 
                 ui.separator();
                 ui.label("Source Digits:");
-                egui::ComboBox::from_id_salt("lin_src_dig")
+                crate::theme::combo_box("lin_src_dig")
                     .selected_text(format!("{:.1}", self.sweep.source_digits))
                     .width(56.0)
                     .show_ui(ui, |ui| {
@@ -2775,7 +2775,7 @@ impl LinearitySweepPanel {
                 if self.sweep.ref_meter == LinearityRefMeter::Hp3458A {
                     ui.separator();
                     ui.label("Pre-ACAL:");
-                    egui::ComboBox::from_id_salt("lin_pre_acal")
+                    crate::theme::combo_box("lin_pre_acal")
                         .selected_text(self.sweep.pre_acal.label())
                         .width(96.0)
                         .show_ui(ui, |ui| {
@@ -3315,7 +3315,7 @@ impl LinearitySweepPanel {
                         ui.checkbox(&mut m.enabled, "");
                         ui.add(egui::TextEdit::singleline(&mut m.label).desired_width(95.0));
                         let cur_b = f.backend_idx.min(4);
-                        egui::ComboBox::from_id_salt(format!("aux_m_bk_{i}"))
+                        crate::theme::combo_box(format!("aux_m_bk_{i}"))
                             .selected_text(b_names[cur_b])
                             .width(105.0)
                             .show_ui(ui, |ui| {
@@ -3370,7 +3370,7 @@ impl LinearitySweepPanel {
                                 .range(0.001..=1000.0)
                                 .fixed_decimals(2),
                         );
-                        egui::ComboBox::from_id_salt(format!("aux_m_acal_{i}"))
+                        crate::theme::combo_box(format!("aux_m_acal_{i}"))
                             .selected_text(m.pre_acal.label())
                             .width(92.0)
                             .show_ui(ui, |ui| {
@@ -3499,7 +3499,7 @@ impl LinearitySweepPanel {
 
                 ui.label("Smooth:");
                 let cur_sm = self.sweep.smoothing_window.max(1);
-                egui::ComboBox::from_id_salt("lin_smooth_win")
+                crate::theme::combo_box("lin_smooth_win")
                     .selected_text(if cur_sm <= 1 {
                         "Raw (1)".to_string()
                     } else {

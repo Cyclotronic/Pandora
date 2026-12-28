@@ -269,6 +269,20 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
             self.acquire(&resp.ctx);
             self.press(r, c, Modifiers::NONE);
         }
+        resp.context_menu(|ui| {
+            if ui.button("Copy as text").clicked() {
+                let (rows, cols) = self.get_selected_row_col_slices();
+                let include_headers = rows.len() > 1 || cols.len() > 1;
+                self.copy_to_clipboard(ui, include_headers, false);
+                ui.close_menu();
+            }
+            if ui.button("Copy as CSV").clicked() {
+                let (rows, cols) = self.get_selected_row_col_slices();
+                let include_headers = rows.len() > 1 || cols.len() > 1;
+                self.copy_csv_to_clipboard(ui, include_headers);
+                ui.close_menu();
+            }
+        });
         if resp.double_clicked() {
             self.newly_activated = Some(r);
             self.state.editing_cell = Some((r, c));
@@ -352,6 +366,50 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
         };
 
         ui.ctx().copy_text(tsv);
+    }
+
+    /// Serializes and writes current selection as RFC 4180 CSV to system clipboard.
+    fn copy_csv_to_clipboard(&self, ui: &Ui, include_headers: bool) {
+        let (rows, cols) = self.get_selected_row_col_slices();
+        if rows.is_empty() || cols.is_empty() {
+            return;
+        }
+        let escape_csv = |field: &str| -> String {
+            let safe = defend_formula(field);
+            if safe.contains(',')
+                || safe.contains('"')
+                || safe.contains('\n')
+                || safe.contains('\r')
+            {
+                format!("\"{}\"", safe.replace('"', "\"\""))
+            } else {
+                safe
+            }
+        };
+        let mut out = String::new();
+        if include_headers {
+            for (i, &c) in cols.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let hdr = self.headers.get(c).map(String::as_str).unwrap_or("");
+                out.push_str(&escape_csv(hdr));
+            }
+            out.push('\n');
+        }
+        for (ri, &r) in rows.iter().enumerate() {
+            if ri > 0 {
+                out.push('\n');
+            }
+            for (ci, &c) in cols.iter().enumerate() {
+                if ci > 0 {
+                    out.push(',');
+                }
+                let val = (self.cell_fn)(r, c).display;
+                out.push_str(&escape_csv(&val));
+            }
+        }
+        ui.ctx().copy_text(out);
     }
 
     /// Finishes table rendering, executes keyboard locks, processes copy events,

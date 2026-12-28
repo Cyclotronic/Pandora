@@ -627,7 +627,7 @@ impl Datalogger3458aPanel {
                                     // Function selector
                                     ui.label("Func:");
                                     let prev_fn = m.function;
-                                    egui::ComboBox::from_id_salt(format!("dl_fn_{idx}"))
+                                    crate::theme::combo_box(format!("dl_fn_{idx}"))
                                         .selected_text(m.function.short_label())
                                         .width(92.0)
                                         .show_ui(ui, |ui| {
@@ -642,7 +642,7 @@ impl Datalogger3458aPanel {
                                     // Human-readable Range selector (AUTO or fixed)
                                     ui.label("Range:");
                                     let cur_range_lbl = m.function.format_range(m.range);
-                                    egui::ComboBox::from_id_salt(format!("dl_rng_{idx}"))
+                                    crate::theme::combo_box(format!("dl_rng_{idx}"))
                                         .selected_text(cur_range_lbl)
                                         .width(86.0)
                                         .show_ui(ui, |ui| {
@@ -727,7 +727,7 @@ impl Datalogger3458aPanel {
 
                                     // ACV Mode (SYNC, Random, Analog)
                                     ui.label("ACV Mode:");
-                                    egui::ComboBox::from_id_salt(format!("dl_acv_{idx}"))
+                                    crate::theme::combo_box(format!("dl_acv_{idx}"))
                                         .selected_text(m.acv_mode.hpl_arg())
                                         .width(74.0)
                                         .show_ui(ui, |ui| {

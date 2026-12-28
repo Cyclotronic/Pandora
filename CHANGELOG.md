@@ -4,6 +4,35 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.12] - 2026-12-27
+
+### Added
+- **Table Right-Click Clipboard Export (`pandora-gui`)**:
+  - Added right-click context menu actions (**Copy as text** for tab-delimited text and **Copy as CSV** for RFC 4180 comma-separated values) to all interactive data grids including **Results & Plots** and **I/O Stream Log**.
+- **Full Session Persistence for Setup & Workspace Settings (`pandora-gui`)**:
+  - Extended `LastSessionSnapshot` (`*.local.json`) to persist and restore the selected primary Reference DMM, Fluke 5790A/B model, Keithley 2002/2001 integration/autozero/OCOMP/preamp settings, Novice mode, active verification point profile, all customized Test Points Editor rows, selected adjustment mode, and Linearity / AC Flatness / WBV sweep configurations across restarts.
+
+### Changed
+- **Calibration Header, Sidebar & Setup Layout (`pandora-gui`)**:
+  - Shortened the `Pandora-Calibration` header subtitle to **Calibration**, removed the redundant `CALIBRATION WORKFLOW` sidebar block, and halved vertical spacing between sidebar page selectors.
+  - Renamed **Calibration Settings** to **Setup and settings** with an accent-colored page title and updated the metrology terminology banner.
+  - Removed the separate Keithley 2002 controls box and duplicate **Datron Model & Installed Options** / **Laboratory Environment and Sensors** cards from **Bench Connection** (all reference DMM settings live in **Setup and settings**).
+  - Hid **Deep Cal Analyzer** when **Novice Mode** is enabled and removed the legacy **Upgrade file...** toolbar button.
+- **Generalized Reference DMM Wording (`pandora-core`, `pandora-gui`)**:
+  - Replaced hardcoded `3458A` labels in multi-DMM contexts (GPIB Bus Scanner `Use as DMM` / `PAD {} -> Reference`, Bench Connection disabled/calibrator-only notices, diagnostics log `DMM=` / `DMM <model>`, resolved plan fallback `Unknown DMM`, and Help Manual header badge) with the active Reference DMM model or generic DMM wording while preserving legitimate HP 3458A-specific features.
+- **Unified Fluke Base SI Programming (`pandora-instruments`)**:
+  - Standardized Fluke 5790A/B `RANGE` commands (including `1000 V` park/connect) and Fluke 57xx `CAL_REF` commands to canonical NR3 exponent notation with base SI units (`V`, `A`, `OHM`, `HZ`).
+- **Results Table Lead Setup Notes (`pandora-core`)**:
+  - Recorded `Lead setup <RSx>` in point notes only on the first point following a lead change/gate rather than repeating it on every subsequent point.
+
+### Fixed
+- **Datron / Wavetek 4808 1000 V (`R8`) Range Latch Verification (`pandora-instruments`)**:
+  - Added a post-`FxRx=` settle delay (200 ms standard, 400 ms entering `R8`) and `V2=` status verification with up to 2 automatic retries before sending `M...=` and `O1=`, resolving `Datron range mismatch: expected R8, got R7` on 1 kV DCV/ACV transitions.
+- **Dropdown Selector Arrow Direction on Window Resize (`pandora-gui`)**:
+  - Added a custom downward-only `ComboBox` icon painter across `pandora-gui` so dropdown triangles never flip upward when resizing the window.
+- **Fast GPIB Bus Scanner & 3458A-Only `TEMP?` Probing (`pandora-instruments`, `pandora-gui`)**:
+  - Clamped per-PAD GPIB scan timeout strictly under 2 s (default 1.5 s), skipped `TEMP?` unless `ID?` explicitly returns `HP3458A`, and expanded the `ID? / *IDN? Reply`, `REV / FW`, and `TEMP?` columns across the full available width.
+
 ## [0.7.11] - 2026-12-27
 
 ### Added

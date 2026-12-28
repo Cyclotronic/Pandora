@@ -93,7 +93,7 @@ where
 {
     let lo = start_pad.clamp(1, 30);
     let hi = end_pad.clamp(lo, 30);
-    let t = per_pad_timeout.clamp(Duration::from_millis(150), Duration::from_secs(5));
+    let t = per_pad_timeout.clamp(Duration::from_millis(150), Duration::from_millis(1900));
     let mut hits = Vec::new();
 
     for pad in lo..=hi {
@@ -150,7 +150,8 @@ where
                                 Err(_) => break,
                             };
                             let id_clean = id_raw.trim();
-                            if id_clean.to_ascii_uppercase().contains("3458A") {
+                            let id_compact = id_clean.to_ascii_uppercase().replace(' ', "");
+                            if id_compact.contains("3458A") {
                                 let elapsed_ms = t0.elapsed().as_millis() as u64;
                                 let rev = sess
                                     .query("REV?", t)
@@ -163,14 +164,20 @@ where
                                             .to_string()
                                     })
                                     .unwrap_or_default();
-                                let temp_c = sess.query("TEMP?", t).ok().and_then(|s| {
-                                    s.trim()
-                                        .strip_prefix("TEMP ")
-                                        .unwrap_or(s.trim())
-                                        .trim()
-                                        .parse::<f64>()
-                                        .ok()
-                                });
+                                // Only issue `TEMP?` when `ID?` explicitly returned `HP3458A`
+                                // since `TEMP?` is unique to the HP 3458A.
+                                let temp_c = if id_compact.contains("HP3458A") {
+                                    sess.query("TEMP?", t).ok().and_then(|s| {
+                                        s.trim()
+                                            .strip_prefix("TEMP ")
+                                            .unwrap_or(s.trim())
+                                            .trim()
+                                            .parse::<f64>()
+                                            .ok()
+                                    })
+                                } else {
+                                    None
+                                };
                                 let _ = sess.go_local();
                                 found = Some(GpibScanHit {
                                     pad,

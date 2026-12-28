@@ -1351,13 +1351,16 @@ impl SequencerPanel {
             .id_salt("cal_settings_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.label(RichText::new("Calibration Settings").size(28.0).strong());
                 ui.label(
-                    RichText::new(if is_datron {
-                        "Read-only BIPM/GUM calibration (performance characterization without NVM writes) for Datron / Wavetek 4708 & 4808. For NVM adjustments, open '5. Adjustments'."
-                    } else {
-                        "Read-only BIPM/GUM calibration (performance characterization without NVM writes) for Fluke 5700A / 5720A / 5730A. For NVM adjustments, open '5. Adjustments'."
-                    })
+                    RichText::new("Setup and settings")
+                        .size(28.0)
+                        .strong()
+                        .color(pal.accent_fg()),
+                );
+                ui.label(
+                    RichText::new(
+                        "Metrology-standard terminology used here, with calibration involving measuring source against the reference instrument. No adjustment are performed by running experiments with this page",
+                    )
                     .color(pal.text_secondary),
                 );
                 ui.add_space(10.0);
@@ -1515,7 +1518,7 @@ impl SequencerPanel {
                                 "Calibrator Family:"
                             });
                             let mut picked_fam = app.config.calibrator_family;
-                            egui::ComboBox::from_id_salt("seq_calibrator_family")
+                            crate::theme::combo_box("seq_calibrator_family")
                                 .selected_text(app.config.calibrator_family.label())
                                 .width(220.0)
                                 .show_ui(ui, |ui| {
@@ -2321,7 +2324,7 @@ impl SequencerPanel {
 
                                 ui.label("Calibrator Spec Limits:");
                                 ui.horizontal(|ui| {
-                                    egui::ComboBox::from_id_salt("seq_cal_spec_intv")
+                                    crate::theme::combo_box("seq_cal_spec_intv")
                                         .selected_text(app.config.cal_spec_interval.as_str())
                                         .width(96.0)
                                         .show_ui(ui, |ui| {
@@ -2365,7 +2368,7 @@ impl SequencerPanel {
 
                                 ui.label("Reference Spec Limits:");
                                 ui.horizontal(|ui| {
-                                    egui::ComboBox::from_id_salt("seq_tur_intv")
+                                    crate::theme::combo_box("seq_tur_intv")
                                         .selected_text(app.config.ref_spec_interval.as_str())
                                         .width(96.0)
                                         .show_ui(ui, |ui| {
@@ -2398,7 +2401,7 @@ impl SequencerPanel {
                                             }
                                         });
                                     if dmm_kind == PrimaryReferenceDmm::Hp3458A {
-                                        egui::ComboBox::from_id_salt("seq_3458a_tier")
+                                        crate::theme::combo_box("seq_3458a_tier")
                                             .selected_text(app.config.meter_ref_tier.short_label())
                                             .width(185.0)
                                             .show_ui(ui, |ui| {
@@ -2489,7 +2492,7 @@ impl SequencerPanel {
 
                                     ui.label("5790A Digital Filter:");
                                     ui.horizontal_wrapped(|ui| {
-                                        egui::ComboBox::from_id_salt("seq_5790a_dfilt_mode")
+                                        crate::theme::combo_box("seq_5790a_dfilt_mode")
                                             .selected_text(app.config.meter_5790a_dfilt_mode.label())
                                             .width(142.0)
                                             .show_ui(ui, |ui| {
@@ -2506,7 +2509,7 @@ impl SequencerPanel {
                                                 "Fluke 5790A digital filter speed (DFILT <OFF|FAST|MEDIUM|SLOW>, or Auto by frequency)",
                                             );
                                         ui.label(RichText::new("Restart:").size(12.0));
-                                        egui::ComboBox::from_id_salt("seq_5790a_dfilt_restart")
+                                        crate::theme::combo_box("seq_5790a_dfilt_restart")
                                             .selected_text(app.config.meter_5790a_dfilt_restart.label())
                                             .width(126.0)
                                             .show_ui(ui, |ui| {
@@ -2532,7 +2535,7 @@ impl SequencerPanel {
 
                                 ui.label("Test Lead Harness:");
                                 ui.horizontal(|ui| {
-                                    egui::ComboBox::from_id_salt("seq_cable_harness")
+                                    crate::theme::combo_box("seq_cable_harness")
                                         .selected_text(app.config.cable_harness.label())
                                         .width(225.0)
                                         .show_ui(ui, |ui| {
@@ -3557,7 +3560,7 @@ impl SequencerPanel {
                                     attach_cell(&mut grid, &resp, 0);
 
                                     let resp = grid.column(&mut row, false, |ui| {
-                                        egui::ComboBox::from_id_salt(("cust_pt_fn", i))
+                                        crate::theme::combo_box(("cust_pt_fn", i))
                                             .selected_text(&pt.function)
                                             .width(66.0)
                                             .show_ui(ui, |ui| {
@@ -3646,7 +3649,7 @@ impl SequencerPanel {
                                                 .wiring_group
                                                 .map(|g| g.editor_label())
                                                 .unwrap_or("No Diagram (Message Only)");
-                                            egui::ComboBox::from_id_salt(("cust_gate_wire", i))
+                                            crate::theme::combo_box(("cust_gate_wire", i))
                                                 .selected_text(wire_lbl)
                                                 .width(185.0)
                                                 .show_ui(&mut child, |ui| {
@@ -3702,7 +3705,7 @@ impl SequencerPanel {
                                         };
                                         let choices =
                                             custom_range_choices_for(&pt.function, is_datron);
-                                        egui::ComboBox::from_id_salt(("cust_pt_rng", i))
+                                        crate::theme::combo_box(("cust_pt_rng", i))
                                             .selected_text(&human_rng)
                                             .width(88.0)
                                             .show_ui(ui, |ui| {
@@ -3755,7 +3758,7 @@ impl SequencerPanel {
                                     attach_cell(&mut grid, &resp, 5);
 
                                     let resp = grid.column(&mut row, false, |ui| {
-                                        egui::ComboBox::from_id_salt(("cust_pt_det", i))
+                                        crate::theme::combo_box(("cust_pt_det", i))
                                             .selected_text(pt.detector_override.label())
                                             .width(118.0)
                                             .show_ui(ui, |ui| {
@@ -3777,7 +3780,7 @@ impl SequencerPanel {
                                     attach_cell(&mut grid, &resp, 6);
 
                                     let resp = grid.column(&mut row, false, |ui| {
-                                        egui::ComboBox::from_id_salt(("cust_pt_sense", i))
+                                        crate::theme::combo_box(("cust_pt_sense", i))
                                             .selected_text(pt.sense_mode.label())
                                             .width(56.0)
                                             .show_ui(ui, |ui| {
@@ -3951,7 +3954,7 @@ impl SequencerPanel {
                                                     )
                                                 }),
                                         };
-                                        egui::ComboBox::from_id_salt(("tp_dmm_rng", i))
+                                        crate::theme::combo_box(("tp_dmm_rng", i))
                                             .selected_text(sel_txt)
                                             .width(86.0)
                                             .show_ui(ui, |ui| {
@@ -5647,7 +5650,7 @@ impl SequencerPanel {
                 }
                 ui.separator();
                 ui.label("Reference:");
-                egui::ComboBox::from_id_salt("unc_editor_ref_inst")
+                crate::theme::combo_box("unc_editor_ref_inst")
                     .selected_text(app.config.uncertainty_budget.reference_instrument.label())
                     .width(210.0)
                     .show_ui(ui, |ui| {
@@ -5745,7 +5748,7 @@ impl SequencerPanel {
                             .desired_width(130.0)
                             .hint_text("Name"),
                     );
-                    egui::ComboBox::from_id_salt(format!("unc_contrib_fn_{idx}"))
+                    crate::theme::combo_box(format!("unc_contrib_fn_{idx}"))
                         .selected_text(&contrib.function_filter)
                         .width(64.0)
                         .show_ui(ui, |ui| {

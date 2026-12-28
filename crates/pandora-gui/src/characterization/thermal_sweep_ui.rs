@@ -454,7 +454,7 @@ impl ThermalSweepUiState {
                             .strong()
                             .color(pal.cyan),
                     );
-                    egui::ComboBox::from_id_salt(format!("{}_tec_kind", self.id_salt))
+                    crate::theme::combo_box(format!("{}_tec_kind", self.id_salt))
                         .selected_text(self.config.controller.short_label())
                         .show_ui(ui, |ui| {
                             for kind in TecControllerKind::ALL {
@@ -470,7 +470,7 @@ impl ThermalSweepUiState {
                                 }
                             }
                         });
-                    egui::ComboBox::from_id_salt(format!("{}_tec_ep", self.id_salt))
+                    crate::theme::combo_box(format!("{}_tec_ep", self.id_salt))
                         .selected_text(self.tec_ep_mode.label())
                         .show_ui(ui, |ui| {
                             for m in ThermalEndpointMode::ALL {
@@ -606,7 +606,7 @@ impl ThermalSweepUiState {
                                             let mut sel_rng =
                                                 Keithley2510ResistanceRange::nearest(*range_ohms);
                                             ui.label("Range:");
-                                            egui::ComboBox::from_id_salt(format!(
+                                            crate::theme::combo_box(format!(
                                                 "{}_k2510_rtd_rng",
                                                 self.id_salt
                                             ))
@@ -628,7 +628,7 @@ impl ThermalSweepUiState {
                                             let mut sel_i =
                                                 Keithley2510Excitation::nearest(*current_a);
                                             ui.label("I_sens:");
-                                            egui::ComboBox::from_id_salt(format!(
+                                            crate::theme::combo_box(format!(
                                                 "{}_k2510_rtd_curr",
                                                 self.id_salt
                                             ))
@@ -678,7 +678,7 @@ impl ThermalSweepUiState {
                                             let mut sel_rng =
                                                 Keithley2510ResistanceRange::nearest(*range_ohms);
                                             ui.label("Range:");
-                                            egui::ComboBox::from_id_salt(format!(
+                                            crate::theme::combo_box(format!(
                                                 "{}_k2510_th_rng",
                                                 self.id_salt
                                             ))
@@ -700,7 +700,7 @@ impl ThermalSweepUiState {
                                             let mut sel_i =
                                                 Keithley2510Excitation::nearest(*current_a);
                                             ui.label("I_sens:");
-                                            egui::ComboBox::from_id_salt(format!(
+                                            crate::theme::combo_box(format!(
                                                 "{}_k2510_th_curr",
                                                 self.id_salt
                                             ))
@@ -779,7 +779,7 @@ impl ThermalSweepUiState {
                                 });
                             }
                             TecControllerKind::Arroyo5300 => {
-                                egui::ComboBox::from_id_salt(format!(
+                                crate::theme::combo_box(format!(
                                     "{}_arroyo_sensor",
                                     self.id_salt
                                 ))
@@ -892,7 +892,7 @@ impl ThermalSweepUiState {
                                 }
                             }
                         });
-                        egui::ComboBox::from_id_salt(format!("{}_f1529_ep", self.id_salt))
+                        crate::theme::combo_box(format!("{}_f1529_ep", self.id_salt))
                             .selected_text(self.f1529_ep_mode.label())
                             .show_ui(ui, |ui| {
                                 for m in ThermalEndpointMode::ALL {
@@ -959,7 +959,7 @@ impl ThermalSweepUiState {
                                 ui.label("Label:");
                                 ui.text_edit_singleline(&mut ch_cfg.label);
                             });
-                            egui::ComboBox::from_id_salt(format!(
+                            crate::theme::combo_box(format!(
                                 "{}_f1529_stype_{ch_idx}",
                                 self.id_salt
                             ))
@@ -969,7 +969,7 @@ impl ThermalSweepUiState {
                                     ui.selectable_value(&mut ch_cfg.sensor_type, st, st.label());
                                 }
                             });
-                            egui::ComboBox::from_id_salt(format!(
+                            crate::theme::combo_box(format!(
                                 "{}_f1529_cmod_{ch_idx}",
                                 self.id_salt
                             ))
@@ -1050,7 +1050,7 @@ impl ThermalSweepUiState {
                             .size(11.5),
                     );
                     let mut tc_dirty = false;
-                    egui::ComboBox::from_id_salt(format!("{}_ref_sensor", self.id_salt))
+                    crate::theme::combo_box(format!("{}_ref_sensor", self.id_salt))
                         .selected_text(self.config.reference_sensor.label())
                         .show_ui(ui, |ui| {
                             for s in ThermalReferenceSensor::ALL {
@@ -1107,7 +1107,7 @@ impl ThermalSweepUiState {
                             .color(pal.cyan),
                     );
                     ui.separator();
-                    egui::ComboBox::from_id_salt(format!("{}_slope_shape", self.id_salt))
+                    crate::theme::combo_box(format!("{}_slope_shape", self.id_salt))
                         .selected_text(self.config.profile.shape.label())
                         .show_ui(ui, |ui| {
                             for sh in ThermalSlopeShape::ALL {
@@ -1116,7 +1116,7 @@ impl ThermalSweepUiState {
                         });
                     ui.label("Duration Units:");
                     let mut chosen_unit = self.config.profile.duration_unit;
-                    egui::ComboBox::from_id_salt(format!("{}_dur_unit", self.id_salt))
+                    crate::theme::combo_box(format!("{}_dur_unit", self.id_salt))
                         .selected_text(chosen_unit.label())
                         .show_ui(ui, |ui| {
                             for u in ThermalDurationUnit::ALL {
