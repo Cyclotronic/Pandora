@@ -434,7 +434,7 @@ impl Cal72MonitorPanel {
                     DriftLabSubView::Service => {
                         crate::panels::service_3458a::Service3458aPanel::show_service(app, ui, pal);
                     }
-                    DriftLabSubView::GpibBusMonitor | DriftLabSubView::WebAndService => {}
+                    DriftLabSubView::GpibBusMonitor => {}
                     DriftLabSubView::UnitAnalyzer(idx) => {
                         Cal72AnalyzerPanel::show(app, ui, pal, idx);
                     }

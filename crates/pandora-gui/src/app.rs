@@ -6,8 +6,7 @@ use crate::panels::{
     cal72_monitor::Cal72MonitorPanel, calcheck_service::CalCheckAndLinearityWorkspace,
     config_modal::ConfigModal, connection::ConnectionPanel, gpib_monitor::GpibMonitor,
     header::HeaderPanel, modals::Modals, options_drawer::OptionsDrawerPanel, plots::PlotsPanel,
-    results::ResultsPanel, sequencer::SequencerPanel, service_panel::ServicePanel,
-    vault::VaultPanel,
+    results::ResultsPanel, sequencer::SequencerPanel, vault::VaultPanel,
 };
 use crate::presets::{
     LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
@@ -74,11 +73,10 @@ pub enum WorkspaceTab {
     Vault = 8,
     DeepCalAnalyzer = 9,
     GpibMonitor = 10,
-    WebAndService = 11,
 }
 
 impl WorkspaceTab {
-    pub const ALL_CALIBRATOR: [Self; 12] = [
+    pub const ALL_CALIBRATOR: [Self; 11] = [
         Self::Connect,
         Self::Workflow,
         Self::TestPointProtocol,
@@ -90,7 +88,6 @@ impl WorkspaceTab {
         Self::Vault,
         Self::DeepCalAnalyzer,
         Self::GpibMonitor,
-        Self::WebAndService,
     ];
 }
 
@@ -102,7 +99,6 @@ pub enum DriftLabSubView {
     Datalogger,
     TempcoAndTables,
     GpibBusMonitor,
-    WebAndService,
     SessionAndImport,
     Adjustment,
     Service,
@@ -1233,12 +1229,7 @@ impl Cal5700App {
     }
 
     pub fn open_web_and_service_tab(&mut self) {
-        match self.flavor {
-            AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
-                self.active_workspace = WorkspaceTab::WebAndService
-            }
-            AppFlavor::Study3458a => self.drift_subview = DriftLabSubView::WebAndService,
-        }
+        self.options_drawer_open = true;
     }
 
     pub fn new_for_flavor(flavor: AppFlavor, channels: EngineChannels, start_in_sim: bool) -> Self {
@@ -5278,14 +5269,6 @@ impl Cal5700App {
             ),
             (
                 ThemeMode::Dark,
-                DriftLabSubView::WebAndService,
-                0,
-                false,
-                0,
-                "3458a_11_web_and_service_dark.png",
-            ),
-            (
-                ThemeMode::Dark,
                 DriftLabSubView::UnitAnalyzer(0),
                 4,
                 false,
@@ -5708,17 +5691,13 @@ impl Cal5700App {
             true
         };
         let both_connected = self.calibrator_state.is_some() && meter_ok;
-        let web_badge = self
-            .web_running_bind()
-            .and_then(|b| b.rsplit_once(':').map(|(_, p)| format!(":{p}")))
-            .unwrap_or_else(|| "6380".to_string());
         let proto_count = self
             .config
             .custom_points
             .iter()
             .filter(|p| p.enabled)
             .count();
-        let nav_items: [(WorkspaceTab, &str, Option<String>); 12] = [
+        let nav_items: [(WorkspaceTab, &str, Option<String>); 11] = [
             (
                 WorkspaceTab::Connect,
                 "Bench Connection",
@@ -5803,11 +5782,6 @@ impl Cal5700App {
                 (!self.bus_events.is_empty())
                     .then(|| crate::formatting::format_count_eng(self.bus_events.len())),
             ),
-            (
-                WorkspaceTab::WebAndService,
-                "Web & OS Service",
-                Some(web_badge),
-            ),
         ];
 
         ui.scope(|ui| {
@@ -5823,7 +5797,6 @@ impl Cal5700App {
                             | WorkspaceTab::Vault
                             | WorkspaceTab::DeepCalAnalyzer
                             | WorkspaceTab::GpibMonitor
-                            | WorkspaceTab::WebAndService
                     )
                 {
                     continue;
@@ -6626,12 +6599,10 @@ impl Cal5700App {
                                 );
                             }
                             WorkspaceTab::GpibMonitor => GpibMonitor::show(self, ui, &pal),
-                            WorkspaceTab::WebAndService => ServicePanel::show(self, ui, &pal),
                         }
                     }
                     AppFlavor::Study3458a => match self.drift_subview {
                         DriftLabSubView::GpibBusMonitor => GpibMonitor::show(self, ui, &pal),
-                        DriftLabSubView::WebAndService => ServicePanel::show(self, ui, &pal),
                         _ => Cal72MonitorPanel::show(self, ui, &pal),
                     },
                 }

@@ -1,8 +1,7 @@
 //! Top Command & Functional Area Bar + Calibration Instrument Readout Deck:
 //! 1. `show_top_functional_bar`: Dark obsidian/slate command bar across both Dark & Light themes,
-//!    with whole-page top tabs (`5700 / 5720 / 5730A Calibration` vs `3458A CAL72 Drift & U180 Lab`),
-//!    `Configuration v` menu (`System & Web Settings`, `Save Config`, `Export Config`, `Import Config`),
-//!    `Import 3458A Log v` menu (`WinGPIB`, `tin-/3458a_diag`, `xDevs X18`, `TestController`), and Web status.
+//!    with Pandora branding, Help & Lab Config controls, inline status/toast area,
+//!    Global Options drawer toggle (housing Session, Config, Tools, Web & OS Service), and Web status.
 //! 2. `show_calibration_deck`: Dual dark OLED/VFD instrument bezels (`Fluke 5700/5720/5730A` + `HP 3458A`),
 //!    IEEE-488 `Local` disconnect, and `EMERGENCY STANDBY (Esc)`.
 
@@ -166,9 +165,6 @@ impl HeaderPanel {
                         }
                         DriftLabSubView::GpibBusMonitor => {
                             "View: I/O Stream Log".to_string()
-                        }
-                        DriftLabSubView::WebAndService => {
-                            "View: Web & OS Service".to_string()
                         }
                         DriftLabSubView::SessionAndImport => {
                             "View: Session & Data Import".to_string()
@@ -348,118 +344,8 @@ impl HeaderPanel {
                     });
             }
 
-            // Session Menu (Calibrator suites only; Study3458a uses left-panel step 6 & Options)
-            if app.flavor.is_calibrator_suite() {
-                ui.menu_button(
-                    RichText::new("Session")
-                        .size(12.8)
-                        .strong()
-                        .color(top_fg),
-                    |ui| {
-                        *ui.style_mut() = base_style.clone();
-                        ui.set_min_width(290.0);
-                        if ui
-                            .button(
-                                RichText::new("New Fresh Session (Clear Run Results)...").strong(),
-                            )
-                            .clicked()
-                        {
-                            app.fresh_session_modal_open = true;
-                            ui.close_menu();
-                        }
-                        ui.separator();
-                        if ui
-                            .button(
-                                RichText::new("Save Diagnostic Log (.log)").color(pal.accent_fg()),
-                            )
-                            .clicked()
-                        {
-                            let _ = app.save_diagnostic_log_file();
-                            ui.close_menu();
-                        }
-                    },
-                );
-            }
-
-            // On Calibrator flavors, keep Config & Tools menus inline; on Study3458a, Config/Tools/Service/ENG-SCI/Updates
-            // live cleanly inside the slide-out Global Options drawer!
-            if app.flavor.is_calibrator_suite() {
-                ui.menu_button(
-                    RichText::new("Config")
-                        .size(12.6)
-                        .strong()
-                        .color(top_fg),
-                    |ui| {
-                        *ui.style_mut() = base_style.clone();
-                        ui.set_min_width(260.0);
-                        if ui
-                            .button(RichText::new("Save Configuration Now").strong())
-                            .clicked()
-                        {
-                            app.persist_local_state();
-                            app.push_log(
-                                pandora_core::LogLevel::Success,
-                                "Saved configuration to local profile.".into(),
-                            );
-                            ui.close_menu();
-                        }
-                        if ui.button("Export Config Bundle (.json)...").clicked() {
-                            app.config_bundle_is_import = false;
-                            if app.config_bundle_path_text.trim().is_empty() {
-                                app.config_bundle_path_text =
-                                    app.flavor.default_bundle_filename().into();
-                            }
-                            app.config_bundle_modal_open = true;
-                            ui.close_menu();
-                        }
-                        if ui.button("Import Config Bundle (.json)...").clicked() {
-                            app.config_bundle_is_import = true;
-                            app.config_bundle_modal_open = true;
-                            ui.close_menu();
-                        }
-                        ui.separator();
-                        if ui.button("System & Display Settings...").clicked() {
-                            app.config_modal_open = true;
-                            ui.close_menu();
-                        }
-                    },
-                );
-            }
-
-            if app.flavor.is_calibrator_suite() {
-                ui.menu_button(
-                    RichText::new("Tools")
-                        .size(12.4)
-                        .strong()
-                        .color(top_fg),
-                    |ui| {
-                        *ui.style_mut() = base_style.clone();
-                        ui.set_min_width(270.0);
-                        if ui
-                            .button(RichText::new("Capture Debug Bundle (.diag.json + .log)").strong())
-                            .clicked()
-                        {
-                            let _ = app.capture_full_debug_bundle();
-                            ui.close_menu();
-                        }
-                        if ui
-                            .checkbox(&mut app.show_pyvisa_drawer, "SCPI / PyVISA Snippet Drawer")
-                            .changed()
-                        {
-                            ui.close_menu();
-                        }
-                        if ui
-                            .checkbox(
-                                &mut app.show_signal_path_strip,
-                                "Signal Path Telemetry Strip",
-                            )
-                            .changed()
-                        {
-                            ui.close_menu();
-                        }
-                    },
-                );
-            }
+            // Session, Config, and Tools actions live inside the slide-out Global Options drawer
+            // across all flavors, keeping the top bar clean for status pills and toast messages.
 
             // Self-contained Integrated Help button in 57xxCal, DatronCal, and 3458aStudy
             let help_lbl = match app.flavor {
@@ -519,7 +405,7 @@ impl HeaderPanel {
             let right_cluster_w = if app.flavor == AppFlavor::Study3458a {
                 475.0 + fs_extra_w
             } else {
-                610.0 + fs_extra_w
+                460.0 + fs_extra_w
             };
             let avail_after_menus = ui.available_size_before_wrap().x;
             let wrap_right_cluster = avail_after_menus < right_cluster_w;
@@ -723,7 +609,7 @@ impl HeaderPanel {
                     .fill(novice_fill)
                     .stroke(novice_stroke);
                     let nr = ui.add(novice_btn).on_hover_text(
-                        "Toggle Novice Mode to hide advanced sections (Test Point Protocol, Adjustments, AC Flatness, Service & Backups, I/O Stream Log, Web & OS Service). Functionality is unchanged.",
+                        "Toggle Novice Mode to hide advanced sections (Test Point Protocol, Adjustments, AC Flatness, Service & Backups, I/O Stream Log). Functionality is unchanged.",
                     );
                     leftmost_right_x = leftmost_right_x.min(nr.rect.left());
                     if nr.clicked() {
@@ -736,7 +622,6 @@ impl HeaderPanel {
                                     | WorkspaceTab::AcFlatness
                                     | WorkspaceTab::Vault
                                     | WorkspaceTab::GpibMonitor
-                                    | WorkspaceTab::WebAndService
                             )
                         {
                             app.active_workspace = WorkspaceTab::Workflow;

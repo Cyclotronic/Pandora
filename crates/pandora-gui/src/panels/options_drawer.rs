@@ -749,16 +749,21 @@ impl OptionsDrawerPanel {
                 });
 
             ui.add_space(6.0);
-            if ui
-                .button("Advanced Network, Port, PIN & Service Scripts ->")
-                .on_hover_text(
-                    "Open the full Web & OS Service configuration workspace for custom bind IPs, PIN changes, and service file export",
-                )
-                .clicked()
-            {
-                app.open_web_and_service_tab();
-                *close_drawer = true;
-            }
+            egui::CollapsingHeader::new(
+                RichText::new("Advanced Network, Port, PIN & Service Scripts")
+                    .size(12.2)
+                    .strong(),
+            )
+            .id_salt("options_advanced_web_service_settings")
+            .default_open(false)
+            .show(ui, |ui| {
+                ServicePanel::show_advanced_network_and_pin(app, ui, pal);
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ServicePanel::show_advanced_service_scripts(app, ui, pal);
+            });
+            let _ = close_drawer;
         });
     }
 
@@ -771,12 +776,28 @@ impl OptionsDrawerPanel {
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                RichText::new("Configuration, Bus Recording & Diagnostics")
+                RichText::new("Session, Configuration & Diagnostics")
                     .size(13.8)
                     .strong()
                     .color(pal.text_primary),
             );
             ui.add_space(6.0);
+
+            if app.flavor.is_calibrator_suite() {
+                if ui
+                    .button(RichText::new("New Fresh Session (Clear Run Results)...").strong())
+                    .on_hover_text(
+                        "Clear recorded run results and start a fresh calibration session",
+                    )
+                    .clicked()
+                {
+                    app.fresh_session_modal_open = true;
+                    *close_drawer = true;
+                }
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(5.0);
+            }
 
             if let Some(ref p) = app.profiles_path {
                 ui.label(
@@ -788,40 +809,35 @@ impl OptionsDrawerPanel {
                 ui.add_space(4.0);
             }
 
-            // Save/Export/Import/System Settings live in the top-bar `Config` menu on Calibrator suites;
-            // only render them inside Options on `Study3458a` (which has no top-bar `Config` menu).
-            if !app.flavor.is_calibrator_suite() {
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .button(RichText::new("Save Config Now").strong())
-                        .clicked()
-                    {
-                        app.persist_local_state();
-                        app.push_log(
-                            LogLevel::Success,
-                            "Saved configuration to local profile.".into(),
-                        );
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button(RichText::new("Save Config Now").strong())
+                    .clicked()
+                {
+                    app.persist_local_state();
+                    app.push_log(
+                        LogLevel::Success,
+                        "Saved configuration to local profile.".into(),
+                    );
+                }
+                if ui.button("Export Bundle (.json)...").clicked() {
+                    app.config_bundle_is_import = false;
+                    if app.config_bundle_path_text.trim().is_empty() {
+                        app.config_bundle_path_text = app.flavor.default_bundle_filename().into();
                     }
-                    if ui.button("Export Bundle (.json)...").clicked() {
-                        app.config_bundle_is_import = false;
-                        if app.config_bundle_path_text.trim().is_empty() {
-                            app.config_bundle_path_text =
-                                app.flavor.default_bundle_filename().into();
-                        }
-                        app.config_bundle_modal_open = true;
-                        *close_drawer = true;
-                    }
-                    if ui.button("Import Bundle (.json)...").clicked() {
-                        app.config_bundle_is_import = true;
-                        app.config_bundle_modal_open = true;
-                        *close_drawer = true;
-                    }
-                });
-                ui.add_space(4.0);
-                if ui.button("System & Security Settings Dialog...").clicked() {
-                    app.config_modal_open = true;
+                    app.config_bundle_modal_open = true;
                     *close_drawer = true;
                 }
+                if ui.button("Import Bundle (.json)...").clicked() {
+                    app.config_bundle_is_import = true;
+                    app.config_bundle_modal_open = true;
+                    *close_drawer = true;
+                }
+            });
+            ui.add_space(4.0);
+            if ui.button("System & Display Settings...").clicked() {
+                app.config_modal_open = true;
+                *close_drawer = true;
             }
 
             ui.add_space(6.0);
@@ -1148,5 +1164,44 @@ mod tests {
         assert!(app2.left_panel_collapsed);
         assert_eq!(app2.cal72_recent_readings_count, 12);
         assert!(!app2.cal72_recent_table_open);
+    }
+
+    #[test]
+    fn options_drawer_consolidates_session_config_tools_and_web_service_for_calibrator() {
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Calibration, channels, true);
+        app.service_status_queried_once = true;
+        assert_eq!(
+            crate::WorkspaceTab::ALL_CALIBRATOR.len(),
+            11,
+            "duplicate Web & OS Service workspace tab must be removed"
+        );
+        assert!(!app.options_drawer_open);
+        app.open_web_and_service_tab();
+        assert!(
+            app.options_drawer_open,
+            "Web & OS Service entry point must open the Global Options drawer"
+        );
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        for theme in [ThemeMode::Dark, ThemeMode::Light] {
+            app.theme_mode = theme;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    let pal = app.palette();
+                    egui::TopBottomPanel::top("test_hdr").show(ctx, |ui| {
+                        crate::panels::header::HeaderPanel::show_top_functional_bar(
+                            &mut app, ui, &pal,
+                        );
+                    });
+                    OptionsDrawerPanel::show(&mut app, ctx, &pal);
+                },
+            );
+        }
     }
 }

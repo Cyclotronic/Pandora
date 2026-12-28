@@ -4,6 +4,13 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.20] - 2026-12-28
+
+### Changed
+- **Header Bar Cleanup & Global Options Consolidation (`pandora-gui`)**:
+  - Removed the duplicate **Tools** dropdown and moved **Session** (`New Fresh Session...`, `Save Diagnostic Log`) and **Config** (`Save Config Now`, `Export/Import Config Bundle`, `System & Display Settings`) actions out of the top header bar into the slide-out **Options** drawer across all calibration suites, freeing horizontal header space for status pills and toast messages.
+  - Removed the duplicate **Web & OS Service** left-rail navigation page (`WorkspaceTab::WebAndService` / `DriftLabSubView::WebAndService`) and folded advanced network binding (Localhost / All IPs / Custom IP + TCP Port), Control Unlock PIN management, and `.service` / `.ps1` / `.plist` service script export into a collapsible **Advanced Network, Port, PIN & Service Scripts** section directly inside **Options**.
+
 ## [0.7.19] - 2026-12-28
 
 ### Added
