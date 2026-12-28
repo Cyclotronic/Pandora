@@ -1297,6 +1297,128 @@ impl PrimaryDmmSession {
 
     /// Captures a model-specific self-test and calibration constants backup archive for the
     /// active Reference DMM.
+    /// Executes the active Reference DMM's native built-in self-test (`TEST` on HP 3458A,
+    /// `*TST?` on SCPI/IEEE-488.2 meters) and returns `(passed, human_summary)`.
+    pub fn run_dmm_self_test(&mut self, cancel: &AtomicBool) -> Result<(bool, String), String> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => {
+                let (aux_bits, aux_list, errs) = d
+                    .run_self_test_cancellable(
+                        || cancel.load(std::sync::atomic::Ordering::SeqCst),
+                        |_, _| {},
+                    )
+                    .map_err(|e| e.to_string())?;
+                let passed = aux_bits == 0 && errs.is_empty();
+                let summary = if passed {
+                    "HP 3458A Self-Test (TEST) PASSED (AUXERR=0, ERRSTR=0)".to_string()
+                } else {
+                    format!(
+                        "HP 3458A Self-Test (TEST) FAILED: AUXERR=0x{aux_bits:04X} ({}), {} error(s)",
+                        if aux_list.is_empty() {
+                            "none".to_string()
+                        } else {
+                            aux_list.join(", ")
+                        },
+                        errs.len()
+                    )
+                };
+                Ok((passed, summary))
+            }
+            PrimaryDmmDriver::Keithley2002(d) => {
+                let r = d.run_self_test(cancel).map_err(|e| e.to_string())?;
+                let summary = format!(
+                    "Keithley 2002 Self-Test (*TST?={}): {} ({} fault(s))",
+                    r.tst_code,
+                    if r.passed { "PASSED" } else { "FAILED" },
+                    r.faults.len()
+                );
+                Ok((r.passed, summary))
+            }
+            PrimaryDmmDriver::Keithley2001(d) => {
+                let r = d.run_self_test(cancel).map_err(|e| e.to_string())?;
+                let summary = format!(
+                    "Keithley 2001 Self-Test (*TST?={}): {} ({} fault(s))",
+                    r.tst_code,
+                    if r.passed { "PASSED" } else { "FAILED" },
+                    r.faults.len()
+                );
+                Ok((r.passed, summary))
+            }
+            PrimaryDmmDriver::Fluke8508a(d) => {
+                let r = d.run_self_test().map_err(|e| e.to_string())?;
+                let summary = format!(
+                    "Fluke 8508A Self-Test (*TST?): {} ({} error(s))",
+                    if r.passed { "PASSED" } else { "FAILED" },
+                    r.errors.len()
+                );
+                Ok((r.passed, summary))
+            }
+            PrimaryDmmDriver::Datron1281(d) => {
+                let r = d.run_self_test().map_err(|e| e.to_string())?;
+                let summary = format!(
+                    "Datron 1281 Self-Test (*TST?): {} ({} error(s))",
+                    if r.passed { "PASSED" } else { "FAILED" },
+                    r.errors.len()
+                );
+                Ok((r.passed, summary))
+            }
+            PrimaryDmmDriver::Datron1271(d) => {
+                let r = d.run_self_test().map_err(|e| e.to_string())?;
+                let summary = format!(
+                    "Datron 1271 Self-Test (*TST?): {} ({} error(s))",
+                    if r.passed { "PASSED" } else { "FAILED" },
+                    r.errors.len()
+                );
+                Ok((r.passed, summary))
+            }
+            PrimaryDmmDriver::Datron4950(d) => {
+                let r = d.run_self_test().map_err(|e| e.to_string())?;
+                let summary = format!(
+                    "Datron 4950 Self-Test (*TST?): {} ({} error(s))",
+                    if r.passed { "PASSED" } else { "FAILED" },
+                    r.errors.len()
+                );
+                Ok((r.passed, summary))
+            }
+            PrimaryDmmDriver::Hp34420a(d) => {
+                let r = d.self_test().map_err(|e| e.to_string())?;
+                let summary = format!(
+                    "HP 34420A Self-Test (*TST?): {} ({} error(s))",
+                    if r.passed { "PASSED" } else { "FAILED" },
+                    r.errors.len()
+                );
+                Ok((r.passed, summary))
+            }
+            PrimaryDmmDriver::Keithley182(d) => {
+                let r = d.run_self_test().map_err(|e| e.to_string())?;
+                let summary = format!(
+                    "Keithley 182 Self-Test: {}",
+                    if r.passed { "PASSED" } else { "FAILED" }
+                );
+                Ok((r.passed, summary))
+            }
+            PrimaryDmmDriver::Keithley2182(d) => {
+                let r = d.self_test().map_err(|e| e.to_string())?;
+                let summary = format!(
+                    "Keithley 2182/2182A Self-Test (*TST?): {} ({} error(s))",
+                    if r.passed { "PASSED" } else { "FAILED" },
+                    r.errors.len()
+                );
+                Ok((r.passed, summary))
+            }
+            PrimaryDmmDriver::SiglentSdm3065x(d) => {
+                let r = d.run_self_test().map_err(|e| e.to_string())?;
+                let summary = format!(
+                    "Siglent SDM3065X Self-Test (*TST?={}): {} ({} error(s))",
+                    r.code,
+                    if r.passed { "PASSED" } else { "FAILED" },
+                    r.errors.len()
+                );
+                Ok((r.passed, summary))
+            }
+        }
+    }
+
     pub fn capture_dmm_backup(
         &mut self,
         output_dir: &Path,

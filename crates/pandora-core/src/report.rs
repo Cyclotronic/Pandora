@@ -1419,6 +1419,15 @@ fn generate_stage_pdf_report_inner(
 
     let ref_tier_lbl = match config.custom_ref_uncert_ppm {
         Some(u) => format!("Custom Ref ±{u:.2} ppm"),
+        None if !config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some() => {
+            format!(
+                "{} Transfer Standard",
+                config.fluke_5790_model.display_name()
+            )
+        }
+        None if config.primary_dmm != crate::PrimaryReferenceDmm::Hp3458A => {
+            format!("{} Manual Spec", config.primary_dmm.short_label())
+        }
         None => config.effective_meter_ref_tier().cert_label().to_string(),
     };
     let eff_lab_env = if config.lab_config.inclusion.include_lab_sensors_in_reports {

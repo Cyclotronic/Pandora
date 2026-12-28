@@ -4764,6 +4764,11 @@ pub enum EngineCommand {
         config: RunConfiguration,
         include_full_diag: bool,
     },
+    /// Execute built-in self-test on the active Primary Reference DMM (`TEST` on HP 3458A,
+    /// `*TST?` on Datron 1281/1271/4950, Fluke 8508A, Keithley 2001/2002/2182, HP 34420A, SDM3065X).
+    RunDmmSelfTest {
+        config: RunConfiguration,
+    },
     /// Read stored calibration report (`CAL_RPT? ACTIVE|STORED|CONSTS`) from Fluke 5790A / 5790B (extended timeout).
     Read5790ACalReport {
         config: RunConfiguration,
@@ -5006,6 +5011,11 @@ pub enum EngineEvent {
         message: String,
     },
     Fluke5790ASelfTestDone(Result<pandora_instruments::Fluke5790ASelfTestResult, String>),
+    DmmSelfTestDone {
+        dmm_label: String,
+        passed: bool,
+        summary: String,
+    },
     Fluke5790ACalReportDone(Result<pandora_instruments::Fluke5790ACalReport, String>),
     Fluke5790ADcZeroDone(Result<pandora_instruments::Fluke5790ADcZeroResult, String>),
 }

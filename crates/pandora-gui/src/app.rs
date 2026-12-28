@@ -712,6 +712,7 @@ pub struct Cal5700App {
     pub active_vs_prev_diff: Option<VaultComparison>,
     pub last_cal_backup_path: Option<PathBuf>,
     pub last_meter_backup_path: Option<PathBuf>,
+    pub last_dmm_self_test: Option<(String, bool, String)>,
     pub include_u132_nvram: bool,
     pub diff_left_path: String,
     pub diff_right_path: String,
@@ -1491,6 +1492,7 @@ impl Cal5700App {
             active_vs_prev_diff: None,
             last_cal_backup_path: None,
             last_meter_backup_path: None,
+            last_dmm_self_test: None,
             include_u132_nvram: false,
             diff_left_path: String::new(),
             diff_right_path: String::new(),
@@ -7492,7 +7494,7 @@ impl Cal5700App {
             EngineEvent::PrecheckCompleted { ok, summary_lines } => {
                 self.precheck_summary = Some((ok, summary_lines));
             }
-            EngineEvent::BusInterfacesCleared { count, summary } => {
+            EngineEvent::BusInterfacesCleared { count: _, summary } => {
                 self.detector_5790a_last_fault = None;
                 self.header_toast = Some(HeaderToast {
                     message: summary.clone(),
@@ -7500,9 +7502,31 @@ impl Cal5700App {
                     created_at: std::time::Instant::now(),
                     dismissed: false,
                 });
+                self.push_log(LogLevel::Success, summary);
+            }
+            EngineEvent::DmmSelfTestDone {
+                dmm_label,
+                passed,
+                summary,
+            } => {
+                self.last_dmm_self_test = Some((dmm_label, passed, summary.clone()));
+                self.header_toast = Some(HeaderToast {
+                    message: summary.clone(),
+                    level: if passed {
+                        LogLevel::Success
+                    } else {
+                        LogLevel::Warn
+                    },
+                    created_at: std::time::Instant::now(),
+                    dismissed: false,
+                });
                 self.push_log(
-                    LogLevel::Success,
-                    format!("Cleared {count} bus interface(s): {summary}"),
+                    if passed {
+                        LogLevel::Success
+                    } else {
+                        LogLevel::Warn
+                    },
+                    summary,
                 );
             }
             EngineEvent::Detector5790AFault { message } => {

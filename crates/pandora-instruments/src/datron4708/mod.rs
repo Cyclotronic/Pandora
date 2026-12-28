@@ -240,14 +240,21 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
     }
 
     /// Places the Datron standard into `O0=` (Output OFF / Standby) and verifies `O0` via `V2=`.
+    /// If `V2=` shows that IEEE-488 DCL/Clear or a power cycle reset the unit away from
+    /// `K0=/L0=/Q2=` framing (e.g. back to `Q0` SRQ-enabled power-on default), automatically
+    /// re-asserts `K0=`, `L0=`, `Q2=` so subsequent Serial Polls never latch spurious `STB=0x60`.
     pub fn standby(&mut self) -> Result<DatronStatusWord, DatronError> {
         self.write_single_r2d2("O0=")?;
-        let status = self.query_status_v2()?;
+        let mut status = self.query_status_v2()?;
         if status.operate {
             return Err(DatronError::Protocol(format!(
                 "Datron failed to enter O0 standby (V2={})",
                 status.raw
             )));
+        }
+        if status.srq_mask_q != 2 || status.terminator_k != 0 || status.notation_l != 0 {
+            self.init_framing_single_tokens()?;
+            status = self.query_status_v2()?;
         }
         self.output_engaged = false;
         Ok(status)
@@ -283,6 +290,8 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                 first_err = Some(DatronError::Transport(e));
             }
         }
+        // DCL resets 4708/4808 framing to power-on `Q0`; best-effort restore `K0=/L0=/Q2=`.
+        let _ = self.init_framing_single_tokens();
         if let Some(err) = first_err {
             return Err(err);
         }

@@ -200,14 +200,22 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         &mut self,
         context: &str,
     ) -> Result<DatronStbDecoded, DatronError> {
-        let stb = self.serial_poll()?;
+        let mut stb = self.serial_poll()?;
+        // After an IEEE-488 DCL/Clear, a 4708/4808 reverts to `Q0` (SRQ enabled) and may return
+        // `STB=0x60` (`RQS | bit5`, error code `0` = no hardware fault). Re-assert `Q2=` once
+        // and re-poll before treating bit 5 with code 0 as a fault.
+        if !stb.syntax_or_option_error && stb.error_mode && stb.error_code == Some(0) {
+            let _ = self.write_single_r2d2("Q2=");
+            stb = self.serial_poll()?;
+        }
         if stb.syntax_or_option_error {
             return Err(DatronError::SyntaxOrOptionRejected {
                 context: context.to_string(),
                 stb: stb.raw,
             });
         }
-        if stb.error_mode || stb.main_reg_at_limit || stb.aux_reg_at_limit {
+        let has_nonzero_error = stb.error_mode && stb.error_code.is_some_and(|c| c != 0);
+        if has_nonzero_error || stb.main_reg_at_limit || stb.aux_reg_at_limit {
             return Err(DatronError::HardwareFaultOrOverload {
                 context: context.to_string(),
                 stb,

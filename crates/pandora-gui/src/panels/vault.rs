@@ -23,11 +23,16 @@ impl VaultPanel {
     pub fn show(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         let is_datron = app.is_datron_active();
         ui.heading(RichText::new("Calibration Constants & Backups").color(pal.table_chart_title));
+        let active_dmm_lbl = app.config.primary_dmm.short_label();
         ui.label(
             RichText::new(if is_datron {
-                "Capture SHA-256 verified Datron X0..X8 calibration store archives, HP 3458A CAL? dumps, and compare archived snapshots."
+                format!(
+                    "Capture SHA-256 verified Datron X0..X8 calibration store archives, {active_dmm_lbl} snapshots, run built-in Self-Tests, and compare archived snapshots."
+                )
             } else {
-                "Capture SHA-256 verified calibration constant archives and compare active vs previous EEPROM banks."
+                format!(
+                    "Capture SHA-256 verified calibration constant archives, run {active_dmm_lbl} & calibrator Self-Tests, and compare active vs previous EEPROM banks."
+                )
             })
             .color(pal.text_secondary),
         );
@@ -78,6 +83,31 @@ impl VaultPanel {
                         .send(EngineCommand::CaptureCalibratorBackup {
                             config: app.config.clone(),
                         });
+                }
+
+                ui.add_space(6.0);
+                let cal_tst_btn = egui::Button::new(
+                    RichText::new(if is_datron {
+                        "Run Datron Remote Self-Test / Diagnostics"
+                    } else {
+                        "Run Calibrator Self-Test (*TST?)"
+                    })
+                    .strong(),
+                )
+                .min_size(egui::vec2(ui.available_width(), 32.0));
+                if ui
+                    .add(cal_tst_btn)
+                    .on_hover_text(if is_datron {
+                        "Runs O0= Standby, V3=/V2=/STB check, and X0..X8 store verification (Note: Datron front-panel Stage 1 TEST is hardware-inhibited while REM is asserted)"
+                    } else {
+                        "Executes built-in calibrator self-test (*TST?) and checks fault queue"
+                    })
+                    .clicked()
+                {
+                    app.sync_config_from_forms();
+                    let _ = app.channels.cmd_tx.send(EngineCommand::RunSelfTest {
+                        config: app.config.clone(),
+                    });
                 }
 
                 if !is_datron {
@@ -176,6 +206,54 @@ impl VaultPanel {
                             config: app.config.clone(),
                             include_u132_nvram: app.include_u132_nvram,
                         });
+                }
+
+                ui.add_space(6.0);
+                let dmm_tst_label = match dmm_kind {
+                    pandora_core::PrimaryReferenceDmm::Hp3458A => {
+                        "Run HP 3458A Self-Test (TEST)".to_string()
+                    }
+                    other => format!("Run {} Self-Test (*TST?)", other.short_label()),
+                };
+                let dmm_tst_btn = egui::Button::new(
+                    RichText::new(dmm_tst_label)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.good)
+                .min_size(egui::vec2(ui.available_width(), 32.0));
+                if ui
+                    .add_enabled(app.config.meter_3458a_enabled, dmm_tst_btn)
+                    .on_hover_text(
+                        "Runs the active Reference DMM's built-in self-test (TEST on HP 3458A; *TST? on Datron 1281/1271/4950, Fluke 8508A, Keithley 2001/2002/2182, HP 34420A, SDM3065X)",
+                    )
+                    .clicked()
+                {
+                    app.sync_config_from_forms();
+                    let _ = app.channels.cmd_tx.send(EngineCommand::RunDmmSelfTest {
+                        config: app.config.clone(),
+                    });
+                }
+
+                if let Some((ref lbl, passed, ref summary)) = app.last_dmm_self_test {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        draw_pill(
+                            ui,
+                            if passed {
+                                "SELF-TEST PASS"
+                            } else {
+                                "SELF-TEST FAIL"
+                            },
+                            Color32::WHITE,
+                            if passed { pal.good } else { pal.hv_danger },
+                        );
+                        ui.label(
+                            RichText::new(format!("{lbl}: {summary}"))
+                                .size(11.5)
+                                .color(if passed { pal.good } else { pal.hv_danger }),
+                        );
+                    });
                 }
 
                 if let Some(ref p) = app.last_meter_backup_path {

@@ -1036,3 +1036,89 @@ fn datron_r8_dcv_blocks_s1_and_arms_4s_delay_only_on_range_or_func_change() {
     assert!(!out_r8.status.remote_sense);
     assert!(drv.last_range_switch_delay_applied());
 }
+
+#[test]
+fn datron_standby_restores_q2_after_dcl_and_verify_stb_recovers_0x60() {
+    struct Q0MockSession {
+        ep: EndpointConfig,
+        srq_q: u8,
+        stb_queue: std::collections::VecDeque<u8>,
+        writes: Vec<String>,
+    }
+    impl GpibSession for Q0MockSession {
+        fn target_name(&self) -> &str {
+            "mock-4808"
+        }
+        fn endpoint(&self) -> &EndpointConfig {
+            &self.ep
+        }
+        fn gate_mode(&self) -> WriteGateMode {
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: false,
+            }
+        }
+        fn set_gate_mode(&mut self, _mode: WriteGateMode) {}
+        fn is_desync_suspected(&self) -> bool {
+            false
+        }
+        fn write(
+            &mut self,
+            cmd: &str,
+            _timeout: Duration,
+        ) -> Result<(), pandora_transport::TransportError> {
+            self.writes.push(cmd.to_string());
+            if cmd == "Q2=" {
+                self.srq_q = 2;
+            }
+            Ok(())
+        }
+        fn read_to_eoi(
+            &mut self,
+            _timeout: Duration,
+        ) -> Result<String, pandora_transport::TransportError> {
+            Ok(format!(" R2F4O0G0S1W0Q{}D0L0K0T0\r\n", self.srq_q))
+        }
+        fn read_stb(&mut self) -> Result<u8, pandora_transport::TransportError> {
+            Ok(self.stb_queue.pop_front().unwrap_or(0))
+        }
+        fn clear(&mut self) -> Result<(), pandora_transport::TransportError> {
+            self.srq_q = 0;
+            Ok(())
+        }
+    }
+
+    // 1. After DCL resets framing to Q0, standby() must detect Q0 in V2= and restore K0=/L0=/Q2=.
+    let mut sess = Q0MockSession {
+        ep: EndpointConfig::Simulated {
+            profile: "4808".into(),
+            pad: 2,
+        },
+        srq_q: 0,
+        stb_queue: std::collections::VecDeque::from([0x00]),
+        writes: Vec::new(),
+    };
+    {
+        let mut drv = Datron4708Driver::new(&mut sess);
+        let st = drv.standby().expect("standby restores Q2");
+        assert_eq!(st.srq_mask_q, 2);
+    }
+    assert!(sess.writes.iter().any(|w| w == "Q2="));
+
+    // 2. Spurious STB=0x60 (Q0 SRQ Ready, error_code=0) recovers cleanly by re-sending Q2= and re-polling.
+    sess.stb_queue = std::collections::VecDeque::from([0x60, 0x00]);
+    sess.writes.clear();
+    {
+        let mut drv = Datron4708Driver::new(&mut sess);
+        let stb = drv.verify_stb_clean("A0=").expect("0x60 recovers via Q2=");
+        assert_eq!(stb.raw, 0x00);
+    }
+    assert!(sess.writes.iter().any(|w| w == "Q2="));
+
+    // 3. Real non-zero hardware fault (STB=0x61, error_code=1) is still rejected!
+    sess.stb_queue = std::collections::VecDeque::from([0x61]);
+    {
+        let mut drv = Datron4708Driver::new(&mut sess);
+        let err = drv.verify_stb_clean("A0=").expect_err("0x61 must fault");
+        assert!(matches!(err, DatronError::HardwareFaultOrOverload { .. }));
+    }
+}

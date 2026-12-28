@@ -4,6 +4,25 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.19] - 2026-12-28
+
+### Added
+- **Standalone Built-In Self-Test Buttons in `Service & Backups` (`pandora-core`, `pandora-gui`)**:
+  - Added `PrimaryDmmSession::run_dmm_self_test`, `EngineCommand::RunDmmSelfTest`, and `EngineEvent::DmmSelfTestDone` supporting native built-in self-tests across all Reference DMM families (`TEST` on HP 3458A; `*TST?` on Datron 1281 / 1271 / 4950, Fluke 8508A, Keithley 2001 / 2002 / 2182 / 182, HP 34420A, and Siglent SDM3065X).
+  - Added dedicated **Run Self-Test** buttons directly on both the Calibrator card and the Active Reference DMM card in **Service & Backups**, with live PASS/FAIL result badges.
+
+### Fixed
+- **Datron 4708 / 4808 Post-DCL `Q0` Framing Reset & `STB=0x60` Cascade Recovery (`pandora-instruments`, `pandora-core`)**:
+  - Updated `Datron4708Driver::standby()` to inspect `V2=` framing flags (`Q2`, `K0`, `L0`) and automatically re-assert `K0=`, `L0=`, `Q2=` whenever an IEEE-488 Device Clear (`DCL`) or power cycle resets the unit to power-on `Q0` (SRQ-enabled) mode.
+  - Updated `Datron4708Driver::verify_stb_clean()` to recover cleanly from `Q0` SRQ-ready `STB=0x60` (`error_code == Some(0)`) by re-asserting `Q2=` and re-polling once, while still rejecting genuine non-zero hardware/overload fault codes (`1..=31`), syntax errors (`bit 7`), and regulator compliance limits.
+  - Added a brief post-`SPOLL` settle guard before `O1=` output engagement on real hardware and an automatic one-shot `standby()` + framing resync retry on transient Datron transport timeouts during verification campaigns so a single write timeout never cascades across subsequent points.
+- **I/O Stream Log `Clear Interfaces` All-Endpoints Reliability (`pandora-core`, `pandora-gui`)**:
+  - Renamed **Clear Interface** to **Clear Interfaces** across the I/O Stream Log toolbar and bus scanner.
+  - Fixed `handle_clear_bus_interfaces` to label the active reference meter with `config.primary_dmm.short_label()` (instead of hardcoded `"HP 3458A"`), apply 3458A framing only when HP 3458A is actually active, increase the per-interface open timeout from `3 s` to `8 s` so busy secondary VXI-11 gateways are reliably cleared alongside the calibrator, and remove the duplicated `"Cleared N bus interface(s):"` log prefix.
+- **Active Reference DMM Labels in PDF Reports & UI (`pandora-core`, `pandora-gui`)**:
+  - Fixed PDF certificate headers so non-3458A reference meters (such as Datron 1281, Fluke 8508A, or Fluke 5790A transfer standard) report their own manual specification label instead of hardcoded `(3458A HFL (2 ppm/yr))`.
+  - Replaced remaining hardcoded `"HP 3458A"` / `"3458A direct"` strings in **Service & Backups**, **Sequencer** function checkboxes, and Datron campaign error messages with the active Reference DMM's model name and direct-current rating.
+
 ## [0.7.18] - 2026-12-28
 
 ### Added

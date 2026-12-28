@@ -887,19 +887,21 @@ impl SequencerPanel {
         is_datron: bool,
     ) {
         let m3458a_on = app.config.meter_3458a_enabled;
+        let dmm_lbl = app.config.primary_dmm.short_label();
         if !m3458a_on {
             app.fn_ohm = false;
             app.fn_ohm_2w = false;
         }
-        let ohm_disabled_tip =
-            "Fluke 5790A cannot measure resistance; enable HP 3458A in 1. Bench Connection for OHM / OHM 2W";
+        let ohm_disabled_tip = format!(
+            "Fluke 5790A cannot measure resistance; enable a Reference DMM ({dmm_lbl}) in 1. Bench Connection for OHM / OHM 2W"
+        );
 
         if is_datron {
             ui.checkbox(&mut app.fn_dcv, "DC Voltage (DCV)  —  100 µV to 1000 V");
             if !m3458a_on && app.meter_5790a_enabled {
                 ui.label(
                     RichText::new(
-                        "   ↳ HP 3458A disabled: DCV points (>= 600 µV) are measured via Fluke 5790A.",
+                        "   ↳ Reference DMM disabled: DCV points (>= 600 µV) are measured via Fluke 5790A.",
                     )
                     .size(12.0)
                     .color(pal.accent_fg()),
@@ -916,7 +918,7 @@ impl SequencerPanel {
                     "4-Wire Resistance (OHM)  —  0 Ω Short + 10 Ω to 100 MΩ",
                 ),
             )
-            .on_disabled_hover_text(ohm_disabled_tip);
+            .on_disabled_hover_text(&ohm_disabled_tip);
             ui.add_enabled(
                 m3458a_on,
                 egui::Checkbox::new(
@@ -924,14 +926,14 @@ impl SequencerPanel {
                     "2-Wire Resistance (OHM 2W)  —  0 Ω Short + 10 Ω to 100 MΩ",
                 ),
             )
-            .on_disabled_hover_text(ohm_disabled_tip);
+            .on_disabled_hover_text(&ohm_disabled_tip);
             ui.checkbox(
                 &mut app.fn_dci,
-                "DC Current (DCI)  —  Ascending 100 µA..1 A (≤ 1.05 A 3458A direct)",
+                format!("DC Current (DCI)  —  Ascending 100 µA..1 A ({dmm_lbl} direct)"),
             );
             ui.checkbox(
                 &mut app.fn_aci,
-                "AC Current (ACI)  —  Ascending 100 µA..1 A (≤ 1.05 A 3458A direct)",
+                format!("AC Current (ACI)  —  Ascending 100 µA..1 A ({dmm_lbl} direct)"),
             );
         } else {
             ui.checkbox(
@@ -941,7 +943,7 @@ impl SequencerPanel {
             if !m3458a_on && app.meter_5790a_enabled {
                 ui.label(
                     RichText::new(
-                        "   ↳ HP 3458A disabled: DCV points (>= 600 µV) are measured via Fluke 5790A.",
+                        "   ↳ Reference DMM disabled: DCV points (>= 600 µV) are measured via Fluke 5790A.",
                     )
                     .size(12.0)
                     .color(pal.accent_fg()),
@@ -958,7 +960,7 @@ impl SequencerPanel {
                     "4-Wire Resistance (OHM)  —  0 Ω Short to 100 MΩ",
                 ),
             )
-            .on_disabled_hover_text(ohm_disabled_tip);
+            .on_disabled_hover_text(&ohm_disabled_tip);
             ui.add_enabled(
                 m3458a_on,
                 egui::Checkbox::new(
@@ -966,7 +968,7 @@ impl SequencerPanel {
                     "2-Wire Resistance (OHM 2W)  —  0 Ω Short to 100 MΩ",
                 ),
             )
-            .on_disabled_hover_text(ohm_disabled_tip);
+            .on_disabled_hover_text(&ohm_disabled_tip);
             ui.checkbox(
                 &mut app.fn_dci,
                 "DC Current (DCI)  —  Ascending 100 µA..2.2 A (+ 5725A 11 A)",
@@ -979,7 +981,7 @@ impl SequencerPanel {
         if !m3458a_on {
             ui.label(
                 RichText::new(
-                    "Note: Fluke 5790A cannot measure resistance; enable HP 3458A in '1. Bench Connection' for OHM / OHM 2W.",
+                    "Note: Fluke 5790A cannot measure resistance; enable a Reference DMM in '1. Bench Connection' for OHM / OHM 2W.",
                 )
                 .size(12.0)
                 .color(pal.text_muted),

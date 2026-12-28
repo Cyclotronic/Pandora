@@ -130,7 +130,7 @@ impl GpibMonitor {
                 let _ = app.save_diagnostic_log_file();
             }
             let clr_if_btn = egui::Button::new(
-                RichText::new("Clear Interface")
+                RichText::new("Clear Interfaces")
                     .strong()
                     .color(Color32::WHITE),
             )
@@ -138,7 +138,7 @@ impl GpibMonitor {
             if ui
                 .add(clr_if_btn)
                 .on_hover_text(
-                    "Issues IEEE-488 Device/Interface Clear (VXI-11 device_abort + device_clear, Prologix ++ifc + ++clr, or VISA viClear) across configured bench interfaces and parks Fluke 5790A on RANGE 1000",
+                    "Issues IEEE-488 Device/Interface Clear (VXI-11 device_abort + device_clear, Prologix ++ifc + ++clr, or VISA viClear) across ALL currently enabled bench interfaces and parks Fluke 5790A on RANGE 1000",
                 )
                 .clicked()
             {
@@ -1359,7 +1359,7 @@ impl GpibMonitor {
                     app.gpib_scan_progress = (1, max_pad);
                 }
                 let clr_scan_btn = egui::Button::new(
-                    RichText::new("Clear Interface")
+                    RichText::new("Clear Interfaces")
                         .strong()
                         .color(Color32::WHITE),
                 )
@@ -1367,7 +1367,7 @@ impl GpibMonitor {
                 if ui
                     .add(clr_scan_btn)
                     .on_hover_text(
-                        "Issues IEEE-488 Device/Interface Clear (device_abort + device_clear / ++ifc + ++clr / viClear) on the selected gateway and configured bench instruments",
+                        "Issues IEEE-488 Device/Interface Clear (device_abort + device_clear / ++ifc + ++clr / viClear) on the selected gateway and ALL enabled bench interfaces",
                     )
                     .clicked()
                 {

@@ -3623,6 +3623,61 @@ impl EngineWorker {
                 let _ = self.ev_tx.send(EngineEvent::Fluke5790ASelfTestDone(res));
                 self.emit_phase(None, "Idle", 1.0, false);
             }
+            EngineCommand::RunDmmSelfTest { config } => {
+                self.emergency_stop.store(false, Ordering::SeqCst);
+                self.last_config = config.clone();
+                let dmm_label = config.primary_dmm.short_label().to_string();
+                self.emit_phase(
+                    None,
+                    &format!("Running {dmm_label} Self-Test..."),
+                    0.15,
+                    true,
+                );
+                let tmo = config.io_timeout().max(Duration::from_secs(90));
+                let is_3458 = config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A;
+                let dmm_tgt = config.meter_endpoint.format_bus_target(&dmm_label, is_3458);
+                let bus_lock = self.hub.bus_lock_for(&config.meter_endpoint);
+                let _bus_guard = bus_lock.lock();
+                let gate = if is_3458 {
+                    WriteGateMode::ReadOnly
+                } else {
+                    WriteGateMode::VerificationOutput {
+                        allow_hv_above_100v: false,
+                    }
+                };
+                let (passed, summary) = match self.hub.open_session_with_timeout(
+                    &dmm_tgt,
+                    config.meter_endpoint.clone(),
+                    gate,
+                    tmo,
+                ) {
+                    Ok(mut sess) => {
+                        if sess.is_desync_suspected() {
+                            let _ = sess.clear();
+                        }
+                        let mut meter = PrimaryDmmSession::new(sess, &config, tmo);
+                        match meter.run_dmm_self_test(&self.emergency_stop) {
+                            Ok((ok, msg)) => (ok, msg),
+                            Err(e) => (false, format!("{dmm_label} Self-Test error: {e}")),
+                        }
+                    }
+                    Err(e) => (false, format!("{dmm_label} connect failed: {e}")),
+                };
+                self.log(
+                    if passed {
+                        LogLevel::Success
+                    } else {
+                        LogLevel::Warn
+                    },
+                    summary.clone(),
+                );
+                let _ = self.ev_tx.send(EngineEvent::DmmSelfTestDone {
+                    dmm_label,
+                    passed,
+                    summary,
+                });
+                self.emit_phase(None, "Idle", 1.0, false);
+            }
             EngineCommand::Read5790ACalReport { config, kind } => {
                 self.emergency_stop.store(false, Ordering::SeqCst);
                 self.last_config = config.clone();
@@ -4280,10 +4335,13 @@ impl EngineWorker {
             config.calibrator_endpoint.clone(),
         );
         if config.meter_3458a_enabled {
-            push_unique("HP 3458A", config.meter_endpoint.clone());
+            push_unique(
+                config.primary_dmm.short_label(),
+                config.meter_endpoint.clone(),
+            );
         }
         if let Some(ref ep5790) = config.meter_5790a_endpoint {
-            push_unique("Fluke 5790A", ep5790.clone());
+            push_unique(config.fluke_5790_model.display_name(), ep5790.clone());
         }
 
         let mut cleared_count = 0usize;
@@ -4291,7 +4349,8 @@ impl EngineWorker {
         for (lbl, ep) in unique_eps {
             let bus_lock = self.hub.bus_lock_for(&ep);
             let _guard = bus_lock.try_lock_for(Duration::from_secs(2));
-            let is_3458a = lbl.contains("3458");
+            let is_3458a = config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A
+                && lbl == config.primary_dmm.short_label();
             let tgt = ep.format_bus_target(&lbl, is_3458a);
             match self.hub.open_session_with_timeout(
                 &tgt,
@@ -4299,7 +4358,7 @@ impl EngineWorker {
                 WriteGateMode::VerificationOutput {
                     allow_hv_above_100v: false,
                 },
-                Duration::from_secs(3),
+                Duration::from_secs(8),
             ) {
                 Ok(mut sess) => match sess.clear() {
                     Ok(()) => {
@@ -14337,7 +14396,10 @@ impl EngineWorker {
                 } else {
                     let dmm = meter.as_mut().ok_or_else(|| {
                         let _ = datron.standby();
-                        CampaignAbort::Error("HP 3458A session is not open".into())
+                        CampaignAbort::Error(format!(
+                            "{} session is not open",
+                            config.primary_dmm.short_label()
+                        ))
                     })?;
                     let is_zero = pt.nominal_value.abs() <= 1e-15;
                     let dmm_rng = if is_zero {
@@ -14382,11 +14444,29 @@ impl EngineWorker {
                     CalFunction::AcVolts | CalFunction::AcCurrent
                 ) && (prev_datron_kept_live
                     || config.keep_source_alive_5790a);
-                let verified = match if use_live_datron {
+                let prog_res = if use_live_datron {
                     datron.program_and_verify_output_live_if_same_range(&pt.output_request)
                 } else {
                     datron.program_and_verify_output(&pt.output_request)
-                } {
+                };
+                // On a transient GPIB/VXI-11 transport error (e.g. write timeout), resync via
+                // `standby()` (which clears desync and restores `K0=/L0=/Q2=`) and retry once.
+                let prog_res = match prog_res {
+                    Err(pandora_instruments::datron4708::DatronError::Transport(ref te))
+                        if !self.emergency_stop.load(Ordering::SeqCst) =>
+                    {
+                        self.log(
+                            LogLevel::Warn,
+                            format!(
+                                "Datron point {point_label} transient transport error ({te}) — resyncing framing (K0=/L0=/Q2=) and retrying once"
+                            ),
+                        );
+                        let _ = datron.standby();
+                        datron.program_and_verify_output(&pt.output_request)
+                    }
+                    other => other,
+                };
+                let verified = match prog_res {
                     Ok(v) => v,
                     Err(e) => {
                         prev_datron_kept_live = false;

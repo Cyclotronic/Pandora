@@ -562,13 +562,16 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         let mut stb = self.verify_stb_clean(&gate_preview)?;
 
         // 6. Engage `O1=` as its own dedicated command transaction.
-        //    Apply a mandatory 4 s settle delay whenever range or function changed before enabling output.
+        //    Apply a mandatory 4 s settle delay whenever range or function changed before enabling output,
+        //    and always allow a brief post-SPOLL settle window before issuing `O1=` on real hardware.
         if req.engage_output {
             if range_or_func_changed {
                 self.last_range_switch_delay_applied = true;
                 if !self.is_simulated() {
                     std::thread::sleep(super::POST_RANGE_SWITCH_PRE_OPERATE_DELAY);
                 }
+            } else {
+                self.post_program_settle_delay();
             }
             if two_step_hv && !req.override_hv_delay && !self.is_simulated() {
                 std::thread::sleep(Duration::from_millis(3200));
