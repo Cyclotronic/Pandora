@@ -4,6 +4,13 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.145] - 2026-12-28
+
+### Fixed
+- **Emergency Standby / Reset All Abort Guards Before Output Energize (`pandora-core`)**:
+  - Added explicit `check_abort` / emergency-stop guards immediately before calibrator output programming (`program_and_verify_output*`) and immediately before `operate()` (`OPER; *WAI`) in `EngineWorker` (`RangeAdjustment` and `PerformanceVerification` loops in `crates/pandora-core/src/engine.rs`), preventing an in-flight verification step from energizing the calibrator after an Emergency Standby / Reset All command has already been triggered.
+  - Updated `engine::tests::reset_all_while_paused_never_energizes_next_point_and_resets_hardware` to wait for the worker's paused checkpoint (`!running` with `PAUSED` phase status) rather than matching the router's immediate `running: true` pause acknowledgment emitted on `SetPaused`.
+
 ## [0.6.144] - 2026-12-28
 
 ### Fixed
