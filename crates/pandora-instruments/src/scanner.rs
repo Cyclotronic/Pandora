@@ -96,8 +96,10 @@ where
     let t = per_pad_timeout.clamp(Duration::from_millis(150), Duration::from_millis(1900));
     let mut hits = Vec::new();
 
+    let mut gateway_wedged = false;
+
     for pad in lo..=hi {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) || gateway_wedged {
             break;
         }
         let ep = endpoint_with_pad(base_endpoint, pad);
@@ -136,7 +138,28 @@ where
                     if attempt == 1 {
                         // Only issue a device clear on a confirmed listener if the first read
                         // timed out (e.g. cold power-on 3458A with `END OFF` queued readings).
-                        let _ = sess.clear();
+                        // If clear/reconnect fails on a VXI-11 gateway, attempt one bridge IFC
+                        // and abort scanning this wedged gateway cleanly instead of hammering
+                        // remaining PADs.
+                        if sess.clear().is_err() {
+                            if let EndpointConfig::Vxi11Lan {
+                                ref host,
+                                ref interface,
+                                ..
+                            } = ep
+                            {
+                                hub.close_pooled_connections();
+                                if let Ok(mut iface) = hub.open_vxi11_interface_session(
+                                    host,
+                                    interface,
+                                    Duration::from_secs(3),
+                                ) {
+                                    let _ = iface.ifc(Duration::from_secs(3));
+                                }
+                                gateway_wedged = true;
+                            }
+                            break;
+                        }
                     }
                     if sess.write("END ALWAYS; ID?", t).is_ok() {
                         let mut timed_out = false;
@@ -206,7 +229,7 @@ where
         }
 
         // Step 2: If not identified as a 3458A and SCPI probing is enabled, query standard `*IDN?`.
-        if found.is_none() && probe_scpi_idn && !cancel.load(Ordering::Relaxed) {
+        if found.is_none() && probe_scpi_idn && !cancel.load(Ordering::Relaxed) && !gateway_wedged {
             if let Ok(mut sess) = hub.open_session_with_timeout(
                 &format!("scan_scpi_pad_{pad}"),
                 ep.clone(),

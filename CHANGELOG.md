@@ -4,6 +4,16 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.21] - 2026-12-28
+
+### Fixed
+- **VXI-11 Bridge-First Recovery & RPC Socket Timeout Margin (`pandora-transport`, `pandora-core`, `pandora-instruments`)**:
+  - Increased the `rpc_socket_timeout()` allowance above the wire `io_timeout` from `<= 50 ms` to a gateway-safe margin (`250 ms..=1500 ms`) so LAN/GPIB bridges finish unwinding internal GPIB timeouts and return clean VXI-11 `IoTimeout (15)` RPC replies instead of Pandora tearing down the TCP socket mid-`DEVICE_READ`/`DEVICE_WRITE`.
+  - Updated `Vxi11Session::clear()` to execute ordered bridge-first recovery whenever a VXI-11 gateway session is `desync_suspected` or stale: `device_abort` -> VXI-11.2 bridge Interface Clear (`IFC`, `device_docmd 0x20010` on the parent interface such as `gpib0`, with graceful fallback if unsupported) -> clean link reconnect (`DESTROY_LINK` + `CREATE_LINK`) -> per-instrument `DEVICE_CLEAR` (`SDC`).
+  - Updated `Vxi11Session::prepare_write_and_gate()` to propagate `clear()` failures on emergency writes instead of discarding them and transmitting onto a wedged bridge.
+  - Upgraded **Clear Interfaces** (`handle_clear_bus_interfaces`) to flush stale pooled sockets and issue VXI-11.2 `IFC` (`0x20010`) on each unique VXI-11 bridge interface before sending per-instrument `DEVICE_CLEAR` (`SDC`).
+  - Hardened the GPIB bus scanner (`scan_gpib_bus`) so a bridge clear/reconnect failure on a VXI-11 gateway triggers a single bridge `IFC` attempt and cleanly aborts scanning that wedged gateway rather than probing remaining addresses.
+
 ## [0.7.20] - 2026-12-28
 
 ### Changed

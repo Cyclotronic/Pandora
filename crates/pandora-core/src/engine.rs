@@ -4344,8 +4344,66 @@ impl EngineWorker {
             push_unique(config.fluke_5790_model.display_name(), ep5790.clone());
         }
 
+        // Collect unique VXI-11 bridge (host, interface) pairs and clear each bridge first:
+        // drop stale pooled TCP sockets, then issue VXI-11.2 IFC (0x20010) on each unique
+        // bridge interface (e.g. "gpib0") before sending per-instrument DEVICE_CLEAR (SDC).
+        let mut unique_vxi11_bridges: Vec<(String, String)> = Vec::new();
+        for (_, ep) in &unique_eps {
+            if let EndpointConfig::Vxi11Lan {
+                host, interface, ..
+            } = ep
+            {
+                let key = (host.trim().to_string(), interface.trim().to_string());
+                if !key.0.is_empty()
+                    && !key.1.is_empty()
+                    && !unique_vxi11_bridges.iter().any(|(h, i)| {
+                        h.eq_ignore_ascii_case(&key.0) && i.eq_ignore_ascii_case(&key.1)
+                    })
+                {
+                    unique_vxi11_bridges.push(key);
+                }
+            }
+        }
+
         let mut cleared_count = 0usize;
-        let mut notes = Vec::with_capacity(unique_eps.len());
+        let mut notes = Vec::with_capacity(unique_vxi11_bridges.len() + unique_eps.len());
+
+        if !unique_vxi11_bridges.is_empty() {
+            self.hub.close_pooled_connections();
+            for (host, interface) in &unique_vxi11_bridges {
+                let bridge_ep = EndpointConfig::Vxi11Lan {
+                    host: host.clone(),
+                    interface: interface.clone(),
+                    pad: 0,
+                    sad: None,
+                };
+                let bus_lock = self.hub.bus_lock_for(&bridge_ep);
+                let _guard = bus_lock.try_lock_for(Duration::from_secs(2));
+                match self
+                    .hub
+                    .open_vxi11_interface_session(host, interface, Duration::from_secs(8))
+                {
+                    Ok(mut iface_sess) => match iface_sess.ifc(Duration::from_secs(5)) {
+                        Ok(()) => {
+                            notes.push(format!("Bridge IFC ({host}/{interface})"));
+                        }
+                        Err(pandora_transport::TransportError::Vxi11 {
+                            code: pandora_transport::Vxi11ErrorCode::OperationNotSupported,
+                            ..
+                        }) => {
+                            notes.push(format!("Bridge {host}/{interface}: IFC unsupported"));
+                        }
+                        Err(e) => {
+                            notes.push(format!("Bridge IFC {host}/{interface} warn: {e}"));
+                        }
+                    },
+                    Err(e) => {
+                        notes.push(format!("Bridge {host}/{interface} open warn: {e}"));
+                    }
+                }
+            }
+        }
+
         for (lbl, ep) in unique_eps {
             let bus_lock = self.hub.bus_lock_for(&ep);
             let _guard = bus_lock.try_lock_for(Duration::from_secs(2));

@@ -427,12 +427,25 @@ pub(crate) fn duration_to_wire_ms(timeout: Duration) -> u32 {
 
 /// Socket-level timeout for a VXI-11 RPC call.
 ///
-/// Adds a small bounded margin (10% of `timeout`, capped at 50 ms) above the wire `io_timeout`
-/// so a healthy gateway can transmit its error-15 reply after `io_timeout` elapses while a
-/// silent server still times out promptly near the caller's bound.
+/// Adds a gateway margin (`timeout` clamped to `250 ms..=1500 ms`) above the wire `io_timeout`
+/// so real LAN/GPIB bridges have time to unwind their internal GPIB timeout and transmit a clean
+/// VXI-11 `IoTimeout (15)` RPC reply instead of the client tearing down TCP mid-RPC.
 pub(crate) fn rpc_socket_timeout(timeout: Duration) -> Duration {
-    let allowance = (timeout / 10).min(Duration::from_millis(50));
+    let allowance = timeout.clamp(Duration::from_millis(250), Duration::from_millis(1500));
     timeout.saturating_add(allowance)
+}
+
+/// Extracts the parent VXI-11.2 GPIB bridge interface name (e.g. `"gpib0"`) from a gateway
+/// device string (e.g. `"gpib0,14"` or `"gpib0,14,3"`). Returns `None` for direct LXI targets
+/// such as `"inst0"`.
+fn vxi11_bridge_interface_name(device_name: &str) -> Option<&str> {
+    let (iface, rest) = device_name.split_once(',')?;
+    let iface = iface.trim();
+    if iface.is_empty() || rest.trim().is_empty() {
+        None
+    } else {
+        Some(iface)
+    }
 }
 
 pub(crate) fn xdr_string(data: &[u8]) -> Vec<u8> {
@@ -1425,6 +1438,151 @@ impl Vxi11LinkCore {
         }
     }
 
+    /// Attempts a VXI-11.2 bridge-level Interface Clear (`IFC`, `device_docmd 0x20010`) on the
+    /// parent GPIB interface (e.g. `"gpib0"`) before re-opening or clearing an instrument link.
+    ///
+    /// Returns `Ok(true)` if the bridge executed `IFC`, `Ok(false)` if the bridge does not support
+    /// VXI-11.2 interface links or `IFC` (graceful fallback), or `Err(e)` if the bridge itself
+    /// timed out or could not be reached.
+    fn try_clear_bridge_interface(
+        &self,
+        iface_name: &str,
+        timeout: Duration,
+        monitor: &BusMonitor,
+    ) -> Result<bool, TransportError> {
+        let start = Instant::now();
+        let conn =
+            self.pool
+                .acquire_connection(self.conn_key.clone(), self.core_addr, timeout, false)?;
+        let rpc_tmo = rpc_socket_timeout(timeout);
+
+        let send_on_conn =
+            |proc: u32, args: &[u8], sock_tmo: Duration| -> Result<Vec<u8>, TransportError> {
+                let result = {
+                    let mut st = conn.state.lock();
+                    if st.broken || st.stream.is_none() {
+                        return Err(TransportError::DesyncSuspected);
+                    }
+                    st.xid = st.xid.wrapping_add(1).max(1);
+                    let xid = st.xid;
+                    let stream = st.stream.as_mut().unwrap();
+                    send_rpc(stream, xid, CORE_PROG, CORE_VERS, proc, args, sock_tmo)
+                };
+                match result {
+                    Ok(bytes) => Ok(bytes),
+                    Err(err @ TransportError::RpcProcUnavailable(_)) => Err(err),
+                    Err(err) => {
+                        self.pool.invalidate_connection(&conn);
+                        Err(err)
+                    }
+                }
+            };
+
+        let mut create_args = Vec::with_capacity(32);
+        create_args.extend_from_slice(&0i32.to_be_bytes());
+        create_args.extend_from_slice(&0u32.to_be_bytes());
+        create_args.extend_from_slice(&0u32.to_be_bytes());
+        create_args.extend_from_slice(&xdr_string(iface_name.as_bytes()));
+
+        let create_reply = match send_on_conn(CREATE_LINK, &create_args, rpc_tmo) {
+            Ok(r) => r,
+            Err(TransportError::RpcProcUnavailable(_)) => {
+                let mut st = conn.state.lock();
+                st.active_links = st.active_links.saturating_sub(1);
+                return Ok(false);
+            }
+            Err(e) => {
+                let mut st = conn.state.lock();
+                st.active_links = st.active_links.saturating_sub(1);
+                return Err(e);
+            }
+        };
+        if create_reply.len() < 16 {
+            let mut st = conn.state.lock();
+            st.active_links = st.active_links.saturating_sub(1);
+            return Ok(false);
+        }
+        let create_code =
+            Vxi11ErrorCode::from_i32(i32::from_be_bytes(create_reply[0..4].try_into().unwrap()));
+        if !create_code.is_ok() {
+            let mut st = conn.state.lock();
+            st.active_links = st.active_links.saturating_sub(1);
+            return match create_code {
+                Vxi11ErrorCode::OperationNotSupported
+                | Vxi11ErrorCode::DeviceNotAccessible
+                | Vxi11ErrorCode::InvalidAddress
+                | Vxi11ErrorCode::InvalidLinkIdentifier
+                | Vxi11ErrorCode::ParameterError => Ok(false),
+                _ => Err(TransportError::Vxi11 {
+                    op: "bridge_create_link".into(),
+                    code: create_code,
+                }),
+            };
+        }
+        let iface_lid = u32::from_be_bytes(create_reply[4..8].try_into().unwrap());
+
+        let tmo_spec = compute_vxi11_timeout(timeout, Duration::ZERO, Some(1000));
+        let mut docmd_args = Vec::with_capacity(32);
+        docmd_args.extend_from_slice(&iface_lid.to_be_bytes());
+        docmd_args.extend_from_slice(&0u32.to_be_bytes()); // flags
+        docmd_args.extend_from_slice(&tmo_spec.wire_io_ms.to_be_bytes());
+        docmd_args.extend_from_slice(&tmo_spec.requested_lock_ms.to_be_bytes());
+        docmd_args.extend_from_slice(&VXI11_DOCMD_IFC.to_be_bytes());
+        docmd_args.extend_from_slice(&0u32.to_be_bytes()); // network_order = big-endian
+        docmd_args.extend_from_slice(&0i32.to_be_bytes()); // datasize = 0
+        docmd_args.extend_from_slice(&xdr_string(&[])); // data_in = empty
+
+        let docmd_outcome =
+            match send_on_conn(DEVICE_DOCMD, &docmd_args, tmo_spec.effective_rpc_timeout) {
+                Ok(reply) if reply.len() >= 4 => {
+                    let code = Vxi11ErrorCode::from_i32(i32::from_be_bytes(
+                        reply[0..4].try_into().unwrap(),
+                    ));
+                    if code.is_ok() {
+                        monitor.broadcast(BusEvent {
+                            seq: 0,
+                            timestamp: chrono::Utc::now(),
+                            backend: "vxi11".into(),
+                            target: self.target_name.clone(),
+                            direction: BusDirection::Clear,
+                            payload: format!("Bridge IFC ({iface_name})"),
+                            eoi: true,
+                            stb: None,
+                            elapsed_us: start.elapsed().as_micros() as u64,
+                        });
+                        Ok(true)
+                    } else {
+                        match code {
+                            Vxi11ErrorCode::OperationNotSupported
+                            | Vxi11ErrorCode::ParameterError
+                            | Vxi11ErrorCode::InvalidAddress => Ok(false),
+                            _ => Err(TransportError::Vxi11 {
+                                op: "bridge_ifc".into(),
+                                code,
+                            }),
+                        }
+                    }
+                }
+                Ok(_) => Ok(false),
+                Err(TransportError::RpcProcUnavailable(_)) => Ok(false),
+                Err(e) => Err(e),
+            };
+
+        if iface_lid != self.lid {
+            let _ = send_on_conn(
+                DESTROY_LINK,
+                &iface_lid.to_be_bytes(),
+                Duration::from_millis(1000),
+            );
+        }
+        {
+            let mut st = conn.state.lock();
+            st.active_links = st.active_links.saturating_sub(1);
+        }
+
+        docmd_outcome
+    }
+
     fn reconnect_link(&mut self, connect_timeout: Duration) -> Result<(), TransportError> {
         let old_lid = if self.has_active_link {
             Some(self.lid)
@@ -2327,7 +2485,7 @@ impl Vxi11Session {
             return Err(TransportError::DesyncSuspected);
         }
         if (self.desync_suspected || self.is_link_stale()) && is_emergency {
-            let _ = self.clear();
+            self.clear()?;
         }
         if let Err(e) = check_gate(cmd_text, self.gate_mode) {
             self.emit(BusDirection::GateRefused, cmd_text, Duration::ZERO);
@@ -2944,6 +3102,32 @@ impl GpibSession for Vxi11Session {
         let start = Instant::now();
         if self.core.abort_port != 0 {
             let _ = self.core.device_abort();
+        }
+
+        // Ordered bridge-first recovery on desynced/stale VXI-11 gateway sessions:
+        // 1) device_abort (above), 2) VXI-11.2 bridge IFC (0x20010 on e.g. "gpib0", with graceful
+        // fallback if unsupported), 3) clean link reconnect, 4) instrument DEVICE_CLEAR (SDC).
+        if was_desync {
+            if let Some(iface_name) =
+                vxi11_bridge_interface_name(&self.core.device_name).map(str::to_string)
+            {
+                if self.is_link_stale() {
+                    self.core.pool.invalidate_connection(&self.core.conn);
+                }
+                if let Err(err) = self.core.try_clear_bridge_interface(
+                    &iface_name,
+                    Duration::from_secs(3),
+                    &self.monitor,
+                ) {
+                    self.desync_suspected = true;
+                    self.emit(
+                        BusDirection::Error,
+                        &format!("bridge IFC ({iface_name}) failed: {err}"),
+                        start.elapsed(),
+                    );
+                    return Err(err);
+                }
+            }
         }
 
         if self.is_link_stale() {
@@ -3567,11 +3751,23 @@ mod tests {
         );
         assert_eq!(
             rpc_socket_timeout(max_u32_dur),
-            Duration::from_millis(u32::MAX as u64 + 50)
+            Duration::from_millis(u32::MAX as u64 + 1500)
+        );
+        assert_eq!(
+            rpc_socket_timeout(Duration::from_millis(100)),
+            Duration::from_millis(350)
         );
         assert_eq!(
             rpc_socket_timeout(Duration::from_millis(400)),
-            Duration::from_millis(440)
+            Duration::from_millis(800)
+        );
+        assert_eq!(
+            rpc_socket_timeout(Duration::from_millis(900)),
+            Duration::from_millis(1800)
+        );
+        assert_eq!(
+            rpc_socket_timeout(Duration::from_secs(5)),
+            Duration::from_millis(6500)
         );
         assert_eq!(rpc_socket_timeout(Duration::MAX), Duration::MAX);
 
@@ -5136,6 +5332,228 @@ mod tests {
         // Q3 must probe MAV, discard STALE_Q1_REPLY, and return REPLY_B.
         let r3 = sess.query("TEMP?", Duration::from_secs(1)).unwrap();
         assert_eq!(r3, "REPLY_B");
+
+        drop(sess);
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn vxi11_desync_clear_issues_bridge_ifc_before_device_clear() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let order = Arc::new(Mutex::new(Vec::<String>::new()));
+        let order_srv = order.clone();
+
+        let srv = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(s.try_clone().unwrap());
+            let mut next_lid = 100u32;
+            loop {
+                let mut hdr = [0u8; 4];
+                if reader.read_exact(&mut hdr).is_err() {
+                    break;
+                }
+                let len = (u32::from_be_bytes(hdr) & 0x7FFF_FFFF) as usize;
+                let mut frag = vec![0u8; len];
+                if reader.read_exact(&mut frag).is_err() {
+                    break;
+                }
+                let xid = u32::from_be_bytes(frag[0..4].try_into().unwrap());
+                let proc = u32::from_be_bytes(frag[20..24].try_into().unwrap());
+                match proc {
+                    CREATE_LINK => {
+                        let (dev, _) = read_xdr_string(&frag, 52).unwrap();
+                        let dev_str = String::from_utf8_lossy(dev).to_string();
+                        let lid = next_lid;
+                        next_lid += 1;
+                        order_srv
+                            .lock()
+                            .push(format!("CREATE_LINK:{dev_str}:{lid}"));
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&lid.to_be_bytes());
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&1024u32.to_be_bytes());
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DEVICE_WRITE => {
+                        let (data, _) = read_xdr_string(&frag, 56).unwrap();
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&(data.len() as u32).to_be_bytes());
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DEVICE_READ => {
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&15u32.to_be_bytes()); // IoTimeout -> desync_suspected
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&xdr_string(b""));
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DEVICE_DOCMD => {
+                        let lid = u32::from_be_bytes(frag[40..44].try_into().unwrap());
+                        let cmd = u32::from_be_bytes(frag[56..60].try_into().unwrap());
+                        order_srv.lock().push(format!("DOCMD:{lid}:0x{cmd:x}"));
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&xdr_string(&[]));
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DEVICE_CLEAR => {
+                        let lid = u32::from_be_bytes(frag[40..44].try_into().unwrap());
+                        order_srv.lock().push(format!("CLEAR:{lid}"));
+                        let _ = s.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                    }
+                    DESTROY_LINK => {
+                        let lid = u32::from_be_bytes(frag[40..44].try_into().unwrap());
+                        order_srv.lock().push(format!("DESTROY:{lid}"));
+                        let _ = s.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                        if lid == 100 {
+                            break;
+                        }
+                    }
+                    _ => {
+                        let _ = s.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                    }
+                }
+            }
+        });
+
+        let host_port = format!("127.0.0.1:{port}");
+        let mut sess = Vxi11Session::new_for_target_with_timeout(
+            "DATRON_4808",
+            &host_port,
+            "gpib0",
+            14,
+            Duration::from_secs(2),
+            BusMonitor::new(),
+        )
+        .unwrap();
+
+        let err = sess.query("*IDN?", Duration::from_millis(100)).unwrap_err();
+        assert!(matches!(err, TransportError::Timeout(_)));
+        assert!(sess.is_desync_suspected());
+
+        sess.clear().unwrap();
+        assert!(!sess.is_desync_suspected());
+        drop(sess);
+        srv.join().unwrap();
+
+        let seq = order.lock().clone();
+        let ifc_pos = seq
+            .iter()
+            .position(|e| e == "DOCMD:101:0x20010")
+            .expect("bridge IFC (0x20010) must be issued on gpib0 interface link");
+        let clear_pos = seq
+            .iter()
+            .position(|e| e == "CLEAR:100")
+            .expect("instrument DEVICE_CLEAR must follow bridge IFC");
+        assert!(
+            ifc_pos < clear_pos,
+            "VXI-11.2 bridge IFC must precede instrument DEVICE_CLEAR: {seq:?}"
+        );
+        assert!(
+            seq.iter().any(|e| e == "DESTROY:101"),
+            "temporary bridge interface link must be destroyed cleanly: {seq:?}"
+        );
+    }
+
+    #[test]
+    fn vxi11_emergency_write_returns_error_when_bridge_clear_fails() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let writes_seen = Arc::new(AtomicU32::new(0));
+        let writes_seen_srv = writes_seen.clone();
+
+        let srv = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(s.try_clone().unwrap());
+            let mut next_lid = 200u32;
+            loop {
+                let mut hdr = [0u8; 4];
+                if reader.read_exact(&mut hdr).is_err() {
+                    break;
+                }
+                let len = (u32::from_be_bytes(hdr) & 0x7FFF_FFFF) as usize;
+                let mut frag = vec![0u8; len];
+                if reader.read_exact(&mut frag).is_err() {
+                    break;
+                }
+                let xid = u32::from_be_bytes(frag[0..4].try_into().unwrap());
+                let proc = u32::from_be_bytes(frag[20..24].try_into().unwrap());
+                match proc {
+                    CREATE_LINK => {
+                        let lid = next_lid;
+                        next_lid += 1;
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&lid.to_be_bytes());
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&1024u32.to_be_bytes());
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DEVICE_WRITE => {
+                        writes_seen_srv.fetch_add(1, Ordering::SeqCst);
+                        // Simulate write timeout -> desync_suspected
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&15u32.to_be_bytes());
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DEVICE_DOCMD => {
+                        // Simulate wedged bridge returning IoTimeout (15) on IFC
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&15u32.to_be_bytes());
+                        p.extend_from_slice(&xdr_string(&[]));
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DESTROY_LINK => {
+                        let lid = u32::from_be_bytes(frag[40..44].try_into().unwrap());
+                        let _ = s.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                        if lid == 200 {
+                            break;
+                        }
+                    }
+                    _ => {
+                        let _ = s.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                    }
+                }
+            }
+        });
+
+        let host_port = format!("127.0.0.1:{port}");
+        let mut sess = Vxi11Session::new_for_target_with_timeout(
+            "DATRON_4808",
+            &host_port,
+            "gpib0",
+            14,
+            Duration::from_secs(2),
+            BusMonitor::new(),
+        )
+        .unwrap();
+        sess.set_gate_mode(WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        });
+
+        // Initial O1= times out -> desync_suspected = true (writes_seen == 1).
+        assert!(matches!(
+            sess.write("O1=", Duration::from_millis(100)),
+            Err(TransportError::Timeout(_))
+        ));
+        assert_eq!(writes_seen.load(Ordering::SeqCst), 1);
+
+        // Emergency O0= must attempt bridge clear, propagate the clear error, and NOT send O0=
+        // onto the wedged bridge (writes_seen must remain 1).
+        let emerg_res = sess.write("O0=", Duration::from_millis(100));
+        assert!(
+            emerg_res.is_err(),
+            "emergency write must fail when bridge recovery fails"
+        );
+        assert_eq!(
+            writes_seen.load(Ordering::SeqCst),
+            1,
+            "failed clear() must prevent sending emergency command onto wedged bridge"
+        );
 
         drop(sess);
         srv.join().unwrap();
