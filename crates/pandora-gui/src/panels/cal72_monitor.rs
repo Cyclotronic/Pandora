@@ -1413,39 +1413,74 @@ impl Cal72MonitorPanel {
                             ui.add(egui::DragValue::new(&mut slot.ep_form.sim_pad).range(0..=30));
                         }
                     }
-                });
-                ui.add_space(3.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Front Panel VFD:")
-                            .size(11.5)
-                            .color(pal.text_secondary),
+
+                    ui.menu_button(
+                        RichText::new("Display options").size(11.5),
+                        |ui| {
+                            ui.set_min_width(210.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Front Panel VFD:")
+                                        .size(11.5)
+                                        .color(pal.text_secondary),
+                                );
+                                if crate::theme::draw_vfd_toggle(
+                                    ui,
+                                    pal,
+                                    &mut slot.blank_display,
+                                    slot.display_state,
+                                    slot.display_pending,
+                                    cycle_active,
+                                    "Toggle this 3458A's front-panel VFD between ON (`DISP ON`) and OFF (`DISP OFF,' '`). Verified live via `DISP?`; restores `DISP ON` on Stop, Abort, Disconnect, or Release to Local.",
+                                )
+                                .is_some()
+                                {
+                                    *toggle_disp_idx = Some(idx);
+                                }
+                            });
+                            if ui
+                                .checkbox(
+                                    &mut slot.keep_display_name,
+                                    RichText::new("Keep display name").size(11.5),
+                                )
+                                .on_hover_text(
+                                    "Keep this slot's label shown on the 3458A VFD (DISP MSG) while active; restores DISP ON on Stop/Disconnect.",
+                                )
+                                .changed()
+                            {
+                                *keep_name_changed = true;
+                            }
+                            ui.separator();
+                            if ui
+                                .add_enabled(
+                                    !validation_pending && !slot.label.trim().is_empty(),
+                                    egui::Button::new(
+                                        RichText::new("Identify (DISP MSG)").size(11.2),
+                                    ),
+                                )
+                                .on_hover_text(
+                                    "Validate and display this slot's label on the 3458A front panel (DISP MSG).",
+                                )
+                                .clicked()
+                            {
+                                *validate_slot_req = Some((idx, true));
+                                ui.close_menu();
+                            }
+                            if ui
+                                .add_enabled(
+                                    !validation_pending,
+                                    egui::Button::new(
+                                        RichText::new("Restore VFD (DISP ON)").size(11.2),
+                                    ),
+                                )
+                                .on_hover_text("Restore normal 3458A display (DISP ON).")
+                                .clicked()
+                            {
+                                *restore_disp_slot_idx = Some(idx);
+                                ui.close_menu();
+                            }
+                        },
                     );
-                    if crate::theme::draw_vfd_toggle(
-                        ui,
-                        pal,
-                        &mut slot.blank_display,
-                        slot.display_state,
-                        slot.display_pending,
-                        cycle_active,
-                        "Toggle this 3458A's front-panel VFD between ON (`DISP ON`) and OFF (`DISP OFF,' '`). Verified live via `DISP?`; restores `DISP ON` on Stop, Abort, Disconnect, or Release to Local.",
-                    )
-                    .is_some()
-                    {
-                        *toggle_disp_idx = Some(idx);
-                    }
-                    if ui
-                        .checkbox(
-                            &mut slot.keep_display_name,
-                            RichText::new("Keep display name").size(11.5),
-                        )
-                        .on_hover_text(
-                            "Keep this slot's label shown on the 3458A VFD (DISP MSG) while active; restores DISP ON on Stop/Disconnect.",
-                        )
-                        .changed()
-                    {
-                        *keep_name_changed = true;
-                    }
                 });
                 ui.add_space(3.0);
                 ui.horizontal_wrapped(|ui| {
@@ -1460,23 +1495,6 @@ impl Cal72MonitorPanel {
                         .clicked()
                     {
                         *validate_slot_req = Some((idx, false));
-                    }
-                    if ui
-                        .add_enabled(
-                            !validation_pending && !slot.label.trim().is_empty(),
-                            egui::Button::new(RichText::new("Identify").size(11.2)),
-                        )
-                        .on_hover_text("Validate and display this slot's label on the 3458A front panel (DISP MSG).")
-                        .clicked()
-                    {
-                        *validate_slot_req = Some((idx, true));
-                    }
-                    if ui
-                        .add_enabled(!validation_pending, egui::Button::new(RichText::new("Restore VFD").size(11.2)))
-                        .on_hover_text("Restore normal 3458A display (DISP ON).")
-                        .clicked()
-                    {
-                        *restore_disp_slot_idx = Some(idx);
                     }
                 });
                 if let Some(res) = validation_result {

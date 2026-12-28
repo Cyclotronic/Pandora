@@ -4,6 +4,20 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.147] - 2026-12-28
+
+### Fixed
+- **`Pandora-3458A` Zero-Traffic Idle Startup Guard (`pandora-core`)**:
+  - Removed unsolicited startup VFD display synchronization (`sync_enabled_slots_display_state_on_startup`) in `Cal72MonitorWorker::handle_load_or_resume` whenever monitoring is not actively auto-resuming (`!should_resume`). Launching `Pandora-3458A` or reloading saved CSVs now performs zero bus/hardware I/O unless the operator explicitly starts/resumes a session or auto-resume is enabled and triggered by an active checkpoint, preventing disturbance of instruments running active bench measurements.
+  - Added unit test `engine::tests::cal72_startup_idle_does_not_communicate_with_hardware` covering inactive checkpoint, disabled auto-resume, and manual CSV reload paths.
+- **`Pandora-3458A` Strict Pre-Flight `ID?` Verification Before ACAL (`pandora-core`)**:
+  - Split `Cal72MonitorWorker::execute_cycle` Phase 1 into pre-flight connection + `ID?` verification across every enabled instrument in **Meters & Schedule** (Phase 1a) followed by parallel `ACAL` triggering (Phase 1b). If any enabled meter fails to connect or fails `ID?` during an ACAL session, the entire ACAL session now aborts cleanly with an explicit error message and restores verified meters to local control instead of skipping the unresponsive instrument or starting `ACAL` on the remaining meters.
+  - Added unit test `engine::tests::cal72_acal_aborts_before_triggering_acal_if_any_meter_fails_id_preflight`.
+
+### Changed
+- **`Pandora-3458A` Compact Slot Cards with `Display options` Dropdown (`pandora-gui`)**:
+  - Moved all per-slot front-panel VFD controls (`Front Panel VFD` ON/OFF toggle, `Keep display name`, `Identify (DISP MSG)`, and `Restore VFD (DISP ON)`) into a `"Display options"` dropdown menu positioned to the right of each slot's interface/address/PAD settings in **Meters & Schedule**.
+
 ## [0.6.146] - 2026-12-28
 
 ### Fixed

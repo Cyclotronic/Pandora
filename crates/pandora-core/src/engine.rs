@@ -15037,7 +15037,6 @@ impl Cal72MonitorWorker {
         }
         self.active = should_resume;
 
-        let has_ckpt = loaded_ckpt.is_some();
         let _ = self.ev_tx.send(EngineEvent::Cal72SessionLoaded {
             config: loaded_ckpt.map(|c| c.config),
             active: self.active,
@@ -15054,19 +15053,17 @@ impl Cal72MonitorWorker {
                 ),
             );
             self.emit_status(false, "");
+            self.sync_enabled_slots_display_state_on_startup(true);
         } else {
             self.emit_status(false, "Loaded saved CAL? 72 histories (Idle)");
         }
-
-        if has_ckpt {
-            self.sync_enabled_slots_display_state_on_startup(should_resume);
-        }
     }
 
-    /// Synchronizes front-panel VFD state for every enabled 3458A slot on startup / auto-resume
-    /// off the UI thread. When `apply_saved_blank` is true and a slot has `blank_display = true`,
-    /// re-applies `DISP OFF,' '` and verifies via `DISP?`; otherwise polls `DISP?` non-destructively
-    /// so the UI immediately reflects the physical meter's live VFD state.
+    /// Synchronizes front-panel VFD state for every enabled 3458A slot when monitoring is
+    /// explicitly started or auto-resumed off the UI thread. Must NEVER be called on an idle
+    /// application startup or CSV reload so running bench instruments are never disturbed.
+    /// When `apply_saved_blank` is true and a slot has `blank_display = true`, re-applies
+    /// `DISP OFF,' '` and verifies via `DISP?`; otherwise polls `DISP?` non-destructively.
     fn sync_enabled_slots_display_state_on_startup(&mut self, apply_saved_blank: bool) {
         let slots: Vec<_> = self
             .config
@@ -15677,7 +15674,6 @@ impl Cal72MonitorWorker {
         });
     }
 
-    #[allow(dead_code)]
     fn abort_all_on_comm_failure(
         &mut self,
         slot: &cal72_monitor::Cal72SlotConfig,
@@ -15685,11 +15681,12 @@ impl Cal72MonitorWorker {
         err: &str,
     ) {
         let msg = format!(
-            "Check communication with '{}' on {} ({stage} failed / timed out after {}s: {err}). All monitoring operations aborted.",
+            "Check communication with '{}' on {} ({stage} failed / timed out after {}s: {err}). ACAL session aborted.",
             slot.label,
             slot.endpoint.bus_summary(),
             self.config.io_timeout_secs.max(2),
         );
+        self.cycle_in_progress = false;
         self.active = false;
         self.next_due_utc = None;
         self.save_checkpoint();
@@ -16220,10 +16217,11 @@ impl Cal72MonitorWorker {
             };
 
         if !ready_slots.is_empty() {
-            // Phase 1: Connect, verify `ID?`, and (when ACAL is requested) trigger non-blocking
-            // `INBUF ON` + `ACAL` across ALL enabled meters first so N meters run ACAL in parallel
-            // instead of 5x slower sequentially!
-            let mut prepared_units = Vec::with_capacity(ready_slots.len());
+            // Phase 1a: Connect and verify `ID?` across ALL enabled meters BEFORE triggering ACAL
+            // on any instrument. If an ACAL session cannot complete the `ID?` handshake with every
+            // enabled meter in Meters & Schedule, abort the entire ACAL session cleanly instead of
+            // silently skipping the unresponsive meter.
+            let mut verified_units = Vec::with_capacity(ready_slots.len());
             for (idx, slot) in ready_slots.iter().enumerate() {
                 if self.shutdown_flag.load(Ordering::SeqCst)
                     || self.emergency_flag.load(Ordering::SeqCst)
@@ -16235,15 +16233,10 @@ impl Cal72MonitorWorker {
                     self.handle_stop();
                     return;
                 }
-                let action_lbl = if poll_mode.runs_acal() {
-                    format!("Triggering {}", poll_mode.event_tag())
-                } else {
-                    "Connecting".to_string()
-                };
                 self.emit_status(
                     true,
                     format!(
-                        "{action_lbl} on {} ({}/{}) [{}]...",
+                        "Connecting & verifying ID? on {} ({}/{}) [{}]...",
                         slot.label,
                         idx + 1,
                         ready_slots.len(),
@@ -16271,6 +16264,10 @@ impl Cal72MonitorWorker {
                             "",
                             cycle_thp,
                         );
+                        if poll_mode.runs_acal() {
+                            self.abort_all_on_comm_failure(slot, "connect", &e.to_string());
+                            return;
+                        }
                         self.emit_error(
                             &format!("Communication timeout — {}", slot.label),
                             format!(
@@ -16291,6 +16288,10 @@ impl Cal72MonitorWorker {
                         dmm.release_to_free_run();
                         drop(_bus_guard);
                         self.record_slot_fault(slot, "ID?", &e.to_string(), None, "", cycle_thp);
+                        if poll_mode.runs_acal() {
+                            self.abort_all_on_comm_failure(slot, "ID?", &e.to_string());
+                            return;
+                        }
                         self.emit_error(
                             &format!("Communication timeout — {}", slot.label),
                             format!(
@@ -16319,11 +16320,68 @@ impl Cal72MonitorWorker {
                     slot_id: slot.slot_id.clone(),
                     display_state: disp_state,
                 });
-                if let Some(acal_kind) = match poll_mode {
-                    Cal72PollMode::AcalDcvAndQuery => Some(AcalKind::DcVolts),
-                    Cal72PollMode::AcalAllAndQuery => Some(AcalKind::All),
-                    Cal72PollMode::PassiveReadOnly => None,
-                } {
+                drop(_bus_guard);
+                verified_units.push((slot.clone(), id_str, rev_str, calstr_val, pre_errs));
+            }
+
+            // Phase 1b: When ACAL is requested and ALL enabled meters passed `ID?` pre-flight,
+            // trigger non-blocking `INBUF ON` + `ACAL` across all meters so N meters run in parallel.
+            let mut prepared_units = Vec::with_capacity(verified_units.len());
+            if let Some(acal_kind) = match poll_mode {
+                Cal72PollMode::AcalDcvAndQuery => Some(AcalKind::DcVolts),
+                Cal72PollMode::AcalAllAndQuery => Some(AcalKind::All),
+                Cal72PollMode::PassiveReadOnly => None,
+            } {
+                let total_verified = verified_units.len();
+                for (idx, (slot, id_str, rev_str, calstr_val, pre_errs)) in
+                    verified_units.into_iter().enumerate()
+                {
+                    if self.shutdown_flag.load(Ordering::SeqCst)
+                        || self.emergency_flag.load(Ordering::SeqCst)
+                    {
+                        return;
+                    }
+                    if self.stop_flag.load(Ordering::SeqCst) {
+                        self.cycle_in_progress = false;
+                        self.handle_stop();
+                        return;
+                    }
+                    self.emit_status(
+                        true,
+                        format!(
+                            "Triggering {} on {} ({}/{}) [{}]...",
+                            poll_mode.event_tag(),
+                            slot.label,
+                            idx + 1,
+                            total_verified,
+                            slot.endpoint.bus_summary()
+                        ),
+                    );
+                    let bus_lock = self.hub.bus_lock_for(&slot.endpoint);
+                    let _bus_guard = bus_lock.lock();
+                    let target_name = slot.endpoint.format_bus_target(&slot.label, true);
+                    let sess = match self.hub.open_session_with_timeout(
+                        &target_name,
+                        slot.endpoint.clone(),
+                        gate_mode,
+                        io_timeout,
+                    ) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            drop(_bus_guard);
+                            self.record_slot_fault(
+                                &slot,
+                                "connect",
+                                &e.to_string(),
+                                None,
+                                &calstr_val,
+                                cycle_thp,
+                            );
+                            self.abort_all_on_comm_failure(&slot, "connect", &e.to_string());
+                            return;
+                        }
+                    };
+                    let mut dmm = Hp3458ADriver::new(sess);
                     if let Err(e) = dmm.start_acal_nonblocking(acal_kind, io_timeout) {
                         let extra_errs = dmm.drain_errors().unwrap_or_default();
                         dmm.release_to_free_run();
@@ -16339,18 +16397,21 @@ impl Cal72MonitorWorker {
                             detail = format!("{detail} | {es}");
                         }
                         self.record_slot_fault(
-                            slot,
+                            &slot,
                             poll_mode.event_tag(),
                             &detail,
                             Some(&id_full),
                             &calstr_val,
                             cycle_thp,
                         );
-                        continue;
+                        self.abort_all_on_comm_failure(&slot, poll_mode.event_tag(), &detail);
+                        return;
                     }
+                    drop(_bus_guard);
+                    prepared_units.push((slot, id_str, rev_str, calstr_val, pre_errs));
                 }
-                drop(_bus_guard);
-                prepared_units.push((slot.clone(), id_str, rev_str, calstr_val, pre_errs));
+            } else {
+                prepared_units = verified_units;
             }
 
             // Phase 2: Shared interruptible parallel ACAL wait across all meters (`0s` on Simulated)
@@ -17984,7 +18045,7 @@ mod tests {
             })
             .unwrap();
         let mut saw_comm_err = false;
-        let mut saw_scheduled_retry_status = false;
+        let mut saw_aborted_status = false;
         while Instant::now() < t_abort + Duration::from_secs(15) {
             if let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_millis(100)) {
                 match ev {
@@ -17996,13 +18057,13 @@ mod tests {
                         }
                     }
                     EngineEvent::Cal72Status {
-                        active: true,
+                        active: false,
                         polling_now: false,
-                        next_due_utc: Some(_),
+                        next_due_utc: None,
                         status_text,
                         ..
-                    } if status_text.contains("schedule preserved") => {
-                        saw_scheduled_retry_status = true;
+                    } if status_text.starts_with("ABORTED:") => {
+                        saw_aborted_status = true;
                         break;
                     }
                     _ => {}
@@ -18014,8 +18075,8 @@ mod tests {
             "Expected clear device/bus communication error"
         );
         assert!(
-            saw_scheduled_retry_status,
-            "Expected monitor to record fault and preserve schedule on single transient comm failure"
+            saw_aborted_status,
+            "Expected ACAL session to abort cleanly when an enabled meter fails connect/ID? preflight"
         );
         let abort_elapsed = t_abort.elapsed();
         assert!(
@@ -20693,6 +20754,193 @@ mod tests {
             seen.get("slot_2").copied().flatten(),
             Some(pandora_instruments::Hp3458ADisplayState::On),
             "slot_2 with blank_display=false must poll DISP? and report VFD ON on startup"
+        );
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&log_dir);
+    }
+
+    #[test]
+    fn cal72_startup_idle_does_not_communicate_with_hardware() {
+        let cases = [
+            ("monitoring_inactive", false, true, true),
+            ("auto_resume_disabled", true, false, true),
+            ("allow_auto_resume_false", true, true, false),
+        ];
+
+        for (case_name, monitoring_active, auto_resume_on_launch, allow_auto_resume) in cases {
+            let log_dir = std::env::temp_dir().join(format!(
+                "pandora_cal72_idle_boot_{case_name}_{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&log_dir).unwrap();
+
+            let mut cfg = Cal72MonitorConfig::new_with_mode(true);
+            cfg.log_dir = log_dir.clone();
+            cfg.auto_resume_on_launch = auto_resume_on_launch;
+            cfg.slots[0].enabled = true;
+            cfg.slots[0].blank_display = true;
+            cfg.slots[1].enabled = true;
+            cfg.slots[2].enabled = false;
+            cfg.slots[3].enabled = false;
+
+            let ckpt = Cal72SessionCheckpoint {
+                schema_version: 1,
+                updated_at_utc: Utc::now(),
+                monitoring_active,
+                last_cycle_utc: Some(Utc::now()),
+                next_due_utc: Some(Utc::now() + chrono::Duration::hours(4)),
+                config: cfg,
+            };
+            ckpt.save(&log_dir).unwrap();
+
+            let ch = spawn_engine();
+            ch.cmd_tx
+                .send(EngineCommand::LoadOrResumeCal72Session {
+                    log_dir: log_dir.clone(),
+                    allow_auto_resume,
+                })
+                .unwrap();
+
+            let mut loaded = false;
+            let mut bus_events = 0usize;
+            let mut disp_events = 0usize;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                match ch.event_rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(EngineEvent::Cal72SessionLoaded { active, .. }) => {
+                        assert!(!active, "{case_name}: session must remain idle");
+                        loaded = true;
+                    }
+                    Ok(EngineEvent::Bus(_)) => bus_events += 1,
+                    Ok(EngineEvent::Cal72SlotDisplayState { .. }) => disp_events += 1,
+                    Ok(_) => {}
+                    Err(_) if loaded => break,
+                    Err(_) => {}
+                }
+            }
+            assert!(loaded, "{case_name}: expected Cal72SessionLoaded");
+            assert_eq!(
+                bus_events, 0,
+                "{case_name}: idle startup must send ZERO bus traffic to hardware"
+            );
+            assert_eq!(
+                disp_events, 0,
+                "{case_name}: idle startup must not poll or alter VFD display state"
+            );
+
+            let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+            let _ = std::fs::remove_dir_all(&log_dir);
+        }
+    }
+
+    #[test]
+    fn cal72_acal_aborts_before_triggering_acal_if_any_meter_fails_id_preflight() {
+        let log_dir = std::env::temp_dir().join(format!(
+            "pandora_cal72_acal_preflight_abort_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&log_dir).unwrap();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _blackhole_srv = std::thread::spawn(move || {
+            if let Ok((_sock, _)) = listener.accept() {
+                std::thread::sleep(Duration::from_secs(10));
+            }
+        });
+
+        let mut cfg = Cal72MonitorConfig::new_with_mode(true);
+        cfg.log_dir = log_dir.clone();
+        cfg.poll_mode = Cal72PollMode::AcalDcvAndQuery;
+        cfg.io_timeout_secs = 2;
+        cfg.slots = vec![
+            cal72_monitor::Cal72SlotConfig {
+                slot_id: "slot_good".into(),
+                label: "3458A-Good".into(),
+                enabled: true,
+                endpoint: EndpointConfig::Simulated {
+                    profile: "hp3458a".into(),
+                    pad: 22,
+                },
+                csv_override: None,
+                blank_display: false,
+                keep_display_name: false,
+            },
+            cal72_monitor::Cal72SlotConfig {
+                slot_id: "slot_bad".into(),
+                label: "3458A-Offline".into(),
+                enabled: true,
+                endpoint: EndpointConfig::Vxi11Lan {
+                    host: format!("127.0.0.1:{}", addr.port()),
+                    interface: "gpib0".into(),
+                    pad: 12,
+                    sad: None,
+                },
+                csv_override: None,
+                blank_display: false,
+                keep_display_name: false,
+            },
+        ];
+
+        let ch = spawn_engine();
+        ch.cmd_tx
+            .send(EngineCommand::StartCal72Monitor {
+                config: cfg,
+                capture_immediately: true,
+            })
+            .unwrap();
+
+        let mut saw_error = false;
+        let mut saw_abort = false;
+        let mut saw_acal_tx = false;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            if let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_millis(100)) {
+                match ev {
+                    EngineEvent::Bus(be) => {
+                        if be.payload.to_ascii_uppercase().contains("ACAL") {
+                            saw_acal_tx = true;
+                        }
+                    }
+                    EngineEvent::Error { message, .. } => {
+                        if message.contains("3458A-Offline")
+                            && message.contains("ACAL session aborted")
+                        {
+                            saw_error = true;
+                        }
+                    }
+                    EngineEvent::Cal72Status {
+                        active: false,
+                        polling_now: false,
+                        next_due_utc: None,
+                        status_text,
+                        ..
+                    } if status_text.starts_with("ABORTED:") => {
+                        saw_abort = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            saw_error,
+            "Expected abort error naming the unresponsive meter"
+        );
+        assert!(
+            saw_abort,
+            "Expected ACAL session status to report ABORTED and active=false"
+        );
+        assert!(
+            !saw_acal_tx,
+            "ACAL must NEVER be triggered on healthy meters if any enabled meter fails ID? pre-flight"
         );
 
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
