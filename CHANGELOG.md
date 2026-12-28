@@ -4,6 +4,12 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.146] - 2026-12-28
+
+### Fixed
+- **Release Asset Upload Resilience (`.github/workflows/publish-release.yml`)**:
+  - Replaced the single-shot concurrent `softprops/action-gh-release@v2` asset upload step with sequential `gh release create`/`edit` and `gh release upload --clobber` calls wrapped in exponential-backoff retries (up to 5 attempts per operation) plus post-upload asset-completeness verification, preventing transient `read ETIMEDOUT` socket timeouts during 24-file parallel uploads from failing release publication.
+
 ## [0.6.145] - 2026-12-28
 
 ### Fixed

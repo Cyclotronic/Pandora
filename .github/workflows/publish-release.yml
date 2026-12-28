@@ -458,11 +458,73 @@ jobs:
         with:
           subject-path: 'upload/*'
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          files: upload/*
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          body_path: release_body.md
+      - name: Create GitHub Release and upload assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
+
+          shopt -s nullglob
+          assets=(upload/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::No release assets found in upload/"
+            exit 1
+          fi
+
+          retry() {
+            local max_attempts=5
+            local attempt=1
+            local delay=5
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                echo "::error::Command failed after ${max_attempts} attempts: $*"
+                return 1
+              fi
+              echo "::warning::Attempt ${attempt}/${max_attempts} failed for: $* — retrying in ${delay}s..."
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+
+          ensure_release() {
+            if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+              echo "Updating existing GitHub release for tag $TAG..."
+              gh release edit "$TAG" --repo "$REPO" --title "$TAG" --notes-file release_body.md
+            else
+              echo "Creating new GitHub release for tag $TAG..."
+              gh release create "$TAG" --repo "$REPO" --title "$TAG" --notes-file release_body.md
+            fi
+          }
+
+          retry ensure_release
+
+          for asset in "${assets[@]}"; do
+            echo "Uploading $(basename "$asset")..."
+            retry gh release upload "$TAG" "$asset" --repo "$REPO" --clobber
+          done
+
+          verify_assets() {
+            local uploaded
+            uploaded="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name')"
+            for asset in "${assets[@]}"; do
+              local name
+              name="$(basename "$asset")"
+              if ! printf '%s\n' "$uploaded" | grep -Fxq "$name"; then
+                echo "::warning::Expected release asset missing from release listing: $name"
+                return 1
+              fi
+            done
+            return 0
+          }
+
+          retry verify_assets
+          echo "Verified all ${#assets[@]} release assets are attached to $TAG."
