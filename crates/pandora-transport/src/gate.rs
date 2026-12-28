@@ -118,6 +118,15 @@ fn check_single_subcommand(
                 }
             }
         }
+        if base == "CAL" && mode == WriteGateMode::MeterDatron1281CalUnlocked {
+            if let Some(val_tok) = tokens.get(1).copied() {
+                if let Ok(v) = val_tok.parse::<f64>() {
+                    if v.is_finite() && (0.0..=2.0e9).contains(&v) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
         return Err(TransportError::GateRefused {
             cmd: full_cmd.to_string(),
             mode,
@@ -774,6 +783,64 @@ fn check_single_subcommand(
                     cmd: full_cmd.to_string(),
                     mode,
                     reason: format!("`{base}` is not permitted during 3458A artifact adjustment"),
+                });
+            }
+        }
+        WriteGateMode::MeterDatron1281CalUnlocked => {
+            if base == "ENBCAL" {
+                let scope_ok =
+                    matches!(tokens.get(1).copied(), Some("SELF" | "EXT" | "ALL" | "OFF"));
+                if scope_ok {
+                    return Ok(());
+                }
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason:
+                        "ENBCAL requires explicit scope SELF, EXT, ALL, or OFF in MeterDatron1281CalUnlocked"
+                            .into(),
+                });
+            }
+            let allowed_verbs = [
+                "*CLS",
+                "*WAI",
+                "INPUT",
+                "GUARD",
+                "SELFCORR",
+                "DCV",
+                "ACV",
+                "OHMS",
+                "TRUE_OHMS",
+                "HI_OHMS",
+                "LOI_OHMS",
+                "HV_OHMS",
+                "DCI",
+                "ACI",
+            ];
+            let exact_allowed = [
+                "*IDN?",
+                "*OPT?",
+                "*TST?",
+                "*STB?",
+                "*OPC?",
+                "*ESR?",
+                "*CAL?",
+                "ZERO?",
+                "EXQ?",
+                "DDQ?",
+                "ERR?",
+                "SELFCORR?",
+                "X?",
+                "RDG?",
+            ];
+            let ok = allowed_verbs.contains(&base) || exact_allowed.contains(&uc.as_str());
+            if !ok {
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: format!(
+                        "`{base}` is not permitted during Datron 1281 calibration adjustment"
+                    ),
                 });
             }
         }
@@ -1731,6 +1798,7 @@ fn check_3458a_input_envelope(
         mode,
         WriteGateMode::ReadOnly
             | WriteGateMode::Meter3458AArtifactCalUnlocked
+            | WriteGateMode::MeterDatron1281CalUnlocked
             | WriteGateMode::Meter3458ACalRamWriteUnlocked
     ) {
         return Ok(());
@@ -2613,9 +2681,10 @@ pub fn check_datron_r2d2_command(
 
     match mode {
         WriteGateMode::Meter3458AArtifactCalUnlocked
+        | WriteGateMode::MeterDatron1281CalUnlocked
         | WriteGateMode::Meter3458ACalRamWriteUnlocked => {
             return refuse(
-                "Datron R2D2 commands (other than emergency `O0=`) are blocked during 3458A artifact adjustment"
+                "Datron R2D2 commands (other than emergency `O0=`) are blocked during DMM calibration adjustment"
                     .into(),
             );
         }
@@ -3611,5 +3680,70 @@ mod tests {
         assert!(check_gate("O0F2R6M+11.0=", ext).is_err());
         assert!(check_gate("O0F3R6M+11.0H1000.0=", ext).is_err());
         assert!(check_gate("O0F2R5M+3.0=", ext).is_err());
+    }
+
+    #[test]
+    fn datron1281_cal_gate_allows_only_validated_1281_cal_commands() {
+        let d1281_cal = WriteGateMode::MeterDatron1281CalUnlocked;
+        let ro = WriteGateMode::ReadOnly;
+        let verif = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+
+        // Allowed in MeterDatron1281CalUnlocked
+        for cmd in [
+            "ENBCAL SELF,1281",
+            "ENBCAL EXT,1281",
+            "ENBCAL ALL,1281",
+            "ENBCAL OFF",
+            "*CAL?",
+            "ZERO?",
+            "CAL 10.0000000",
+            "CAL 1.000000000E4",
+            "INPUT FRONT",
+            "INPUT CH_A",
+            "DCV 10,RESL8,FAST_OFF,FILT_ON",
+            "OHMS 10000,RESL8,FAST_OFF,FILT_OFF,FWR",
+            "HI_OHMS 1E7,RESL6,FAST_OFF,FILT_OFF",
+            "SELFCORR ON",
+            "*TST?",
+            "*OPC?",
+            "EXQ?",
+        ] {
+            assert!(
+                check_gate(cmd, d1281_cal).is_ok(),
+                "expected `{cmd}` to pass MeterDatron1281CalUnlocked"
+            );
+        }
+
+        // Blocked in ReadOnly and VerificationOutput
+        for cmd in [
+            "ENBCAL SELF,1281",
+            "ENBCAL EXT,1281",
+            "*CAL?",
+            "ZERO?",
+            "CAL 10.0",
+        ] {
+            assert!(check_gate(cmd, ro).is_err(), "`{cmd}` must fail ReadOnly");
+            assert!(
+                check_gate(cmd, verif).is_err(),
+                "`{cmd}` must fail VerificationOutput"
+            );
+        }
+
+        // Blocked even inside MeterDatron1281CalUnlocked
+        for cmd in [
+            "ENBCAL INVALID,1281",
+            "CAL",
+            "CAL -5.0",
+            "FORMAT ALL",
+            "OUT 10 V",
+            "O1F0R5M+10.0=",
+        ] {
+            assert!(
+                check_gate(cmd, d1281_cal).is_err(),
+                "`{cmd}` must be refused in MeterDatron1281CalUnlocked"
+            );
+        }
     }
 }

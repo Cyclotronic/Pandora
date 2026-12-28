@@ -229,6 +229,14 @@ pub enum WiringGroup {
     Meter3458AArtifact10k,
     /// HP 3458A High-Frequency AC Service Adjustment (`SCAL 1E5`, `SCAL 10`, `SCAL 1`, `SCAL .1` — `03458-90017` p. 32).
     Meter3458AAcScal,
+    /// Datron 1281 4-terminal low-thermal zero short (`ZERO?` on Front `0`, Rear Ch A `1`, or Rear Ch B `2`).
+    MeterDatron1281ZeroShort { channel: u8 },
+    /// Datron 1281 external 10 V DC standard (`DCV 10` -> `CAL <10V>`).
+    MeterDatron1281Artifact10V,
+    /// Datron 1281 external 4-wire resistance standard (`OHMS <rng>,FWR` / `HI_OHMS <rng>` -> `CAL <ohms>`).
+    MeterDatron1281ArtifactOhms,
+    /// Datron 1281 external ACV / DCI / ACI standard source (`ACV`/`DCI`/`ACI` -> `CAL <val>`).
+    MeterDatron1281ExternalSource,
 }
 
 impl WiringGroup {
@@ -337,6 +345,12 @@ impl WiringGroup {
             Self::Meter3458AArtifact10V => "3458A 10 V Artifact",
             Self::Meter3458AArtifact10k => "3458A 10 kOhm Artifact",
             Self::Meter3458AAcScal => "3458A AC Service Cal",
+            Self::MeterDatron1281ZeroShort { channel: 0 } => "1281 Front Zero Short",
+            Self::MeterDatron1281ZeroShort { channel: 1 } => "1281 Rear Ch A Zero Short",
+            Self::MeterDatron1281ZeroShort { .. } => "1281 Rear Ch B Zero Short",
+            Self::MeterDatron1281Artifact10V => "1281 10 V Artifact",
+            Self::MeterDatron1281ArtifactOhms => "1281 Resistance Artifact",
+            Self::MeterDatron1281ExternalSource => "1281 ACV / Current Standard",
         }
     }
 }

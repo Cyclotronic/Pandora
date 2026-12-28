@@ -5795,6 +5795,8 @@ impl SimFluke8508aState {
                 self.tx_queue.push_back(SimReply::Message("01".to_string()));
             } else if up == "*TST?" {
                 self.tx_queue.push_back(SimReply::Message("0".to_string()));
+            } else if up == "*OPC?" {
+                self.tx_queue.push_back(SimReply::Message("1".to_string()));
             } else if up == "*CLS" {
                 self.errors.clear();
             } else if up == "ERR?" {
@@ -5935,6 +5937,8 @@ impl SimDatron4950State {
                     .push_back(SimReply::Message("10,20,30,40".to_string()));
             } else if up == "*TST?" {
                 self.tx_queue.push_back(SimReply::Message("0".to_string()));
+            } else if up == "*OPC?" {
+                self.tx_queue.push_back(SimReply::Message("1".to_string()));
             } else if up == "*CLS" {
                 self.errors.clear();
             } else if up == "ERR?" {
@@ -6031,6 +6035,10 @@ pub struct SimDatron1271State {
     pub input_terminal: String,
     pub guard_external: bool,
     pub selfcorr: bool,
+    pub cal_enabled_scope: Option<String>,
+    pub last_cal_value: Option<f64>,
+    pub selfcal_count: u32,
+    pub zero_count: u32,
     pub errors: VecDeque<(i32, String)>,
     pub rng: SimRng,
     pub(crate) tx_queue: VecDeque<SimReply>,
@@ -6048,6 +6056,10 @@ impl SimDatron1271State {
             input_terminal: "FRONT".to_string(),
             guard_external: false,
             selfcorr: true,
+            cal_enabled_scope: None,
+            last_cal_value: None,
+            selfcal_count: 0,
+            zero_count: 0,
             errors: VecDeque::new(),
             rng: SimRng::new(seed),
             tx_queue: VecDeque::new(),
@@ -6074,6 +6086,8 @@ impl SimDatron1271State {
                     .push_back(SimReply::Message("1,1,1,1,0,0,0".to_string()));
             } else if up == "*TST?" {
                 self.tx_queue.push_back(SimReply::Message("0".to_string()));
+            } else if up == "*OPC?" {
+                self.tx_queue.push_back(SimReply::Message("1".to_string()));
             } else if up == "*CLS" {
                 self.errors.clear();
             } else if up == "EXQ?" || up == "DDQ?" || up == "ERR?" {
@@ -6088,8 +6102,58 @@ impl SimDatron1271State {
                 self.input_terminal = arg.trim().to_string();
             } else if let Some(arg) = up.strip_prefix("GUARD ") {
                 self.guard_external = arg.trim() == "REM";
+            } else if up == "SELFCORR?" {
+                self.tx_queue.push_back(SimReply::Message(
+                    if self.selfcorr { "ON" } else { "OFF" }.to_string(),
+                ));
             } else if let Some(arg) = up.strip_prefix("SELFCORR ") {
                 self.selfcorr = arg.trim() == "ON" || arg.trim() == "1";
+            } else if let Some(arg) = up.strip_prefix("ENBCAL ") {
+                let scope = arg.split(',').next().unwrap_or("").trim();
+                if scope == "OFF" {
+                    self.cal_enabled_scope = None;
+                } else if matches!(scope, "SELF" | "EXT" | "ALL") {
+                    self.cal_enabled_scope = Some(scope.to_string());
+                } else {
+                    self.errors
+                        .push_back((102, format!("Invalid ENBCAL scope: {scope}")));
+                }
+            } else if up == "*CAL?" {
+                if matches!(self.cal_enabled_scope.as_deref(), Some("SELF" | "ALL")) {
+                    self.selfcal_count += 1;
+                    self.tx_queue.push_back(SimReply::Message("0".to_string()));
+                } else {
+                    self.errors.push_back((
+                        501,
+                        "Selfcal not enabled (ENBCAL SELF required)".to_string(),
+                    ));
+                    self.tx_queue.push_back(SimReply::Message("1".to_string()));
+                }
+            } else if up == "ZERO?" {
+                if matches!(self.cal_enabled_scope.as_deref(), Some("EXT" | "ALL")) {
+                    self.zero_count += 1;
+                    self.tx_queue.push_back(SimReply::Message("0".to_string()));
+                } else {
+                    self.errors.push_back((
+                        502,
+                        "External cal not enabled (ENBCAL EXT required)".to_string(),
+                    ));
+                    self.tx_queue.push_back(SimReply::Message("1".to_string()));
+                }
+            } else if let Some(arg) = up.strip_prefix("CAL ") {
+                if matches!(self.cal_enabled_scope.as_deref(), Some("EXT" | "ALL")) {
+                    if let Ok(v) = arg.trim().parse::<f64>() {
+                        self.last_cal_value = Some(v);
+                    } else {
+                        self.errors
+                            .push_back((104, format!("Invalid CAL value: {}", arg.trim())));
+                    }
+                } else {
+                    self.errors.push_back((
+                        502,
+                        "External cal not enabled (ENBCAL EXT required)".to_string(),
+                    ));
+                }
             } else if up == "X?" || up == "RDG?" {
                 let base = source_val.unwrap_or(0.0);
                 let val = if self.input_terminal == "OFF" {
@@ -6282,6 +6346,10 @@ pub struct SimDatron1281State {
     pub input_terminal: String,
     pub guard_external: bool,
     pub selfcorr: bool,
+    pub cal_enabled_scope: Option<String>,
+    pub last_cal_value: Option<f64>,
+    pub selfcal_count: u32,
+    pub zero_count: u32,
     pub errors: VecDeque<(i32, String)>,
     pub rng: SimRng,
     pub(crate) tx_queue: VecDeque<SimReply>,
@@ -6299,6 +6367,10 @@ impl SimDatron1281State {
             input_terminal: "FRONT".to_string(),
             guard_external: false,
             selfcorr: true,
+            cal_enabled_scope: None,
+            last_cal_value: None,
+            selfcal_count: 0,
+            zero_count: 0,
             errors: VecDeque::new(),
             rng: SimRng::new(seed),
             tx_queue: VecDeque::new(),
@@ -6325,6 +6397,8 @@ impl SimDatron1281State {
                     .push_back(SimReply::Message("1,1,1,1,0,0,0".to_string()));
             } else if up == "*TST?" {
                 self.tx_queue.push_back(SimReply::Message("0".to_string()));
+            } else if up == "*OPC?" {
+                self.tx_queue.push_back(SimReply::Message("1".to_string()));
             } else if up == "*CLS" {
                 self.errors.clear();
             } else if up == "EXQ?" || up == "DDQ?" || up == "ERR?" {
@@ -6339,8 +6413,58 @@ impl SimDatron1281State {
                 self.input_terminal = arg.trim().to_string();
             } else if let Some(arg) = up.strip_prefix("GUARD ") {
                 self.guard_external = arg.trim() == "REM";
+            } else if up == "SELFCORR?" {
+                self.tx_queue.push_back(SimReply::Message(
+                    if self.selfcorr { "ON" } else { "OFF" }.to_string(),
+                ));
             } else if let Some(arg) = up.strip_prefix("SELFCORR ") {
                 self.selfcorr = arg.trim() == "ON" || arg.trim() == "1";
+            } else if let Some(arg) = up.strip_prefix("ENBCAL ") {
+                let scope = arg.split(',').next().unwrap_or("").trim();
+                if scope == "OFF" {
+                    self.cal_enabled_scope = None;
+                } else if matches!(scope, "SELF" | "EXT" | "ALL") {
+                    self.cal_enabled_scope = Some(scope.to_string());
+                } else {
+                    self.errors
+                        .push_back((102, format!("Invalid ENBCAL scope: {scope}")));
+                }
+            } else if up == "*CAL?" {
+                if matches!(self.cal_enabled_scope.as_deref(), Some("SELF" | "ALL")) {
+                    self.selfcal_count += 1;
+                    self.tx_queue.push_back(SimReply::Message("0".to_string()));
+                } else {
+                    self.errors.push_back((
+                        501,
+                        "Selfcal not enabled (ENBCAL SELF required)".to_string(),
+                    ));
+                    self.tx_queue.push_back(SimReply::Message("1".to_string()));
+                }
+            } else if up == "ZERO?" {
+                if matches!(self.cal_enabled_scope.as_deref(), Some("EXT" | "ALL")) {
+                    self.zero_count += 1;
+                    self.tx_queue.push_back(SimReply::Message("0".to_string()));
+                } else {
+                    self.errors.push_back((
+                        502,
+                        "External cal not enabled (ENBCAL EXT required)".to_string(),
+                    ));
+                    self.tx_queue.push_back(SimReply::Message("1".to_string()));
+                }
+            } else if let Some(arg) = up.strip_prefix("CAL ") {
+                if matches!(self.cal_enabled_scope.as_deref(), Some("EXT" | "ALL")) {
+                    if let Ok(v) = arg.trim().parse::<f64>() {
+                        self.last_cal_value = Some(v);
+                    } else {
+                        self.errors
+                            .push_back((104, format!("Invalid CAL value: {}", arg.trim())));
+                    }
+                } else {
+                    self.errors.push_back((
+                        502,
+                        "External cal not enabled (ENBCAL EXT required)".to_string(),
+                    ));
+                }
             } else if up == "X?" || up == "RDG?" {
                 let base = source_val.unwrap_or(0.0);
                 let val = if self.input_terminal == "OFF" {

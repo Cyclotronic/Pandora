@@ -677,6 +677,9 @@ pub enum WriteGateMode {
     /// Unlocked exclusively for HP/Agilent/Keysight 3458A external artifact adjustment
     /// (`CAL 0[,<code>]`, `CAL <10V>[,<code>]`, `CAL <10k>[,<code>]`, `CALSTR`).
     Meter3458AArtifactCalUnlocked,
+    /// Unlocked exclusively for Datron / Wavetek 1281 Service Manual Selfcal & External
+    /// Standard calibration (`ENBCAL SELF/EXT/OFF`, `*CAL?`, `ZERO?`, `CAL <value>`).
+    MeterDatron1281CalUnlocked,
     /// Unlocked exclusively for password-authorized HP 3458A `U132` CalRAM restore
     /// (`MREAD`, `MWRITE`, `JSR`) via the staged Settings-RAM + Level-7 NMI procedure.
     Meter3458ACalRamWriteUnlocked,

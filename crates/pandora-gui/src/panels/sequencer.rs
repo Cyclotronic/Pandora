@@ -316,20 +316,61 @@ fn custom_range_choices_for(
 pub struct SequencerPanel;
 
 impl SequencerPanel {
-    fn mode_badge_for(mode: OperationMode, is_datron: bool) -> &'static str {
+    fn mode_badge_for(
+        mode: OperationMode,
+        is_datron: bool,
+        dmm: pandora_core::PrimaryReferenceDmm,
+    ) -> &'static str {
+        if mode == OperationMode::ArtifactAdjustment3458A {
+            return match dmm {
+                pandora_core::PrimaryReferenceDmm::Hp3458A => "ADJUST 3458A • CAL 0 / 10V / 10K",
+                pandora_core::PrimaryReferenceDmm::Datron1281 => {
+                    "ADJUST 1281 • ZERO / 10V / OHMS / *CAL?"
+                }
+                _ => "ADJUST DMM • ACTIVE REF",
+            };
+        }
         if !is_datron {
-            return mode.badge();
+            return match mode {
+                OperationMode::BasicCalibration => match dmm {
+                    pandora_core::PrimaryReferenceDmm::Hp3458A => "VERIFY • 3458A STD",
+                    pandora_core::PrimaryReferenceDmm::Datron1281 => "VERIFY • 1281 STD",
+                    pandora_core::PrimaryReferenceDmm::Datron1271 => "VERIFY • 1271 STD",
+                    pandora_core::PrimaryReferenceDmm::Fluke8508a => "VERIFY • 8508A STD",
+                    _ => "VERIFY • REF DMM",
+                },
+                _ => mode.badge(),
+            };
         }
         match mode {
-            OperationMode::BasicCalibration => "CALIBRATE • 3458A STD",
+            OperationMode::BasicCalibration => match dmm {
+                pandora_core::PrimaryReferenceDmm::Hp3458A => "CALIBRATE • 3458A STD",
+                pandora_core::PrimaryReferenceDmm::Datron1281 => "CALIBRATE • 1281 STD",
+                pandora_core::PrimaryReferenceDmm::Datron1271 => "CALIBRATE • 1271 STD",
+                pandora_core::PrimaryReferenceDmm::Fluke8508a => "CALIBRATE • 8508A STD",
+                _ => "CALIBRATE • REF DMM",
+            },
             OperationMode::ExtendedCalibration => "CALIBRATE • 752A / 5790A / SHUNTS",
             OperationMode::ArtifactAdjustment57xx => "ADJUST 4708/4808 • W1 / C2",
             OperationMode::FullRangeAdjustment57xx => "ADJUST • SEC 8 AUTOCAL",
-            OperationMode::ArtifactAdjustment3458A => "ADJUST 3458A • CAL 0 / 10V / 10K",
+            OperationMode::ArtifactAdjustment3458A => "ADJUST DMM",
         }
     }
 
-    fn mode_title_for(mode: OperationMode, is_datron: bool) -> &'static str {
+    fn mode_title_for(
+        mode: OperationMode,
+        is_datron: bool,
+        dmm: pandora_core::PrimaryReferenceDmm,
+    ) -> &'static str {
+        if mode == OperationMode::ArtifactAdjustment3458A {
+            return match dmm {
+                pandora_core::PrimaryReferenceDmm::Hp3458A => "Artifact adjustment for 3458A",
+                pandora_core::PrimaryReferenceDmm::Datron1281 => {
+                    "External & Selfcal Adjustment for Datron 1281"
+                }
+                _ => "Reference DMM Adjustment",
+            };
+        }
         if !is_datron {
             return mode.title();
         }
@@ -338,25 +379,40 @@ impl SequencerPanel {
             OperationMode::ExtendedCalibration => "Extended Calibration",
             OperationMode::ArtifactAdjustment57xx => "Master Ref & Zero for 4708/4808",
             OperationMode::FullRangeAdjustment57xx => "Section 8 Autocal for 4708/4808",
-            OperationMode::ArtifactAdjustment3458A => "Artifact adjustment for 3458A",
+            OperationMode::ArtifactAdjustment3458A => "Reference DMM Adjustment",
         }
     }
 
-    fn mode_summary_for(mode: OperationMode, is_datron: bool) -> &'static str {
+    fn mode_summary_for(
+        mode: OperationMode,
+        is_datron: bool,
+        dmm: pandora_core::PrimaryReferenceDmm,
+    ) -> &'static str {
+        if mode == OperationMode::ArtifactAdjustment3458A {
+            return match dmm {
+                pandora_core::PrimaryReferenceDmm::Hp3458A => mode.summary(),
+                pandora_core::PrimaryReferenceDmm::Datron1281 => {
+                    "Datron 1281 Service Manual adjustment: captures pre-adjustment snapshot, verifies rear CAL ENABLE key & ENBCAL passnumber, runs guided 4-wire ZERO?, 10 V DC, 10 kΩ (plus optional decade Ohms / ACV / DCI / ACI) external standards, internal Selfcal (*CAL?), SELFCORR ON, and re-locks ENBCAL OFF."
+                }
+                _ => {
+                    "Automated external DMM adjustment is currently supported for HP 3458A and Datron 1281. Select either meter in 1. Bench Connection."
+                }
+            };
+        }
         if !is_datron {
             return match mode {
                 OperationMode::ArtifactAdjustment57xx => {
                     "Runs 5700/5720/5730A internal ZERO + external artifact adjustment (Fluke 732B 10 V, 742A-1 1 Ω, 742A-10k 10 kΩ). Captures mandatory EEPROM backup first and stops for approval before CAL_STORE."
                 }
                 OperationMode::FullRangeAdjustment57xx => {
-                    "Runs internal ZERO + closed-loop range-by-range adjustment against a calibrated HP 3458A (`CAL_RNG` + `STORE`). Take an EEPROM backup in 8. Service & Backups before running."
+                    "Runs internal ZERO + closed-loop range-by-range adjustment against the active reference DMM (`CAL_RNG` + `STORE`). Take an EEPROM backup in 8. Service & Backups before running."
                 }
                 _ => mode.summary(),
             };
         }
         match mode {
             OperationMode::BasicCalibration => {
-                "Calibrates (verifies without NVM writes) Datron 4708 / 4808 Section 7 output ranges (RS1/RS2/RS3) against a reference HP 3458A. Read-only."
+                "Calibrates (verifies without NVM writes) Datron 4708 / 4808 Section 7 output ranges (RS1/RS2/RS3) against the active reference DMM. Read-only."
             }
             OperationMode::ExtendedCalibration => {
                 "Calibrates (verifies without NVM writes) Datron 4708 / 4808 ranges using external transfer standards (752A divider, 5790A ACV, precision shunts). Read-only."
@@ -377,6 +433,7 @@ impl SequencerPanel {
         selected: bool,
         mode: OperationMode,
         is_datron: bool,
+        dmm: pandora_core::PrimaryReferenceDmm,
     ) -> bool {
         let fill = if selected {
             pal.accent_soft_bg
@@ -409,7 +466,7 @@ impl SequencerPanel {
                 ui.horizontal_wrapped(|ui| {
                     draw_pill(
                         ui,
-                        Self::mode_badge_for(mode, is_datron),
+                        Self::mode_badge_for(mode, is_datron, dmm),
                         badge_fg,
                         badge_bg,
                     );
@@ -417,7 +474,7 @@ impl SequencerPanel {
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new(Self::mode_title_for(mode, is_datron))
+                        RichText::new(Self::mode_title_for(mode, is_datron, dmm))
                             .size(13.8)
                             .strong()
                             .color(if selected {
@@ -600,13 +657,28 @@ impl SequencerPanel {
                             "Start 57xx Range Adjustment"
                         }
                         (OperationMode::ArtifactAdjustment3458A, _) => {
-                            "Start 3458A Artifact Adjustment"
+                            match app.config.primary_dmm {
+                                pandora_core::PrimaryReferenceDmm::Hp3458A => {
+                                    "Start 3458A Artifact Adjustment"
+                                }
+                                pandora_core::PrimaryReferenceDmm::Datron1281 => {
+                                    "Start Datron 1281 Adjustment"
+                                }
+                                _ => "Start DMM Adjustment",
+                            }
                         }
                     }
                 };
+                let dmm_adj_supported = app.config.operation_mode
+                    != OperationMode::ArtifactAdjustment3458A
+                    || matches!(
+                        app.config.primary_dmm,
+                        pandora_core::PrimaryReferenceDmm::Hp3458A
+                            | pandora_core::PrimaryReferenceDmm::Datron1281
+                    );
                 let can_start = !is_running
                     && app.service_op_progress.is_none()
-                    && (!for_adjustments || app.config.adjustments_unlocked);
+                    && (!for_adjustments || (app.config.adjustments_unlocked && dmm_adj_supported));
                 let start_fill = if for_adjustments {
                     Color32::from_rgb(217, 119, 6)
                 } else {
@@ -624,6 +696,8 @@ impl SequencerPanel {
                 let start_resp = ui.add_enabled(can_start, start_btn).on_disabled_hover_text(
                     if for_adjustments && !app.config.adjustments_unlocked {
                         "Locked: enter the Adjustment Unlock Password above to enable NVM adjustment runs"
+                    } else if for_adjustments && !dmm_adj_supported {
+                        "Automated external DMM adjustment is currently supported for HP 3458A and Datron 1281"
                     } else {
                         "Wait for the active run or service operation to finish"
                     },
@@ -1390,7 +1464,14 @@ impl SequencerPanel {
                         .enumerate()
                         {
                             let selected = app.config.operation_mode == mode;
-                            if Self::show_mode_card(&mut cols[idx], pal, selected, mode, is_datron)
+                            if Self::show_mode_card(
+                                &mut cols[idx],
+                                pal,
+                                selected,
+                                mode,
+                                is_datron,
+                                app.config.primary_dmm,
+                            )
                             {
                                 app.apply_operation_mode(mode);
                             }
@@ -1398,7 +1479,11 @@ impl SequencerPanel {
                     });
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new(Self::mode_summary_for(app.config.operation_mode, is_datron))
+                        RichText::new(Self::mode_summary_for(
+                            app.config.operation_mode,
+                            is_datron,
+                            app.config.primary_dmm,
+                        ))
                             .size(12.5)
                             .color(pal.text_secondary),
                     );
@@ -4731,7 +4816,14 @@ impl SequencerPanel {
                         .enumerate()
                         {
                             let selected = app.config.operation_mode == mode;
-                            if Self::show_mode_card(&mut cols[idx], pal, selected, mode, is_datron)
+                            if Self::show_mode_card(
+                                &mut cols[idx],
+                                pal,
+                                selected,
+                                mode,
+                                is_datron,
+                                app.config.primary_dmm,
+                            )
                             {
                                 app.apply_operation_mode(mode);
                                 if !app.simulated_adjustment_steps.is_empty() {
@@ -4744,7 +4836,11 @@ impl SequencerPanel {
                     });
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new(Self::mode_summary_for(app.config.operation_mode, is_datron))
+                        RichText::new(Self::mode_summary_for(
+                            app.config.operation_mode,
+                            is_datron,
+                            app.config.primary_dmm,
+                        ))
                             .size(12.5)
                             .color(pal.text_secondary),
                     );
@@ -4870,125 +4966,404 @@ impl SequencerPanel {
                             }
                         });
 
-                        // Right Card: HP 3458A Artifact Adjustment Setup
+                        // Right Card: Active Reference DMM Adjustment Setup
                         card_frame(pal).show(&mut cols[cols_n - 1], |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(
-                                RichText::new("HP 3458A Artifact Adjustment Setup")
-                                    .size(16.0)
-                                    .strong(),
-                            );
-                            ui.label(
-                                RichText::new(
-                                    "HP 3458A Calibration Manual external standards: 4-wire zero short (CAL 0), 10 V DC reference, and 10 kΩ standard.",
-                                )
-                                .size(12.2)
-                                .color(pal.text_muted),
-                            );
-                            ui.add_space(8.0);
-                            ui.checkbox(
-                                &mut app.config.artifact_3458a.cal_zero_front,
-                                "Front Terminals 4-Wire Low-Thermal Short (TERM FRONT; CAL 0)",
-                            );
-                            ui.checkbox(
-                                &mut app.config.artifact_3458a.cal_zero_rear,
-                                "Rear Terminals 4-Wire Low-Thermal Short (TERM REAR; CAL 0)",
-                            );
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.checkbox(
-                                    &mut app.config.artifact_3458a.cal_10v_enabled,
-                                    "10 V DC External Reference (CAL 10):",
-                                );
-                                ui.add_enabled(
-                                    app.config.artifact_3458a.cal_10v_enabled,
-                                    egui::DragValue::new(&mut app.config.artifact_3458a.exact_10v)
-                                        .speed(1e-6)
-                                        .range(crate::limits::ARTIFACT_10V_MIN..=crate::limits::ARTIFACT_10V_MAX)
-                                        .fixed_decimals(7)
-                                        .suffix(" V"),
-                                );
-                            });
-                            ui.horizontal(|ui| {
-                                ui.checkbox(
-                                    &mut app.config.artifact_3458a.cal_10k_enabled,
-                                    "10000 Ω Resistance External Reference (CAL 10000):",
-                                );
-                                ui.add_enabled(
-                                    app.config.artifact_3458a.cal_10k_enabled,
-                                    egui::DragValue::new(
-                                        &mut app.config.artifact_3458a.exact_10k_ohm,
+                            match app.config.primary_dmm {
+                                pandora_core::PrimaryReferenceDmm::Datron1281 => {
+                                    ui.label(
+                                        RichText::new(
+                                            "Datron 1281 Adjustment Setup (Service Manual)",
+                                        )
+                                        .size(16.0)
+                                        .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(
+                                            "Requires rear-panel CAL ENABLE key = ENABLE and ENBCAL passnumber. Supports Selfcal (*CAL?), 4-wire ZERO?, and certified 10 V / Ohms / ACV / Current standards.",
+                                        )
+                                        .size(12.2)
+                                        .color(pal.text_muted),
+                                    );
+                                    ui.add_space(8.0);
+                                    let d1281 = &mut app.config.artifact_datron1281;
+                                    egui::Grid::new("adj_1281_sec_grid")
+                                        .num_columns(2)
+                                        .spacing([10.0, 6.0])
+                                        .show(ui, |ui| {
+                                            ui.label("1281 ENBCAL Passnumber:");
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut d1281.passnumber)
+                                                    .hint_text("1281 (factory default)")
+                                                    .desired_width(140.0),
+                                            );
+                                            ui.end_row();
+                                            ui.label("Calibration Audit Note:");
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut d1281.cal_notes_stamp,
+                                                )
+                                                .hint_text("e.g. 2026-12-28 732B / 742A-10k")
+                                                .desired_width(210.0),
+                                            );
+                                            ui.end_row();
+                                        });
+                                    ui.add_space(6.0);
+                                    ui.checkbox(
+                                        &mut d1281.run_selfcal_before,
+                                        "Run Pre-Adjustment Selfcal (*CAL?) before external steps",
+                                    );
+                                    ui.checkbox(
+                                        &mut d1281.zero_front,
+                                        "Front Terminals 4-Wire Low-Thermal Short (INPUT FRONT; ZERO?)",
+                                    );
+                                    ui.checkbox(
+                                        &mut d1281.zero_rear_ch_a,
+                                        "Rear Channel A 4-Wire Short (INPUT CH_A; ZERO? — Opt 40)",
+                                    );
+                                    ui.checkbox(
+                                        &mut d1281.zero_rear_ch_b,
+                                        "Rear Channel B 4-Wire Short (INPUT CH_B; ZERO? — Opt 40)",
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(
+                                            &mut d1281.cal_10v_enabled,
+                                            "10 V DC External Reference (DCV 10; CAL):",
+                                        );
+                                        ui.add_enabled(
+                                            d1281.cal_10v_enabled,
+                                            egui::DragValue::new(&mut d1281.exact_10v)
+                                                .speed(1e-6)
+                                                .range(
+                                                    crate::limits::ARTIFACT_10V_MIN
+                                                        ..=crate::limits::ARTIFACT_10V_MAX,
+                                                )
+                                                .fixed_decimals(7)
+                                                .suffix(" V"),
+                                        );
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(
+                                            &mut d1281.cal_10k_enabled,
+                                            "10 kΩ Resistance Standard (OHMS 10000,FWR; CAL):",
+                                        );
+                                        ui.add_enabled(
+                                            d1281.cal_10k_enabled,
+                                            egui::DragValue::new(&mut d1281.exact_10k_ohm)
+                                                .speed(1e-3)
+                                                .range(
+                                                    crate::limits::ARTIFACT_10K_OHM_MIN
+                                                        ..=crate::limits::ARTIFACT_10K_OHM_MAX,
+                                                )
+                                                .fixed_decimals(4)
+                                                .suffix(" Ω"),
+                                        );
+                                    });
+                                    ui.add_space(4.0);
+                                    egui::CollapsingHeader::new(
+                                        "Optional Decade Resistance & ACV / DCI / ACI Standards",
                                     )
-                                    .speed(1e-3)
-                                    .range(crate::limits::ARTIFACT_10K_OHM_MIN..=crate::limits::ARTIFACT_10K_OHM_MAX)
-                                    .fixed_decimals(4)
-                                    .suffix(" Ω"),
-                                );
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                let en_10k = app.config.artifact_3458a.cal_10k_enabled;
-                                let ocomp_on = app.config.artifact_3458a.cal_10k_ocomp_on;
-                                let lbl = if ocomp_on { "OCOMP ON" } else { "OCOMP OFF" };
-                                if ui.add_enabled(en_10k, egui::Button::new(lbl)).clicked() {
-                                    app.config.artifact_3458a.cal_10k_ocomp_on = !ocomp_on;
+                                    .default_open(false)
+                                    .show(ui, |ui| {
+                                        egui::Grid::new("adj_1281_opt_std_grid")
+                                            .num_columns(3)
+                                            .spacing([10.0, 6.0])
+                                            .show(ui, |ui| {
+                                                ui.checkbox(&mut d1281.cal_10_ohm_enabled, "10 Ω:");
+                                                ui.add_enabled(
+                                                    d1281.cal_10_ohm_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_10_ohm)
+                                                        .speed(1e-5)
+                                                        .range(9.0..=11.0)
+                                                        .fixed_decimals(6)
+                                                        .suffix(" Ω"),
+                                                );
+                                                ui.label("OHMS 10,FWR");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_100_ohm_enabled, "100 Ω:");
+                                                ui.add_enabled(
+                                                    d1281.cal_100_ohm_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_100_ohm)
+                                                        .speed(1e-4)
+                                                        .range(90.0..=110.0)
+                                                        .fixed_decimals(5)
+                                                        .suffix(" Ω"),
+                                                );
+                                                ui.label("OHMS 100,FWR");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_1k_ohm_enabled, "1 kΩ:");
+                                                ui.add_enabled(
+                                                    d1281.cal_1k_ohm_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_1k_ohm)
+                                                        .speed(1e-3)
+                                                        .range(900.0..=1_100.0)
+                                                        .fixed_decimals(4)
+                                                        .suffix(" Ω"),
+                                                );
+                                                ui.label("OHMS 1000,FWR");
+                                                ui.end_row();
+
+                                                ui.checkbox(
+                                                    &mut d1281.cal_100k_ohm_enabled,
+                                                    "100 kΩ:",
+                                                );
+                                                ui.add_enabled(
+                                                    d1281.cal_100k_ohm_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_100k_ohm)
+                                                        .speed(1e-2)
+                                                        .range(90_000.0..=110_000.0)
+                                                        .fixed_decimals(2)
+                                                        .suffix(" Ω"),
+                                                );
+                                                ui.label("OHMS 100000,FWR");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_1m_ohm_enabled, "1 MΩ:");
+                                                ui.add_enabled(
+                                                    d1281.cal_1m_ohm_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_1m_ohm)
+                                                        .speed(0.1)
+                                                        .range(900_000.0..=1_100_000.0)
+                                                        .fixed_decimals(1)
+                                                        .suffix(" Ω"),
+                                                );
+                                                ui.label("OHMS 1E6,FWR");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut d1281.cal_10m_ohm_enabled, "10 MΩ:");
+                                                ui.add_enabled(
+                                                    d1281.cal_10m_ohm_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_10m_ohm)
+                                                        .speed(1.0)
+                                                        .range(9_000_000.0..=11_000_000.0)
+                                                        .fixed_decimals(1)
+                                                        .suffix(" Ω"),
+                                                );
+                                                ui.label("HI_OHMS 1E7");
+                                                ui.end_row();
+
+                                                ui.checkbox(
+                                                    &mut d1281.cal_acv_10v_enabled,
+                                                    "ACV 10 V:",
+                                                );
+                                                ui.add_enabled(
+                                                    d1281.cal_acv_10v_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_acv_10v)
+                                                        .speed(1e-5)
+                                                        .range(9.0..=11.0)
+                                                        .fixed_decimals(6)
+                                                        .suffix(" V"),
+                                                );
+                                                ui.add_enabled(
+                                                    d1281.cal_acv_10v_enabled,
+                                                    egui::DragValue::new(&mut d1281.acv_10v_freq_hz)
+                                                        .speed(10.0)
+                                                        .range(10.0..=100_000.0)
+                                                        .fixed_decimals(1)
+                                                        .suffix(" Hz"),
+                                                );
+                                                ui.end_row();
+
+                                                ui.checkbox(
+                                                    &mut d1281.cal_dci_10ma_enabled,
+                                                    "DCI 10 mA:",
+                                                );
+                                                ui.add_enabled(
+                                                    d1281.cal_dci_10ma_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_dci_10ma)
+                                                        .speed(1e-7)
+                                                        .range(0.009..=0.011)
+                                                        .fixed_decimals(8)
+                                                        .suffix(" A"),
+                                                );
+                                                ui.label("DCI 0.01");
+                                                ui.end_row();
+
+                                                ui.checkbox(
+                                                    &mut d1281.cal_aci_10ma_enabled,
+                                                    "ACI 10 mA:",
+                                                );
+                                                ui.add_enabled(
+                                                    d1281.cal_aci_10ma_enabled,
+                                                    egui::DragValue::new(&mut d1281.exact_aci_10ma)
+                                                        .speed(1e-7)
+                                                        .range(0.009..=0.011)
+                                                        .fixed_decimals(8)
+                                                        .suffix(" A"),
+                                                );
+                                                ui.add_enabled(
+                                                    d1281.cal_aci_10ma_enabled,
+                                                    egui::DragValue::new(
+                                                        &mut d1281.aci_10ma_freq_hz,
+                                                    )
+                                                    .speed(10.0)
+                                                    .range(10.0..=10_000.0)
+                                                    .fixed_decimals(1)
+                                                    .suffix(" Hz"),
+                                                );
+                                                ui.end_row();
+                                            });
+                                    });
+                                    ui.add_space(6.0);
+                                    ui.checkbox(
+                                        &mut d1281.run_selfcal_after,
+                                        "Run Post-Adjustment Internal Selfcal (*CAL?) after external steps",
+                                    );
+                                    ui.checkbox(
+                                        &mut d1281.enable_selfcorr_after,
+                                        "Enable Selfcal Corrections (SELFCORR ON) & re-lock ENBCAL OFF",
+                                    );
                                 }
-                                ui.label("DELAY:");
-                                ui.add_enabled(
-                                    en_10k,
-                                    egui::DragValue::new(
-                                        &mut app.config.artifact_3458a.cal_10k_delay_secs,
-                                    )
-                                    .speed(0.05)
-                                    .range(0.0..=600.0)
-                                    .fixed_decimals(2)
-                                    .suffix(" s"),
-                                );
-                            });
-                            ui.add_space(4.0);
-                            ui.checkbox(
-                                &mut app.config.artifact_3458a.scal_freq_1e5_enabled,
-                                "SCAL Line A: Freq (3 V @ 100 kHz -> SCAL 1E5)",
-                            );
-                            ui.checkbox(
-                                &mut app.config.artifact_3458a.scal_10v_enabled,
-                                "SCAL Lines B-D: 10 V AC (3 V @ 100k/2M/8M -> SCAL 10)",
-                            );
-                            ui.checkbox(
-                                &mut app.config.artifact_3458a.scal_1v_enabled,
-                                "SCAL Lines E-F: 1 V AC (1 V @ 100k/8M -> SCAL 1)",
-                            );
-                            ui.checkbox(
-                                &mut app.config.artifact_3458a.scal_100mv_enabled,
-                                "SCAL Lines G-H: 100 mV AC (100 mV @ 100k/8M -> SCAL .1)",
-                            );
-                            ui.add_space(6.0);
-                            ui.checkbox(
-                                &mut app.config.artifact_3458a.run_acal_all_after,
-                                "Run ACAL ALL after external artifact steps (~12-15 min on hardware)",
-                            );
-                            egui::Grid::new("adj_3458a_sec_grid")
-                                .num_columns(2)
-                                .spacing([10.0, 6.0])
-                                .show(ui, |ui| {
-                                    ui.label("3458A Security Code:");
-                                    ui.add(
-                                        egui::TextEdit::singleline(
-                                            &mut app.config.artifact_3458a.security_code,
-                                        )
-                                        .hint_text("3458 (blank if unsecured)")
-                                        .desired_width(140.0),
+                                pandora_core::PrimaryReferenceDmm::Hp3458A => {
+                                    ui.label(
+                                        RichText::new("HP 3458A Artifact Adjustment Setup")
+                                            .size(16.0)
+                                            .strong(),
                                     );
-                                    ui.end_row();
-                                    ui.label("Optional CALSTR Stamp:");
-                                    ui.add(
-                                        egui::TextEdit::singleline(
-                                            &mut app.config.artifact_3458a.calstr_stamp,
+                                    ui.label(
+                                        RichText::new(
+                                            "HP 3458A Calibration Manual external standards: 4-wire zero short (CAL 0), 10 V DC reference, and 10 kΩ standard.",
                                         )
-                                        .hint_text("e.g. 2026-12-11 732B/742A")
-                                        .desired_width(210.0),
+                                        .size(12.2)
+                                        .color(pal.text_muted),
                                     );
-                                    ui.end_row();
-                                });
+                                    ui.add_space(8.0);
+                                    ui.checkbox(
+                                        &mut app.config.artifact_3458a.cal_zero_front,
+                                        "Front Terminals 4-Wire Low-Thermal Short (TERM FRONT; CAL 0)",
+                                    );
+                                    ui.checkbox(
+                                        &mut app.config.artifact_3458a.cal_zero_rear,
+                                        "Rear Terminals 4-Wire Low-Thermal Short (TERM REAR; CAL 0)",
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(
+                                            &mut app.config.artifact_3458a.cal_10v_enabled,
+                                            "10 V DC External Reference (CAL 10):",
+                                        );
+                                        ui.add_enabled(
+                                            app.config.artifact_3458a.cal_10v_enabled,
+                                            egui::DragValue::new(
+                                                &mut app.config.artifact_3458a.exact_10v,
+                                            )
+                                            .speed(1e-6)
+                                            .range(
+                                                crate::limits::ARTIFACT_10V_MIN
+                                                    ..=crate::limits::ARTIFACT_10V_MAX,
+                                            )
+                                            .fixed_decimals(7)
+                                            .suffix(" V"),
+                                        );
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(
+                                            &mut app.config.artifact_3458a.cal_10k_enabled,
+                                            "10000 Ω Resistance External Reference (CAL 10000):",
+                                        );
+                                        ui.add_enabled(
+                                            app.config.artifact_3458a.cal_10k_enabled,
+                                            egui::DragValue::new(
+                                                &mut app.config.artifact_3458a.exact_10k_ohm,
+                                            )
+                                            .speed(1e-3)
+                                            .range(
+                                                crate::limits::ARTIFACT_10K_OHM_MIN
+                                                    ..=crate::limits::ARTIFACT_10K_OHM_MAX,
+                                            )
+                                            .fixed_decimals(4)
+                                            .suffix(" Ω"),
+                                        );
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        let en_10k = app.config.artifact_3458a.cal_10k_enabled;
+                                        let ocomp_on = app.config.artifact_3458a.cal_10k_ocomp_on;
+                                        let lbl = if ocomp_on { "OCOMP ON" } else { "OCOMP OFF" };
+                                        if ui.add_enabled(en_10k, egui::Button::new(lbl)).clicked()
+                                        {
+                                            app.config.artifact_3458a.cal_10k_ocomp_on = !ocomp_on;
+                                        }
+                                        ui.label("DELAY:");
+                                        ui.add_enabled(
+                                            en_10k,
+                                            egui::DragValue::new(
+                                                &mut app.config.artifact_3458a.cal_10k_delay_secs,
+                                            )
+                                            .speed(0.05)
+                                            .range(0.0..=600.0)
+                                            .fixed_decimals(2)
+                                            .suffix(" s"),
+                                        );
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.checkbox(
+                                        &mut app.config.artifact_3458a.scal_freq_1e5_enabled,
+                                        "SCAL Line A: Freq (3 V @ 100 kHz -> SCAL 1E5)",
+                                    );
+                                    ui.checkbox(
+                                        &mut app.config.artifact_3458a.scal_10v_enabled,
+                                        "SCAL Lines B-D: 10 V AC (3 V @ 100k/2M/8M -> SCAL 10)",
+                                    );
+                                    ui.checkbox(
+                                        &mut app.config.artifact_3458a.scal_1v_enabled,
+                                        "SCAL Lines E-F: 1 V AC (1 V @ 100k/8M -> SCAL 1)",
+                                    );
+                                    ui.checkbox(
+                                        &mut app.config.artifact_3458a.scal_100mv_enabled,
+                                        "SCAL Lines G-H: 100 mV AC (100 mV @ 100k/8M -> SCAL .1)",
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.checkbox(
+                                        &mut app.config.artifact_3458a.run_acal_all_after,
+                                        "Run ACAL ALL after external artifact steps (~12-15 min on hardware)",
+                                    );
+                                    egui::Grid::new("adj_3458a_sec_grid")
+                                        .num_columns(2)
+                                        .spacing([10.0, 6.0])
+                                        .show(ui, |ui| {
+                                            ui.label("3458A Security Code:");
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut app.config.artifact_3458a.security_code,
+                                                )
+                                                .hint_text("3458 (blank if unsecured)")
+                                                .desired_width(140.0),
+                                            );
+                                            ui.end_row();
+                                            ui.label("Optional CALSTR Stamp:");
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut app.config.artifact_3458a.calstr_stamp,
+                                                )
+                                                .hint_text("e.g. 2026-12-11 732B/742A")
+                                                .desired_width(210.0),
+                                            );
+                                            ui.end_row();
+                                        });
+                                }
+                                other => {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} Adjustment Setup",
+                                            other.label()
+                                        ))
+                                        .size(16.0)
+                                        .strong(),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Automated external DMM adjustment is currently implemented for HP 3458A and Datron 1281. {} can be used as a reference DMM for calibrator verification and adjustment, while its own external adjustment remains manual.",
+                                            other.label()
+                                        ))
+                                        .size(12.5)
+                                        .color(pal.text_secondary),
+                                    );
+                                }
+                            }
                         });
                     });
                 });
@@ -5049,7 +5424,11 @@ impl SequencerPanel {
                         format!(
                             "Generated dry-run adjustment protocol preview ({} steps) for {}.",
                             app.simulated_adjustment_steps.len(),
-                            Self::mode_title_for(app.config.operation_mode, is_datron)
+                            Self::mode_title_for(
+                                app.config.operation_mode,
+                                is_datron,
+                                app.config.primary_dmm
+                            )
                         ),
                     );
                 }
@@ -5616,7 +5995,7 @@ impl SequencerPanel {
         let _ = writeln!(
             out,
             "Procedure Mode   : {}",
-            Self::mode_title_for(cfg.operation_mode, is_datron)
+            Self::mode_title_for(cfg.operation_mode, is_datron, cfg.primary_dmm)
         );
         let _ = writeln!(
             out,

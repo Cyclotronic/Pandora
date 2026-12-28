@@ -4,6 +4,19 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.18] - 2026-12-28
+
+### Added
+- **Datron 1281 Service Manual Adjustment Workflow (`pandora-transport`, `pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added dedicated transport write-gate `WriteGateMode::MeterDatron1281CalUnlocked` permitting only validated Datron 1281 calibration commands (`ENBCAL SELF|EXT|ALL|OFF`, `*CAL?`, `ZERO?`, bounded `CAL <value>`, input/guard routing, and `SELFCORR`), while blocking calibration writes in `ReadOnly` and `VerificationOutput` modes.
+  - Added `Datron1281Driver` calibration methods (`enable_calibration`, `disable_calibration`, `run_selfcal`, `run_external_zero`, and `run_external_standard_cal`) plus full Datron 1281 calibration command simulation in `SimDatron1281State`.
+  - Added `ArtifactDatron1281Config` and `run_datron1281_artifact_adjustment` in `pandora-core` supporting pre-adjustment `*TST?` + snapshot backup, rear-panel `CAL ENABLE` verification gate, optional pre/post-adjustment internal Selfcal (`*CAL?`), guided 4-wire `ZERO?` shorts (`Front`, `Rear Ch A`, `Rear Ch B`), certified `10 V DC` and `10 kΩ` primary standards, optional decade resistance standards (`10 Ω` through `10 MΩ`) and `ACV` / `DCI` / `ACI` external standards, `SELFCORR ON`, and unconditional `ENBCAL OFF` re-locking + safe `1000 V` parking on completion or abort.
+  - Added Datron 1281 dry-run protocol generation in `simulate_adjustment_plan` and illustrated Datron 1281 wiring schematics in operator confirmation modals.
+
+### Fixed
+- **Active Reference DMM Adaptation in `5. Adjustments` (`pandora-gui`)**:
+  - Replaced hardcoded `"Adjust 3458A"` procedure card badges, titles, summaries, run-control start button labels, and right-hand setup panels with dynamic active-DMM rendering so selecting **Datron 1281** displays **External & Selfcal Adjustment for Datron 1281** and its Service Manual settings card, selecting **HP 3458A** displays **HP 3458A Artifact Adjustment Setup**, and other reference DMMs display an accurate status card.
+
 ## [0.7.17] - 2026-12-28
 
 ### Added

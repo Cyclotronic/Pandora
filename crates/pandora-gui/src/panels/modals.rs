@@ -338,12 +338,23 @@ pub(crate) fn draw_wiring_diagram(
             | WiringGroup::Meter3458AArtifact10V
             | WiringGroup::Meter3458AArtifact10k
             | WiringGroup::Meter3458AAcScal
+            | WiringGroup::MeterDatron1281ZeroShort { .. }
+            | WiringGroup::MeterDatron1281Artifact10V
+            | WiringGroup::MeterDatron1281ArtifactOhms
+            | WiringGroup::MeterDatron1281ExternalSource
     );
     let left_title = match group {
-        WiringGroup::Meter3458AZeroShort { .. } => "4-WIRE LOW-THERMAL SHORT",
-        WiringGroup::Meter3458AArtifact10V => "FLUKE 732B / 732C 10 V",
-        WiringGroup::Meter3458AArtifact10k => "742A-10k / ESI SR104",
+        WiringGroup::Meter3458AZeroShort { .. } | WiringGroup::MeterDatron1281ZeroShort { .. } => {
+            "4-WIRE LOW-THERMAL SHORT"
+        }
+        WiringGroup::Meter3458AArtifact10V | WiringGroup::MeterDatron1281Artifact10V => {
+            "FLUKE 732B / 732C 10 V"
+        }
+        WiringGroup::Meter3458AArtifact10k | WiringGroup::MeterDatron1281ArtifactOhms => {
+            "CERTIFIED RESISTOR STD"
+        }
         WiringGroup::Meter3458AAcScal => "RF SYNTH + 50 Ω LOAD",
+        WiringGroup::MeterDatron1281ExternalSource => "CERTIFIED ACV / CURRENT STD",
         _ => "FLUKE 5700 / 5720 / 5730A",
     };
 
@@ -533,6 +544,30 @@ pub(crate) fn draw_wiring_diagram(
             WiringGroup::Meter3458AAcScal => (
                 "HP 3458A FRONT".into(),
                 "SCAL • 50 Ω BNC • GUARD TO LO".into(),
+            ),
+            WiringGroup::MeterDatron1281ZeroShort { channel: 0 } => (
+                "DATRON 1281 FRONT".into(),
+                "ZERO? • 4W SHORTING PLUG".into(),
+            ),
+            WiringGroup::MeterDatron1281ZeroShort { channel: 1 } => (
+                "DATRON 1281 REAR CH A".into(),
+                "ZERO? • REAR CH A 4W SHORT".into(),
+            ),
+            WiringGroup::MeterDatron1281ZeroShort { .. } => (
+                "DATRON 1281 REAR CH B".into(),
+                "ZERO? • REAR CH B 4W SHORT".into(),
+            ),
+            WiringGroup::MeterDatron1281Artifact10V => (
+                "DATRON 1281 FRONT".into(),
+                "CAL 10V • LOW-THERMAL LEADS".into(),
+            ),
+            WiringGroup::MeterDatron1281ArtifactOhms => (
+                "DATRON 1281 FRONT".into(),
+                "CAL OHMS • 4W KELVIN + GUARD".into(),
+            ),
+            WiringGroup::MeterDatron1281ExternalSource => (
+                "DATRON 1281 FRONT".into(),
+                "CAL ACV / CURRENT STANDARD".into(),
             ),
         };
 
@@ -1169,7 +1204,7 @@ pub(crate) fn draw_wiring_diagram(
                     false,
                 );
             }
-            WiringGroup::Meter3458AAcScal => {
+            WiringGroup::Meter3458AAcScal | WiringGroup::MeterDatron1281ExternalSource => {
                 let (r_hi, r_lo, _, _, _, _) = draw_dmm_3458a_posts(
                     &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
                     false,
@@ -1178,6 +1213,48 @@ pub(crate) fn draw_wiring_diagram(
                 draw_lead_channel(&painter, l_out_lo, r_lo, gap_c1, col_lo);
                 draw_dmm_3458a_posts(
                     &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                    false,
+                );
+            }
+            WiringGroup::MeterDatron1281ZeroShort { .. } => {
+                let (r_hi, r_lo, _, r_shi, r_slo, _) = draw_dmm_3458a_posts(
+                    &painter, right_box, col_grd, col_grd, col_dim, col_grd, col_grd, col_dim,
+                    true, false,
+                );
+                draw_lead_channel(&painter, l_out_hi, r_hi, gap_c1, col_grd);
+                draw_lead_channel(&painter, l_out_lo, r_lo, gap_c1, col_grd);
+                draw_lead_channel(&painter, l_sns_hi, r_shi, gap_c2, col_grd);
+                draw_lead_channel(&painter, l_sns_lo, r_slo, gap_c2, col_grd);
+                draw_dmm_3458a_posts(
+                    &painter, right_box, col_grd, col_grd, col_dim, col_grd, col_grd, col_dim,
+                    true, false,
+                );
+            }
+            WiringGroup::MeterDatron1281Artifact10V => {
+                let (r_hi, r_lo, r_grd, _, _, _) = draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, false,
+                    false,
+                );
+                draw_lead_channel(&painter, l_out_hi, r_hi, gap_c1, col_hi);
+                draw_lead_channel(&painter, l_out_lo, r_lo, gap_c1, col_lo);
+                draw_lead_channel(&painter, l_guard, r_grd, gap_c3, col_grd);
+                draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, false,
+                    false,
+                );
+            }
+            WiringGroup::MeterDatron1281ArtifactOhms => {
+                let (r_hi, r_lo, r_grd, r_shi, r_slo, _) = draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_grd, col_shi, col_slo, col_dim, true,
+                    false,
+                );
+                draw_lead_channel(&painter, l_out_hi, r_hi, gap_c1, col_hi);
+                draw_lead_channel(&painter, l_out_lo, r_lo, gap_c1, col_lo);
+                draw_lead_channel(&painter, l_sns_hi, r_shi, gap_c2, col_shi);
+                draw_lead_channel(&painter, l_sns_lo, r_slo, gap_c2, col_slo);
+                draw_lead_channel(&painter, l_guard, r_grd, gap_c3, col_grd);
+                draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_grd, col_shi, col_slo, col_dim, true,
                     false,
                 );
             }
@@ -1206,18 +1283,19 @@ pub(crate) fn draw_wiring_diagram(
     // Draw Left Source / Artifact Posts on top of wire starts
     if is_3458a_artifact {
         match group {
-            WiringGroup::Meter3458AZeroShort { .. } => {
+            WiringGroup::Meter3458AZeroShort { .. }
+            | WiringGroup::MeterDatron1281ZeroShort { .. } => {
                 draw_binding_post(&painter, l_out_hi, col_grd, "CU HI", true);
                 draw_binding_post(&painter, l_out_lo, col_grd, "CU LO", true);
                 draw_binding_post(&painter, l_sns_hi, col_grd, "CU S-HI", true);
                 draw_binding_post(&painter, l_sns_lo, col_grd, "CU S-LO", true);
             }
-            WiringGroup::Meter3458AArtifact10V => {
+            WiringGroup::Meter3458AArtifact10V | WiringGroup::MeterDatron1281Artifact10V => {
                 draw_binding_post(&painter, l_out_hi, col_hi, "+10 V HI", true);
                 draw_binding_post(&painter, l_out_lo, col_lo, "10 V LO", true);
                 draw_binding_post_below(&painter, l_guard, col_grd, "GUARD");
             }
-            WiringGroup::Meter3458AArtifact10k => {
+            WiringGroup::Meter3458AArtifact10k | WiringGroup::MeterDatron1281ArtifactOhms => {
                 draw_binding_post(&painter, l_out_hi, col_hi, "I+ HI", true);
                 draw_binding_post(&painter, l_out_lo, col_lo, "I- LO", true);
                 draw_binding_post(&painter, l_sns_hi, col_shi, "V+ S-HI", true);
@@ -1227,6 +1305,10 @@ pub(crate) fn draw_wiring_diagram(
             WiringGroup::Meter3458AAcScal => {
                 draw_binding_post(&painter, l_out_hi, col_hi, "50Ω HI", true);
                 draw_binding_post(&painter, l_out_lo, col_lo, "50Ω LO", true);
+            }
+            WiringGroup::MeterDatron1281ExternalSource => {
+                draw_binding_post(&painter, l_out_hi, col_hi, "STD HI", true);
+                draw_binding_post(&painter, l_out_lo, col_lo, "STD LO", true);
             }
             _ => {}
         }

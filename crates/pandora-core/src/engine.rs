@@ -1178,12 +1178,17 @@ fn gate_decision_log_label(decision: GateDecision) -> String {
 /// corresponding to `group`.
 pub fn help_anchor_for_wiring_group(group: WiringGroup) -> &'static str {
     match group {
-        WiringGroup::OpenTerminals | WiringGroup::Meter3458AZeroShort { .. } => "#zero",
+        WiringGroup::OpenTerminals
+        | WiringGroup::Meter3458AZeroShort { .. }
+        | WiringGroup::MeterDatron1281ZeroShort { .. } => "#zero",
         WiringGroup::Artifact10V { .. }
         | WiringGroup::ArtifactResistance4W { .. }
         | WiringGroup::Meter3458AArtifact10V
         | WiringGroup::Meter3458AArtifact10k
-        | WiringGroup::Meter3458AAcScal => "#artifacts",
+        | WiringGroup::Meter3458AAcScal
+        | WiringGroup::MeterDatron1281Artifact10V
+        | WiringGroup::MeterDatron1281ArtifactOhms
+        | WiringGroup::MeterDatron1281ExternalSource => "#artifacts",
         WiringGroup::DmmPentahose5Wire => "#pentahose",
         WiringGroup::DmmHexahose6Wire => "#hexahose",
         WiringGroup::DmmHighResistance2WGuarded => "#high-ohm",
@@ -1334,6 +1339,31 @@ pub fn describe_wiring_group(group: WiringGroup) -> (String, String) {
         WiringGroup::Meter3458AAcScal => (
             "3458A High-Frequency AC Service Calibration (SCAL — 03458-90017 p. 32)".to_string(),
             "1. Set the HP 3458A Front/Rear terminal switch to FRONT and the GUARD switch to TO LO.\n2. Connect the characterized RF Synthesizer + short 50 Ohm BNC cable + 50 Ohm resistive load via BNC-to-banana adapter to HP 3458A Front INPUT HI and INPUT LO.\n3. Verify the exact amplitude and frequency shown for this SCAL line before proceeding.".to_string(),
+        ),
+        WiringGroup::MeterDatron1281ZeroShort { channel } => {
+            let side = match channel {
+                0 => "FRONT",
+                1 => "REAR Channel A (CH_A)",
+                _ => "REAR Channel B (CH_B)",
+            };
+            (
+                format!("Datron 1281 Zero Calibration (ZERO?): Connect 4-Wire Short to {side}"),
+                format!(
+                    "1. Verify the Datron 1281 rear-panel CAL ENABLE switch is set to ENABLE.\n2. Connect a low-thermal copper 4-wire shorting plug across {side} HI, LO, SENSE HI, and SENSE LO.\n3. Allow >= 3 minutes for thermal EMFs to decay before proceeding with `ZERO?`."
+                ),
+            )
+        }
+        WiringGroup::MeterDatron1281Artifact10V => (
+            "Datron 1281 10 V DC External Standard (CAL): Connect Certified 10 V Reference -> Front HI/LO".to_string(),
+            "1. Remove any shorting plug and verify the rear-panel CAL ENABLE switch is set to ENABLE.\n2. Connect your certified +10 V DC reference (e.g. Fluke 732B / 732C) to Datron 1281 Front INPUT HI and LO using low-thermal copper leads (tie GUARD cleanly).\n3. Allow >= 2 minutes thermal stabilization before proceeding.".to_string(),
+        ),
+        WiringGroup::MeterDatron1281ArtifactOhms => (
+            "Datron 1281 Resistance External Standard (CAL): Connect Certified 4-Wire Resistor -> Front Terminals".to_string(),
+            "1. Connect your certified resistance standard (4-wire Kelvin: HI, LO, SENSE HI, SENSE LO, plus case guard to GUARD) to the Datron 1281 Front terminals.\n2. Confirm the standard nominal value matches the step label shown.\n3. Allow >= 2 minutes thermal settling before proceeding.".to_string(),
+        ),
+        WiringGroup::MeterDatron1281ExternalSource => (
+            "Datron 1281 External ACV / Current Standard (CAL): Connect Certified Source -> Front Terminals".to_string(),
+            "1. Connect the certified AC voltage or DC/AC current standard to the Datron 1281 Front voltage (HI/LO) or current (I/LO) terminals as indicated.\n2. Verify the exact output amplitude and frequency are stable and enabled.\n3. Proceed when settled.".to_string(),
         ),
     }
 }
@@ -4690,37 +4720,72 @@ impl EngineWorker {
             .format_bus_target("Fluke 57xx", false);
         let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
 
-        // Standalone 3458A external artifact adjustment (`CAL 0`, `CAL 10`, `CAL 10E3`, `CALSTR`)
-        // operates directly on the 3458A and does not require a Fluke calibrator on the bus.
+        // Standalone Reference DMM adjustment (HP 3458A `CAL 0`/`10`/`10E3`/`SCAL`/`CALSTR`
+        // or Datron 1281 Service Manual `ENBCAL`/`*CAL?`/`ZERO?`/`CAL <val>`/`SELFCORR`)
+        // operates directly on the active primary reference DMM without requiring a calibrator.
         if config.operation_mode == crate::OperationMode::ArtifactAdjustment3458A
             || phases == [CalibrationPhase::Meter3458AArtifactCal]
         {
             if !config.meter_3458a_enabled {
-                return Err(CampaignAbort::Error(
-                    "HP 3458A is disabled in 1. Bench Connection; enable HP 3458A for 3458A Artifact Adjustment."
-                        .to_string(),
-                ));
+                return Err(CampaignAbort::Error(format!(
+                    "{} is disabled in 1. Bench Connection; enable it before starting DMM adjustment.",
+                    config.primary_dmm.label()
+                )));
             }
-            let mut meter = Hp3458ADriver::new(
-                self.hub
-                    .open_session_with_timeout(
-                        &dmm_tgt,
-                        config.meter_endpoint.clone(),
-                        WriteGateMode::Meter3458AArtifactCalUnlocked,
-                        tmo,
-                    )
-                    .map_err(|e| {
-                        CampaignAbort::Error(format!(
-                            "HP 3458A connect failed on {}: {e}",
-                            config.meter_endpoint.bus_summary()
-                        ))
-                    })?,
-            )
-            .with_io_timeout(tmo);
             let is_meter_sim = matches!(config.meter_endpoint, EndpointConfig::Simulated { .. });
-            let res = self.run_3458a_artifact_adjustment(&mut meter, &config, is_meter_sim);
-            meter.release_to_free_run();
-            return res;
+            match config.primary_dmm {
+                crate::PrimaryReferenceDmm::Hp3458A => {
+                    let mut meter = Hp3458ADriver::new(
+                        self.hub
+                            .open_session_with_timeout(
+                                &dmm_tgt,
+                                config.meter_endpoint.clone(),
+                                WriteGateMode::Meter3458AArtifactCalUnlocked,
+                                tmo,
+                            )
+                            .map_err(|e| {
+                                CampaignAbort::Error(format!(
+                                    "HP 3458A connect failed on {}: {e}",
+                                    config.meter_endpoint.bus_summary()
+                                ))
+                            })?,
+                    )
+                    .with_io_timeout(tmo);
+                    let res = self.run_3458a_artifact_adjustment(&mut meter, &config, is_meter_sim);
+                    meter.release_to_free_run();
+                    return res;
+                }
+                crate::PrimaryReferenceDmm::Datron1281 => {
+                    let dmm_1281_tgt = config.meter_endpoint.format_bus_target("Datron 1281", true);
+                    let mut meter = pandora_instruments::datron1281::Datron1281Driver::new(
+                        self.hub
+                            .open_session_with_timeout(
+                                &dmm_1281_tgt,
+                                config.meter_endpoint.clone(),
+                                WriteGateMode::MeterDatron1281CalUnlocked,
+                                tmo,
+                            )
+                            .map_err(|e| {
+                                CampaignAbort::Error(format!(
+                                    "Datron 1281 connect failed on {}: {e}",
+                                    config.meter_endpoint.bus_summary()
+                                ))
+                            })?,
+                    )
+                    .with_io_timeout(tmo);
+                    let res =
+                        self.run_datron1281_artifact_adjustment(&mut meter, &config, is_meter_sim);
+                    let _ = meter.disable_calibration();
+                    let _ = meter.park_safe_1000v();
+                    return res;
+                }
+                other => {
+                    return Err(CampaignAbort::Error(format!(
+                        "Automated external DMM adjustment is not yet supported for {} (currently supported: HP 3458A and Datron 1281).",
+                        other.label()
+                    )));
+                }
+            }
         }
 
         let campaign_needs_ref_meter = phases.iter().any(|p| {
@@ -8490,6 +8555,500 @@ impl EngineWorker {
                 }
             }
         }
+    }
+
+    fn run_datron1281_artifact_adjustment(
+        &mut self,
+        meter: &mut pandora_instruments::datron1281::Datron1281Driver,
+        config: &RunConfiguration,
+        is_sim: bool,
+    ) -> Result<String, CampaignAbort> {
+        use pandora_instruments::datron1281::{Datron1281CalScope, Datron1281InputTerminal};
+
+        let auto_gate = is_sim && config.auto_confirm_gates_in_sim;
+        let d = &config.artifact_datron1281;
+        let pass = d.passnumber.trim();
+        if pass.is_empty() || !pass.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(CampaignAbort::Error(
+                "Datron 1281 ENBCAL passnumber must be non-empty alphanumeric (default 1281)."
+                    .to_string(),
+            ));
+        }
+
+        self.emit_phase(
+            Some(CalibrationPhase::Meter3458AArtifactCal),
+            "Datron 1281 Adjustment: Identifying, running *TST? & saving pre-adjustment snapshot...",
+            0.05,
+            true,
+        );
+        let id = meter
+            .identify()
+            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+        let _ = meter.query_options();
+        let _ = meter.drain_errors();
+        let tst = meter.run_self_test().ok();
+        let _ = self
+            .ev_tx
+            .send(EngineEvent::Datron1281State(meter.live_state().clone()));
+
+        // Capture pre-adjustment snapshot backup JSON before touching NVM.
+        let backup_dir = config.output_dir.join("backups");
+        std::fs::create_dir_all(&backup_dir).map_err(|e| {
+            CampaignAbort::Error(format!("Create backup dir {}: {e}", backup_dir.display()))
+        })?;
+        let now = Utc::now();
+        let backup = crate::primary_dmm::GenericDmmBackup {
+            dmm_model: id.model.clone(),
+            serial: id.serial.clone(),
+            firmware: id.firmware.clone(),
+            captured_at_utc: now.to_rfc3339(),
+            self_test_passed: tst.as_ref().map(|r| r.passed),
+            self_test_code: tst.as_ref().map(|r| r.code),
+            self_test_faults: tst
+                .map(|r| {
+                    r.errors
+                        .into_iter()
+                        .map(|(c, m)| format!("{c}: {m}"))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            cal_unlocked: None,
+            cal_date: None,
+            cal_due_date: None,
+            cal_count: None,
+            cal_data_raw: None,
+            notes: if d.cal_notes_stamp.trim().is_empty() {
+                "Pre-adjustment Datron 1281 identity & self-test snapshot".to_string()
+            } else {
+                format!(
+                    "Pre-adjustment Datron 1281 snapshot ({})",
+                    d.cal_notes_stamp.trim()
+                )
+            },
+        };
+        let ts = now.format("%Y%m%d_%H%M%S");
+        let pre_json_path = backup_dir.join(format!("datron1281_pre_adj_{ts}.json"));
+        let text = serde_json::to_string_pretty(&backup)
+            .map_err(|e| CampaignAbort::Error(format!("Serialize Datron 1281 backup: {e}")))?;
+        std::fs::write(&pre_json_path, text)
+            .map_err(|e| CampaignAbort::Error(format!("Write {}: {e}", pre_json_path.display())))?;
+        self.log(
+            LogLevel::Success,
+            format!(
+                "Saved pre-adjustment Datron 1281 snapshot ({} FW {}) -> {}",
+                id.model,
+                id.firmware,
+                pre_json_path.display()
+            ),
+        );
+        let _ = self.ev_tx.send(EngineEvent::GenericDmmBackupSaved {
+            json_path: pre_json_path,
+            backup,
+        });
+
+        let mut completed_steps: Vec<String> = Vec::new();
+        let mut skipped_steps: Vec<String> = Vec::new();
+
+        // Gate 1: Confirm rear-panel CAL ENABLE switch is enabled before unlocking NVM.
+        self.check_abort_no_stby()?;
+        match self.await_meter_only_gate(
+            OperatorGate::WiringChange {
+                group: WiringGroup::OpenTerminals,
+                title: "Datron 1281 Calibration Enable: Verify Rear-Panel CAL ENABLE Switch"
+                    .to_string(),
+                instructions: "1. Set the Datron 1281 rear-panel CAL ENABLE key/switch to ENABLE.\n2. Disconnect all external sources from the Front and Rear terminals.\n3. Confirm warm-up (>= 4 hours at 23 C +/- 1 C recommended) before proceeding."
+                    .to_string(),
+            },
+            auto_gate,
+            self.gate_context(GateCalibrator::NotUsed, false),
+        )? {
+            GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
+            GateDecision::SkipStep => {
+                skipped_steps.push("Rear CAL ENABLE confirmation (skipped)".to_string());
+            }
+            _ => {}
+        }
+
+        let step_res: Result<(), CampaignAbort> = (|| {
+            // Optional Pre-Adjustment Selfcal
+            if d.run_selfcal_before {
+                self.check_abort_no_stby()?;
+                self.emit_phase(
+                    Some(CalibrationPhase::Meter3458AArtifactCal),
+                    "Running Datron 1281 Pre-Adjustment Selfcal (*CAL?)...",
+                    0.15,
+                    true,
+                );
+                meter
+                    .enable_calibration(Datron1281CalScope::SelfCal, pass)
+                    .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                meter
+                    .run_selfcal()
+                    .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                completed_steps.push("Pre-Adjustment Selfcal (*CAL?)".to_string());
+                self.log(
+                    LogLevel::Success,
+                    "Completed Datron 1281 Pre-Adjustment Selfcal (*CAL?)".to_string(),
+                );
+            }
+
+            let any_external = d.zero_front
+                || d.zero_rear_ch_a
+                || d.zero_rear_ch_b
+                || d.cal_10v_enabled
+                || d.cal_10k_enabled
+                || d.cal_10_ohm_enabled
+                || d.cal_100_ohm_enabled
+                || d.cal_1k_ohm_enabled
+                || d.cal_100k_ohm_enabled
+                || d.cal_1m_ohm_enabled
+                || d.cal_10m_ohm_enabled
+                || d.cal_acv_10v_enabled
+                || d.cal_dci_10ma_enabled
+                || d.cal_aci_10ma_enabled;
+
+            if any_external {
+                self.check_abort_no_stby()?;
+                meter
+                    .enable_calibration(Datron1281CalScope::External, pass)
+                    .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+            }
+
+            // External 4-wire zero shorts (Front / Rear Ch A / Rear Ch B)
+            for (enabled, ch_idx, term, label) in [
+                (
+                    d.zero_front,
+                    0u8,
+                    Datron1281InputTerminal::Front,
+                    "Front ZERO?",
+                ),
+                (
+                    d.zero_rear_ch_a,
+                    1u8,
+                    Datron1281InputTerminal::RearChA,
+                    "Rear Ch A ZERO?",
+                ),
+                (
+                    d.zero_rear_ch_b,
+                    2u8,
+                    Datron1281InputTerminal::RearChB,
+                    "Rear Ch B ZERO?",
+                ),
+            ] {
+                if !enabled {
+                    continue;
+                }
+                self.check_abort_no_stby()?;
+                let grp = WiringGroup::MeterDatron1281ZeroShort { channel: ch_idx };
+                let (title, instructions) = describe_wiring_group(grp);
+                match self.await_meter_only_gate(
+                    OperatorGate::WiringChange {
+                        group: grp,
+                        title,
+                        instructions,
+                    },
+                    auto_gate,
+                    self.gate_context(GateCalibrator::NotUsed, false),
+                )? {
+                    GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
+                    GateDecision::SkipStep => {
+                        skipped_steps.push(format!("{label} (skipped at gate)"));
+                    }
+                    _ => {
+                        self.emit_phase(
+                            Some(CalibrationPhase::Meter3458AArtifactCal),
+                            &format!("Running Datron 1281 {label}..."),
+                            0.30,
+                            true,
+                        );
+                        meter
+                            .run_external_zero(term)
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        completed_steps.push(label.to_string());
+                        self.log(LogLevel::Success, format!("Completed Datron 1281 {label}"));
+                    }
+                }
+            }
+
+            // 10 V DC External Reference
+            if d.cal_10v_enabled {
+                self.check_abort_no_stby()?;
+                let grp = WiringGroup::MeterDatron1281Artifact10V;
+                let (title, instructions) = describe_wiring_group(grp);
+                match self.await_meter_only_gate(
+                    OperatorGate::WiringChange {
+                        group: grp,
+                        title: format!("{title} ({:+.7} V)", d.exact_10v),
+                        instructions,
+                    },
+                    auto_gate,
+                    self.gate_context(GateCalibrator::NotUsed, false),
+                )? {
+                    GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
+                    GateDecision::SkipStep => {
+                        skipped_steps
+                            .push("10 V DC External Standard (skipped at gate)".to_string());
+                    }
+                    _ => {
+                        self.emit_phase(
+                            Some(CalibrationPhase::Meter3458AArtifactCal),
+                            &format!("Running Datron 1281 10 V DC CAL ({:+.7} V)...", d.exact_10v),
+                            0.45,
+                            true,
+                        );
+                        meter
+                            .set_input_terminal(Datron1281InputTerminal::Front)
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        meter
+                            .run_external_standard_cal("DCV 10,RESL8,FAST_OFF,FILT_ON", d.exact_10v)
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        completed_steps.push(format!("DCV 10 V ({:+.7} V)", d.exact_10v));
+                        self.log(
+                            LogLevel::Success,
+                            format!("Completed Datron 1281 10 V DC CAL ({:+.7} V)", d.exact_10v),
+                        );
+                    }
+                }
+            }
+
+            // Resistance External Standards (10 kOhm primary + optional decade standards)
+            let ohm_steps: [(bool, &str, &str, f64); 7] = [
+                (
+                    d.cal_10_ohm_enabled,
+                    "10 Ohm",
+                    "OHMS 10,RESL7,FAST_OFF,FILT_OFF,FWR",
+                    d.exact_10_ohm,
+                ),
+                (
+                    d.cal_100_ohm_enabled,
+                    "100 Ohm",
+                    "OHMS 100,RESL7,FAST_OFF,FILT_OFF,FWR",
+                    d.exact_100_ohm,
+                ),
+                (
+                    d.cal_1k_ohm_enabled,
+                    "1 kOhm",
+                    "OHMS 1000,RESL7,FAST_OFF,FILT_OFF,FWR",
+                    d.exact_1k_ohm,
+                ),
+                (
+                    d.cal_10k_enabled,
+                    "10 kOhm",
+                    "OHMS 10000,RESL8,FAST_OFF,FILT_OFF,FWR",
+                    d.exact_10k_ohm,
+                ),
+                (
+                    d.cal_100k_ohm_enabled,
+                    "100 kOhm",
+                    "OHMS 100000,RESL8,FAST_OFF,FILT_OFF,FWR",
+                    d.exact_100k_ohm,
+                ),
+                (
+                    d.cal_1m_ohm_enabled,
+                    "1 MOhm",
+                    "OHMS 1E6,RESL7,FAST_OFF,FILT_OFF,FWR",
+                    d.exact_1m_ohm,
+                ),
+                (
+                    d.cal_10m_ohm_enabled,
+                    "10 MOhm",
+                    "HI_OHMS 1E7,RESL6,FAST_OFF,FILT_OFF",
+                    d.exact_10m_ohm,
+                ),
+            ];
+            for (enabled, nom_lbl, setup_cmd, exact_val) in ohm_steps {
+                if !enabled {
+                    continue;
+                }
+                self.check_abort_no_stby()?;
+                let grp = WiringGroup::MeterDatron1281ArtifactOhms;
+                let (_, instructions) = describe_wiring_group(grp);
+                match self.await_meter_only_gate(
+                    OperatorGate::WiringChange {
+                        group: grp,
+                        title: format!(
+                            "Datron 1281 {nom_lbl} Resistance Standard (CAL {exact_val:.4} Ohm)"
+                        ),
+                        instructions,
+                    },
+                    auto_gate,
+                    self.gate_context(GateCalibrator::NotUsed, false),
+                )? {
+                    GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
+                    GateDecision::SkipStep => {
+                        skipped_steps.push(format!("{nom_lbl} Standard (skipped at gate)"));
+                    }
+                    _ => {
+                        self.emit_phase(
+                            Some(CalibrationPhase::Meter3458AArtifactCal),
+                            &format!("Running Datron 1281 {nom_lbl} CAL ({exact_val:.4} Ohm)..."),
+                            0.60,
+                            true,
+                        );
+                        meter
+                            .set_input_terminal(Datron1281InputTerminal::Front)
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        meter
+                            .run_external_standard_cal(setup_cmd, exact_val)
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        completed_steps.push(format!("{nom_lbl} ({exact_val:.4} Ohm)"));
+                        self.log(
+                            LogLevel::Success,
+                            format!("Completed Datron 1281 {nom_lbl} CAL ({exact_val:.4} Ohm)"),
+                        );
+                    }
+                }
+            }
+
+            // Optional ACV / DCI / ACI External Standards
+            let ext_sources: [(bool, String, &str, f64); 3] = [
+                (
+                    d.cal_acv_10v_enabled,
+                    format!(
+                        "ACV 10 V ({:.7} V @ {:.1} Hz)",
+                        d.exact_acv_10v, d.acv_10v_freq_hz
+                    ),
+                    "ACV 10,RESL6,ACCP,FILT40",
+                    d.exact_acv_10v,
+                ),
+                (
+                    d.cal_dci_10ma_enabled,
+                    format!("DCI 10 mA ({:.8} A)", d.exact_dci_10ma),
+                    "DCI 0.01,RESL7,FAST_OFF,FILT_ON",
+                    d.exact_dci_10ma,
+                ),
+                (
+                    d.cal_aci_10ma_enabled,
+                    format!(
+                        "ACI 10 mA ({:.8} A @ {:.1} Hz)",
+                        d.exact_aci_10ma, d.aci_10ma_freq_hz
+                    ),
+                    "ACI 0.01,RESL5,ACCP,FILT40",
+                    d.exact_aci_10ma,
+                ),
+            ];
+            for (enabled, label, setup_cmd, exact_val) in ext_sources {
+                if !enabled {
+                    continue;
+                }
+                self.check_abort_no_stby()?;
+                let grp = WiringGroup::MeterDatron1281ExternalSource;
+                let (_, instructions) = describe_wiring_group(grp);
+                match self.await_meter_only_gate(
+                    OperatorGate::WiringChange {
+                        group: grp,
+                        title: format!("Datron 1281 {label} External Standard"),
+                        instructions,
+                    },
+                    auto_gate,
+                    self.gate_context(GateCalibrator::NotUsed, false),
+                )? {
+                    GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
+                    GateDecision::SkipStep => {
+                        skipped_steps.push(format!("{label} (skipped at gate)"));
+                    }
+                    _ => {
+                        self.emit_phase(
+                            Some(CalibrationPhase::Meter3458AArtifactCal),
+                            &format!("Running Datron 1281 {label} CAL..."),
+                            0.75,
+                            true,
+                        );
+                        meter
+                            .set_input_terminal(Datron1281InputTerminal::Front)
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        meter
+                            .run_external_standard_cal(setup_cmd, exact_val)
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        completed_steps.push(label.clone());
+                        self.log(
+                            LogLevel::Success,
+                            format!("Completed Datron 1281 {label} CAL"),
+                        );
+                    }
+                }
+            }
+
+            // Optional Post-Adjustment Selfcal
+            if d.run_selfcal_after {
+                self.check_abort_no_stby()?;
+                match self.await_meter_only_gate(
+                    OperatorGate::WiringChange {
+                        group: WiringGroup::OpenTerminals,
+                        title: "Datron 1281 Post-Adjustment Selfcal (*CAL?): Disconnect Standards"
+                            .to_string(),
+                        instructions: "Disconnect all external standards and shorting plugs from the Datron 1281 Front and Rear terminals before running `*CAL?`."
+                            .to_string(),
+                    },
+                    auto_gate,
+                    self.gate_context(GateCalibrator::NotUsed, false),
+                )? {
+                    GateDecision::AbortToStandby => return Err(CampaignAbort::GateAborted),
+                    GateDecision::SkipStep => {
+                        skipped_steps.push("Post-Adjustment Selfcal (*CAL?) (skipped)".to_string());
+                    }
+                    _ => {
+                        self.emit_phase(
+                            Some(CalibrationPhase::Meter3458AArtifactCal),
+                            "Running Datron 1281 Post-Adjustment Selfcal (*CAL?)...",
+                            0.90,
+                            true,
+                        );
+                        meter
+                            .enable_calibration(Datron1281CalScope::SelfCal, pass)
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        meter
+                            .run_selfcal()
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        completed_steps.push("Post-Adjustment Selfcal (*CAL?)".to_string());
+                        self.log(
+                            LogLevel::Success,
+                            "Completed Datron 1281 Post-Adjustment Selfcal (*CAL?)".to_string(),
+                        );
+                    }
+                }
+            }
+
+            if d.enable_selfcorr_after {
+                meter
+                    .set_selfcorr(true)
+                    .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+            }
+
+            Ok(())
+        })();
+
+        // Unconditionally re-lock calibration memory before returning.
+        if let Err(e) = meter.disable_calibration() {
+            self.log(
+                LogLevel::Warn,
+                format!("Warning: Datron 1281 ENBCAL OFF failed during cleanup: {e}"),
+            );
+        }
+        let _ = self
+            .ev_tx
+            .send(EngineEvent::Datron1281State(meter.live_state().clone()));
+
+        step_res?;
+
+        self.emit_phase(
+            Some(CalibrationPhase::Meter3458AArtifactCal),
+            "Datron 1281 Adjustment complete (ENBCAL OFF). Return rear CAL ENABLE switch to DISABLE.",
+            1.0,
+            false,
+        );
+        let summary = format!(
+            "Datron 1281 Adjustment complete: {} step(s) executed ({}), {} skipped. Calibration memory locked (ENBCAL OFF).",
+            completed_steps.len(),
+            if completed_steps.is_empty() {
+                "none".to_string()
+            } else {
+                completed_steps.join(", ")
+            },
+            skipped_steps.len()
+        );
+        self.log(LogLevel::Success, summary.clone());
+        Ok(summary)
     }
 
     fn run_3458a_artifact_adjustment(

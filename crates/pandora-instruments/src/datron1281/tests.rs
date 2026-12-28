@@ -488,3 +488,60 @@ fn min_read_timeout_scales_for_true_ohms_filt_on_and_resl8() {
     .unwrap();
     assert!(drv.min_read_timeout() >= Duration::from_secs(75));
 }
+
+#[test]
+fn datron1281_selfcal_zero_and_external_standard_cal_sequence() {
+    let (sess, writes) = MockSession::new(vec![
+        "0,\"No error\"",
+        "0,\"No error\"", // drain_errors (EXQ? + DDQ?) after ENBCAL SELF,1281
+        "0",              // *CAL?
+        "0,\"No error\"",
+        "0,\"No error\"", // drain_errors after *CAL?
+        "0,\"No error\"",
+        "0,\"No error\"", // drain_errors after ENBCAL EXT,1281
+        "0",              // ZERO?
+        "0,\"No error\"",
+        "0,\"No error\"", // drain_errors after ZERO?
+        "1",              // *OPC? after CAL 10V
+        "0,\"No error\"",
+        "0,\"No error\"", // drain_errors after CAL 10V
+    ]);
+    let mut drv = Datron1281Driver::new(Box::new(sess));
+
+    drv.enable_calibration(Datron1281CalScope::SelfCal, "1281")
+        .unwrap();
+    let sc = drv.run_selfcal().unwrap();
+    assert!(sc.passed);
+
+    drv.enable_calibration(Datron1281CalScope::External, "1281")
+        .unwrap();
+    let zr = drv
+        .run_external_zero(Datron1281InputTerminal::Front)
+        .unwrap();
+    assert!(zr.passed);
+
+    let ext = drv
+        .run_external_standard_cal("DCV 10,RESL8,FAST_OFF,FILT_ON", 10.000_012)
+        .unwrap();
+    assert!(ext.passed);
+
+    drv.disable_calibration().unwrap();
+
+    let sent = writes.lock().clone();
+    assert!(sent.iter().any(|c| c == "ENBCAL SELF,1281"));
+    assert!(sent.iter().any(|c| c == "*CAL?"));
+    assert!(sent.iter().any(|c| c == "ENBCAL EXT,1281"));
+    assert!(sent.iter().any(|c| c == "INPUT FRONT"));
+    assert!(sent.iter().any(|c| c == "ZERO?"));
+    assert!(sent.iter().any(|c| c == "DCV 10,RESL8,FAST_OFF,FILT_ON"));
+    assert!(sent.iter().any(|c| c.starts_with("CAL 1.000001200E1")));
+    assert!(sent.iter().any(|c| c == "ENBCAL OFF"));
+
+    // Invalid passnumber is rejected before bus I/O
+    assert!(drv
+        .enable_calibration(Datron1281CalScope::SelfCal, "")
+        .is_err());
+    assert!(drv
+        .enable_calibration(Datron1281CalScope::SelfCal, "1281;BAD")
+        .is_err());
+}
