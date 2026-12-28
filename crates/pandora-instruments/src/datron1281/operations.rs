@@ -2,10 +2,10 @@
 //! including High-Resolution ACV and Rear-Input / Dual-Channel Ratio switching.
 
 use super::{
-    build_measure_command, covering_1281_range, format_input_command, parse_idn_reply,
-    parse_reading_reply, validate_input_limits, Datron1281AcFilterBand, Datron1281Coupling,
-    Datron1281Driver, Datron1281Error, Datron1281Function, Datron1281GuardMode, Datron1281Identity,
-    Datron1281InputTerminal, Datron1281Options, Datron1281Resolution,
+    build_measure_command, covering_1281_range, format_guard_command, format_input_command,
+    parse_idn_reply, parse_reading_reply, validate_input_limits, Datron1281AcFilterBand,
+    Datron1281Coupling, Datron1281Driver, Datron1281Error, Datron1281Function, Datron1281GuardMode,
+    Datron1281Identity, Datron1281InputTerminal, Datron1281Options, Datron1281Resolution,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -84,20 +84,11 @@ impl Datron1281Driver {
         Ok(opts)
     }
 
-    /// Queries the active input terminal / ratio routing via `INPUT?`.
-    pub fn query_input_terminal(&mut self) -> Result<Datron1281InputTerminal, Datron1281Error> {
-        let t = self.io_timeout;
-        let raw = self.link.query("INPUT?", t)?;
-        let term = Datron1281InputTerminal::from_reply(&raw).ok_or_else(|| {
-            Datron1281Error::Parse(format!("unrecognized INPUT? reply `{}`", raw.trim()))
-        })?;
-        self.live_state.input_terminal = term;
-        self.live_state.updated_at = Utc::now();
-        Ok(term)
-    }
-
     /// Switches front / rear input terminals or dual-channel ratio mode (`INPUT FRONT`, `CH_A`,
     /// `CH_B`, `DIV_B`, `SUB_B`, `DEVTN`, `OFF`).
+    ///
+    /// Note: `INPUT` is command-only on the Datron 1281 (no `INPUT?` query exists); commanded
+    /// state is tracked locally in `live_state.input_terminal`.
     pub fn set_input_terminal(
         &mut self,
         terminal: Datron1281InputTerminal,
@@ -110,6 +101,15 @@ impl Datron1281Driver {
         let cmd = format_input_command(terminal);
         self.link.write(&cmd, self.io_timeout)?;
         self.live_state.input_terminal = terminal;
+        self.live_state.updated_at = Utc::now();
+        Ok(())
+    }
+
+    /// Sets the guard connection mode via standalone command `GUARD LCL` / `GUARD REM`.
+    pub fn set_guard_mode(&mut self, mode: Datron1281GuardMode) -> Result<(), Datron1281Error> {
+        self.link
+            .write(format_guard_command(mode), self.io_timeout)?;
+        self.live_state.guard_mode = mode;
         self.live_state.updated_at = Utc::now();
         Ok(())
     }
@@ -166,18 +166,25 @@ impl Datron1281Driver {
             cfg.guard_mode,
         );
         self.link.write(&cmd, self.io_timeout)?;
+        self.set_guard_mode(cfg.guard_mode)?;
 
         self.live_state.active_function = cfg.function;
         self.live_state.autorange = eff_range.is_none();
         if let Some(r) = eff_range {
             self.live_state.meter_range = r;
         }
+        let is_hi_ohms = cfg.function == Datron1281Function::HighVoltageOhms
+            || (cfg.function.is_resistance()
+                && cfg.function != Datron1281Function::TrueOhms
+                && eff_range.is_some_and(|r| r > 2.0e6));
         self.live_state.resolution = if cfg.function.is_ac() {
-            if cfg.acv_hires {
+            if cfg.function == Datron1281Function::AcVolts && cfg.acv_hires {
                 Datron1281Resolution::Res6_5
             } else {
                 cfg.resolution.clamp_max(Datron1281Resolution::Res5_5)
             }
+        } else if is_hi_ohms {
+            cfg.resolution.clamp_max(Datron1281Resolution::Res6_5)
         } else {
             cfg.resolution.clamp_max(cfg.function.max_resolution())
         };
@@ -280,12 +287,13 @@ impl Datron1281Driver {
         Ok(out)
     }
 
-    /// Synchronizes identity, hardware options, active input terminal, and SelfCorr status.
+    /// Synchronizes identity and hardware options (`*IDN?`, `*OPT?`).
+    ///
+    /// Note: `INPUT` and `SELFCORR` are command-only headers on the Datron 1281 with no query
+    /// form, so they are intentionally not queried here.
     pub fn sync_live_state(&mut self) -> Result<super::Datron1281LiveState, Datron1281Error> {
         self.identify()?;
         let _ = self.query_options();
-        let _ = self.query_input_terminal();
-        let _ = self.query_selfcorr();
         self.live_state.state_certainty = crate::HardwareStateCertainty::Verified;
         self.live_state.updated_at = Utc::now();
         Ok(self.live_state.clone())

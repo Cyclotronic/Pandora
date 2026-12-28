@@ -19,6 +19,9 @@ fn parses_datron_1271_idn_and_options() {
     assert!(opts.opt30_current);
     assert!(opts.opt40_rear_inputs);
 
+    let pos = Datron1271Options::parse("1,1,1,1,0,0,0");
+    assert!(pos.opt10_acv && pos.opt30_current && pos.opt20_ohms && pos.opt40_rear_inputs);
+
     let none = Datron1271Options::parse("0");
     assert!(!none.opt10_acv && !none.opt20_ohms && !none.opt30_current && !none.opt40_rear_inputs);
 }
@@ -38,7 +41,7 @@ fn builds_expected_measure_commands_including_hires_acv_and_true_ohms() {
         true,
         Datron1271GuardMode::Internal,
     );
-    assert_eq!(dcv, "DCV 10,RESL8,FAST_OFF,FILT_ON,INT_GRD");
+    assert_eq!(dcv, "DCV 10,RESL8,FAST_OFF,FILT_ON");
 
     let acv_hi = build_measure_command(
         Datron1271Function::AcVolts,
@@ -53,7 +56,7 @@ fn builds_expected_measure_commands_including_hires_acv_and_true_ohms() {
         false,
         Datron1271GuardMode::External,
     );
-    assert_eq!(acv_hi, "ACV 10,RESL6,FAST_OFF,DCCP,FILT10HZ,EXT_GRD");
+    assert_eq!(acv_hi, "ACV 10,RESL6,DCCP,FILT10HZ");
 
     let true_ohm = build_measure_command(
         Datron1271Function::TrueOhms,
@@ -68,10 +71,7 @@ fn builds_expected_measure_commands_including_hires_acv_and_true_ohms() {
         false,
         Datron1271GuardMode::Internal,
     );
-    assert_eq!(
-        true_ohm,
-        "OHMS 10000,RESL8,FAST_OFF,FILT_ON,FOUR_WR,TRUE_OHMS,INT_GRD"
-    );
+    assert_eq!(true_ohm, "TRUE_OHMS 10000,RESL8,FAST_OFF,FILT_ON");
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn simulator_end_to_end_sync_configure_read_and_self_test() {
     drv.set_input_terminal(Datron1271InputTerminal::Rear)
         .expect("switch to rear");
     assert_eq!(
-        drv.query_input_terminal().unwrap(),
+        drv.live_state().input_terminal,
         Datron1271InputTerminal::Rear
     );
 

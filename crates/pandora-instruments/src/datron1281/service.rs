@@ -35,17 +35,10 @@ impl Datron1281Driver {
         })
     }
 
-    /// Queries whether internal Selfcal corrections are applied (`SELFCORR?`).
-    pub fn query_selfcorr(&mut self) -> Result<bool, Datron1281Error> {
-        let raw = self.link.query("SELFCORR?", self.io_timeout)?;
-        let up = raw.trim().to_ascii_uppercase();
-        let enabled = up == "1" || up.contains("ON");
-        self.live_state.selfcorr_enabled = enabled;
-        self.live_state.updated_at = Utc::now();
-        Ok(enabled)
-    }
-
     /// Enables or disables internal Selfcal corrections (`SELFCORR ON` / `SELFCORR OFF`).
+    ///
+    /// Note: `SELFCORR` is command-only on the Datron 1281 (no `SELFCORR?` query exists);
+    /// commanded state is tracked locally in `live_state.selfcorr_enabled`.
     pub fn set_selfcorr(&mut self, enable: bool) -> Result<(), Datron1281Error> {
         let cmd = if enable {
             "SELFCORR ON"

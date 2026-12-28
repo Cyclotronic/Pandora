@@ -507,20 +507,14 @@ impl PrimaryDmmSession {
                     pandora_instruments::Fluke8508aInputTerminal::Front
                 )))
             }
-            PrimaryDmmDriver::Datron1281(d) => {
-                let term = d.query_input_terminal().map_err(|e| e.to_string())?;
-                Ok(Some(matches!(
-                    term,
-                    pandora_instruments::Datron1281InputTerminal::Front
-                )))
-            }
-            PrimaryDmmDriver::Datron1271(d) => {
-                let term = d.query_input_terminal().map_err(|e| e.to_string())?;
-                Ok(Some(matches!(
-                    term,
-                    pandora_instruments::Datron1271InputTerminal::Front
-                )))
-            }
+            PrimaryDmmDriver::Datron1281(d) => Ok(Some(matches!(
+                d.live_state().input_terminal,
+                pandora_instruments::Datron1281InputTerminal::Front
+            ))),
+            PrimaryDmmDriver::Datron1271(d) => Ok(Some(matches!(
+                d.live_state().input_terminal,
+                pandora_instruments::Datron1271InputTerminal::Front
+            ))),
             PrimaryDmmDriver::Datron4950(d) => {
                 let term = d.query_input_terminal().map_err(|e| e.to_string())?;
                 Ok(Some(matches!(

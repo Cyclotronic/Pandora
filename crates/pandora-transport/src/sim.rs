@@ -5843,6 +5843,7 @@ impl SimFluke8508aState {
                 || up.starts_with("ACV")
                 || up.starts_with("OHMS")
                 || up.starts_with("TRUE_OHMS")
+                || up.starts_with("HI_OHMS")
                 || up.starts_with("LOI_OHMS")
                 || up.starts_with("HV_OHMS")
                 || up.starts_with("DCI")
@@ -5983,6 +5984,7 @@ impl SimDatron4950State {
                 || up.starts_with("ACV")
                 || up.starts_with("OHMS")
                 || up.starts_with("TRUE_OHMS")
+                || up.starts_with("HI_OHMS")
                 || up.starts_with("LOI_OHMS")
                 || up.starts_with("HV_OHMS")
                 || up.starts_with("DCI")
@@ -6069,12 +6071,12 @@ impl SimDatron1271State {
                     .push_back(SimReply::Message("DATRON,1271,SIM001271,V3.12".to_string()));
             } else if up == "*OPT?" {
                 self.tx_queue
-                    .push_back(SimReply::Message("10,20,30,40".to_string()));
+                    .push_back(SimReply::Message("1,1,1,1,0,0,0".to_string()));
             } else if up == "*TST?" {
                 self.tx_queue.push_back(SimReply::Message("0".to_string()));
             } else if up == "*CLS" {
                 self.errors.clear();
-            } else if up == "ERR?" {
+            } else if up == "EXQ?" || up == "DDQ?" || up == "ERR?" {
                 if let Some((code, msg)) = self.errors.pop_front() {
                     self.tx_queue
                         .push_back(SimReply::Message(format!("{code},\"{msg}\"")));
@@ -6082,15 +6084,10 @@ impl SimDatron1271State {
                     self.tx_queue
                         .push_back(SimReply::Message("0,\"No error\"".to_string()));
                 }
-            } else if up == "INPUT?" {
-                self.tx_queue
-                    .push_back(SimReply::Message(self.input_terminal.clone()));
             } else if let Some(arg) = up.strip_prefix("INPUT ") {
                 self.input_terminal = arg.trim().to_string();
-            } else if up == "SELFCORR?" {
-                self.tx_queue.push_back(SimReply::Message(
-                    if self.selfcorr { "ON" } else { "OFF" }.to_string(),
-                ));
+            } else if let Some(arg) = up.strip_prefix("GUARD ") {
+                self.guard_external = arg.trim() == "REM";
             } else if let Some(arg) = up.strip_prefix("SELFCORR ") {
                 self.selfcorr = arg.trim() == "ON" || arg.trim() == "1";
             } else if up == "X?" || up == "RDG?" {
@@ -6119,6 +6116,7 @@ impl SimDatron1271State {
                 || up.starts_with("ACV")
                 || up.starts_with("OHMS")
                 || up.starts_with("TRUE_OHMS")
+                || up.starts_with("HI_OHMS")
                 || up.starts_with("LOI_OHMS")
                 || up.starts_with("HV_OHMS")
                 || up.starts_with("DCI")
@@ -6324,12 +6322,12 @@ impl SimDatron1281State {
                     .push_back(SimReply::Message("DATRON,1281,SIM001281,V3.12".to_string()));
             } else if up == "*OPT?" {
                 self.tx_queue
-                    .push_back(SimReply::Message("10,20,30,40".to_string()));
+                    .push_back(SimReply::Message("1,1,1,1,0,0,0".to_string()));
             } else if up == "*TST?" {
                 self.tx_queue.push_back(SimReply::Message("0".to_string()));
             } else if up == "*CLS" {
                 self.errors.clear();
-            } else if up == "ERR?" {
+            } else if up == "EXQ?" || up == "DDQ?" || up == "ERR?" {
                 if let Some((code, msg)) = self.errors.pop_front() {
                     self.tx_queue
                         .push_back(SimReply::Message(format!("{code},\"{msg}\"")));
@@ -6337,15 +6335,10 @@ impl SimDatron1281State {
                     self.tx_queue
                         .push_back(SimReply::Message("0,\"No error\"".to_string()));
                 }
-            } else if up == "INPUT?" {
-                self.tx_queue
-                    .push_back(SimReply::Message(self.input_terminal.clone()));
             } else if let Some(arg) = up.strip_prefix("INPUT ") {
                 self.input_terminal = arg.trim().to_string();
-            } else if up == "SELFCORR?" {
-                self.tx_queue.push_back(SimReply::Message(
-                    if self.selfcorr { "ON" } else { "OFF" }.to_string(),
-                ));
+            } else if let Some(arg) = up.strip_prefix("GUARD ") {
+                self.guard_external = arg.trim() == "REM";
             } else if let Some(arg) = up.strip_prefix("SELFCORR ") {
                 self.selfcorr = arg.trim() == "ON" || arg.trim() == "1";
             } else if up == "X?" || up == "RDG?" {
@@ -6381,6 +6374,7 @@ impl SimDatron1281State {
                 || up.starts_with("ACV")
                 || up.starts_with("OHMS")
                 || up.starts_with("TRUE_OHMS")
+                || up.starts_with("HI_OHMS")
                 || up.starts_with("LOI_OHMS")
                 || up.starts_with("HV_OHMS")
                 || up.starts_with("DCI")

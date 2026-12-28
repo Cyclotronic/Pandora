@@ -39,6 +39,11 @@ pub fn format_input_command(terminal: Datron1281InputTerminal) -> String {
     format!("INPUT {}", terminal.command_arg())
 }
 
+/// Formats a standalone Datron 1281 guard command (`GUARD LCL` or `GUARD REM`).
+pub fn format_guard_command(guard_mode: Datron1281GuardMode) -> &'static str {
+    guard_mode.command_token()
+}
+
 /// Formats a Datron 1281 range token (e.g., `0.1`, `1`, `10`, `100`, `1000`, `1E6`, or `AUTO`).
 pub fn format_range_token(range: Option<f64>) -> String {
     match range {
@@ -50,7 +55,10 @@ pub fn format_range_token(range: Option<f64>) -> String {
 }
 
 /// Builds the complete Datron 1281 measurement setup command string for `func`, `range`,
-/// `resolution`, filter/coupling/guard/wiring modifiers, and High-Res ACV controls.
+/// `resolution`, filter/coupling/wiring modifiers, and High-Res ACV controls.
+///
+/// Guard is a standalone command (`GUARD LCL` / `GUARD REM`) on the Datron 1281 and is
+/// therefore not appended as a measurement modifier.
 #[allow(clippy::too_many_arguments)]
 pub fn build_measure_command(
     func: Datron1281Function,
@@ -63,48 +71,55 @@ pub fn build_measure_command(
     dc_filter_on: bool,
     fast_mode: bool,
     four_wire: bool,
-    guard_mode: Datron1281GuardMode,
+    _guard_mode: Datron1281GuardMode,
 ) -> String {
     let mut parts: Vec<String> = Vec::with_capacity(8);
-    let root = func.command_root();
+    let is_hi_ohms = func == Datron1281Function::HighVoltageOhms
+        || (func.is_resistance()
+            && func != Datron1281Function::TrueOhms
+            && range.is_some_and(|r| r > 2.0e6));
+    let root = if is_hi_ohms {
+        "HI_OHMS"
+    } else {
+        func.command_root()
+    };
     let rng_tok = format_range_token(range);
     parts.push(format!("{root} {rng_tok}"));
 
     if func.is_ac() {
-        // High-Res ACV explicitly uses 6.5-digit resolution (`RESL6`) and `FAST_OFF`.
-        // Standard ACV uses 5.5-digit (`RESL5`) or clamped requested resolution.
-        let eff_res = if acv_hires {
+        // ACV supports up to RESL6 (High-Res ACV) and ACI up to RESL5.
+        // Neither ACV nor ACI accepts FAST_ON / FAST_OFF on the Datron 1281.
+        let eff_res = if func == Datron1281Function::AcVolts && acv_hires {
             Datron1281Resolution::Res6_5
         } else {
             resolution.clamp_max(Datron1281Resolution::Res5_5)
         };
         parts.push(eff_res.command_token().to_string());
-        parts.push(if acv_hires || !fast_mode {
-            "FAST_OFF".to_string()
-        } else {
-            "FAST_ON".to_string()
-        });
         parts.push(acv_coupling.command_token().to_string());
         parts.push(acv_filter.resolve_token(expected_freq_hz).to_string());
     } else {
-        let eff_res = resolution.clamp_max(func.max_resolution());
+        let max_res = if is_hi_ohms {
+            Datron1281Resolution::Res6_5
+        } else {
+            func.max_resolution()
+        };
+        let eff_res = resolution.clamp_max(max_res);
         parts.push(eff_res.command_token().to_string());
         parts.push(if fast_mode { "FAST_ON" } else { "FAST_OFF" }.to_string());
         parts.push(if dc_filter_on { "FILT_ON" } else { "FILT_OFF" }.to_string());
-        if func.is_resistance() {
+        if func.is_resistance() && func != Datron1281Function::TrueOhms && !is_hi_ohms {
             let use_4w = match func {
                 Datron1281Function::Resistance2W => false,
-                Datron1281Function::Resistance4W | Datron1281Function::TrueOhms => true,
+                Datron1281Function::Resistance4W => true,
                 _ => four_wire,
             };
-            parts.push(if use_4w { "FOUR_WR" } else { "TWO_WR" }.to_string());
+            parts.push(if use_4w { "FWR" } else { "TWR" }.to_string());
             if let Some(ohms_mod) = func.ohms_mode_modifier() {
                 parts.push(ohms_mod.to_string());
             }
         }
     }
 
-    parts.push(guard_mode.command_token().to_string());
     parts.join(",")
 }
 
@@ -136,7 +151,7 @@ pub fn parse_reading_reply(raw: &str) -> Result<f64, Datron1281Error> {
     Ok(val)
 }
 
-/// Parses a Datron 1281 `ERR?` response (e.g. `0,"No error"`, `0`, or `123,"Syntax error"`).
+/// Parses a Datron 1281 `EXQ?` / `DDQ?` error queue response (e.g. `0,"No error"`, `0`, or `123,"Syntax error"`).
 pub fn parse_error_reply(raw: &str) -> Option<(i32, String)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {

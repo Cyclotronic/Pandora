@@ -4,6 +4,17 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.13] - 2026-12-28
+
+### Fixed
+- **Datron / Wavetek 1281 & 1271 IEEE-488.2 Protocol Conformance (`pandora-instruments`, `pandora-transport`)**:
+  - Removed non-existent `INPUT?` and `SELFCORR?` queries from `Datron1281Driver::sync_live_state` and `Datron1271Driver::sync_live_state` (both `INPUT` and `SELFCORR` are command-only headers; querying them caused an ~86 s GPIB timeout and session desynchronization on live hardware). Commanded state is tracked locally after `INPUT <term>` and `SELFCORR ON/OFF` writes.
+  - Fixed `*OPT?` option decoding in `Datron1281Options::parse` and `Datron1271Options::parse` to decode the standard 7-flag positional format (`x1,x2,x3,x4,x5,x6,x7`, e.g. `1,1,1,1,0,0,0` for AC/Current/Ohms/Rear) while retaining fallback support for named/numbered tokens.
+  - Aligned Datron 1281/1271 measurement and service commands with the IEEE-488.2 programming manual: standalone `GUARD LCL` / `GUARD REM` commands (instead of invalid inline `INT_GRD`/`EXT_GRD`), `TWR`/`FWR` resistance wiring modifiers (instead of `TWO_WR`/`FOUR_WR`), dedicated `TRUE_OHMS` and `HI_OHMS` (> 2 MΩ, max `RESL6`) function roots, removal of unsupported `FAST_ON`/`FAST_OFF` from `ACV`/`ACI`, `RESL6` DCI / `RESL5` ACI resolution clamping, and `EXQ?` / `DDQ?` error-queue draining (instead of `ERR?`).
+- **I/O Stream Log DMM / Detector Target Labels & Non-3458A Bus Framing (`pandora-gui`, `pandora-core`)**:
+  - Replaced hardcoded `HP 3458A (HPL)` and `Instrument: HP 3458A` labels in the **I/O Stream Log** target selector and instrument filter with **DMM / Detector** and expanded the filter to match all supported reference DMMs and detectors.
+  - Fixed primary DMM bus target formatting across calibration, backup, linearity, and AC flatness flows so non-3458A reference DMMs (such as Datron 1281/1271/4950, Fluke 8508A, and Keithley 2002/2001) no longer inherit the `3458A` log prefix or 3458A-specific LF-EOI framing.
+
 ## [0.7.12] - 2026-12-27
 
 ### Added

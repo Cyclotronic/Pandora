@@ -85,8 +85,29 @@ fn parses_idn_and_options() {
     let opts = Datron1281Options::parse("10,20,30,40");
     assert!(opts.opt10_acv && opts.opt20_ohms && opts.opt30_current && opts.rear_inputs_ratio);
 
+    // Real Datron 1281 *OPT? 7-flag positional format: x1=AC, x2=Current, x3=Ohms, x4=Rear/Ratio
+    let pos_all = Datron1281Options::parse("1,1,1,1,0,0,0");
+    assert!(
+        pos_all.opt10_acv
+            && pos_all.opt30_current
+            && pos_all.opt20_ohms
+            && pos_all.rear_inputs_ratio
+    );
+    let pos_partial = Datron1281Options::parse("1,0,1,0,0,0,0");
+    assert!(pos_partial.opt10_acv);
+    assert!(!pos_partial.opt30_current);
+    assert!(pos_partial.opt20_ohms);
+    assert!(!pos_partial.rear_inputs_ratio);
+
     let bare = Datron1281Options::parse("0");
     assert!(!bare.opt10_acv && !bare.opt20_ohms && !bare.opt30_current && !bare.rear_inputs_ratio);
+    let bare_pos = Datron1281Options::parse("0,0,0,0,0,0,0");
+    assert!(
+        !bare_pos.opt10_acv
+            && !bare_pos.opt20_ohms
+            && !bare_pos.opt30_current
+            && !bare_pos.rear_inputs_ratio
+    );
 }
 
 #[test]
@@ -100,11 +121,114 @@ fn builds_high_res_acv_and_ratio_commands() {
         Datron1281AcFilterBand::Auto,
         Some(20.0),
         false,
-        true, // fast_mode must be overridden to FAST_OFF when acv_hires == true
+        true,
         false,
         Datron1281GuardMode::External,
     );
-    assert_eq!(acv_cmd, "ACV 10,RESL6,FAST_OFF,DCCP,FILT10HZ,EXT_GRD");
+    // ACV does not accept FAST_ON/FAST_OFF or inline guard modifiers on Datron 1281
+    assert_eq!(acv_cmd, "ACV 10,RESL6,DCCP,FILT10HZ");
+
+    // ACI clamps to RESL5 and omits FAST_ON/FAST_OFF
+    let aci_cmd = build_measure_command(
+        Datron1281Function::AcCurrent,
+        Some(0.1),
+        Datron1281Resolution::Res8_5,
+        true,
+        Datron1281Coupling::AcCoupled,
+        Datron1281AcFilterBand::Band40Hz,
+        Some(1000.0),
+        false,
+        false,
+        false,
+        Datron1281GuardMode::Internal,
+    );
+    assert_eq!(aci_cmd, "ACI 0.1,RESL5,ACCP,FILT40HZ");
+
+    // DCI clamps to RESL6
+    let dci_cmd = build_measure_command(
+        Datron1281Function::DcCurrent,
+        Some(0.1),
+        Datron1281Resolution::Res8_5,
+        false,
+        Datron1281Coupling::AcCoupled,
+        Datron1281AcFilterBand::Auto,
+        None,
+        true,
+        false,
+        false,
+        Datron1281GuardMode::Internal,
+    );
+    assert_eq!(dci_cmd, "DCI 0.1,RESL6,FAST_OFF,FILT_ON");
+
+    // OHMS uses TWR/FWR, TRUE_OHMS is its own root, HI_OHMS is used for > 2 MOhm (max RESL6)
+    let ohms_4w = build_measure_command(
+        Datron1281Function::Resistance4W,
+        Some(1e3),
+        Datron1281Resolution::Res8_5,
+        false,
+        Datron1281Coupling::AcCoupled,
+        Datron1281AcFilterBand::Auto,
+        None,
+        true,
+        false,
+        true,
+        Datron1281GuardMode::Internal,
+    );
+    assert_eq!(ohms_4w, "OHMS 1000,RESL8,FAST_OFF,FILT_ON,FWR");
+
+    let ohms_2w = build_measure_command(
+        Datron1281Function::Resistance2W,
+        Some(1e3),
+        Datron1281Resolution::Res8_5,
+        false,
+        Datron1281Coupling::AcCoupled,
+        Datron1281AcFilterBand::Auto,
+        None,
+        true,
+        false,
+        false,
+        Datron1281GuardMode::Internal,
+    );
+    assert_eq!(ohms_2w, "OHMS 1000,RESL8,FAST_OFF,FILT_ON,TWR");
+
+    let true_ohms = build_measure_command(
+        Datron1281Function::TrueOhms,
+        Some(10e3),
+        Datron1281Resolution::Res8_5,
+        false,
+        Datron1281Coupling::AcCoupled,
+        Datron1281AcFilterBand::Auto,
+        None,
+        true,
+        false,
+        true,
+        Datron1281GuardMode::Internal,
+    );
+    assert_eq!(true_ohms, "TRUE_OHMS 10000,RESL8,FAST_OFF,FILT_ON");
+
+    let hi_ohms = build_measure_command(
+        Datron1281Function::Resistance4W,
+        Some(100e6),
+        Datron1281Resolution::Res8_5,
+        false,
+        Datron1281Coupling::AcCoupled,
+        Datron1281AcFilterBand::Auto,
+        None,
+        true,
+        false,
+        true,
+        Datron1281GuardMode::Internal,
+    );
+    assert_eq!(hi_ohms, "HI_OHMS 1E8,RESL6,FAST_OFF,FILT_ON");
+
+    assert_eq!(
+        format_guard_command(Datron1281GuardMode::Internal),
+        "GUARD LCL"
+    );
+    assert_eq!(
+        format_guard_command(Datron1281GuardMode::External),
+        "GUARD REM"
+    );
 
     assert_eq!(
         format_input_command(Datron1281InputTerminal::RatioADivB),
@@ -138,15 +262,19 @@ fn enforces_input_protection_limits() {
 fn driver_high_res_acv_and_rear_ratio_end_to_end() {
     let (sess, writes) = MockSession::new(vec![
         "DATRON,1281,00042,V3.12",
-        "10,20,30,40",
-        "FRONT",
-        "ON",
+        "1,1,1,1,0,0,0",
         "+1.0000012E+01",
         "+1.0000005E+00",
     ]);
     let mut drv = Datron1281Driver::new(Box::new(sess));
     let state = drv.sync_live_state().unwrap();
     assert_eq!(state.identity.model, "1281");
+    assert!(
+        state.options.opt10_acv
+            && state.options.opt20_ohms
+            && state.options.opt30_current
+            && state.options.rear_inputs_ratio
+    );
     assert_eq!(state.input_terminal, Datron1281InputTerminal::Front);
     assert!(state.selfcorr_enabled);
 
@@ -175,10 +303,11 @@ fn driver_high_res_acv_and_rear_ratio_end_to_end() {
 
     drv.park_safe_1000v().unwrap();
     let log = writes.lock();
+    // sync_live_state must never send non-existent INPUT? or SELFCORR? queries
+    assert!(!log.iter().any(|c| c == "INPUT?" || c == "SELFCORR?"));
     assert!(log.iter().any(|c| c == "INPUT CH_A"));
-    assert!(log
-        .iter()
-        .any(|c| c == "ACV 10,RESL6,FAST_OFF,ACCP,FILT40HZ,INT_GRD"));
+    assert!(log.iter().any(|c| c == "ACV 10,RESL6,ACCP,FILT40HZ"));
+    assert!(log.iter().any(|c| c == "GUARD LCL"));
     assert!(log.iter().any(|c| c == "INPUT DIV_B"));
     assert!(log.iter().any(|c| c == "DCV 1000,RESL6,FAST_OFF,FILT_OFF"));
 }
@@ -251,7 +380,7 @@ fn simulated_bench_datron1281_high_res_acv_and_rear_ratio() {
     )
     .expect("configure High-Res ACV");
     assert_eq!(
-        drv.query_input_terminal().expect("query INPUT?"),
+        drv.live_state().input_terminal,
         Datron1281InputTerminal::RearChA
     );
     let _ = drv.trigger_and_read().expect("read High-Res ACV");

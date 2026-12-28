@@ -447,7 +447,7 @@ impl GpibMonitor {
                                     .selectable_value(
                                         &mut app.console_cal_target_idx,
                                         1,
-                                        format!("HP 3458A (HPL)  —  {mtr_bus}"),
+                                        format!("DMM / Detector  —  {mtr_bus}"),
                                     )
                                     .clicked()
                                 {
@@ -776,10 +776,10 @@ impl GpibMonitor {
                     crate::theme::combo_box("gpib_tgt_flt")
                         .selected_text(match app.gpib_target_filter {
                             1 => "Instrument: Calibrator",
-                            2 => "Instrument: HP 3458A",
+                            2 => "Instrument: DMM / Detector",
                             _ => "Instrument: All",
                         })
-                        .width(165.0)
+                        .width(185.0)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut app.gpib_target_filter, 0, "Instrument: All");
                             ui.selectable_value(
@@ -790,7 +790,7 @@ impl GpibMonitor {
                             ui.selectable_value(
                                 &mut app.gpib_target_filter,
                                 2,
-                                "Instrument: HP 3458A",
+                                "Instrument: DMM / Detector",
                             );
                         });
                 }
@@ -892,6 +892,21 @@ impl GpibMonitor {
                                     2 => {
                                         contains_ascii_case_insensitive(&inst_lbl, "3458")
                                             || contains_ascii_case_insensitive(&inst_lbl, "meter")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "dmm")
+                                            || contains_ascii_case_insensitive(
+                                                &inst_lbl, "detector",
+                                            )
+                                            || contains_ascii_case_insensitive(&inst_lbl, "1281")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "1271")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "4950")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "8508")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "2002")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "2001")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "2182")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "182")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "34420")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "5790")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "sdm")
                                     }
                                     _ => true,
                                 }

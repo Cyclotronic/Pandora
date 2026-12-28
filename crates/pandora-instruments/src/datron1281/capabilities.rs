@@ -104,11 +104,9 @@ impl Datron1281Function {
         match self {
             Self::DcVolts => "DCV",
             Self::AcVolts => "ACV",
-            Self::Resistance2W
-            | Self::Resistance4W
-            | Self::TrueOhms
-            | Self::LowCurrentOhms
-            | Self::HighVoltageOhms => "OHMS",
+            Self::TrueOhms => "TRUE_OHMS",
+            Self::HighVoltageOhms => "HI_OHMS",
+            Self::Resistance2W | Self::Resistance4W | Self::LowCurrentOhms => "OHMS",
             Self::DcCurrent => "DCI",
             Self::AcCurrent => "ACI",
         }
@@ -116,9 +114,7 @@ impl Datron1281Function {
 
     pub const fn ohms_mode_modifier(self) -> Option<&'static str> {
         match self {
-            Self::TrueOhms => Some("TRUE_OHMS"),
             Self::LowCurrentOhms => Some("LOI_ON"),
-            Self::HighVoltageOhms => Some("HIV_ON"),
             _ => None,
         }
     }
@@ -170,11 +166,12 @@ impl Datron1281Function {
     }
 
     /// Maximum supported display resolution for this function.
-    /// DCV and Ohms reach 8½ digits (`RESL8`); High-Res ACV reaches 6½ digits (`RESL6`).
+    /// DCV and standard/True Ohms reach 8½ digits (`RESL8`); High-Res ACV, DCI, and `HI_OHMS`
+    /// reach 6½ digits (`RESL6`); ACI reaches 5½ digits (`RESL5`).
     pub const fn max_resolution(self) -> Datron1281Resolution {
         match self {
-            Self::AcVolts | Self::AcCurrent => Datron1281Resolution::Res6_5,
-            Self::DcCurrent => Datron1281Resolution::Res7_5,
+            Self::AcCurrent => Datron1281Resolution::Res5_5,
+            Self::AcVolts | Self::DcCurrent | Self::HighVoltageOhms => Datron1281Resolution::Res6_5,
             _ => Datron1281Resolution::Res8_5,
         }
     }
@@ -423,7 +420,7 @@ impl Datron1281AcFilterBand {
     }
 }
 
-/// Guard connection mode (`INT_GRD` = Internal Guard, `EXT_GRD` = External Guard).
+/// Guard connection mode (`GUARD LCL` = Internal/Local Guard, `GUARD REM` = External/Remote Guard).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Datron1281GuardMode {
@@ -435,15 +432,15 @@ pub enum Datron1281GuardMode {
 impl Datron1281GuardMode {
     pub const fn command_token(self) -> &'static str {
         match self {
-            Self::Internal => "INT_GRD",
-            Self::External => "EXT_GRD",
+            Self::Internal => "GUARD LCL",
+            Self::External => "GUARD REM",
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Internal => "Internal Guard (INT_GRD)",
-            Self::External => "External Guard (EXT_GRD)",
+            Self::Internal => "Internal Guard (GUARD LCL)",
+            Self::External => "External Guard (GUARD REM)",
         }
     }
 }
@@ -483,7 +480,12 @@ impl Default for Datron1281Options {
 }
 
 impl Datron1281Options {
-    /// Parses a Datron 1281 `*OPT?` reply (e.g., `"10,20,30,40"`, `"OPT10,OPT20,OPT30,REAR"`, or `"0"`).
+    /// Parses a Datron 1281 `*OPT?` reply.
+    ///
+    /// Supports both the standard IEEE-488.2 7-flag positional format
+    /// (`x1,x2,x3,x4,x5,x6,x7` where `x1`=AC Opt 10, `x2`=Current Opt 30,
+    /// `x3`=Ohms Opt 20, `x4`=Rear/Ratio, e.g. `"1,1,1,1,0,0,0"`) and
+    /// fallback named/numbered option tokens (`"10,20,30,40"`, `"OPT10,..."`, or `"0"`).
     pub fn parse(reply: &str) -> Self {
         let up = reply.trim().to_ascii_uppercase();
         if up.is_empty() {
@@ -499,6 +501,16 @@ impl Datron1281Options {
                 opt20_ohms: false,
                 opt30_current: false,
                 rear_inputs_ratio: false,
+            };
+        }
+        // Standard Datron 1281 *OPT? returns 7 positional 0/1 flags:
+        // x1=AC (Opt 10), x2=Current (Opt 30), x3=Ohms (Opt 20), x4=Rear/Ratio.
+        if tokens.len() >= 4 && tokens.iter().all(|t| *t == "0" || *t == "1") {
+            return Self {
+                opt10_acv: tokens[0] == "1",
+                opt30_current: tokens[1] == "1",
+                opt20_ohms: tokens[2] == "1",
+                rear_inputs_ratio: tokens[3] == "1",
             };
         }
         let has = |keys: &[&str]| {

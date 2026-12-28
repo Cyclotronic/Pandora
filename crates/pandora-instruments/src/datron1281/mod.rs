@@ -9,7 +9,7 @@
 //!   `ACCP`/`DCCP`, selectable analog bandwidth filter `FILT100`/`FILT40`/`FILT10`/`FILT1`)
 //! - Remote Front / Rear input & dual-channel Ratio switching (`INPUT FRONT`, `INPUT CH_A`,
 //!   `INPUT CH_B`, `INPUT DIV_B` [A/B], `INPUT SUB_B` [A-B], `INPUT DEVTN` [(A-B)/B], `INPUT OFF`)
-//! - Internal/External guard (`INT_GRD` / `EXT_GRD`), resolution `RESL4`..`RESL8` (4½–8½ digits),
+//! - Internal/External guard (`GUARD LCL` / `GUARD REM`), resolution `RESL4`..`RESL8` (4½–8½ digits),
 //!   analog filter (`FILT_ON` / `FILT_OFF`), and Selfcal correction (`SELFCORR ON/OFF`, `*CAL?`)
 
 use crate::{HardwareStateCertainty, TransportError};
@@ -186,26 +186,29 @@ impl Datron1281Driver {
         Ok(())
     }
 
-    /// Clears IEEE-488.2 status registers (`*CLS`) and drains up to 16 queued errors via `ERR?`.
+    /// Clears IEEE-488.2 status registers (`*CLS`) and drains queued errors via `EXQ?` / `DDQ?`.
     pub fn clear_and_drain_errors(&mut self) -> Result<Vec<(i32, String)>, Datron1281Error> {
         let t = self.io_timeout;
         self.link.write("*CLS", t)?;
         self.drain_errors()
     }
 
-    /// Drains up to 16 pending errors from the Datron 1281 error queue (`ERR?`).
+    /// Drains up to 16 pending errors from the Datron 1281 Execution (`EXQ?`) and
+    /// Device-Dependent (`DDQ?`) error queues.
     pub fn drain_errors(&mut self) -> Result<Vec<(i32, String)>, Datron1281Error> {
         let t = self.io_timeout;
         let mut errs = Vec::new();
-        for _ in 0..16 {
-            let raw = self.link.query("ERR?", t)?;
-            match parse_error_reply(&raw) {
-                Some((0, _)) => break,
-                Some(pair) => {
-                    self.live_state.last_error = Some(pair.clone());
-                    errs.push(pair);
+        for query in ["EXQ?", "DDQ?"] {
+            for _ in 0..8 {
+                let raw = self.link.query(query, t)?;
+                match parse_error_reply(&raw) {
+                    Some((0, _)) => break,
+                    Some(pair) => {
+                        self.live_state.last_error = Some(pair.clone());
+                        errs.push(pair);
+                    }
+                    None => break,
                 }
-                None => break,
             }
         }
         Ok(errs)

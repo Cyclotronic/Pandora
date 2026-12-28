@@ -1504,7 +1504,10 @@ impl EngineWorker {
                 let cal_tgt = config
                     .calibrator_endpoint
                     .format_bus_target(config.calibrator_family.short_label(), false);
-                let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
+                let dmm_tgt = config.meter_endpoint.format_bus_target(
+                    config.primary_dmm.short_label(),
+                    config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A,
+                );
 
                 let mut fluke_desc = None;
                 match self.hub.open_session_with_timeout(
@@ -2685,9 +2688,10 @@ impl EngineWorker {
                 self.last_config = config.clone();
                 let tmo = config.io_timeout();
                 let dmm_lbl = config.primary_dmm.label();
-                let dmm_tgt = config
-                    .meter_endpoint
-                    .format_bus_target(config.primary_dmm.short_label(), true);
+                let dmm_tgt = config.meter_endpoint.format_bus_target(
+                    config.primary_dmm.short_label(),
+                    config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A,
+                );
                 if let Ok(mut lease) = self.leased_campaign_meter.lock() {
                     *lease = Some(config.meter_endpoint.clone());
                 }
@@ -4825,9 +4829,10 @@ impl EngineWorker {
 
         let mut meter = if needs_3458a {
             let dmm_lbl = config.primary_dmm.label();
-            let dmm_tgt = config
-                .meter_endpoint
-                .format_bus_target(config.primary_dmm.short_label(), true);
+            let dmm_tgt = config.meter_endpoint.format_bus_target(
+                config.primary_dmm.short_label(),
+                config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A,
+            );
             let sess = self
                 .hub
                 .open_session_with_timeout(
@@ -9730,9 +9735,10 @@ impl EngineWorker {
                 ));
             }
             let dmm_lbl = config.primary_dmm.label();
-            let dmm_tgt = config
-                .meter_endpoint
-                .format_bus_target(config.primary_dmm.short_label(), true);
+            let dmm_tgt = config.meter_endpoint.format_bus_target(
+                config.primary_dmm.short_label(),
+                config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A,
+            );
             let sess = self
                 .hub
                 .open_session_with_timeout(&dmm_tgt, config.meter_endpoint.clone(), gate, tmo)
@@ -10987,9 +10993,10 @@ impl EngineWorker {
                 ));
             }
             let dmm_lbl = config.primary_dmm.label();
-            let dmm_tgt = config
-                .meter_endpoint
-                .format_bus_target(config.primary_dmm.short_label(), true);
+            let dmm_tgt = config.meter_endpoint.format_bus_target(
+                config.primary_dmm.short_label(),
+                config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A,
+            );
             let sess = self
                 .hub
                 .open_session_with_timeout(&dmm_tgt, config.meter_endpoint.clone(), gate, tmo)
@@ -12340,9 +12347,10 @@ impl EngineWorker {
         };
         let mut meter = if needs_3458a {
             let dmm_lbl = config.primary_dmm.label();
-            let dmm_tgt = config
-                .meter_endpoint
-                .format_bus_target(config.primary_dmm.short_label(), true);
+            let dmm_tgt = config.meter_endpoint.format_bus_target(
+                config.primary_dmm.short_label(),
+                config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A,
+            );
             let sess = self
                 .hub
                 .open_session_with_timeout(
