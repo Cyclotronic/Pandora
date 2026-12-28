@@ -371,7 +371,10 @@ impl Fluke5700Driver {
         // the manual defines `RCOMP`) and `EXTSENSE OFF` BEFORE changing function/range so
         // stepping out of `<= 19 kOhm` 2W-compensated resistance or 4W ranges never triggers
         // Fault 836/835, then assert `EXTSENSE ON` AFTER `OUT` once the target range is active.
-        self.disable_rcomp_if_applicable(t)?;
+        let prev_range = self
+            .disable_rcomp_if_applicable(t)?
+            .map(|r| Self::normalize_range_token(&r))
+            .filter(|s| !s.is_empty());
         self.sess_mut()?.write("EXTSENSE OFF; *WAI", t)?;
 
         let out_cmd = format_out(value, unit, freq_hz);
@@ -387,6 +390,10 @@ impl Fluke5700Driver {
         self.post_program_settle_delay();
 
         let read_range = self.sess_mut()?.query("RANGE?", t_sw)?.trim().to_string();
+        let norm_new_range = Self::normalize_range_token(&read_range);
+        if prev_range.as_deref() != Some(norm_new_range.as_str()) {
+            self.pending_range_switch_delay = true;
+        }
         let r_upper = read_range.to_ascii_uppercase();
 
         if matches!(func, CalFunction::DcCurrent | CalFunction::AcCurrent) {
@@ -561,6 +568,10 @@ impl Fluke5700Driver {
         if let Err(e) = self.validate_output_for_mode(&rb_unit, rb_val, rb_freq) {
             let _ = self.standby();
             return Err(e);
+        }
+
+        if std::mem::take(&mut self.pending_range_switch_delay) && !self.is_simulated_endpoint() {
+            std::thread::sleep(super::POST_RANGE_SWITCH_PRE_OPERATE_DELAY);
         }
 
         self.armed_by_session = true;

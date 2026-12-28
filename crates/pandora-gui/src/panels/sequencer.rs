@@ -2311,6 +2311,16 @@ impl SequencerPanel {
                                                     "Use True-Ohms (≤ 10 kΩ)",
                                                 ),
                                             );
+                                            ui.add_enabled(
+                                                app.config.meter_3458a_enabled,
+                                                egui::Checkbox::new(
+                                                    &mut app.config.datron1281_dc_filter,
+                                                    "Analog Filter (FILT_ON)",
+                                                ),
+                                            )
+                                            .on_hover_text(
+                                                "Enable Datron 1281 analog input filter (`FILT_ON`) on DCV/Ohms. Off (`FILT_OFF`) is much faster on TRUE_OHMS.",
+                                            );
                                         });
                                         ui.end_row();
                                     }

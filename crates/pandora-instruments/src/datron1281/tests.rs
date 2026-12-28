@@ -448,3 +448,43 @@ fn initialize_for_metrology_sends_cls_input_guard_trg_srce_delay_selfcorr() {
         ]
     );
 }
+
+#[test]
+fn min_read_timeout_scales_for_true_ohms_filt_on_and_resl8() {
+    let (sess, _) = MockSession::new(vec!["DATRON,1281,SN000123,V3.12", "1,1,1,1,0,0,0"]);
+    let mut drv = Datron1281Driver::new(Box::new(sess));
+    drv.sync_live_state().unwrap();
+
+    // Default DCV 6.5d -> >= 20 s
+    drv.configure(&Datron1281MeasureConfig {
+        function: Datron1281Function::DcVolts,
+        range: Some(10.0),
+        resolution: Datron1281Resolution::Res6_5,
+        dc_filter_on: false,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(drv.min_read_timeout() >= Duration::from_secs(20));
+
+    // TRUE_OHMS + FILT_OFF + RESL7 -> >= 45 s
+    drv.configure(&Datron1281MeasureConfig {
+        function: Datron1281Function::TrueOhms,
+        range: Some(10_000.0),
+        resolution: Datron1281Resolution::Res7_5,
+        dc_filter_on: false,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(drv.min_read_timeout() >= Duration::from_secs(45));
+
+    // TRUE_OHMS + FILT_ON + RESL7 -> >= 75 s (prevents ~46.5 s X? timeout on 10 kOhm)
+    drv.configure(&Datron1281MeasureConfig {
+        function: Datron1281Function::TrueOhms,
+        range: Some(10_000.0),
+        resolution: Datron1281Resolution::Res7_5,
+        dc_filter_on: true,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(drv.min_read_timeout() >= Duration::from_secs(75));
+}

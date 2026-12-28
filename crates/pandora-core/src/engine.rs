@@ -8134,9 +8134,10 @@ impl EngineWorker {
             ref_u_ppm,
         );
         let mut settled_early = false;
-        let res = meter.read_burst_streaming_cancellable(
+        let res = meter.read_burst_streaming_with_live_state(
             total,
             nplc,
+            ev_tx_ref,
             || stop_ref.load(Ordering::SeqCst),
             |i, val, st| {
                 if stop_ref.load(Ordering::SeqCst) {
@@ -8238,6 +8239,7 @@ impl EngineWorker {
                     e,
                     PrimaryDmmReadError::Overload | PrimaryDmmReadError::Cancelled
                 ) {
+                    meter.clear_link();
                     self.failed_link_target = Some("meter_3458a");
                 }
                 return Err(CampaignAbort::Error(format!(
@@ -9696,8 +9698,17 @@ impl EngineWorker {
         let cal_tgt = config
             .calibrator_endpoint
             .format_bus_target(config.calibrator_family.short_label(), false);
-        let gate = WriteGateMode::VerificationOutput {
-            allow_hv_above_100v: config.allow_hv_above_100v,
+        let gate = if config.operation_mode == crate::OperationMode::ExtendedCalibration
+            || config.primary_dmm.max_direct_acv_rms() > 750.0
+            || config.primary_dmm.max_direct_current_amps() > 1.05
+        {
+            WriteGateMode::ExtendedStandardOutput {
+                allow_hv_above_100v: config.allow_hv_above_100v,
+            }
+        } else {
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: config.allow_hv_above_100v,
+            }
         };
 
         let mut cal_sess = self
@@ -10717,11 +10728,43 @@ impl EngineWorker {
                     let dmm = meter_3458.as_mut().unwrap();
                     let stop_ref = &self.emergency_stop;
                     let ev_tx_ref = &self.ev_tx;
-                    let v_rds = match dmm.read_burst_streaming_cancellable(
-                        sweep.samples_per_step.max(1) + sweep.reject_first_samples,
+                    let total_reads = sweep.samples_per_step.max(1) + sweep.reject_first_samples;
+                    let step_label = format!(
+                        "{} {}",
+                        pandora_instruments::units::format_trimmed_value(nominal, 6),
+                        sweep.unit
+                    );
+                    let burst_t0 = Instant::now();
+                    let latest_env = self.latest_env;
+                    let v_rds = match dmm.read_burst_streaming_with_live_state(
+                        total_reads,
                         sweep.nplc,
+                        ev_tx_ref,
                         || stop_ref.load(Ordering::SeqCst),
-                        |_, _, st| {
+                        |i, val, st| {
+                            let err_ppm = ((val - nominal) / fs.abs().max(1e-12)) * 1e6;
+                            let _ = ev_tx_ref.send(EngineEvent::LiveSample(LiveSampleEvent {
+                                point_label: step_label.clone(),
+                                function: func_up.clone(),
+                                stage: if i < sweep.reject_first_samples {
+                                    SampleStage::Settling
+                                } else {
+                                    SampleStage::Pre
+                                },
+                                sample_index: i,
+                                target_samples: total_reads,
+                                elapsed_secs: burst_t0.elapsed().as_secs_f64(),
+                                nominal,
+                                raw_reading: val,
+                                error_ppm: err_ppm,
+                                spec_ppm: 10.0,
+                                tur: None,
+                                meter_temp_c: st.and_then(|s| s.internal_temp_c),
+                                env_temp_c: latest_env.map(|e| e.0),
+                                env_rh_pct: latest_env.map(|e| e.1),
+                                env_pressure_hpa: latest_env.and_then(|e| e.2),
+                                measured_freq_hz: (sweep.freq_hz > 0.0).then_some(sweep.freq_hz),
+                            }));
                             if let Some(st) = st {
                                 let _ = ev_tx_ref.send(EngineEvent::MeterState(st.clone()));
                             }
@@ -10731,6 +10774,7 @@ impl EngineWorker {
                         Ok(v) => v,
                         Err(e) => {
                             let _ = datron.standby();
+                            dmm.clear_link();
                             if config.dont_stop_on_faults
                                 && !self.emergency_stop.load(Ordering::SeqCst)
                             {
@@ -11009,7 +11053,11 @@ impl EngineWorker {
             }
         }
 
-        let gate = if use_5790a {
+        let gate = if use_5790a
+            || config.operation_mode == crate::OperationMode::ExtendedCalibration
+            || config.primary_dmm.max_direct_acv_rms() > 750.0
+            || config.primary_dmm.max_direct_current_amps() > 1.05
+        {
             WriteGateMode::ExtendedStandardOutput {
                 allow_hv_above_100v: hv_allowed,
             }
@@ -12119,9 +12167,10 @@ impl EngineWorker {
                             let stop_ref = &self.emergency_stop;
                             let ev_tx_ref = &self.ev_tx;
                             let latest_env = self.latest_env;
-                            let out_v = match dmm.read_burst_streaming_cancellable(
+                            let out_v = match dmm.read_burst_streaming_with_live_state(
                                 total_reads,
                                 sweep.nplc,
+                                ev_tx_ref,
                                 || stop_ref.load(Ordering::SeqCst),
                                 |i, val, st| {
                                     let err_ppm =
@@ -12135,7 +12184,7 @@ impl EngineWorker {
                                             } else {
                                                 SampleStage::Pre
                                             },
-                                            sample_index: i + 1,
+                                            sample_index: i,
                                             target_samples: total_reads,
                                             elapsed_secs: t0.elapsed().as_secs_f64(),
                                             nominal: amp_abs,
@@ -12158,6 +12207,7 @@ impl EngineWorker {
                                 Ok(v) => v,
                                 Err(e) => {
                                     let _ = datron.standby();
+                                    dmm.clear_link();
                                     prev_datron_amp_abs = None;
                                     if config.dont_stop_on_faults
                                         && !self.emergency_stop.load(Ordering::SeqCst)
@@ -12329,7 +12379,10 @@ impl EngineWorker {
             WriteGateMode::CalibrationUnlocked {
                 allow_hv_above_100v: config.allow_hv_above_100v,
             }
-        } else if config.operation_mode == crate::OperationMode::ExtendedCalibration {
+        } else if config.operation_mode == crate::OperationMode::ExtendedCalibration
+            || config.primary_dmm.max_direct_acv_rms() > 750.0
+            || config.primary_dmm.max_direct_current_amps() > 1.05
+        {
             WriteGateMode::ExtendedStandardOutput {
                 allow_hv_above_100v: config.allow_hv_above_100v,
             }
@@ -13314,7 +13367,7 @@ impl EngineWorker {
                 } else if matches!(
                     pt.cal_function,
                     CalFunction::DcCurrent | CalFunction::AcCurrent
-                ) && pt.nominal_value.abs() > 1.05
+                ) && pt.nominal_value.abs() > config.primary_dmm.max_direct_current_amps()
                 {
                     config.external_shunt_ohms.is_some()
                         || (config.operation_mode == crate::OperationMode::ExtendedCalibration
@@ -13323,6 +13376,15 @@ impl EngineWorker {
                 {
                     config.operation_mode == crate::OperationMode::ExtendedCalibration
                         && config.extended_standards.use_752a_hv_dcv
+                } else if matches!(
+                    pt.cal_function,
+                    CalFunction::AcVolts | CalFunction::WidebandAc
+                ) {
+                    config.primary_dmm.supports_direct_point(
+                        pt.cal_function,
+                        pt.nominal_value.abs(),
+                        pt.frequency_hz,
+                    )
                 } else {
                     !pt.requires_external_standard
                 };
@@ -13334,8 +13396,10 @@ impl EngineWorker {
                             crate::HV_GATE_THRESHOLD_V as u32
                         )
                     } else {
-                        "Exceeds direct HP 3458A input envelope (enable Fluke 5790A / external shunt)"
-                            .to_string()
+                        format!(
+                            "Exceeds direct {} input envelope (enable Fluke 5790A / external shunt)",
+                            config.primary_dmm.label()
+                        )
                     };
                     self.log(
                         LogLevel::Warn,
@@ -14032,9 +14096,10 @@ impl EngineWorker {
                     dmm.set_ac_aperture_secs(eff_aper);
                     let stop_ref = &self.emergency_stop;
                     let ev_tx_ref = &self.ev_tx;
-                    let rd_res = dmm.read_burst_streaming_cancellable(
+                    let rd_res = dmm.read_burst_streaming_with_live_state(
                         total_reads,
                         eff_nplc,
+                        ev_tx_ref,
                         || stop_ref.load(Ordering::SeqCst),
                         |i, val, st| {
                             rds.push(val);
@@ -14053,7 +14118,7 @@ impl EngineWorker {
                                 } else {
                                     active_sample_stage
                                 },
-                                sample_index: i + 1,
+                                sample_index: i,
                                 target_samples: total_reads,
                                 elapsed_secs: burst_start.elapsed().as_secs_f64(),
                                 nominal: ref_nominal,
@@ -14074,6 +14139,10 @@ impl EngineWorker {
                         },
                     );
                     if let Err(e) = rd_res {
+                        // Resynchronize the DMM link immediately on read/timeout errors so a
+                        // single point fault cannot cascade a desynchronized session into all
+                        // subsequent points under `Don't stop with faults`.
+                        dmm.clear_link();
                         if datron.standby().is_ok() {
                             let _ = self.ev_tx.send(EngineEvent::CalibratorState(
                                 datron_standby_state(target_model, &id.firmware_v3),

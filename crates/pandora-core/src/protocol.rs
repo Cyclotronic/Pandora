@@ -264,6 +264,70 @@ impl PrimaryReferenceDmm {
             Self::SiglentSdm3065x => "SDM3065X",
         }
     }
+
+    /// Maximum direct AC voltage input (V RMS) supported without an external AC transfer standard.
+    pub const fn max_direct_acv_rms(self) -> f64 {
+        match self {
+            Self::Datron1281 | Self::Datron1271 | Self::Datron4950 | Self::Fluke8508a => 1000.0,
+            Self::Keithley2002 | Self::Keithley2001 => 750.0,
+            Self::Hp3458A | Self::SiglentSdm3065x => 700.0,
+            Self::Hp34420a | Self::Keithley182 | Self::Keithley2182 => 0.0,
+        }
+    }
+
+    /// Maximum direct AC voltage-frequency product (V·Hz) supported by this Reference DMM.
+    pub const fn max_direct_acv_volt_hz(self) -> f64 {
+        match self {
+            Self::Datron1281 | Self::Datron1271 | Self::Datron4950 | Self::Fluke8508a => 2.0e7,
+            Self::Keithley2002 | Self::Keithley2001 => 2.0e7,
+            Self::Hp3458A | Self::SiglentSdm3065x => 1.0e7,
+            Self::Hp34420a | Self::Keithley182 | Self::Keithley2182 => 0.0,
+        }
+    }
+
+    /// Maximum direct DC/AC current input (A) supported without an external current shunt.
+    pub const fn max_direct_current_amps(self) -> f64 {
+        match self {
+            Self::Fluke8508a => 20.0,
+            Self::SiglentSdm3065x => 10.0,
+            Self::Keithley2002 | Self::Keithley2001 => 2.1,
+            Self::Hp3458A | Self::Datron1281 | Self::Datron1271 | Self::Datron4950 => 1.05,
+            Self::Hp34420a | Self::Keithley182 | Self::Keithley2182 => 0.0,
+        }
+    }
+
+    /// Returns `true` when the active Reference DMM can measure `(func, nominal_abs, freq_hz)`
+    /// directly on its own input terminals without an external AC transfer standard or shunt.
+    pub fn supports_direct_point(
+        self,
+        func: pandora_instruments::CalFunction,
+        nominal_abs: f64,
+        freq_hz: Option<f64>,
+    ) -> bool {
+        match func {
+            pandora_instruments::CalFunction::DcVolts => nominal_abs <= 1005.0,
+            pandora_instruments::CalFunction::AcVolts
+            | pandora_instruments::CalFunction::WidebandAc => {
+                let max_v = self.max_direct_acv_rms();
+                if max_v <= 0.0 || nominal_abs < 5.0e-3 || nominal_abs > max_v * 1.005 {
+                    return false;
+                }
+                if let Some(f) = freq_hz {
+                    if nominal_abs * f > self.max_direct_acv_volt_hz() * 1.005 {
+                        return false;
+                    }
+                }
+                true
+            }
+            pandora_instruments::CalFunction::DcCurrent
+            | pandora_instruments::CalFunction::AcCurrent => {
+                let max_i = self.max_direct_current_amps();
+                max_i > 0.0 && nominal_abs <= max_i
+            }
+            pandora_instruments::CalFunction::Resistance2W
+            | pandora_instruments::CalFunction::Resistance4W => true,
+        }
+    }
 }
 
 /// Operator selection for the Fluke 5790A AC Measurement Standard input terminal (`INPUT 1` vs `INPUT 2`).
@@ -767,21 +831,22 @@ impl ProtocolWiringStage {
             .abs()
             .max(pt.range_lock_from.map(f64::abs).unwrap_or(0.0));
         let is_5790 = pt.detector_override == PointDetectorChoice::Fluke5790A;
+        let is_locked_hv_range = pt.range_token.trim().eq_ignore_ascii_case("R8");
         match fc.as_str() {
-            "DCV" => Some(if mag > HV_GATE_THRESHOLD_V {
+            "DCV" => Some(if mag > HV_GATE_THRESHOLD_V || is_locked_hv_range {
                 Self::Voltage2WHv
             } else {
                 Self::Voltage2WLow
             }),
             "ACV" | "WB" => {
                 if is_5790 {
-                    Some(if mag > HV_GATE_THRESHOLD_V {
+                    Some(if mag > HV_GATE_THRESHOLD_V || is_locked_hv_range {
                         Self::Acv5790Hv
                     } else {
                         Self::Acv5790Low
                     })
                 } else {
-                    Some(if mag > HV_GATE_THRESHOLD_V {
+                    Some(if mag > HV_GATE_THRESHOLD_V || is_locked_hv_range {
                         Self::Voltage2WHv
                     } else {
                         Self::Voltage2WLow
@@ -1669,6 +1734,10 @@ pub struct RunConfiguration {
     /// Datron 1281 internal Selfcal correction (`SELFCORR ON/OFF`).
     #[serde(default = "default_true")]
     pub datron1281_selfcorr: bool,
+    /// Datron 1281 analog DC / Ohms input filter (`FILT_ON` / `FILT_OFF`).
+    /// Defaults to `false` (`FILT_OFF`) to avoid ~36–55 s/sample `TRUE_OHMS` integrations.
+    #[serde(default)]
+    pub datron1281_dc_filter: bool,
     /// Keithley 2001 integration period in Power Line Cycles (`0.01..=10.0`).
     #[serde(default = "default_k2001_nplc")]
     pub keithley2001_nplc: f64,
@@ -1913,6 +1982,7 @@ impl Default for RunConfiguration {
             datron1281_true_ohms: true,
             datron1281_guard_mode: pandora_instruments::Datron1281GuardMode::Internal,
             datron1281_selfcorr: true,
+            datron1281_dc_filter: false,
             keithley2001_nplc: 10.0,
             keithley2001_ocomp: false,
             keithley2001_preamp_1801: false,
@@ -2721,11 +2791,16 @@ impl RangePointResult {
         if self.freq_hz > 0.0 {
             format!("{base} @ {}", format_freq_compact(self.freq_hz))
         } else if self.point_label.contains("Locked") {
+            let cal_fn = match self.function.trim().to_ascii_uppercase().as_str() {
+                "ACV" | "WB" => pandora_instruments::CalFunction::AcVolts,
+                "DCI" => pandora_instruments::CalFunction::DcCurrent,
+                "ACI" => pandora_instruments::CalFunction::AcCurrent,
+                "OHM2W" | "RES2W" => pandora_instruments::CalFunction::Resistance2W,
+                "OHM" | "OHMF" | "RES4W" => pandora_instruments::CalFunction::Resistance4W,
+                _ => pandora_instruments::CalFunction::DcVolts,
+            };
             let label = if self.range_token.starts_with('R') {
-                pandora_instruments::units::human_datron_range_label(
-                    pandora_instruments::CalFunction::DcVolts,
-                    &self.range_token,
-                )
+                pandora_instruments::units::human_datron_range_label(cal_fn, &self.range_token)
             } else {
                 pandora_instruments::units::human_calibrator_range_label(&self.range_token)
             };
@@ -7558,6 +7633,114 @@ mod tests {
         assert_eq!(
             RangePointResult::format_rel_ppm_or_pct(-0.001, true, false),
             "+0.00 ppm"
+        );
+    }
+
+    #[test]
+    fn clean_test_point_uses_actual_function_for_locked_datron_ranges() {
+        let mut r = RangePointResult {
+            index: 0,
+            completed_at: Utc::now(),
+            phase: CalibrationPhase::PerformanceVerification,
+            function: "OHM".to_string(),
+            range_token: "R2".to_string(),
+            point_label: "0 OHM (Locked R2)".to_string(),
+            nominal_setpoint: Some(0.0),
+            nominal: 0.0,
+            unit: "OHM".to_string(),
+            freq_hz: 0.0,
+            spec_ppm: 10.0,
+            ref_uncert_ppm: None,
+            tur: None,
+            pre_stats: SampleBurstStats::compute_with_discard(0.0, vec![0.0], 0, None),
+            post_stats: None,
+            applied_adjustment: None,
+            pre_grade: SpecGrade::Pass,
+            post_grade: None,
+            pct_of_spec_pre: 0.0,
+            pct_of_spec_post: None,
+            notes: String::new(),
+            spec_source: String::new(),
+            skipped_reason: None,
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
+            env_temp_std_c: None,
+            env_rh_std_pct: None,
+            env_pressure_std_hpa: None,
+            env_sample_count: 0,
+            env_temp_samples_c: Vec::new(),
+            env_rh_samples_pct: Vec::new(),
+            env_pressure_samples_hpa: Vec::new(),
+            measured_freq_hz: None,
+            annotation: None,
+            dmm_range_label: None,
+            run_id: None,
+            attempt: None,
+            capture_stage: None,
+            units_basis: None,
+            readback_source: None,
+            instrument_roles: None,
+            post_run_id: None,
+            post_attempt: None,
+            superseded_post: Vec::new(),
+            point_id: String::new(),
+            readback_at: None,
+            failed_attempts: Vec::new(),
+            env_age_secs: None,
+        };
+        assert_eq!(r.clean_test_point(false), "0 Ω (10 Ω)");
+        assert_eq!(r.clean_test_point(true), "0 Ohm (10 Ω)");
+
+        r.function = "DCI".to_string();
+        r.unit = "A".to_string();
+        r.range_token = "R2".to_string();
+        r.point_label = "0 A (Locked R2)".to_string();
+        assert_eq!(r.clean_test_point(false), "0 A (1 mA)");
+    }
+
+    #[test]
+    fn primary_dmm_direct_envelope_reflects_active_meter_capabilities() {
+        use pandora_instruments::CalFunction;
+        // Datron 1281 supports 1000 V RMS ACV up to 2e7 V*Hz (20 kHz), but only 1 A direct current
+        assert!(PrimaryReferenceDmm::Datron1281.supports_direct_point(
+            CalFunction::AcVolts,
+            1000.0,
+            Some(20_000.0)
+        ));
+        assert!(!PrimaryReferenceDmm::Datron1281.supports_direct_point(
+            CalFunction::AcVolts,
+            1000.0,
+            Some(50_000.0)
+        ));
+        assert!(!PrimaryReferenceDmm::Datron1281.supports_direct_point(
+            CalFunction::DcCurrent,
+            1.9,
+            None
+        ));
+
+        // HP 3458A is capped at 700 V RMS ACV direct
+        assert!(!PrimaryReferenceDmm::Hp3458A.supports_direct_point(
+            CalFunction::AcVolts,
+            1000.0,
+            Some(1_000.0)
+        ));
+        assert!(PrimaryReferenceDmm::Hp3458A.supports_direct_point(
+            CalFunction::AcVolts,
+            700.0,
+            Some(1_000.0)
+        ));
+
+        // 0 V (Locked R8) stays in HV wiring stage
+        let mut pt = EditableTestPoint::new_gate("");
+        pt.function = "DCV".to_string();
+        pt.range_token = "R8".to_string();
+        pt.value = 0.0;
+        pt.unit = "V".to_string();
+        pt.gate_before = None;
+        assert_eq!(
+            ProtocolWiringStage::for_point(&pt),
+            Some(ProtocolWiringStage::Voltage2WHv)
         );
     }
 }

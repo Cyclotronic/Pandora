@@ -993,3 +993,46 @@ fn datron_current_limits_reject_r2_aci_20khz_and_r6_11a() {
     )
     .is_err());
 }
+
+#[test]
+fn datron_r8_dcv_blocks_s1_and_arms_4s_delay_only_on_range_or_func_change() {
+    let bench = Arc::new(Mutex::new(SimBench::new()));
+    let monitor = BusMonitor::new();
+    let mut sess = SimSession::with_monitor(
+        "datron4808",
+        EndpointConfig::Simulated {
+            profile: "4808".into(),
+            pad: 16,
+        },
+        WriteGateMode::ExtendedStandardOutput {
+            allow_hv_above_100v: true,
+        },
+        bench,
+        16,
+        monitor,
+    );
+    let mut drv = Datron4708Driver::new(&mut sess);
+    drv.identify().expect("identify 4808");
+
+    // Step to DCV R7 (100 V) with remote sense requested -> S1 allowed on R7, range changed -> 4s delay armed.
+    let r7 = DatronOutputRequest::dcv(7, 100.0, true, true);
+    let out_r7 = drv.program_and_verify_output(&r7).expect("program R7");
+    assert_eq!(out_r7.status.range_code, 7);
+    assert!(out_r7.status.remote_sense);
+    assert!(drv.last_range_switch_delay_applied());
+
+    // Same-range step on R7 (50 V) -> no range change -> 4s delay NOT armed.
+    let r7_50 = DatronOutputRequest::dcv(7, 50.0, true, true);
+    let out_r7_50 = drv
+        .program_and_verify_output(&r7_50)
+        .expect("program R7 50V");
+    assert_eq!(out_r7_50.status.range_code, 7);
+    assert!(!drv.last_range_switch_delay_applied());
+
+    // Step to DCV R8 (1000 V) even with remote_sense=true -> S1 must be forced OFF, range changed -> 4s delay armed.
+    let r8 = DatronOutputRequest::dcv(8, 500.0, true, true);
+    let out_r8 = drv.program_and_verify_output(&r8).expect("program R8 500V");
+    assert_eq!(out_r8.status.range_code, 8);
+    assert!(!out_r8.status.remote_sense);
+    assert!(drv.last_range_switch_delay_applied());
+}

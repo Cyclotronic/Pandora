@@ -256,6 +256,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                 let _ = self.write_sense_and_range_in_o0(
                     pre.function,
                     pre.range_code,
+                    pre.remote_sense,
                     DatronFunction::DcVolts,
                     6,
                     true,
@@ -297,6 +298,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                     let _ = self.write_sense_and_range_in_o0(
                         pre.function,
                         pre.range_code,
+                        pre.remote_sense,
                         DatronFunction::DcVolts,
                         6,
                         *remote_sense,
@@ -329,6 +331,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                     let _ = self.write_sense_and_range_in_o0(
                         pre.function,
                         pre.range_code,
+                        pre.remote_sense,
                         *function,
                         *range_code,
                         *remote_sense,

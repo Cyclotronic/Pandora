@@ -41,6 +41,9 @@ pub const REFERENCE_DOCS: crate::InstrumentReferenceDocs = crate::InstrumentRefe
 
 const DEFAULT_DATRON_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Mandatory settle delay before engaging calibrator output (`O1=`) after switching range or function.
+pub const POST_RANGE_SWITCH_PRE_OPERATE_DELAY: Duration = Duration::from_secs(4);
+
 /// Supported Datron / Wavetek multifunction standard models.
 /// Kept as a dedicated enum so existing exhaustive matches on `CalibratorModel` remain unbroken.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -185,6 +188,9 @@ pub struct Datron4708Driver<'a, S: GpibSession + ?Sized = dyn GpibSession> {
     /// Set when `O1=` has been sent and no verified `O0=` has followed; `Drop` then parks the
     /// output with `O0=`.
     output_engaged: bool,
+    /// Diagnostic flag set when the most recent `program_and_verify_output` applied the 4 s
+    /// post-range-switch pre-operate settle window.
+    last_range_switch_delay_applied: bool,
 }
 
 impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
@@ -195,6 +201,7 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             detected_model: None,
             resistance_base: None,
             output_engaged: false,
+            last_range_switch_delay_applied: false,
         }
     }
 
@@ -205,7 +212,12 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             detected_model: None,
             resistance_base: None,
             output_engaged: false,
+            last_range_switch_delay_applied: false,
         }
+    }
+
+    pub fn last_range_switch_delay_applied(&self) -> bool {
+        self.last_range_switch_delay_applied
     }
 
     pub fn set_timeout(&mut self, timeout: Duration) {

@@ -62,6 +62,9 @@ pub struct CalibratorMetadata {
     pub cur_post: String,
 }
 
+/// Mandatory settle delay before engaging Fluke 57xx output (`OPER; *WAI`) after switching range.
+pub const POST_RANGE_SWITCH_PRE_OPERATE_DELAY: Duration = Duration::from_secs(4);
+
 pub struct Fluke5700Driver {
     session: Option<Box<dyn GpibSession>>,
     live_state: Option<CalibratorLiveState>,
@@ -70,6 +73,7 @@ pub struct Fluke5700Driver {
     io_timeout: Duration,
     extended_standards_mode: bool,
     cal_secure_passcode: Option<String>,
+    pending_range_switch_delay: bool,
 }
 
 /// Returns `true` when `range` is a Fluke 5700A/5720A/5730A resistance range of `19 kΩ` or less,
@@ -94,11 +98,12 @@ pub fn is_rcomp_applicable_range(range: &str) -> bool {
 
 impl Fluke5700Driver {
     /// Sends `RCOMP OFF; *WAI` only when the calibrator is currently on a `<= 19 kΩ` resistance
-    /// range (the only ranges for which the Fluke 57xx Operators Manual defines `RCOMP`).
+    /// range (the only ranges for which the Fluke 57xx Operators Manual defines `RCOMP`),
+    /// returning the active range token observed before switching.
     pub(crate) fn disable_rcomp_if_applicable(
         &mut self,
         timeout: Duration,
-    ) -> Result<(), pandora_transport::TransportError> {
+    ) -> Result<Option<String>, pandora_transport::TransportError> {
         let current_range = match self.live_state.as_ref().map(|s| s.active_range.as_str()) {
             Some(r) if !r.trim().is_empty() => Some(r.to_string()),
             _ => self
@@ -114,7 +119,7 @@ impl Fluke5700Driver {
                 sess.write("RCOMP OFF; *WAI", timeout)?;
             }
         }
-        Ok(())
+        Ok(current_range)
     }
 
     pub fn mark_state_unknown(&mut self, err: impl Into<String>) {
@@ -138,7 +143,7 @@ impl Fluke5700Driver {
         record(self.sess_mut()?.write("STBY; *WAI", t_sw));
         record(self.sess_mut()?.write("*CLS", t));
         record(self.sess_mut()?.write("RANGELCK OFF; *WAI", t));
-        record(self.disable_rcomp_if_applicable(t));
+        record(self.disable_rcomp_if_applicable(t).map(|_| ()));
         record(self.sess_mut()?.write("EXTSENSE OFF; *WAI", t));
         record(self.sess_mut()?.write("EXTGUARD OFF; *WAI", t));
         record(self.sess_mut()?.write("CUR_POST NORMAL; *WAI", t));
@@ -191,6 +196,7 @@ impl Fluke5700Driver {
         }
         self.armed_by_session = false;
         self.active_cal_rng_nominal = None;
+        self.pending_range_switch_delay = false;
         if let Some(st) = &mut self.live_state {
             st.operate = false;
             st.high_voltage_active = false;
@@ -212,7 +218,12 @@ impl Fluke5700Driver {
             io_timeout: Duration::from_secs(12),
             extended_standards_mode: false,
             cal_secure_passcode: None,
+            pending_range_switch_delay: false,
         }
+    }
+
+    pub fn pending_range_switch_delay(&self) -> bool {
+        self.pending_range_switch_delay
     }
 
     pub fn set_5730a_passcode(&mut self, passcode: Option<String>) {
@@ -345,6 +356,7 @@ impl Fluke5700Driver {
 
         self.armed_by_session = false;
         self.active_cal_rng_nominal = None;
+        self.pending_range_switch_delay = false;
         if let Some(st) = &mut self.live_state {
             st.operate = false;
             st.high_voltage_active = false;

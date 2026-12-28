@@ -4,6 +4,30 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.17] - 2026-12-28
+
+### Added
+- **Universal 4-Second Post-Range-Switch Pre-Operate Settle Delay (`pandora-instruments`)**:
+  - Added a mandatory 4.0-second settle delay before engaging calibrator output (`O1=` on Datron 4708 / 4808; `OPER; *WAI` on Fluke 5700A / 5720A / 5730A) whenever the calibrator function or range changes, while keeping same-range amplitude and frequency steps fast.
+- **Datron 1281 Analog Filter Toggle (`pandora-core`, `pandora-gui`)**:
+  - Added a configurable `datron1281_dc_filter` setting (`Analog Filter (FILT_ON)` checkbox in **Setup and settings**, defaulting to `FILT_OFF` for fast `TRUE_OHMS` acquisitions while allowing opt-in `FILT_ON`).
+
+### Fixed
+- **Datron 4808 `R8` (1 kV) Range Latch & Remote Sense Guard (`pandora-instruments`, `pandora-core`)**:
+  - Tightened `datron_s1_allowed` so remote sense (`S1=`) is restricted to `R5..R7` (`1 V..200 V`) on DCV and never sent on `R8` (`1000 V`).
+  - Eliminated redundant `S0=`/`S1=` writes in `write_sense_and_range_in_o0`, added standalone `R8=` and combined `F<f>R8M<val>=` fallback sequencing for 4808 firmware revisions that defer `R8` latching until amplitude programming, and included decoded `STB` bytes in range/function mismatch errors.
+  - Kept `0 V (Locked R8)` in the High-Voltage wiring stage (`ProtocolWiringStage::Voltage2WHv`) so it no longer triggers a spurious `<= 42 V` lead-change prompt between `R7` and `R8` HV points.
+- **Datron 1281 `TRUE_OHMS` Read Timeout & Post-Timeout Desync Cascade (`pandora-instruments`, `pandora-core`)**:
+  - Scaled `Datron1281Driver::trigger_and_read()` minimum read timeout dynamically (`>= 75 s` for `TRUE_OHMS` + `FILT_ON` at 7.5/8.5 digits, `>= 45 s` for `TRUE_OHMS` / 8.5-digit / AC modes, `>= 20 s` otherwise) to prevent premature `X?` timeouts on slow integrations.
+  - Added `PrimaryDmmSession::clear_link()` (`device_clear` + `*CLS`) and invoked it on DMM burst errors across Verification, Linearity, and AC Flatness so a single point fault under `Don't stop with faults` never leaves the transport session desynchronized for subsequent points.
+- **Locked Datron Range Labels (`pandora-core`)**:
+  - Fixed `RangePointResult::clean_test_point()` to resolve the actual `CalFunction` from `self.function` instead of hardcoding `CalFunction::DcVolts`, so locked resistance and current zero points display their true range (e.g. `0 Ω (10 Ω)` and `0 A (1 mA)` instead of `(1 mV)`).
+- **Active Reference DMM Direct Input Envelope & Skip Reasons (`pandora-core`)**:
+  - Derived direct ACV, V·Hz, and current input limits and calibrator transport gate mode from the active `PrimaryReferenceDmm` capabilities (allowing direct `1000 V RMS` ACV up to `2e7 V·Hz` on Datron 1281 / 1271 / 4950 and Fluke 8508A when HV is unlocked) and replaced hardcoded `"HP 3458A"` skip/report messages with the active DMM name.
+- **Real-Time Live Samples & Active DMM Bezel Updates in Linearity & AC Flatness (`pandora-core`)**:
+  - Added `PrimaryDmmSession::read_burst_streaming_with_live_state()` to emit the active non-3458A DMM live-state event (`Datron1281State`, `Datron1271State`, `Fluke8508aState`, etc.) after every reading during streaming bursts.
+  - Emitted 0-based `EngineEvent::LiveSample` events during Datron Linearity bursts and fixed 0-based `sample_index` in Datron AC Flatness and Datron Verification bursts so live sample counters and status windows update in real time.
+
 ## [0.7.16] - 2026-12-28
 
 ### Fixed

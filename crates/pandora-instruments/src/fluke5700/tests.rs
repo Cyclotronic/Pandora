@@ -1206,3 +1206,41 @@ fn cal_check_monitored_arms_diagflt_cont_drains_mid_run_faults_and_restores_diag
         "CAL_RPT? CHECK shifts should be parsed"
     );
 }
+
+#[test]
+fn fluke_arms_and_consumes_4s_delay_only_on_range_switch() {
+    use pandora_transport::{BusMonitor, SimBench, SimSession};
+
+    let bench = std::sync::Arc::new(parking_lot::Mutex::new(SimBench::new()));
+    let monitor = BusMonitor::new();
+    let ep = EndpointConfig::Simulated {
+        profile: "5720A".to_string(),
+        pad: 9,
+    };
+    let gate = WriteGateMode::VerificationOutput {
+        allow_hv_above_100v: false,
+    };
+    let sess = SimSession::with_monitor("fluke5720a", ep, gate, bench, 9, monitor);
+    let mut drv = Fluke5700Driver::new(Box::new(sess));
+    drv.identify().unwrap();
+
+    // First range switch (to 10 V DC11V) arms pending_range_switch_delay, operate() consumes it.
+    drv.program_and_verify_output(CalFunction::DcVolts, 10.0, 0.0, false, false, false)
+        .unwrap();
+    assert!(drv.pending_range_switch_delay());
+    drv.operate().unwrap();
+    assert!(!drv.pending_range_switch_delay());
+
+    // Same-range step (5 V on DC11V) does NOT arm pending_range_switch_delay.
+    drv.program_and_verify_output(CalFunction::DcVolts, 5.0, 0.0, false, false, false)
+        .unwrap();
+    assert!(!drv.pending_range_switch_delay());
+    drv.operate().unwrap();
+
+    // Switching to 1 V (DC2_2V) arms pending_range_switch_delay again.
+    drv.program_and_verify_output(CalFunction::DcVolts, 1.0, 0.0, false, false, false)
+        .unwrap();
+    assert!(drv.pending_range_switch_delay());
+    drv.operate().unwrap();
+    assert!(!drv.pending_range_switch_delay());
+}

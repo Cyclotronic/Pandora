@@ -682,7 +682,7 @@ impl PrimaryDmmSession {
                     acv_hires: self.config.datron1281_acv_hires,
                     acv_coupling: self.config.datron1281_acv_coupling,
                     acv_filter: self.config.datron1281_acv_filter,
-                    dc_filter_on: true,
+                    dc_filter_on: self.config.datron1281_dc_filter,
                     fast_mode: false,
                     four_wire: matches!(func, CalFunction::Resistance4W),
                     guard_mode: self.config.datron1281_guard_mode,
@@ -895,6 +895,40 @@ impl PrimaryDmmSession {
         &mut self,
         count: usize,
         nplc: f64,
+        is_cancelled: C,
+        on_sample: F,
+    ) -> Result<Vec<f64>, PrimaryDmmReadError>
+    where
+        C: FnMut() -> bool,
+        F: FnMut(usize, f64, Option<&Meter3458ALiveState>) -> ControlFlow<()>,
+    {
+        self.read_burst_streaming_inner(count, nplc, None, is_cancelled, on_sample)
+    }
+
+    /// Acquires `count` readings like [`Self::read_burst_streaming_cancellable`], and also emits
+    /// the active Reference DMM's live state event (`Datron1281State`, `Datron1271State`,
+    /// `Fluke8508aState`, etc.) on `ev_tx` after every non-3458A reading so the GUI status bezel
+    /// updates in real time across Verification, Linearity, and AC Flatness.
+    pub fn read_burst_streaming_with_live_state<C, F>(
+        &mut self,
+        count: usize,
+        nplc: f64,
+        ev_tx: &Sender<EngineEvent>,
+        is_cancelled: C,
+        on_sample: F,
+    ) -> Result<Vec<f64>, PrimaryDmmReadError>
+    where
+        C: FnMut() -> bool,
+        F: FnMut(usize, f64, Option<&Meter3458ALiveState>) -> ControlFlow<()>,
+    {
+        self.read_burst_streaming_inner(count, nplc, Some(ev_tx), is_cancelled, on_sample)
+    }
+
+    fn read_burst_streaming_inner<C, F>(
+        &mut self,
+        count: usize,
+        nplc: f64,
+        ev_tx: Option<&Sender<EngineEvent>>,
         mut is_cancelled: C,
         mut on_sample: F,
     ) -> Result<Vec<f64>, PrimaryDmmReadError>
@@ -939,11 +973,63 @@ impl PrimaryDmmSession {
                         Err(e) => return Err(e),
                     };
                     out.push(val);
+                    if let Some(tx) = ev_tx {
+                        self.emit_live_state(tx);
+                    }
                     if matches!(on_sample(idx, val, None), ControlFlow::Break(())) {
                         break;
                     }
                 }
                 Ok(out)
+            }
+        }
+    }
+
+    /// Clears and resynchronizes the underlying GPIB/VXI-11 session after a read timeout or
+    /// transport desynchronization (`device_clear` + `*CLS` / `CLS`), preventing a single
+    /// point fault from cascading into every subsequent measurement point.
+    pub fn clear_link(&mut self) {
+        let t = Duration::from_secs(5);
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(d) => {
+                let _ = d.session_mut().clear();
+                let _ = d.session_mut().write("CSB", t);
+            }
+            PrimaryDmmDriver::Keithley2002(d) => {
+                let _ = d.session_mut().clear();
+                let _ = d.session_mut().write("*CLS", t);
+            }
+            PrimaryDmmDriver::Keithley2001(d) => {
+                let _ = d.session_mut().clear();
+                let _ = d.session_mut().write("*CLS", t);
+            }
+            PrimaryDmmDriver::Fluke8508a(d) => {
+                let _ = d.session_mut().clear();
+                let _ = d.session_mut().write("*CLS", t);
+            }
+            PrimaryDmmDriver::Datron1281(d) => {
+                let _ = d.session_mut().clear();
+                let _ = d.session_mut().write("*CLS", t);
+            }
+            PrimaryDmmDriver::Datron1271(d) => {
+                let _ = d.session_mut().clear();
+                let _ = d.session_mut().write("*CLS", t);
+            }
+            PrimaryDmmDriver::Datron4950(d) => {
+                let _ = d.session_mut().clear();
+                let _ = d.session_mut().write("*CLS", t);
+            }
+            PrimaryDmmDriver::Hp34420a(d) => {
+                let _ = d.park_safe();
+            }
+            PrimaryDmmDriver::Keithley182(d) => {
+                let _ = d.park_safe();
+            }
+            PrimaryDmmDriver::Keithley2182(d) => {
+                let _ = d.safe_park();
+            }
+            PrimaryDmmDriver::SiglentSdm3065x(d) => {
+                let _ = d.abort_and_clear();
             }
         }
     }

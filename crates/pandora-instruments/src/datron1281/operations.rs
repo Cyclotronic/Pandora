@@ -252,10 +252,30 @@ impl Datron1281Driver {
         self.configure(&cfg)
     }
 
+    /// Computes the minimum safe `X?` read timeout for the active Datron 1281 measurement mode.
+    /// `TRUE_OHMS` with `FILT_ON` at 7.5/8.5 digits can take ~36–55 s per integration on hardware.
+    pub fn min_read_timeout(&self) -> Duration {
+        let min_tmo = if self.live_state.true_ohms
+            && self.live_state.dc_filter_on
+            && matches!(
+                self.live_state.resolution,
+                Datron1281Resolution::Res7_5 | Datron1281Resolution::Res8_5
+            ) {
+            Duration::from_secs(75)
+        } else if self.live_state.true_ohms
+            || self.live_state.resolution == Datron1281Resolution::Res8_5
+            || self.live_state.active_function.is_ac()
+        {
+            Duration::from_secs(45)
+        } else {
+            Duration::from_secs(20)
+        };
+        self.io_timeout.max(min_tmo)
+    }
+
     /// Triggers a single reading (`X?`) and parses the numeric result.
     pub fn trigger_and_read(&mut self) -> Result<Datron1281Reading, Datron1281Error> {
-        // High-res 8.5-digit DCV / 1 Hz ACV integrations can take several seconds per reading.
-        let read_tmo = self.io_timeout.max(Duration::from_secs(20));
+        let read_tmo = self.min_read_timeout();
         let raw = self.link.query("X?", read_tmo)?;
         let value = parse_reading_reply(&raw)?;
         let now = Utc::now();

@@ -144,7 +144,9 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
     const fn datron_s1_allowed(func: DatronFunction, range_code: u8) -> bool {
         match func {
             DatronFunction::Resistance => true,
-            DatronFunction::DcVolts => range_code >= 5,
+            // On 4808/4708 DCV, remote sense (`S1=`) is supported ONLY on `R5..R7` (`1 V..200 V`).
+            // Never send `S1=` on `R8` (`1000 V` HV DCV).
+            DatronFunction::DcVolts => range_code >= 5 && range_code <= 7,
             // On 4808/4708 ACV, remote sense (`S1=`) is supported ONLY on `1 V` (`R5`) and `10 V` (`R6`).
             // Sending `S1=` on `R7` (`100 V`) or `R8` (`1000 V`) HV ACV forces the 4808 down to `R6`!
             DatronFunction::AcVolts => range_code >= 5 && range_code <= 6,
@@ -152,26 +154,38 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         }
     }
 
+    /// Programs function, range, and sense (`S0=`/`S1=`) while in `O0=` standby.
+    /// Returns `(effective_remote_sense, range_latched)`. When entering `R8` (1000 V) on some
+    /// 4808 firmware revisions, `V2=` may remain on `R7` until an amplitude `M<val>=` is written;
+    /// in that case `range_latched` is returned as `false` so `program_and_verify_output` can
+    /// follow through with `M<val>=` / `F0R8M<val>=` before verifying final `V2=`.
     pub(super) fn write_sense_and_range_in_o0(
         &mut self,
         cur_func: DatronFunction,
         cur_range: u8,
+        cur_remote_sense: bool,
         target_func: DatronFunction,
         target_range: u8,
         remote_sense: bool,
-    ) -> Result<bool, DatronError> {
+    ) -> Result<(bool, bool), DatronError> {
         let allow_s1 = Self::datron_s1_allowed(target_func, target_range);
         let eff_sense = remote_sense && allow_s1;
         let fxrx = format!("F{}R{}=", target_func.code(), target_range);
+        let bare_rx = format!("R{target_range}=");
         if cur_func != target_func {
             // Combine `FxRx=` in one command string so the 4808/4708 transitions function and range
             // atomically (sending bare `F2=` while on `R6..R8` DCV is rejected by 4808 firmware).
             if !eff_sense {
-                self.write_single_r2d2("S0=")?;
+                if cur_remote_sense {
+                    self.write_single_r2d2("S0=")?;
+                    self.post_program_settle_delay();
+                }
                 self.write_single_r2d2(&fxrx)?;
             } else {
                 self.write_single_r2d2(&fxrx)?;
-                self.write_single_r2d2("S1=")?;
+                if !cur_remote_sense {
+                    self.write_single_r2d2("S1=")?;
+                }
             }
             let settle_ms = if target_range >= 8 { 400 } else { 120 };
             if !self.is_simulated() {
@@ -196,11 +210,14 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                 )));
             }
             // Verify target range latched (especially R8 1000 V HV range on 4808).
+            let mut latched = post_f.range_code == target_range;
             for attempt in 0..2 {
-                if post_f.range_code == target_range {
+                if latched {
                     break;
                 }
-                self.write_single_r2d2(&fxrx)?;
+                // Try standalone `R8=` first when already in target_func, then `FxRx=`.
+                let retry_cmd = if attempt == 0 { &bare_rx } else { &fxrx };
+                self.write_single_r2d2(retry_cmd)?;
                 if eff_sense {
                     self.write_single_r2d2("S1=")?;
                 }
@@ -212,21 +229,38 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                     }));
                 }
                 post_f = self.query_status_v2()?;
-                if post_f.range_code != target_range && attempt == 1 {
+                latched = post_f.range_code == target_range;
+                if !latched && attempt == 1 {
+                    if target_range >= 8 {
+                        // Allow caller to send `M<val>=` / `R8=` + `M<val>=` before declaring mismatch.
+                        return Ok((eff_sense, false));
+                    }
+                    let stb_note = self
+                        .serial_poll()
+                        .map(|s| format!(", STB=0x{:02X}", s.raw))
+                        .unwrap_or_default();
                     let _ = self.write_single_r2d2("O0=");
                     return Err(DatronError::Protocol(format!(
-                        "Datron range mismatch after {fxrx}: expected R{target_range}, got R{} ({})",
+                        "Datron range mismatch after {fxrx}: expected R{target_range}, got R{} ({}{stb_note})",
                         post_f.range_code, post_f.raw
                     )));
                 }
             }
+            Ok((eff_sense, latched))
         } else if cur_range != target_range {
             if !eff_sense {
-                // Always clear `S0=` BEFORE `FxRx=` while in `O0=` (4808 Maintenance Handbook p. 1-6).
-                self.write_single_r2d2("S0=")?;
+                // Only send `S0=` when remote sense is actually active (avoids redundant `S0=`
+                // immediately prior to `F0R8=` on 4808 firmware).
+                if cur_remote_sense {
+                    self.write_single_r2d2("S0=")?;
+                    self.post_program_settle_delay();
+                }
                 self.write_single_r2d2(&fxrx)?;
             } else if Self::datron_s1_allowed(cur_func, cur_range) {
-                self.write_single_r2d2("S1=")?;
+                if !cur_remote_sense {
+                    self.write_single_r2d2("S1=")?;
+                    self.post_program_settle_delay();
+                }
                 self.write_single_r2d2(&fxrx)?;
             } else {
                 // Current range does not accept `S1=` (e.g. stepping up from `<= 100 mV` or down from `HV ACV`);
@@ -234,8 +268,8 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                 self.write_single_r2d2(&fxrx)?;
                 self.write_single_r2d2("S1=")?;
             }
-            // Wait for range relays (especially R8 1000 V HV range) to latch and verify via V2=
-            // before sending M...= and O1=, retrying FxRx= up to 2 times if needed.
+            // Wait for range relays (especially R8 1000 V HV range) to latch and verify via V2=,
+            // cascading to standalone `R<n>=` and then `FxRx=` before falling through for R8.
             let settle_ms = if target_range >= 8 { 400 } else { 200 };
             for attempt in 0..3 {
                 if !self.is_simulated() {
@@ -243,26 +277,44 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                 }
                 let post_r = self.query_status_v2()?;
                 if post_r.function == target_func && post_r.range_code == target_range {
-                    break;
+                    return Ok((eff_sense, true));
                 }
-                if attempt < 2 {
+                if attempt == 0 {
+                    // Try standalone `R<n>=` (without `F<n>`) while already in `target_func`.
+                    self.write_single_r2d2(&bare_rx)?;
+                    if eff_sense {
+                        self.write_single_r2d2("S1=")?;
+                    }
+                } else if attempt == 1 {
                     self.write_single_r2d2(&fxrx)?;
                     if eff_sense {
                         self.write_single_r2d2("S1=")?;
                     }
                 } else {
+                    if target_range >= 8 {
+                        // On 4808 firmware where `R8` does not latch in `O0=` until amplitude `M<val>=`
+                        // is written, defer final mismatch check until after amplitude programming.
+                        return Ok((eff_sense, false));
+                    }
+                    let stb_note = self
+                        .serial_poll()
+                        .map(|s| format!(", STB=0x{:02X}", s.raw))
+                        .unwrap_or_default();
                     let _ = self.write_single_r2d2("O0=");
                     return Err(DatronError::Protocol(format!(
-                        "Datron range mismatch after {fxrx}: expected R{target_range}, got R{} ({})",
+                        "Datron range mismatch after {fxrx}: expected R{target_range}, got R{} ({}{stb_note})",
                         post_r.range_code, post_r.raw
                     )));
                 }
             }
+            Ok((eff_sense, true))
         } else {
-            // Same function and same range: only assert sense (`S0=` / `S1=`) without disturbing the range register.
-            self.write_single_r2d2(if eff_sense { "S1=" } else { "S0=" })?;
+            // Same function and same range: only assert sense (`S0=` / `S1=`) if it actually changed.
+            if cur_remote_sense != eff_sense {
+                self.write_single_r2d2(if eff_sense { "S1=" } else { "S0=" })?;
+            }
+            Ok((eff_sense, true))
         }
-        Ok(eff_sense)
     }
 
     /// Programs function, range, sense (`S0`/`S1`), guard (`G0`/`G1`), amplitude (`M` or `A0..A2`),
@@ -446,9 +498,13 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
         // 3. Combined `FxRx=` function+range selection + Local/Remote Sense (`S0=` / `S1=`) in `O0=`.
         //    Skips redundant `FxRx=` on same-function same-range sweeps (e.g. DCV Linearity) so the
         //    main register is not reset between steps.
-        let _eff_sense = self.write_sense_and_range_in_o0(
+        let range_or_func_changed =
+            pre_status.function != req.function || pre_status.range_code != req.range_code;
+        self.last_range_switch_delay_applied = false;
+        let (_eff_sense, range_latched) = self.write_sense_and_range_in_o0(
             pre_status.function,
             pre_status.range_code,
+            pre_status.remote_sense,
             req.function,
             req.range_code,
             req.remote_sense,
@@ -463,8 +519,31 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             self.write_single_r2d2(&format!("A{card}="))?;
             self.post_program_settle_delay();
         } else if let Some(ref m_str) = formatted_amp {
-            self.write_single_r2d2(&format!("M{m_str}="))?;
-            self.post_program_settle_delay();
+            if !range_latched && req.range_code >= 8 {
+                // On 4808 firmware where `F0R8=` alone leaves `V2=` on `R7`, send combined
+                // `F<f>R<r>M<val>=` so the 1000 V range and amplitude latch atomically.
+                self.write_single_r2d2(&format!(
+                    "F{}R{}M{m_str}=",
+                    req.function.code(),
+                    req.range_code
+                ))?;
+                if !self.is_simulated() {
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+                let post_m = self.query_status_v2()?;
+                if post_m.range_code != req.range_code {
+                    // One final standalone `R8=` + `M<val>=` fallback.
+                    self.write_single_r2d2(&format!("R{}=", req.range_code))?;
+                    self.post_program_settle_delay();
+                    self.write_single_r2d2(&format!("M{m_str}="))?;
+                    if !self.is_simulated() {
+                        std::thread::sleep(Duration::from_millis(400));
+                    }
+                }
+            } else {
+                self.write_single_r2d2(&format!("M{m_str}="))?;
+                self.post_program_settle_delay();
+            }
         } else if req.function == DatronFunction::Resistance {
             self.write_single_r2d2("A1=")?;
             self.post_program_settle_delay();
@@ -482,8 +561,15 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
 
         let mut stb = self.verify_stb_clean(&gate_preview)?;
 
-        // 6. Engage `O1=` as its own dedicated command transaction
+        // 6. Engage `O1=` as its own dedicated command transaction.
+        //    Apply a mandatory 4 s settle delay whenever range or function changed before enabling output.
         if req.engage_output {
+            if range_or_func_changed {
+                self.last_range_switch_delay_applied = true;
+                if !self.is_simulated() {
+                    std::thread::sleep(super::POST_RANGE_SWITCH_PRE_OPERATE_DELAY);
+                }
+            }
             if two_step_hv && !req.override_hv_delay && !self.is_simulated() {
                 std::thread::sleep(Duration::from_millis(3200));
             }
@@ -503,14 +589,14 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
 
         if status.function != req.function {
             return Err(DatronError::Protocol(format!(
-                "Datron function mismatch: expected {:?}, got {:?} (V2={})",
-                req.function, status.function, status.raw
+                "Datron function mismatch: expected {:?}, got {:?} (V2={}, STB=0x{:02X})",
+                req.function, status.function, status.raw, stb.raw
             )));
         }
         if status.range_code != req.range_code {
             return Err(DatronError::Protocol(format!(
-                "Datron range mismatch: expected R{}, got R{} (V2={})",
-                req.range_code, status.range_code, status.raw
+                "Datron range mismatch: expected R{}, got R{} (V2={}, STB=0x{:02X})",
+                req.range_code, status.range_code, status.raw, stb.raw
             )));
         }
         if status.operate != req.engage_output {
