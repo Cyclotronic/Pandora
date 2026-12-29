@@ -432,7 +432,22 @@ impl SharedWebSnapshot {
         }
         let old_fam = self.run_config.calibrator_family;
         self.run_config.calibrator_family = new_fam;
-        if new_fam.is_datron() {
+        if new_fam.is_fluke_5450a() {
+            self.run_config.custom_points =
+                pandora_core::protocol::default_editable_points_for_fluke5450a(
+                    self.run_config.cal_spec_interval,
+                    false,
+                );
+            self.run_config.enabled_functions = vec!["OHM".to_string()];
+            if let EndpointConfig::Simulated {
+                ref mut profile,
+                ref mut pad,
+            } = self.run_config.calibrator_endpoint
+            {
+                *profile = "Fluke5450A".to_string();
+                *pad = 11;
+            }
+        } else if new_fam.is_datron() {
             let dm = if new_fam == pandora_core::CalibratorFamily::Datron4708 {
                 pandora_instruments::DatronModel::Datron4708
             } else {

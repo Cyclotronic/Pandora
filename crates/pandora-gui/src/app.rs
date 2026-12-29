@@ -742,6 +742,15 @@ pub struct Cal5700App {
     pub last_meter_backup_path: Option<PathBuf>,
     pub last_dmm_self_test: Option<(String, bool, String)>,
     pub last_d1281_selfcal_status: Option<(bool, String)>,
+    // Fluke 5450A Resistance Calibrator state & workflows
+    pub fluke5450a_state: Option<pandora_instruments::Fluke5450aLiveState>,
+    pub fluke5450a_2w_short_input: String,
+    pub fluke5450a_spcal_cardinal_idx: usize,
+    pub fluke5450a_spcal_actual_input: String,
+    pub fluke5450a_spcal_two_wire: bool,
+    pub fluke5450a_spcal_armed: bool,
+    pub fluke5450a_personality_input: String,
+    pub fluke5450a_last_action_msg: Option<(bool, String)>,
     // MIL 6010B DCC Resistance Bridge state
     pub mil6010b_ep_form: EndpointFormState,
     pub mil6010b_state: pandora_instruments::Mil6010bLiveState,
@@ -1006,8 +1015,18 @@ impl Cal5700App {
         self.confirm_reset_tw_armed = false;
         self.calibrator_state = None;
         self.calibrator_unknown_reason = None;
+        self.fluke5450a_state = None;
+        self.fluke5450a_spcal_armed = false;
         self.active_meter_bezel_5790a = false;
         self.config.calibrator_family = new_family;
+        if new_family.is_resistance_only() {
+            self.fn_dcv = false;
+            self.fn_acv = false;
+            self.fn_dci = false;
+            self.fn_aci = false;
+            self.fn_ohm = self.config.meter_3458a_enabled;
+            self.fn_ohm_2w = false;
+        }
         if self.config.operation_mode.writes_nvm() {
             self.config.operation_mode = OperationMode::BasicCalibration;
         }
@@ -1039,6 +1058,8 @@ impl Cal5700App {
             } else {
                 self.console_query = if new_family.is_datron() {
                     "V3=".to_string()
+                } else if new_family.is_fluke_5450a() {
+                    "STAT;".to_string()
                 } else {
                     "*IDN?".to_string()
                 };
@@ -1053,12 +1074,21 @@ impl Cal5700App {
                 self.cal_ep_form.sim_profile = "4708".to_string();
             } else if new_family == CalibratorFamily::Datron4808 {
                 self.cal_ep_form.sim_profile = "4808".to_string();
+            } else if new_family == CalibratorFamily::Fluke5450A {
+                self.cal_ep_form.sim_profile = "Fluke5450A".to_string();
+                self.cal_ep_form.sim_pad = 11;
+                self.cal_ep_form.prologix_pad = 11;
+                self.cal_ep_form.vxi11_pad = 11;
+                self.cal_ep_form.usb_pad = 11;
+                self.cal_ep_form.visa_resource = "GPIB0::11::INSTR".to_string();
             } else {
                 self.cal_ep_form.sim_profile = new_family.sub_profile_key().to_string();
             }
             self.config.current_post = pandora_core::CurrentPostChoice::Aux;
             self.console_query = if new_family.is_datron() {
                 "V3=".to_string()
+            } else if new_family.is_fluke_5450a() {
+                "STAT;".to_string()
             } else {
                 "*IDN?".to_string()
             };
@@ -1078,8 +1108,18 @@ impl Cal5700App {
         true
     }
 
+    pub fn is_fluke_5450a_active(&self) -> bool {
+        self.config.calibrator_family.is_fluke_5450a()
+    }
+
     fn reset_default_points_for_active_family(&mut self) {
-        if self.config.calibrator_family.is_datron() {
+        if self.config.calibrator_family.is_fluke_5450a() {
+            self.config.custom_points =
+                pandora_core::protocol::default_editable_points_for_fluke5450a(
+                    self.config.cal_spec_interval,
+                    false,
+                );
+        } else if self.config.calibrator_family.is_datron() {
             let dm = if self.config.calibrator_family == CalibratorFamily::Datron4708 {
                 pandora_instruments::DatronModel::Datron4708
             } else {
@@ -1525,6 +1565,14 @@ impl Cal5700App {
             last_meter_backup_path: None,
             last_dmm_self_test: None,
             last_d1281_selfcal_status: None,
+            fluke5450a_state: None,
+            fluke5450a_2w_short_input: "0.025".to_string(),
+            fluke5450a_spcal_cardinal_idx: 9,
+            fluke5450a_spcal_actual_input: "10000.000".to_string(),
+            fluke5450a_spcal_two_wire: false,
+            fluke5450a_spcal_armed: false,
+            fluke5450a_personality_input: "5450A".to_string(),
+            fluke5450a_last_action_msg: None,
             mil6010b_ep_form: EndpointFormState::default_mil6010b(true),
             mil6010b_state: pandora_instruments::Mil6010bLiveState::default(),
             mil6010b_samples: Vec::new(),
@@ -7482,6 +7530,49 @@ impl Cal5700App {
                         Some((false, format!("5790A/B DC Zero failed: {e}"), None));
                 }
             },
+            EngineEvent::Fluke5450aState(st) => {
+                self.fluke5450a_state = Some(st);
+            }
+            EngineEvent::Fluke5450aTwoWireEnhancementDone(res) => match res {
+                Ok(r) => {
+                    let msg = format!(
+                        "2-Wire Enhancement stored ({:.6} Ω; verified {:?} Ω — valid 24 h)",
+                        r.entered_short_ohms, r.verified_short_ohms
+                    );
+                    self.fluke5450a_last_action_msg = Some((true, msg.clone()));
+                    self.push_log(LogLevel::Success, format!("Fluke 5450A: {msg}"));
+                }
+                Err(e) => {
+                    self.fluke5450a_last_action_msg = Some((false, e.clone()));
+                    self.push_log(
+                        LogLevel::Error,
+                        format!("Fluke 5450A 2-Wire Enhancement failed: {e}"),
+                    );
+                }
+            },
+            EngineEvent::Fluke5450aSpcalAdjustDone(res) => {
+                self.fluke5450a_spcal_armed = false;
+                match res {
+                    Ok(r) => {
+                        let msg = format!(
+                            "SPCAL EAROM updated ({} Ω {}): verified {:?} Ω (shift {})",
+                            r.nominal_ohms,
+                            if r.two_wire { "2W" } else { "4W" },
+                            r.verified_ohms,
+                            r.change_display
+                        );
+                        self.fluke5450a_last_action_msg = Some((true, msg.clone()));
+                        self.push_log(LogLevel::Success, format!("Fluke 5450A: {msg}"));
+                    }
+                    Err(e) => {
+                        self.fluke5450a_last_action_msg = Some((false, e.clone()));
+                        self.push_log(
+                            LogLevel::Error,
+                            format!("Fluke 5450A SPCAL EAROM failed: {e}"),
+                        );
+                    }
+                }
+            }
             EngineEvent::PausedStateChanged { paused } => {
                 self.campaign_paused = paused;
             }

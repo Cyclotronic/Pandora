@@ -4,6 +4,16 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.26] - 2026-12-28
+
+### Added
+- **Fluke 5450A Resistance Calibrator Full Support (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added a clean-room IEEE-488.1 driver (`Fluke5450aDriver`), fixed 50-character `STAT;` parser, `VALUE;` characterized resistance parser (`1E50` = `OPEN`), and embedded offline reference documentation for the **Fluke 5450A Resistance Calibrator**.
+  - Added complete published 4-wire and 2-wire accuracy, stability, temperature coefficient, high-humidity (>70% RH for >190 kΩ), and non-damaging `I_max` / `V_max` specification tables covering `SHORT` and all 17 cardinal outputs (`1 Ω .. 100 MΩ`).
+  - Added transport-level `WriteGateMode` rules: `STAT;`, `VALUE;`, `?;`, and emergency standby `OPEN;` are allowed in `ReadOnly`; `OUTPUT <ohms>;`, `SHORT;`, `CLEAR;`, `2 WIRE COMP ON/OFF;`, and `EXT GUARD ON/OFF;` are allowed in `VerificationOutput`; EAROM-capable `ENTRY`, `ENTRY MODE`, `ENTER`, `DELETE`, and `PERSONALITY` commands are strictly restricted to `CalibrationUnlocked` and blocked in `ReadOnly`, `VerificationOutput`, `ExtendedStandardOutput`, and `InteractiveConsole`.
+  - Added a behavioral `Sim5450AState` simulator profile (`Fluke5450A`, PAD 11) coupled to all simulated reference DMMs, supporting `STAT;`, `VALUE;` characterized offsets, `OPEN;`, `SHORT;`, `2 WIRE COMP`, `EXT GUARD`, volatile 2-Wire Enhancement, and SPCAL EAROM updates.
+  - Integrated **Fluke 5450A** into `Pandora-Calibration` (`CalibratorFamily::Fluke5450A`) with automated `VALUE;` characterized reference readback (`R_ref`) during verification campaigns, resistance-only UI function gating (disabling and greying out DCV, ACV, DCI, ACI, Wideband, Linearity, and AC Flatness), live `2 WIRE COMP` / `EXT GUARD` controls, a **Volatile 2-Wire Enhancement (24 h)** helper (requiring rear-panel `CALIBRATION` switch `DISABLED`), and a safety-armed **Non-Volatile SPCAL EAROM Adjustment** & `PERSONALITY` workflow (requiring rear-panel `SP CAL` + `CALIBRATION ENABLE`).
+
 ## [0.7.25] - 2026-12-28
 
 ### Fixed

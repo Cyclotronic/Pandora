@@ -896,7 +896,224 @@ impl SequencerPanel {
             "Fluke 5790A cannot measure resistance; enable a Reference DMM ({dmm_lbl}) in 1. Bench Connection for OHM / OHM 2W"
         );
 
-        if is_datron {
+        if app.is_fluke_5450a_active() {
+            app.fn_dcv = false;
+            app.fn_acv = false;
+            app.fn_dci = false;
+            app.fn_aci = false;
+            let disabled_tip = "Disabled: Fluke 5450A is a resistance-only calibrator (SHORT + 17 cardinal outputs 1 Ω .. 100 MΩ).";
+            ui.add_enabled(
+                false,
+                egui::Checkbox::new(&mut app.fn_dcv, "DC Voltage (DCV)  —  N/A on Fluke 5450A"),
+            )
+            .on_disabled_hover_text(disabled_tip);
+            ui.add_enabled(
+                false,
+                egui::Checkbox::new(&mut app.fn_acv, "AC Voltage (ACV)  —  N/A on Fluke 5450A"),
+            )
+            .on_disabled_hover_text(disabled_tip);
+            ui.add_enabled(
+                m3458a_on,
+                egui::Checkbox::new(
+                    &mut app.fn_ohm,
+                    "4-Wire Resistance (OHM)  —  SHORT + 17 cardinals (1 Ω .. 100 MΩ, VALUE; readback)",
+                ),
+            )
+            .on_disabled_hover_text(&ohm_disabled_tip);
+            ui.add_enabled(
+                m3458a_on,
+                egui::Checkbox::new(
+                    &mut app.fn_ohm_2w,
+                    "2-Wire Resistance (OHM 2W)  —  2 WIRE COMP ON (SHORT + 1 Ω .. 100 MΩ)",
+                ),
+            )
+            .on_disabled_hover_text(&ohm_disabled_tip);
+            ui.add_enabled(
+                false,
+                egui::Checkbox::new(&mut app.fn_dci, "DC Current (DCI)  —  N/A on Fluke 5450A"),
+            )
+            .on_disabled_hover_text(disabled_tip);
+            ui.add_enabled(
+                false,
+                egui::Checkbox::new(&mut app.fn_aci, "AC Current (ACI)  —  N/A on Fluke 5450A"),
+            )
+            .on_disabled_hover_text(disabled_tip);
+
+            ui.add_space(6.0);
+            egui::CollapsingHeader::new(
+                RichText::new("Fluke 5450A Controls, 2-Wire Enhancement & SPCAL EAROM")
+                    .strong()
+                    .color(pal.accent_fg()),
+            )
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("Poll STAT;").clicked() {
+                        app.sync_config_from_forms();
+                        let _ = app.channels.cmd_tx.send(EngineCommand::Fluke5450aPollStatus {
+                            config: Box::new(app.config.clone()),
+                        });
+                    }
+                    let tw_on = app.fluke5450a_state.as_ref().is_some_and(|s| s.two_wire_comp);
+                    let eg_on = app.fluke5450a_state.as_ref().is_some_and(|s| s.ext_guard);
+                    if ui
+                        .small_button(if tw_on {
+                            "2 WIRE COMP: ON -> OFF"
+                        } else {
+                            "2 WIRE COMP: OFF -> ON"
+                        })
+                        .clicked()
+                    {
+                        app.sync_config_from_forms();
+                        let _ = app.channels.cmd_tx.send(EngineCommand::Fluke5450aSetControl {
+                            config: Box::new(app.config.clone()),
+                            two_wire_comp: Some(!tw_on),
+                            ext_guard: None,
+                        });
+                    }
+                    if ui
+                        .small_button(if eg_on {
+                            "EXT GUARD: ON -> OFF"
+                        } else {
+                            "EXT GUARD: OFF -> ON"
+                        })
+                        .clicked()
+                    {
+                        app.sync_config_from_forms();
+                        let _ = app.channels.cmd_tx.send(EngineCommand::Fluke5450aSetControl {
+                            config: Box::new(app.config.clone()),
+                            two_wire_comp: None,
+                            ext_guard: Some(!eg_on),
+                        });
+                    }
+                    if let Some(ref st) = app.fluke5450a_state {
+                        ui.label(
+                            RichText::new(format!(
+                                "CalSwitch: {} | VALUE;: {}",
+                                st.cal_switch.label(),
+                                st.characterized_ohms
+                                    .map(|v| format!("{v:.6} Ω"))
+                                    .unwrap_or_else(|| "OPEN".to_string())
+                            ))
+                            .size(11.5)
+                            .color(pal.text_secondary),
+                        );
+                    }
+                });
+
+                ui.separator();
+                ui.label(
+                    RichText::new("Volatile 2-Wire Enhancement (24 h, requires rear-panel CALIBRATION switch DISABLED):")
+                        .size(11.8)
+                        .strong(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Measured DMM Short (Ω):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.fluke5450a_2w_short_input)
+                            .desired_width(90.0),
+                    );
+                    if ui.small_button("Run 2-Wire Enhancement").clicked() {
+                        if let Ok(short_r) = app.fluke5450a_2w_short_input.trim().parse::<f64>() {
+                            app.sync_config_from_forms();
+                            let _ = app.channels.cmd_tx.send(
+                                EngineCommand::Fluke5450aRunTwoWireEnhancement {
+                                    config: Box::new(app.config.clone()),
+                                    dmm_short_ohms: short_r,
+                                },
+                            );
+                        } else {
+                            app.fluke5450a_last_action_msg =
+                                Some((false, "Enter a valid numeric short resistance in ohms.".into()));
+                        }
+                    }
+                });
+
+                ui.separator();
+                ui.label(
+                    RichText::new("Non-Volatile SPCAL EAROM Adjustment (requires rear-panel SP CAL + CALIBRATION ENABLE):")
+                        .size(11.8)
+                        .strong()
+                        .color(pal.bad),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    let cur_spec = &pandora_instruments::FLUKE_5450A_SPECS
+                        [app.fluke5450a_spcal_cardinal_idx.min(17)];
+                    crate::theme::combo_box("f5450a_spcal_point")
+                        .selected_text(cur_spec.label)
+                        .width(95.0)
+                        .show_ui(ui, |ui| {
+                            for (i, sp) in pandora_instruments::FLUKE_5450A_SPECS.iter().enumerate() {
+                                if ui
+                                    .selectable_value(
+                                        &mut app.fluke5450a_spcal_cardinal_idx,
+                                        i,
+                                        sp.label,
+                                    )
+                                    .clicked()
+                                {
+                                    app.fluke5450a_spcal_actual_input =
+                                        format!("{:.6}", sp.nominal_ohms);
+                                }
+                            }
+                        });
+                    ui.checkbox(&mut app.fluke5450a_spcal_two_wire, "2W Comp");
+                    ui.label("Actual (Ω):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.fluke5450a_spcal_actual_input)
+                            .desired_width(115.0),
+                    );
+                    ui.checkbox(&mut app.fluke5450a_spcal_armed, "Arm EAROM Write");
+                    if ui
+                        .add_enabled(
+                            app.fluke5450a_spcal_armed,
+                            egui::Button::new("Write SPCAL EAROM").small(),
+                        )
+                        .clicked()
+                    {
+                        if let Ok(actual_r) = app.fluke5450a_spcal_actual_input.trim().parse::<f64>()
+                        {
+                            let nom = pandora_instruments::FLUKE_5450A_SPECS
+                                [app.fluke5450a_spcal_cardinal_idx.min(17)]
+                            .nominal_ohms;
+                            app.sync_config_from_forms();
+                            let _ = app.channels.cmd_tx.send(EngineCommand::Fluke5450aSpcalAdjust {
+                                config: Box::new(app.config.clone()),
+                                nominal_ohms: nom,
+                                actual_ohms: actual_r,
+                                two_wire: app.fluke5450a_spcal_two_wire,
+                            });
+                        } else {
+                            app.fluke5450a_last_action_msg =
+                                Some((false, "Enter a valid numeric actual resistance in ohms.".into()));
+                        }
+                    }
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Personality (<=8 chars):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.fluke5450a_personality_input)
+                            .desired_width(90.0),
+                    );
+                    if ui.small_button("Set PERSONALITY").clicked() {
+                        app.sync_config_from_forms();
+                        let _ = app.channels.cmd_tx.send(EngineCommand::Fluke5450aSetPersonality {
+                            config: Box::new(app.config.clone()),
+                            text: app.fluke5450a_personality_input.clone(),
+                        });
+                    }
+                });
+
+                if let Some((ok, ref msg)) = app.fluke5450a_last_action_msg {
+                    ui.label(
+                        RichText::new(msg)
+                            .size(11.5)
+                            .color(if ok { pal.good } else { pal.bad }),
+                    );
+                }
+            });
+        } else if is_datron {
             ui.checkbox(&mut app.fn_dcv, "DC Voltage (DCV)  —  100 µV to 1000 V");
             if !m3458a_on && app.meter_5790a_enabled {
                 ui.label(

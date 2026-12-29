@@ -333,6 +333,7 @@ pub struct SimBench {
     pub sense_leads_open: bool,
     pub external_shunt_ohms: Option<f64>,
     pub calibrator: Sim5720AState,
+    pub fluke5450a: Sim5450AState,
     pub datron: SimDatronState,
     pub meter: Sim3458AState,
     pub extra_meters: BTreeMap<String, Sim3458AState>,
@@ -370,6 +371,7 @@ impl SimBench {
             sense_leads_open: false,
             external_shunt_ohms: None,
             calibrator: Sim5720AState::new(seed ^ 0x5720_AAAA_5555_0009),
+            fluke5450a: Sim5450AState::new(),
             datron: SimDatronState::new(seed ^ 0x4808_DDDD_7777_0010),
             meter: Sim3458AState::new(seed ^ 0x3458_BBBB_4444_0019),
             extra_meters: BTreeMap::new(),
@@ -2186,6 +2188,337 @@ impl Sim5720AState {
 }
 
 // ============================================================================
+// 3a. Sim5450AState (Fluke 5450A Resistance Calibrator, IEEE-488.1)
+// ============================================================================
+
+const FLUKE_5450A_CARDINALS: [f64; 17] = [
+    1.0, 1.9, 10.0, 19.0, 100.0, 190.0, 1.0e3, 1.9e3, 10.0e3, 19.0e3, 100.0e3, 190.0e3, 1.0e6,
+    1.9e6, 10.0e6, 19.0e6, 100.0e6,
+];
+
+/// Rear-panel calibration switch state on a simulated Fluke 5450A.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sim5450ACalSwitch {
+    Disabled,
+    Cal,
+    SpCal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Sim5450AOutput {
+    Open,
+    Short,
+    Cardinal(usize),
+}
+
+/// Behavioral model of a Fluke 5450A Resistance Calibrator over IEEE-488.1.
+#[derive(Debug, Clone)]
+pub struct Sim5450AState {
+    pub personality: String,
+    pub cal_switch: Sim5450ACalSwitch,
+    pub two_wire_comp: bool,
+    pub ext_guard: bool,
+    pub error_units_pct: bool,
+    pub error_flag: bool,
+    mode: &'static str,
+    output: Sim5450AOutput,
+    /// EAROM-characterized resistance for each of the 17 cardinal outputs (ohms).
+    pub earom_cardinals_ohms: [f64; 17],
+    /// 4-wire short residual resistance (ohms).
+    pub short_4w_ohms: f64,
+    /// Volatile / calibrated 2-wire short offset (ohms).
+    pub short_2w_offset_ohms: f64,
+    entry_buffer: Option<f64>,
+    pending_2w_enhance_ohms: Option<f64>,
+    last_error_display: Option<String>,
+    pub(crate) tx_queue: VecDeque<SimReply>,
+}
+
+impl Default for Sim5450AState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sim5450AState {
+    pub fn new() -> Self {
+        // Realistic characterized offsets within nominal tolerance (+12..-45 ppm).
+        let offsets_ppm: [f64; 17] = [
+            42.0, -35.0, 18.0, -22.0, 9.5, -7.0, 6.2, -5.4, 4.1, -3.8, 5.5, -4.9, 8.2, -9.1, 16.5,
+            -19.0, 38.0,
+        ];
+        let mut earom_cardinals_ohms = [0.0; 17];
+        for (i, &nom) in FLUKE_5450A_CARDINALS.iter().enumerate() {
+            earom_cardinals_ohms[i] = nom * (1.0 + offsets_ppm[i] * 1.0e-6);
+        }
+        Self {
+            personality: "5450A".to_string(),
+            cal_switch: Sim5450ACalSwitch::Disabled,
+            two_wire_comp: false,
+            ext_guard: false,
+            error_units_pct: false,
+            error_flag: false,
+            mode: "OUTPUT",
+            output: Sim5450AOutput::Open,
+            earom_cardinals_ohms,
+            short_4w_ohms: 0.000_35,
+            short_2w_offset_ohms: 0.024_5,
+            entry_buffer: None,
+            pending_2w_enhance_ohms: None,
+            last_error_display: None,
+            tx_queue: VecDeque::new(),
+        }
+    }
+
+    /// Returns the active output resistance in ohms, or `None` when `OPEN`.
+    pub fn terminal_output(&self) -> Option<f64> {
+        match self.output {
+            Sim5450AOutput::Open => None,
+            Sim5450AOutput::Short => Some(if self.two_wire_comp {
+                self.short_2w_offset_ohms
+            } else {
+                self.short_4w_ohms
+            }),
+            Sim5450AOutput::Cardinal(idx) => {
+                let r = self.earom_cardinals_ohms[idx];
+                if self.two_wire_comp && FLUKE_5450A_CARDINALS[idx] <= 190.0e3 {
+                    Some(r + self.short_2w_offset_ohms)
+                } else {
+                    Some(r)
+                }
+            }
+        }
+    }
+
+    pub fn clear_io(&mut self) {
+        self.mode = "OUTPUT";
+        self.output = Sim5450AOutput::Open;
+        self.two_wire_comp = false;
+        self.ext_guard = false;
+        self.error_units_pct = false;
+        self.error_flag = false;
+        self.entry_buffer = None;
+        self.pending_2w_enhance_ohms = None;
+        self.last_error_display = None;
+        self.tx_queue.clear();
+    }
+
+    pub fn stb_byte(&mut self) -> u8 {
+        let mut stb = 0u8;
+        if self.error_flag {
+            stb |= 0x41; // bit 0 (error) + bit 6 (RSV)
+            self.error_flag = false;
+        }
+        stb
+    }
+
+    fn format_stat(&self) -> String {
+        let disp = if let Some(ref e) = self.last_error_display {
+            e.clone()
+        } else {
+            match self.output {
+                Sim5450AOutput::Open => "OPEN".to_string(),
+                Sim5450AOutput::Short => format!("{:.5}", self.terminal_output().unwrap_or(0.0)),
+                Sim5450AOutput::Cardinal(idx) => {
+                    let v = self.terminal_output().unwrap_or(FLUKE_5450A_CARDINALS[idx]);
+                    if v < 1000.0 {
+                        format!("{v:.5}")
+                    } else {
+                        format!("{v:.4E}")
+                    }
+                }
+            }
+        };
+        let disp10: String = disp.chars().take(10).collect();
+        let mode6 = match self.mode {
+            "ENTRY" => "ENTRY ",
+            "ERROR" => "ERROR ",
+            _ => "OUTPUT",
+        };
+        let mult4 = match self.output {
+            Sim5450AOutput::Cardinal(idx) if idx % 2 == 1 => "X1.9",
+            _ => "X1  ",
+        };
+        let units3 = if self.error_units_pct { "%  " } else { "PPM" };
+        let cal5 = match self.cal_switch {
+            Sim5450ACalSwitch::Disabled => "     ",
+            Sim5450ACalSwitch::Cal => "CAL  ",
+            Sim5450ACalSwitch::SpCal => "SPCAL",
+        };
+        let gd3 = if self.ext_guard { "EXT" } else { "   " };
+        let comp6 = if self.two_wire_comp {
+            "2 WIRE"
+        } else {
+            "      "
+        };
+        let pers8: String = self.personality.chars().take(8).collect();
+        let err2 = if self.error_flag { "01" } else { "00" };
+        format!("{disp10:>10}{mode6}{mult4}{units3}{cal5}{gd3}{comp6}{pers8:<8}{err2}   ")
+    }
+
+    pub fn handle_command_chain(&mut self, full_cmd: &str) {
+        for raw in full_cmd.split([';', ',']) {
+            let sub = raw.trim();
+            if sub.is_empty() {
+                continue;
+            }
+            self.handle_single_command(sub);
+        }
+    }
+
+    fn handle_single_command(&mut self, sub: &str) {
+        let uc = sub.trim().to_ascii_uppercase();
+        let collapsed: String = uc.split_whitespace().collect::<Vec<_>>().join(" ");
+        match collapsed.as_str() {
+            "STAT" | "STATUS" => {
+                let s = self.format_stat();
+                self.tx_queue.push_back(SimReply::Message(s));
+            }
+            "VALUE" | "?" => {
+                let reply = match self.terminal_output() {
+                    None => " 1E50".to_string(),
+                    Some(v) => format!(" {}", fmt_sci_c(v, 7, false)),
+                };
+                self.tx_queue.push_back(SimReply::Message(reply));
+            }
+            "OPEN" => {
+                self.output = Sim5450AOutput::Open;
+                self.mode = "OUTPUT";
+                self.last_error_display = None;
+                self.pending_2w_enhance_ohms = None;
+            }
+            "SHORT" | "0" => {
+                self.output = Sim5450AOutput::Short;
+                self.mode = "OUTPUT";
+                self.last_error_display = None;
+            }
+            "CLEAR" => {
+                self.clear_io();
+            }
+            "2 WIRE COMP ON" | "2WIRECOMPON" => {
+                self.two_wire_comp = true;
+            }
+            "2 WIRE COMP OFF" | "2WIRECOMPOFF" => {
+                self.two_wire_comp = false;
+            }
+            "2 WIRE COMP" | "2WIRECOMP" => {
+                self.two_wire_comp = !self.two_wire_comp;
+            }
+            "EXT GUARD ON" | "EXTGUARDON" => {
+                self.ext_guard = true;
+            }
+            "EXT GUARD OFF" | "EXTGUARDOFF" => {
+                self.ext_guard = false;
+            }
+            "EXT GUARD" | "EXTGUARD" => {
+                self.ext_guard = !self.ext_guard;
+            }
+            "PPM" => self.error_units_pct = false,
+            "%" | "PCT" => self.error_units_pct = true,
+            "PPM/%" => self.error_units_pct = !self.error_units_pct,
+            "ENTRY MODE" => {
+                self.mode = "ENTRY";
+                self.last_error_display = None;
+            }
+            "DELETE" => {
+                self.entry_buffer = None;
+                self.mode = "OUTPUT";
+            }
+            "ENTER" => {
+                if let Some(entered) = self.entry_buffer.take() {
+                    if self.cal_switch != Sim5450ACalSwitch::Disabled {
+                        // EAROM update in CAL / SPCAL mode
+                        let prev = self.terminal_output().unwrap_or(0.0);
+                        match self.output {
+                            Sim5450AOutput::Cardinal(idx) => {
+                                self.earom_cardinals_ohms[idx] = entered;
+                            }
+                            Sim5450AOutput::Short => {
+                                if self.two_wire_comp {
+                                    self.short_2w_offset_ohms = entered;
+                                } else {
+                                    self.short_4w_ohms = entered;
+                                }
+                            }
+                            Sim5450AOutput::Open => {
+                                self.error_flag = true;
+                            }
+                        }
+                        let diff_ppm = if prev.abs() > 1e-12 {
+                            ((entered - prev) / prev) * 1.0e6
+                        } else {
+                            0.0
+                        };
+                        self.mode = "ERROR";
+                        self.last_error_display = Some(format!("{diff_ppm:+.1}"));
+                    } else {
+                        // Disabled switch: compute error or arm 2-Wire Enhancement on SHORT + 2W
+                        if self.output == Sim5450AOutput::Short && self.two_wire_comp {
+                            self.pending_2w_enhance_ohms = Some(entered);
+                        }
+                        let ref_val = self.terminal_output().unwrap_or(1.0);
+                        let err_ppm = if ref_val.abs() > 1e-12 {
+                            ((entered - ref_val) / ref_val) * 1.0e6
+                        } else {
+                            0.0
+                        };
+                        self.mode = "ERROR";
+                        self.last_error_display = Some(format!("{err_ppm:+.1}"));
+                    }
+                } else if self.mode == "ENTRY"
+                    && self.cal_switch == Sim5450ACalSwitch::Disabled
+                    && self.output == Sim5450AOutput::Short
+                    && self.two_wire_comp
+                {
+                    if let Some(new_offset) = self.pending_2w_enhance_ohms.take() {
+                        self.short_2w_offset_ohms = new_offset;
+                        self.mode = "OUTPUT";
+                        self.last_error_display = None;
+                    }
+                } else {
+                    self.error_flag = true;
+                }
+            }
+            _ => {
+                if let Some(rest) = collapsed.strip_prefix("OUTPUT ") {
+                    if let Ok(v) = rest.trim().parse::<f64>() {
+                        if let Some((idx, _)) = FLUKE_5450A_CARDINALS
+                            .iter()
+                            .enumerate()
+                            .find(|(_, &c)| ((v - c).abs() / c) <= 0.01)
+                        {
+                            self.output = Sim5450AOutput::Cardinal(idx);
+                            self.mode = "OUTPUT";
+                            self.last_error_display = None;
+                            return;
+                        }
+                    }
+                    self.error_flag = true;
+                } else if let Some(rest) = collapsed.strip_prefix("ENTRY ") {
+                    if let Ok(v) = rest.trim().parse::<f64>() {
+                        if v.is_finite() && v >= 0.0 {
+                            self.entry_buffer = Some(v);
+                            self.mode = "ENTRY";
+                            return;
+                        }
+                    }
+                    self.error_flag = true;
+                } else if let Some(rest) = collapsed.strip_prefix("PERSONALITY ") {
+                    let s = rest.trim().replace('%', " ");
+                    if !s.is_empty() && s.len() <= 8 {
+                        self.personality = s;
+                    } else {
+                        self.error_flag = true;
+                    }
+                } else {
+                    self.error_flag = true;
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
 // 3b. SimDatronState (Datron / Wavetek 4708 & 4808 Autocal Multifunction Standard)
 // ============================================================================
 
@@ -3560,6 +3893,7 @@ impl Sim3458AState {
         full_cmd: &str,
         calibrator: &Sim5720AState,
         datron: &SimDatronState,
+        fluke5450a: &Sim5450AState,
         ambient_temp_c: f64,
         drift_ppm_per_read: f64,
         outlier_every_n: Option<usize>,
@@ -3573,6 +3907,7 @@ impl Sim3458AState {
                     sub,
                     calibrator,
                     datron,
+                    fluke5450a,
                     ambient_temp_c,
                     drift_ppm_per_read,
                     outlier_every_n,
@@ -3589,6 +3924,7 @@ impl Sim3458AState {
         sub: &str,
         calibrator: &Sim5720AState,
         datron: &SimDatronState,
+        fluke5450a: &Sim5450AState,
         ambient_temp_c: f64,
         drift_ppm_per_read: f64,
         outlier_every_n: Option<usize>,
@@ -4036,6 +4372,7 @@ impl Sim3458AState {
                         let rdg = self.sample_terminal_reading(
                             calibrator,
                             datron,
+                            fluke5450a,
                             drift_ppm_per_read,
                             outlier_every_n,
                             sense_leads_open,
@@ -4052,6 +4389,7 @@ impl Sim3458AState {
                     let rdg = self.sample_terminal_reading(
                         calibrator,
                         datron,
+                        fluke5450a,
                         drift_ppm_per_read,
                         outlier_every_n,
                         sense_leads_open,
@@ -4264,10 +4602,12 @@ impl Sim3458AState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn sample_terminal_reading(
         &mut self,
         calibrator: &Sim5720AState,
         datron: &SimDatronState,
+        fluke5450a: &Sim5450AState,
         drift_ppm_per_read: f64,
         outlier_every_n: Option<usize>,
         sense_leads_open: bool,
@@ -4282,15 +4622,17 @@ impl Sim3458AState {
             return POS_OVERLOAD_STR.to_string();
         }
 
-        // Couple active Datron 4708/4808 (`O1`) or Fluke 57xx (`OPER`) output into the 3458A.
-        let active_source: Option<(f64, &'static str)> = if let Some(dv) = datron.terminal_output()
-        {
-            Some((dv, datron.active_function_code()))
-        } else {
-            calibrator
-                .terminal_output()
-                .map(|cv| (cv, calibrator.active_function()))
-        };
+        // Couple active Fluke 5450A, Datron 4708/4808 (`O1`), or Fluke 57xx (`OPER`) output into the 3458A.
+        let active_source: Option<(f64, &'static str)> =
+            if let Some(rv) = fluke5450a.terminal_output() {
+                Some((rv, "OHM"))
+            } else if let Some(dv) = datron.terminal_output() {
+                Some((dv, datron.active_function_code()))
+            } else {
+                calibrator
+                    .terminal_output()
+                    .map(|cv| (cv, calibrator.active_function()))
+            };
 
         let Some((term_val, src_fn)) = active_source else {
             // Calibrator in STBY / O0 (open output relays / shorted DMM zero check): Ohms sees overload!
@@ -4478,6 +4820,8 @@ impl SimSession {
             }
         } else if sess.is_keithley2002() {
             // Keithley Model 2002 8½-digit reference DMM simulator — no calibrator override needed.
+        } else if sess.is_fluke5450a() {
+            // Fluke 5450A Resistance Calibrator simulator — no 57xx model override needed.
         } else if sess.is_datron() {
             if let EndpointConfig::Simulated { ref profile, .. } = sess.endpoint {
                 let up = profile.to_uppercase();
@@ -4505,6 +4849,15 @@ impl SimSession {
     /// Attaches or replaces the `BusMonitor` on an existing `SimSession`.
     pub fn set_monitor(&mut self, monitor: Option<BusMonitor>) {
         self.monitor = monitor;
+    }
+
+    fn is_fluke5450a(&self) -> bool {
+        if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
+            if profile.to_ascii_uppercase().contains("5450") {
+                return true;
+            }
+        }
+        self.target_name.to_ascii_uppercase().contains("5450")
     }
 
     fn is_datron1271(&self) -> bool {
@@ -4663,6 +5016,7 @@ impl SimSession {
             || self.is_keithley2182()
             || self.is_siglent_sdm3065x()
             || self.is_mil6010b()
+            || self.is_fluke5450a()
             || self.is_5790a()
         {
             return false;
@@ -4773,6 +5127,7 @@ impl GpibSession for SimSession {
                         external_shunt_ohms,
                         ref calibrator,
                         ref datron,
+                        ref fluke5450a,
                         ref mut extra_meters,
                         ..
                     } = *b;
@@ -4781,6 +5136,7 @@ impl GpibSession for SimSession {
                             cmd,
                             calibrator,
                             datron,
+                            fluke5450a,
                             ambient_temp_c,
                             inject_linear_drift_ppm_per_read,
                             inject_outlier_every_n,
@@ -4797,6 +5153,7 @@ impl GpibSession for SimSession {
                         external_shunt_ohms,
                         ref calibrator,
                         ref datron,
+                        ref fluke5450a,
                         ref mut meter,
                         ..
                     } = *b;
@@ -4804,6 +5161,7 @@ impl GpibSession for SimSession {
                         cmd,
                         calibrator,
                         datron,
+                        fluke5450a,
                         ambient_temp_c,
                         inject_linear_drift_ppm_per_read,
                         inject_outlier_every_n,
@@ -4812,7 +5170,9 @@ impl GpibSession for SimSession {
                     );
                 }
             } else if self.is_datron1271() {
-                let (src_val, src_freq) = if let Some(cv) = b.calibrator.terminal_output() {
+                let (src_val, src_freq) = if let Some(rv) = b.fluke5450a.terminal_output() {
+                    (Some(rv), 0.0)
+                } else if let Some(cv) = b.calibrator.terminal_output() {
                     (Some(cv), b.calibrator.freq_hz)
                 } else if let Some(dv) = b.datron.terminal_output() {
                     (Some(dv), b.datron.freq_hz)
@@ -4821,7 +5181,9 @@ impl GpibSession for SimSession {
                 };
                 b.datron1271.process_commands(cmd, src_val, src_freq);
             } else if self.is_datron1281() {
-                let (src_val, src_freq) = if let Some(cv) = b.calibrator.terminal_output() {
+                let (src_val, src_freq) = if let Some(rv) = b.fluke5450a.terminal_output() {
+                    (Some(rv), 0.0)
+                } else if let Some(cv) = b.calibrator.terminal_output() {
                     (Some(cv), b.calibrator.freq_hz)
                 } else if let Some(dv) = b.datron.terminal_output() {
                     (Some(dv), b.datron.freq_hz)
@@ -4830,7 +5192,9 @@ impl GpibSession for SimSession {
                 };
                 b.datron1281.process_commands(cmd, src_val, src_freq);
             } else if self.is_datron4950() {
-                let (src_val, src_freq) = if let Some(cv) = b.calibrator.terminal_output() {
+                let (src_val, src_freq) = if let Some(rv) = b.fluke5450a.terminal_output() {
+                    (Some(rv), 0.0)
+                } else if let Some(cv) = b.calibrator.terminal_output() {
                     (Some(cv), b.calibrator.freq_hz)
                 } else if let Some(dv) = b.datron.terminal_output() {
                     (Some(dv), b.datron.freq_hz)
@@ -4839,7 +5203,9 @@ impl GpibSession for SimSession {
                 };
                 b.datron4950.process_commands(cmd, src_val, src_freq);
             } else if self.is_fluke8508a() {
-                let (src_val, src_freq) = if let Some(cv) = b.calibrator.terminal_output() {
+                let (src_val, src_freq) = if let Some(rv) = b.fluke5450a.terminal_output() {
+                    (Some(rv), 0.0)
+                } else if let Some(cv) = b.calibrator.terminal_output() {
                     (Some(cv), b.calibrator.freq_hz)
                 } else if let Some(dv) = b.datron.terminal_output() {
                     (Some(dv), b.datron.freq_hz)
@@ -4848,7 +5214,9 @@ impl GpibSession for SimSession {
                 };
                 b.fluke8508a.process_commands(cmd, src_val, src_freq);
             } else if self.is_keithley2001() {
-                let (src_val, src_freq) = if let Some(cv) = b.calibrator.terminal_output() {
+                let (src_val, src_freq) = if let Some(rv) = b.fluke5450a.terminal_output() {
+                    (Some(rv), 0.0)
+                } else if let Some(cv) = b.calibrator.terminal_output() {
                     (Some(cv), b.calibrator.freq_hz)
                 } else if let Some(dv) = b.datron.terminal_output() {
                     (Some(dv), b.datron.freq_hz)
@@ -4857,7 +5225,9 @@ impl GpibSession for SimSession {
                 };
                 b.keithley2001.process_commands(cmd, src_val, src_freq);
             } else if self.is_keithley2002() {
-                let (src_val, src_freq) = if let Some(cv) = b.calibrator.terminal_output() {
+                let (src_val, src_freq) = if let Some(rv) = b.fluke5450a.terminal_output() {
+                    (Some(rv), 0.0)
+                } else if let Some(cv) = b.calibrator.terminal_output() {
                     (Some(cv), b.calibrator.freq_hz)
                 } else if let Some(dv) = b.datron.terminal_output() {
                     (Some(dv), b.datron.freq_hz)
@@ -4867,8 +5237,9 @@ impl GpibSession for SimSession {
                 b.keithley2002.process_commands(cmd, src_val, src_freq);
             } else if self.is_hp34420a() {
                 let src_val = b
-                    .calibrator
+                    .fluke5450a
                     .terminal_output()
+                    .or_else(|| b.calibrator.terminal_output())
                     .or_else(|| b.datron.terminal_output());
                 b.hp34420a.process_commands(cmd, src_val);
             } else if self.is_keithley182() {
@@ -4894,6 +5265,8 @@ impl GpibSession for SimSession {
                 b.siglent_sdm3065x.process_commands(cmd, src_val, src_freq);
             } else if self.is_mil6010b() {
                 b.mil6010b.process_command(cmd);
+            } else if self.is_fluke5450a() {
+                b.fluke5450a.handle_command_chain(cmd);
             } else if self.is_datron() {
                 b.datron.handle_command_chain(cmd);
             } else if self.is_5790a() {
@@ -4971,6 +5344,8 @@ impl GpibSession for SimSession {
                 b.siglent_sdm3065x.tx_queue.pop_front()
             } else if self.is_mil6010b() {
                 b.mil6010b.next_reply()
+            } else if self.is_fluke5450a() {
+                b.fluke5450a.tx_queue.pop_front()
             } else if self.is_datron() {
                 b.datron.tx_queue.pop_front()
             } else if self.is_5790a() {
@@ -5087,6 +5462,8 @@ impl GpibSession for SimSession {
                 } else {
                     0x00
                 }
+            } else if self.is_fluke5450a() {
+                b.fluke5450a.stb_byte()
             } else if self.is_datron() {
                 b.datron.stb_byte()
             } else if self.is_5790a() {
@@ -5145,6 +5522,8 @@ impl GpibSession for SimSession {
             } else if self.is_mil6010b() {
                 b.mil6010b.tx_queue.clear();
                 b.mil6010b.measuring = false;
+            } else if self.is_fluke5450a() {
+                b.fluke5450a.clear_io();
             } else if self.is_datron() {
                 b.datron.clear_io();
             } else if self.is_5790a() {

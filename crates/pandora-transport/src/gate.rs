@@ -33,6 +33,8 @@ pub fn is_emergency_safe_command(cmd: &str) -> bool {
     }
     let uc = trimmed.to_ascii_uppercase();
     uc == "STBY"
+        || uc == "OPEN"
+        || uc == "OPEN;"
         || uc == "O0="
         || uc == "O0"
         || is_smu_emergency_off(&uc)
@@ -141,9 +143,10 @@ fn check_single_subcommand(
         });
     }
 
-    // Pure `STBY` (with no other tokens), SMU emergency output-off commands, and dialect-specific
+    // Pure `STBY` / `OPEN` (with no other tokens), SMU emergency output-off commands, and dialect-specific
     // safe reset commands are always permitted as emergency safe-state actions in every gate mode.
-    if uc == "STBY" || is_smu_emergency_off(&uc) || is_emergency_reset_command(&uc) {
+    if uc == "STBY" || uc == "OPEN" || is_smu_emergency_off(&uc) || is_emergency_reset_command(&uc)
+    {
         return Ok(());
     }
 
@@ -294,7 +297,8 @@ fn check_single_subcommand(
                 || is_safe_hp34420a_readonly(&uc)
                 || is_safe_keithley182_readonly(&uc)
                 || is_safe_keithley2182_readonly(&uc)
-                || is_safe_mil6010b_readonly(&uc);
+                || is_safe_mil6010b_readonly(&uc)
+                || is_safe_fluke5450a_readonly(&uc);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -523,7 +527,9 @@ fn check_single_subcommand(
                 || is_safe_keithley2182_readonly(&uc)
                 || is_safe_keithley2182_config(&uc, base)
                 || is_safe_mil6010b_readonly(&uc)
-                || is_safe_mil6010b_config(&uc);
+                || is_safe_mil6010b_config(&uc)
+                || is_safe_fluke5450a_readonly(&uc)
+                || is_safe_fluke5450a_output(&uc, &tokens);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -759,7 +765,9 @@ fn check_single_subcommand(
                 || is_safe_keithley2182_readonly(&uc)
                 || is_safe_keithley2182_config(&uc, base)
                 || is_safe_mil6010b_readonly(&uc)
-                || is_safe_mil6010b_config(&uc);
+                || is_safe_mil6010b_config(&uc)
+                || is_safe_fluke5450a_readonly(&uc)
+                || is_safe_fluke5450a_output(&uc, &tokens);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -1099,7 +1107,10 @@ fn check_single_subcommand(
                 || is_keithley182_cal_unlocked(&uc)
                 || is_safe_keithley2182_readonly(&uc)
                 || is_safe_keithley2182_config(&uc, base)
-                || is_keithley2182_cal_unlocked(&uc, base);
+                || is_keithley2182_cal_unlocked(&uc, base)
+                || is_safe_fluke5450a_readonly(&uc)
+                || is_safe_fluke5450a_output(&uc, &tokens)
+                || is_fluke5450a_cal_unlocked(&uc, &tokens);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -1118,7 +1129,14 @@ fn check_single_subcommand(
         WriteGateMode::InteractiveConsole {
             allow_hv_above_100v,
         } => {
-            let blocked_console = ["CAL_STORE", "FORMAT"];
+            let blocked_console = [
+                "CAL_STORE",
+                "FORMAT",
+                "ENTRY",
+                "ENTER",
+                "DELETE",
+                "PERSONALITY",
+            ];
             if blocked_console.contains(&base) {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -3033,6 +3051,69 @@ fn is_safe_mil6010b_config(uc: &str) -> bool {
     }
 }
 
+/// Read-only status and characterized value queries for the Fluke 5450A Resistance Calibrator.
+fn is_safe_fluke5450a_readonly(uc: &str) -> bool {
+    matches!(uc, "STAT" | "STATUS" | "VALUE" | "?")
+}
+
+/// Non-EAROM resistance output and terminal configuration commands for the Fluke 5450A.
+/// Explicitly excludes `ENTRY`, `ENTRY MODE`, `ENTER`, `DELETE`, and `PERSONALITY`.
+fn is_safe_fluke5450a_output(uc: &str, tokens: &[&str]) -> bool {
+    if matches!(
+        uc,
+        "OPEN"
+            | "SHORT"
+            | "CLEAR"
+            | "PPM"
+            | "%"
+            | "PCT"
+            | "PPM/%"
+            | "ERR"
+            | "ERROR"
+            | "X1"
+            | "X1.9"
+            | "X1/X1.9"
+            | "UP"
+            | "DN"
+            | "DOWN"
+            | "2 WIRE COMP"
+            | "2 WIRE COMP ON"
+            | "2 WIRE COMP OFF"
+            | "2WIRECOMPON"
+            | "2WIRECOMPOFF"
+            | "EXT GUARD"
+            | "EXT GUARD ON"
+            | "EXT GUARD OFF"
+            | "EXTGUARDON"
+            | "EXTGUARDOFF"
+    ) {
+        return true;
+    }
+    if tokens.first().copied() == Some("OUTPUT") && tokens.len() == 2 {
+        return tokens[1]
+            .parse::<f64>()
+            .is_ok_and(|v| v.is_finite() && (0.0..=1.0e9).contains(&v));
+    }
+    false
+}
+
+/// Calibration-unlocked Fluke 5450A commands that can write EAROM when the rear-panel
+/// CALIBRATION switch is enabled (or update volatile 2-wire offset when disabled).
+fn is_fluke5450a_cal_unlocked(uc: &str, tokens: &[&str]) -> bool {
+    if matches!(uc, "ENTRY MODE" | "ENTER" | "DELETE") {
+        return true;
+    }
+    if tokens.first().copied() == Some("ENTRY") && tokens.len() == 2 {
+        return tokens[1]
+            .parse::<f64>()
+            .is_ok_and(|v| v.is_finite() && (0.0..=1.0e12).contains(&v));
+    }
+    if tokens.first().copied() == Some("PERSONALITY") && tokens.len() == 2 {
+        return !tokens[1].is_empty() && tokens[1].len() <= 8;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3806,6 +3887,68 @@ mod tests {
             assert!(
                 check_gate(cmd, d1281_cal).is_err(),
                 "`{cmd}` must be refused in MeterDatron1281CalUnlocked"
+            );
+        }
+    }
+
+    #[test]
+    fn fluke5450a_gate_protects_earom_entry_commands() {
+        let ro = WriteGateMode::ReadOnly;
+        let verif = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let ext = WriteGateMode::ExtendedStandardOutput {
+            allow_hv_above_100v: false,
+        };
+        let console = WriteGateMode::InteractiveConsole {
+            allow_hv_above_100v: false,
+        };
+        let cal = WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_100v: false,
+        };
+
+        // ReadOnly permits STAT;, VALUE;, ?;, and emergency OPEN;
+        for cmd in ["STAT;", "STATUS;", "VALUE;", "?;", "OPEN;"] {
+            assert!(check_gate(cmd, ro).is_ok(), "`{cmd}` must pass ReadOnly");
+        }
+        assert!(is_emergency_safe_command("OPEN;"));
+        assert!(is_emergency_safe_command("OPEN"));
+
+        // VerificationOutput & ExtendedStandardOutput allow resistance output & terminal controls
+        for cmd in [
+            "OUTPUT 1.000000E+04;",
+            "SHORT;",
+            "OPEN;",
+            "CLEAR;",
+            "2 WIRE COMP ON;",
+            "2 WIRE COMP OFF;",
+            "EXT GUARD ON;",
+            "EXT GUARD OFF;",
+            "STAT;",
+            "VALUE;",
+        ] {
+            assert!(check_gate(cmd, verif).is_ok(), "`{cmd}` must pass Verif");
+            assert!(check_gate(cmd, ext).is_ok(), "`{cmd}` must pass Ext");
+        }
+
+        // EAROM-capable ENTRY / ENTER / DELETE / PERSONALITY MUST be blocked everywhere except CalibrationUnlocked
+        for cmd in [
+            "ENTRY MODE;",
+            "ENTRY 10000.05;",
+            "ENTER;",
+            "DELETE;",
+            "PERSONALITY 5450A;",
+        ] {
+            assert!(check_gate(cmd, ro).is_err(), "`{cmd}` must fail ReadOnly");
+            assert!(check_gate(cmd, verif).is_err(), "`{cmd}` must fail Verif");
+            assert!(check_gate(cmd, ext).is_err(), "`{cmd}` must fail Ext");
+            assert!(
+                check_gate(cmd, console).is_err(),
+                "`{cmd}` must fail InteractiveConsole"
+            );
+            assert!(
+                check_gate(cmd, cal).is_ok(),
+                "`{cmd}` must pass CalibrationUnlocked"
             );
         }
     }

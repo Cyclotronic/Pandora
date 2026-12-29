@@ -66,16 +66,18 @@ pub enum CalibratorFamily {
     #[serde(alias = "fluke57xx")]
     Fluke5720A,
     Fluke5730A,
+    Fluke5450A,
     Datron4808,
     Datron4708,
 }
 
 impl CalibratorFamily {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Fluke5700A,
         Self::Fluke5700Aep,
         Self::Fluke5720A,
         Self::Fluke5730A,
+        Self::Fluke5450A,
         Self::Datron4808,
         Self::Datron4708,
     ];
@@ -95,6 +97,7 @@ impl CalibratorFamily {
             Self::Fluke5700Aep => "Fluke 5700A/EP",
             Self::Fluke5720A => "Fluke 5720A",
             Self::Fluke5730A => "Fluke 5730A",
+            Self::Fluke5450A => "Fluke 5450A (Resistance)",
             Self::Datron4808 => "Datron / Wavetek 4808",
             Self::Datron4708 => "Datron / Wavetek 4708",
         }
@@ -106,6 +109,7 @@ impl CalibratorFamily {
             Self::Fluke5700Aep => "5700A/EP",
             Self::Fluke5720A => "5720A",
             Self::Fluke5730A => "5730A",
+            Self::Fluke5450A => "5450A",
             Self::Datron4808 => "Datron 4808",
             Self::Datron4708 => "Datron 4708",
         }
@@ -115,11 +119,23 @@ impl CalibratorFamily {
         matches!(self, Self::Datron4808 | Self::Datron4708)
     }
 
+    /// True for the Fluke 5700A / 5720A / 5730A SCPI multifunction calibrator family.
+    /// Intentionally `false` for `Fluke5450A` (IEEE-488.1 resistance-only calibrator).
     pub const fn is_fluke(self) -> bool {
         matches!(
             self,
             Self::Fluke5700A | Self::Fluke5700Aep | Self::Fluke5720A | Self::Fluke5730A
         )
+    }
+
+    /// True for the Fluke 5450A IEEE-488.1 Resistance Calibrator.
+    pub const fn is_fluke_5450a(self) -> bool {
+        matches!(self, Self::Fluke5450A)
+    }
+
+    /// True when this calibrator supports resistance outputs only (non-resistance functions disabled).
+    pub const fn is_resistance_only(self) -> bool {
+        matches!(self, Self::Fluke5450A)
     }
 
     pub const fn sub_profile_key(self) -> &'static str {
@@ -128,6 +144,7 @@ impl CalibratorFamily {
             Self::Fluke5700Aep => "fluke5700aep",
             Self::Fluke5720A => "fluke5720a",
             Self::Fluke5730A => "fluke5730a",
+            Self::Fluke5450A => "fluke5450a",
             Self::Datron4808 => "datron4808",
             Self::Datron4708 => "datron4708",
         }
@@ -5563,6 +5580,33 @@ pub enum EngineCommand {
     StandbyMil6010b {
         endpoint: EndpointConfig,
     },
+    /// Poll Fluke 5450A `STAT;` and `VALUE;` live state.
+    Fluke5450aPollStatus {
+        config: Box<RunConfiguration>,
+    },
+    /// Toggle Fluke 5450A `2 WIRE COMP` and/or `EXT GUARD` directly.
+    Fluke5450aSetControl {
+        config: Box<RunConfiguration>,
+        two_wire_comp: Option<bool>,
+        ext_guard: Option<bool>,
+    },
+    /// Execute volatile 2-Wire Enhancement on a Fluke 5450A (requires rear-panel CAL switch DISABLED).
+    Fluke5450aRunTwoWireEnhancement {
+        config: Box<RunConfiguration>,
+        dmm_short_ohms: f64,
+    },
+    /// Program a single non-volatile EAROM resistance constant via SPCAL mode (requires rear-panel CAL switch ENABLED).
+    Fluke5450aSpcalAdjust {
+        config: Box<RunConfiguration>,
+        nominal_ohms: f64,
+        actual_ohms: f64,
+        two_wire: bool,
+    },
+    /// Program the 8-character power-up/status `PERSONALITY` string on a Fluke 5450A.
+    Fluke5450aSetPersonality {
+        config: Box<RunConfiguration>,
+        text: String,
+    },
 }
 
 /// Asynchronous telemetry, progress, and result events streamed from the Engine worker to the UI.
@@ -5791,6 +5835,11 @@ pub enum EngineEvent {
     },
     Fluke5790ACalReportDone(Result<pandora_instruments::Fluke5790ACalReport, String>),
     Fluke5790ADcZeroDone(Result<pandora_instruments::Fluke5790ADcZeroResult, String>),
+    Fluke5450aState(pandora_instruments::Fluke5450aLiveState),
+    Fluke5450aTwoWireEnhancementDone(
+        Result<pandora_instruments::Fluke5450aTwoWireEnhancementResult, String>,
+    ),
+    Fluke5450aSpcalAdjustDone(Result<pandora_instruments::Fluke5450aSpcalStepResult, String>),
 }
 
 /// Asynchronous handle linking `pandora-gui` (or headless test harnesses) to the background engine thread.
@@ -5884,6 +5933,7 @@ pub fn model_display_str(model: CalibratorModel) -> &'static str {
         CalibratorModel::Fluke5730A => "Fluke 5730A",
         CalibratorModel::Datron4808 => "Datron 4808",
         CalibratorModel::Datron4708 => "Datron 4708",
+        CalibratorModel::Fluke5450A => "Fluke 5450A",
     }
 }
 
@@ -6075,6 +6125,55 @@ pub fn apply_optimal_dmm_ranges_to_points(
             }
         }
     }
+}
+
+/// Builds the complete Fluke 5450A resistance-only verification table (`SHORT` + all 17 cardinal
+/// resistances `1 Ω .. 100 MΩ`, excluding 190 MΩ) with published accuracy specifications.
+pub fn default_editable_points_for_fluke5450a(
+    _interval: CalInterval,
+    two_wire: bool,
+) -> Vec<EditableTestPoint> {
+    let mut out = Vec::with_capacity(18);
+    for spec in &pandora_instruments::FLUKE_5450A_SPECS {
+        let is_high_r = spec.nominal_ohms >= 10.0e6;
+        let row_fn = if two_wire || spec.nominal_ohms >= 100.0e6 {
+            "OHM2W"
+        } else {
+            "OHM"
+        };
+        let pt = EditableTestPoint {
+            enabled: true,
+            function: row_fn.to_string(),
+            range_token: spec.label.to_string(),
+            value: spec.nominal_ohms,
+            unit: "OHM".to_string(),
+            freq_hz: 0.0,
+            range_lock_from: None,
+            custom_ref_uncert_ppm: None,
+            dmm_range_override: if spec.nominal_ohms <= 0.0 {
+                Some(10.0)
+            } else {
+                None
+            },
+            samples_override: None,
+            reject_override: None,
+            nplc_override: None,
+            aper_override: None,
+            soak_delay_secs: Some(if is_high_r { 10.0 } else { 4.0 }),
+            detector_override: PointDetectorChoice::Auto,
+            max_retries: 2,
+            gate_before: None,
+            wiring_group: None,
+            parallel_triggers: Vec::new(),
+            sense_mode: if row_fn == "OHM2W" {
+                SenseModeChoice::TwoWire
+            } else {
+                SenseModeChoice::FourWire
+            },
+        };
+        out.push(pt);
+    }
+    out
 }
 
 pub fn default_editable_points_for_datron(

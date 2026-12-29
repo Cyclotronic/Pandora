@@ -739,6 +739,21 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                                                 } else {
                                                     reset_notes.push(format!("{} STBY+Clear+*RST", fam.short_label()));
                                                 }
+                                            } else if fam.is_fluke_5450a() {
+                                                let mut drv = pandora_instruments::Fluke5450aDriver::new(&mut *sess)
+                                                    .with_timeout(Duration::from_secs(2));
+                                                if let Err(e) = drv.select_open() {
+                                                    let _ = ev_stby.send(EngineEvent::Log {
+                                                        timestamp: Utc::now(),
+                                                        level: LogLevel::Error,
+                                                        message: format!(
+                                                            "Reset All Fluke 5450A OPEN; failed: {e}"
+                                                        ),
+                                                    });
+                                                } else {
+                                                    let _ = drv.clear();
+                                                    reset_notes.push("5450A OPEN+CLEAR".to_string());
+                                                }
                                             } else {
                                                 let mut drv = Datron4708Driver::with_timeout(
                                                     &mut *sess,
@@ -1612,6 +1627,35 @@ impl EngineWorker {
                                     self.emit_error(
                                         &format!(
                                             "Calibrator identify ({})",
+                                            config.calibrator_endpoint.bus_summary()
+                                        ),
+                                        e.to_string(),
+                                    );
+                                }
+                            }
+                        } else if config.calibrator_family.is_fluke_5450a() {
+                            let mut f5450 = pandora_instruments::Fluke5450aDriver::new(&mut *sess)
+                                .with_timeout(tmo);
+                            match f5450.poll_live_state() {
+                                Ok(st) => {
+                                    fluke_desc = Some(format!(
+                                        "Fluke 5450A ({}, CalSwitch={}, 2WComp={})",
+                                        st.personality,
+                                        st.cal_switch.label(),
+                                        if st.two_wire_comp { "ON" } else { "OFF" }
+                                    ));
+                                    let synth = Self::synthesize_fluke5450a_live_state(&st);
+                                    let _ = self.ev_tx.send(EngineEvent::CalibratorState(synth));
+                                    let _ = self.ev_tx.send(EngineEvent::Fluke5450aState(st));
+                                }
+                                Err(e) => {
+                                    let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                                        target: "calibrator".to_string(),
+                                        reason: e.to_string(),
+                                    });
+                                    self.emit_error(
+                                        &format!(
+                                            "Fluke 5450A identify ({})",
                                             config.calibrator_endpoint.bus_summary()
                                         ),
                                         e.to_string(),
@@ -2525,6 +2569,12 @@ impl EngineWorker {
                         let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
                         let _ = fluke.restore_safe_idle_state();
                         let _ = fluke.disconnect_local();
+                    } else if config.calibrator_family.is_fluke_5450a() {
+                        let mut f5450 = pandora_instruments::Fluke5450aDriver::new(&mut *sess)
+                            .with_timeout(tmo);
+                        let _ = f5450.select_open();
+                        drop(f5450);
+                        let _ = sess.go_local();
                     } else {
                         let mut datron = Datron4708Driver::with_timeout(&mut *sess, tmo);
                         let _ = datron.restore_safe_idle_state();
@@ -3860,6 +3910,33 @@ impl EngineWorker {
             EngineCommand::StandbyMil6010b { endpoint } => {
                 self.handle_mil6010b_standby(endpoint);
             }
+            EngineCommand::Fluke5450aPollStatus { config } => {
+                self.handle_fluke5450a_poll_status(&config);
+            }
+            EngineCommand::Fluke5450aSetControl {
+                config,
+                two_wire_comp,
+                ext_guard,
+            } => {
+                self.handle_fluke5450a_set_control(&config, two_wire_comp, ext_guard);
+            }
+            EngineCommand::Fluke5450aRunTwoWireEnhancement {
+                config,
+                dmm_short_ohms,
+            } => {
+                self.handle_fluke5450a_two_wire_enhancement(&config, dmm_short_ohms);
+            }
+            EngineCommand::Fluke5450aSpcalAdjust {
+                config,
+                nominal_ohms,
+                actual_ohms,
+                two_wire,
+            } => {
+                self.handle_fluke5450a_spcal_adjust(&config, nominal_ohms, actual_ohms, two_wire);
+            }
+            EngineCommand::Fluke5450aSetPersonality { config, text } => {
+                self.handle_fluke5450a_set_personality(&config, &text);
+            }
             EngineCommand::ScanGpibBus {
                 template_endpoint,
                 start_pad,
@@ -3959,6 +4036,34 @@ impl EngineWorker {
                                     });
                                     lines.push(format!(
                                         "[FAIL] Calibrator on {}: {e}",
+                                        config.calibrator_endpoint.bus_summary()
+                                    ));
+                                }
+                            }
+                        } else if config.calibrator_family.is_fluke_5450a() {
+                            let mut f5450 = pandora_instruments::Fluke5450aDriver::new(&mut *sess)
+                                .with_timeout(tmo);
+                            match f5450.poll_live_state() {
+                                Ok(st) => {
+                                    let synth = Self::synthesize_fluke5450a_live_state(&st);
+                                    let _ = self.ev_tx.send(EngineEvent::CalibratorState(synth));
+                                    lines.push(format!(
+                                        "[OK] Fluke 5450A ({}, CalSwitch={}) on {} — {:.1} ms",
+                                        st.personality,
+                                        st.cal_switch.label(),
+                                        config.calibrator_endpoint.bus_summary(),
+                                        t0.elapsed().as_secs_f64() * 1000.0
+                                    ));
+                                    let _ = self.ev_tx.send(EngineEvent::Fluke5450aState(st));
+                                }
+                                Err(e) => {
+                                    ok = false;
+                                    let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                                        target: "calibrator".to_string(),
+                                        reason: e.to_string(),
+                                    });
+                                    lines.push(format!(
+                                        "[FAIL] Fluke 5450A on {}: {e}",
                                         config.calibrator_endpoint.bus_summary()
                                     ));
                                 }
@@ -4272,6 +4377,10 @@ impl EngineWorker {
             if fam.is_fluke() {
                 let mut drv = Fluke5700Driver::new(sess).with_io_timeout(Duration::from_secs(3));
                 let _ = drv.standby();
+            } else if fam.is_fluke_5450a() {
+                let mut drv = pandora_instruments::Fluke5450aDriver::new(&mut *sess)
+                    .with_timeout(Duration::from_secs(3));
+                let _ = drv.select_open();
             } else {
                 let mut drv = Datron4708Driver::with_timeout(&mut *sess, Duration::from_secs(3));
                 let _ = drv.standby();
@@ -4593,6 +4702,47 @@ impl EngineWorker {
         let cal_tgt = config
             .calibrator_endpoint
             .format_bus_target(config.calibrator_family.short_label(), false);
+        if config.calibrator_family.is_fluke_5450a() {
+            self.emit_phase(
+                None,
+                "Checking Fluke 5450A STAT; health & error flag...",
+                0.5,
+                true,
+            );
+            match self.hub.open_session_with_timeout(
+                &cal_tgt,
+                config.calibrator_endpoint.clone(),
+                WriteGateMode::ReadOnly,
+                tmo,
+            ) {
+                Ok(mut sess) => {
+                    let mut f5450 =
+                        pandora_instruments::Fluke5450aDriver::new(&mut *sess).with_timeout(tmo);
+                    match f5450.poll_live_state() {
+                        Ok(st) => {
+                            let status_code = if st.error_flag { 1 } else { 0 };
+                            let faults = if st.error_flag {
+                                vec![(1u16, "Fluke 5450A STAT; error flag (01) set".to_string())]
+                            } else {
+                                Vec::new()
+                            };
+                            let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                                Self::synthesize_fluke5450a_live_state(&st),
+                            ));
+                            let _ = self.ev_tx.send(EngineEvent::Fluke5450aState(st));
+                            let _ = self.ev_tx.send(EngineEvent::SelfTestCompleted {
+                                status_code,
+                                faults,
+                            });
+                        }
+                        Err(e) => self.emit_error("Fluke 5450A status check", e.to_string()),
+                    }
+                }
+                Err(e) => self.emit_error("Fluke 5450A open for status check", e.to_string()),
+            }
+            self.emit_phase(None, "Idle", 1.0, false);
+            return;
+        }
         if !config.calibrator_family.is_fluke() {
             self.emit_phase(
                 None,
@@ -4963,6 +5113,9 @@ impl EngineWorker {
             );
         }
 
+        if config.calibrator_family.is_fluke_5450a() {
+            return self.run_fluke5450a_campaign(&config, &phases, is_both_sim);
+        }
         if config.calibrator_family.is_datron() {
             return self.run_datron_campaign(&config, &phases, is_both_sim);
         }
@@ -9643,6 +9796,583 @@ impl EngineWorker {
         }
     }
 
+    fn synthesize_fluke5450a_live_state(
+        st: &pandora_instruments::Fluke5450aLiveState,
+    ) -> CalibratorLiveState {
+        let operate = !matches!(
+            st.output_state,
+            pandora_instruments::Fluke5450aOutputState::Open
+        );
+        let output_value = st.characterized_ohms.unwrap_or(0.0);
+        let active_range = match st.output_state {
+            pandora_instruments::Fluke5450aOutputState::Open => "OPEN".to_string(),
+            pandora_instruments::Fluke5450aOutputState::Short => "SHORT".to_string(),
+            pandora_instruments::Fluke5450aOutputState::Cardinal(c) => {
+                pandora_instruments::fluke5450a_spec_for_nominal(c)
+                    .map(|s| s.label.to_string())
+                    .unwrap_or_else(|| format!("{c} Ω"))
+            }
+        };
+        CalibratorLiveState {
+            state_certainty: pandora_instruments::HardwareStateCertainty::Verified,
+            live_uncert_ppm: st.characterized_ohms.and_then(|v| {
+                pandora_instruments::fluke5450a_uncertainty_ppm(
+                    v,
+                    pandora_instruments::Fluke5450aCalWindow::Days90,
+                    st.two_wire_comp,
+                    false,
+                )
+            }),
+            cur_post: String::new(),
+            updated_at: st.updated_at,
+            model: CalibratorModel::Fluke5450A,
+            serial: String::new(),
+            firmware: st.personality.clone(),
+            operate,
+            high_voltage_active: false,
+            function: Some(if st.two_wire_comp {
+                CalFunction::Resistance2W
+            } else {
+                CalFunction::Resistance4W
+            }),
+            output_value,
+            output_unit: "OHM".to_string(),
+            frequency_hz: 0.0,
+            active_range,
+            range_locked: false,
+            ext_sense: !st.two_wire_comp,
+            ext_guard: st.ext_guard,
+            boost_5725a: false,
+            cal_switch_enabled: Some(st.cal_switch.is_earom_writable()),
+            cal_temp_c: None,
+            last_fault: if st.error_flag {
+                Some((1, "5450A STAT; error flag (01)".to_string()))
+            } else {
+                None
+            },
+        }
+    }
+
+    fn handle_fluke5450a_poll_status(&mut self, config: &RunConfiguration) {
+        let tmo = config.io_timeout();
+        let tgt = config.calibrator_endpoint.format_bus_target("5450A", false);
+        match self.hub.open_session_with_timeout(
+            &tgt,
+            config.calibrator_endpoint.clone(),
+            WriteGateMode::ReadOnly,
+            tmo,
+        ) {
+            Ok(mut sess) => {
+                let mut drv =
+                    pandora_instruments::Fluke5450aDriver::new(&mut *sess).with_timeout(tmo);
+                match drv.poll_live_state() {
+                    Ok(st) => {
+                        let synth = Self::synthesize_fluke5450a_live_state(&st);
+                        let _ = self.ev_tx.send(EngineEvent::CalibratorState(synth));
+                        let _ = self.ev_tx.send(EngineEvent::Fluke5450aState(st));
+                    }
+                    Err(e) => self.emit_error("Fluke 5450A poll", e.to_string()),
+                }
+            }
+            Err(e) => self.emit_error("Fluke 5450A connect", e.to_string()),
+        }
+    }
+
+    fn handle_fluke5450a_set_control(
+        &mut self,
+        config: &RunConfiguration,
+        two_wire_comp: Option<bool>,
+        ext_guard: Option<bool>,
+    ) {
+        let tmo = config.io_timeout();
+        let tgt = config.calibrator_endpoint.format_bus_target("5450A", false);
+        match self.hub.open_session_with_timeout(
+            &tgt,
+            config.calibrator_endpoint.clone(),
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: false,
+            },
+            tmo,
+        ) {
+            Ok(mut sess) => {
+                let mut drv =
+                    pandora_instruments::Fluke5450aDriver::new(&mut *sess).with_timeout(tmo);
+                if let Some(tw) = two_wire_comp {
+                    if let Err(e) = drv.set_two_wire_comp(tw) {
+                        self.emit_error("Fluke 5450A 2 WIRE COMP", e.to_string());
+                        return;
+                    }
+                }
+                if let Some(eg) = ext_guard {
+                    if let Err(e) = drv.set_ext_guard(eg) {
+                        self.emit_error("Fluke 5450A EXT GUARD", e.to_string());
+                        return;
+                    }
+                }
+                if let Ok(st) = drv.poll_live_state() {
+                    let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                        Self::synthesize_fluke5450a_live_state(&st),
+                    ));
+                    let _ = self.ev_tx.send(EngineEvent::Fluke5450aState(st));
+                }
+            }
+            Err(e) => self.emit_error("Fluke 5450A connect", e.to_string()),
+        }
+    }
+
+    fn handle_fluke5450a_two_wire_enhancement(
+        &mut self,
+        config: &RunConfiguration,
+        dmm_short_ohms: f64,
+    ) {
+        let tmo = config.io_timeout();
+        let tgt = config.calibrator_endpoint.format_bus_target("5450A", false);
+        let res = match self.hub.open_session_with_timeout(
+            &tgt,
+            config.calibrator_endpoint.clone(),
+            WriteGateMode::CalibrationUnlocked {
+                allow_hv_above_100v: false,
+            },
+            tmo,
+        ) {
+            Ok(mut sess) => {
+                let mut drv =
+                    pandora_instruments::Fluke5450aDriver::new(&mut *sess).with_timeout(tmo);
+                let r = drv
+                    .run_two_wire_enhancement(dmm_short_ohms)
+                    .map_err(|e| e.to_string());
+                if let Ok(st) = drv.poll_live_state() {
+                    let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                        Self::synthesize_fluke5450a_live_state(&st),
+                    ));
+                    let _ = self.ev_tx.send(EngineEvent::Fluke5450aState(st));
+                }
+                let _ = drv.select_open();
+                r
+            }
+            Err(e) => Err(format!("Fluke 5450A connect failed: {e}")),
+        };
+        match &res {
+            Ok(ok) => self.log(
+                LogLevel::Success,
+                format!(
+                    "Fluke 5450A volatile 2-Wire Enhancement complete (entered {:.6} Ω, verified {:?} Ω — valid 24 h until power-cycle)",
+                    ok.entered_short_ohms, ok.verified_short_ohms
+                ),
+            ),
+            Err(e) => self.emit_error("Fluke 5450A 2-Wire Enhancement", e.clone()),
+        }
+        let _ = self
+            .ev_tx
+            .send(EngineEvent::Fluke5450aTwoWireEnhancementDone(res));
+    }
+
+    fn handle_fluke5450a_spcal_adjust(
+        &mut self,
+        config: &RunConfiguration,
+        nominal_ohms: f64,
+        actual_ohms: f64,
+        two_wire: bool,
+    ) {
+        let tmo = config.io_timeout();
+        let tgt = config.calibrator_endpoint.format_bus_target("5450A", false);
+        let res = match self.hub.open_session_with_timeout(
+            &tgt,
+            config.calibrator_endpoint.clone(),
+            WriteGateMode::CalibrationUnlocked {
+                allow_hv_above_100v: false,
+            },
+            tmo,
+        ) {
+            Ok(mut sess) => {
+                let mut drv =
+                    pandora_instruments::Fluke5450aDriver::new(&mut *sess).with_timeout(tmo);
+                let r = drv
+                    .spcal_adjust_point(nominal_ohms, actual_ohms, two_wire)
+                    .map_err(|e| e.to_string());
+                if let Ok(st) = drv.poll_live_state() {
+                    let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                        Self::synthesize_fluke5450a_live_state(&st),
+                    ));
+                    let _ = self.ev_tx.send(EngineEvent::Fluke5450aState(st));
+                }
+                let _ = drv.select_open();
+                r
+            }
+            Err(e) => Err(format!("Fluke 5450A connect failed: {e}")),
+        };
+        match &res {
+            Ok(ok) => self.log(
+                LogLevel::Success,
+                format!(
+                    "Fluke 5450A SPCAL EAROM updated ({} Ω, {}): prev={:?}, entered={:.8}, verified={:?}, shift={}",
+                    ok.nominal_ohms,
+                    if ok.two_wire { "2W" } else { "4W" },
+                    ok.previous_ohms,
+                    ok.entered_actual_ohms,
+                    ok.verified_ohms,
+                    ok.change_display
+                ),
+            ),
+            Err(e) => self.emit_error("Fluke 5450A SPCAL EAROM Adjust", e.clone()),
+        }
+        let _ = self.ev_tx.send(EngineEvent::Fluke5450aSpcalAdjustDone(res));
+    }
+
+    fn handle_fluke5450a_set_personality(&mut self, config: &RunConfiguration, text: &str) {
+        let tmo = config.io_timeout();
+        let tgt = config.calibrator_endpoint.format_bus_target("5450A", false);
+        match self.hub.open_session_with_timeout(
+            &tgt,
+            config.calibrator_endpoint.clone(),
+            WriteGateMode::CalibrationUnlocked {
+                allow_hv_above_100v: false,
+            },
+            tmo,
+        ) {
+            Ok(mut sess) => {
+                let mut drv =
+                    pandora_instruments::Fluke5450aDriver::new(&mut *sess).with_timeout(tmo);
+                match drv.set_personality(text) {
+                    Ok(st) => {
+                        self.log(
+                            LogLevel::Success,
+                            format!("Fluke 5450A PERSONALITY updated to `{}`", st.personality),
+                        );
+                        if let Ok(live) = drv.poll_live_state() {
+                            let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                                Self::synthesize_fluke5450a_live_state(&live),
+                            ));
+                            let _ = self.ev_tx.send(EngineEvent::Fluke5450aState(live));
+                        }
+                    }
+                    Err(e) => self.emit_error("Fluke 5450A PERSONALITY", e.to_string()),
+                }
+            }
+            Err(e) => self.emit_error("Fluke 5450A connect", e.to_string()),
+        }
+    }
+
+    fn run_fluke5450a_campaign(
+        &mut self,
+        config: &RunConfiguration,
+        _phases: &[CalibrationPhase],
+        is_both_sim: bool,
+    ) -> Result<String, CampaignAbort> {
+        let tmo = config.io_timeout();
+        let cal_tgt = config.calibrator_endpoint.format_bus_target("5450A", false);
+        let mut cal_sess = self
+            .hub
+            .open_session_with_timeout(
+                &cal_tgt,
+                config.calibrator_endpoint.clone(),
+                WriteGateMode::VerificationOutput {
+                    allow_hv_above_100v: false,
+                },
+                tmo,
+            )
+            .map_err(|e| CampaignAbort::Error(format!("Fluke 5450A connect failed: {e}")))?;
+
+        let mut f5450 =
+            pandora_instruments::Fluke5450aDriver::new(&mut *cal_sess).with_timeout(tmo);
+        let init_state = f5450
+            .poll_live_state()
+            .map_err(|e| CampaignAbort::Error(format!("Fluke 5450A STAT; failed: {e}")))?;
+        let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+            Self::synthesize_fluke5450a_live_state(&init_state),
+        ));
+        let _ = self
+            .ev_tx
+            .send(EngineEvent::Fluke5450aState(init_state.clone()));
+        let _ = f5450.select_open();
+
+        if !config.meter_3458a_enabled {
+            return Err(CampaignAbort::Error(
+                "Fluke 5450A resistance verification requires a primary Reference DMM enabled."
+                    .to_string(),
+            ));
+        }
+
+        let dmm_tgt = config.meter_endpoint.format_bus_target(
+            config.primary_dmm.short_label(),
+            config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A,
+        );
+        let dmm_sess = self
+            .hub
+            .open_session_with_timeout(
+                &dmm_tgt,
+                config.meter_endpoint.clone(),
+                WriteGateMode::VerificationOutput {
+                    allow_hv_above_100v: false,
+                },
+                tmo,
+            )
+            .map_err(|e| CampaignAbort::Error(format!("Reference DMM connect failed: {e}")))?;
+        let mut dmm = PrimaryDmmSession::new(dmm_sess, config, tmo);
+        dmm.initialize_for_metrology(config.nplc)
+            .map_err(|e| CampaignAbort::Error(format!("Reference DMM init failed: {e}")))?;
+
+        let all_pts: Vec<crate::EditableTestPoint> = if config.point_profile
+            == VerificationPointProfile::CustomTable
+            && !config.custom_points.is_empty()
+        {
+            config.custom_points.clone()
+        } else {
+            crate::protocol::default_editable_points_for_fluke5450a(config.cal_spec_interval, false)
+        };
+
+        let mut ohm_pts = Vec::new();
+        let mut skipped_non_ohm = 0usize;
+        for pt in all_pts {
+            if !pt.enabled || pt.is_gate_row() {
+                continue;
+            }
+            let fc = pt.function.trim().to_ascii_uppercase();
+            if matches!(fc.as_str(), "OHM" | "OHM4W" | "OHM2W" | "RES" | "RES2W") {
+                ohm_pts.push(pt);
+            } else {
+                skipped_non_ohm += 1;
+            }
+        }
+        if skipped_non_ohm > 0 {
+            self.log(
+                LogLevel::Warn,
+                format!(
+                    "Fluke 5450A is resistance-only: skipped {skipped_non_ohm} non-resistance test point(s)."
+                ),
+            );
+        }
+        if ohm_pts.is_empty() {
+            dmm.release_to_free_run();
+            let _ = f5450.select_open();
+            return Err(CampaignAbort::Error(
+                "No enabled resistance test points found for Fluke 5450A.".to_string(),
+            ));
+        }
+
+        let win = match config.cal_spec_interval {
+            crate::manual_specs::CalInterval::Hours24 => {
+                pandora_instruments::Fluke5450aCalWindow::Hours24
+            }
+            crate::manual_specs::CalInterval::Days90
+            | crate::manual_specs::CalInterval::Days180 => {
+                pandora_instruments::Fluke5450aCalWindow::Days90
+            }
+            crate::manual_specs::CalInterval::Year1 | crate::manual_specs::CalInterval::Years2 => {
+                pandora_instruments::Fluke5450aCalWindow::Year1
+            }
+        };
+
+        let total = ohm_pts.len();
+        let mut completed = 0usize;
+        for (idx, pt) in ohm_pts.iter().enumerate() {
+            if let Err(ab) = self.check_abort_no_stby() {
+                let _ = f5450.select_open();
+                dmm.release_to_free_run();
+                return Err(ab);
+            }
+            if let Err(ab) = self.wait_if_paused() {
+                let _ = f5450.select_open();
+                dmm.release_to_free_run();
+                return Err(ab);
+            }
+
+            let fc_up = pt.function.trim().to_ascii_uppercase();
+            let two_wire = matches!(fc_up.as_str(), "OHM2W" | "RES2W")
+                || pt.sense_mode == crate::SenseModeChoice::TwoWire
+                || pt.value >= 100.0e6;
+            let ext_guard = pt.value >= 10.0e6;
+            let is_short = pt.value.abs() < 1e-6;
+
+            let _ = f5450.set_two_wire_comp(two_wire);
+            let _ = f5450.set_ext_guard(ext_guard);
+
+            // Program 5450A output and read back actual EAROM-characterized resistance via VALUE;.
+            let r_ref = if is_short {
+                f5450.select_short().map_err(|e| {
+                    let _ = f5450.select_open();
+                    dmm.release_to_free_run();
+                    CampaignAbort::Error(format!("Fluke 5450A SHORT; failed: {e}"))
+                })?
+            } else {
+                f5450.select_resistance(pt.value).map_err(|e| {
+                    let _ = f5450.select_open();
+                    dmm.release_to_free_run();
+                    CampaignAbort::Error(format!("Fluke 5450A OUTPUT {} Ω failed: {e}", pt.value))
+                })?
+            };
+
+            if let Ok(live) = f5450.poll_live_state() {
+                let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                    Self::synthesize_fluke5450a_live_state(&live),
+                ));
+                let _ = self.ev_tx.send(EngineEvent::Fluke5450aState(live));
+            }
+
+            self.emit_phase(
+                Some(CalibrationPhase::PerformanceVerification),
+                &format!(
+                    "5450A {}/{total}: {} (VALUE; = {:.6} Ω, {})",
+                    idx + 1,
+                    pt.range_token,
+                    r_ref,
+                    if two_wire { "2W Comp" } else { "4W" }
+                ),
+                (idx as f32) / (total.max(1) as f32),
+                true,
+            );
+
+            let soak_s = if is_both_sim {
+                0.05
+            } else {
+                pt.soak_delay_secs.unwrap_or(4.0).max(0.5)
+            };
+            std::thread::sleep(Duration::from_secs_f64(soak_s));
+
+            let cal_fn = if two_wire {
+                CalFunction::Resistance2W
+            } else {
+                CalFunction::Resistance4W
+            };
+            let nplc = pt.nplc_override.unwrap_or(config.nplc);
+            let dmm_range = pt.dmm_range_override.unwrap_or_else(|| {
+                crate::primary_dmm::optimal_dmm_range_for_point(
+                    config.primary_dmm,
+                    cal_fn,
+                    pt.value.max(1.0),
+                    None,
+                )
+                .unwrap_or(pt.value.max(10.0))
+            });
+            dmm.configure_measurement_with_range(
+                cal_fn,
+                pt.value.max(1.0),
+                Some(dmm_range),
+                None,
+                Some(nplc),
+            )
+            .map_err(|e| {
+                let _ = f5450.select_open();
+                dmm.release_to_free_run();
+                CampaignAbort::Error(format!("DMM configure failed at {}: {e}", pt.range_token))
+            })?;
+
+            let nreads = pt
+                .samples_override
+                .unwrap_or(config.readings_per_point)
+                .max(1);
+            let discard = pt.reject_override.unwrap_or(config.discard_first_readings);
+            let stop_flag = self.emergency_stop.clone();
+            let rds = dmm
+                .read_burst_streaming_with_live_state(
+                    nreads + discard,
+                    nplc,
+                    &self.ev_tx,
+                    || stop_flag.load(Ordering::SeqCst),
+                    |_, _, _| std::ops::ControlFlow::Continue(()),
+                )
+                .map_err(|e| {
+                    let _ = f5450.select_open();
+                    dmm.release_to_free_run();
+                    CampaignAbort::Error(format!("DMM read failed at {}: {e:?}", pt.range_token))
+                })?;
+            dmm.emit_live_state(&self.ev_tx);
+
+            let spec_ppm = if is_short {
+                10.0
+            } else {
+                pandora_instruments::fluke5450a_uncertainty_ppm(pt.value, win, two_wire, false)
+                    .unwrap_or(200.0)
+            };
+            let zero_scale = if is_short { Some(dmm_range) } else { None };
+            let pre_stats = SampleBurstStats::compute_with_discard_and_scale(
+                r_ref, zero_scale, rds, discard, None,
+            );
+            let pct_pre = (pre_stats.mean_ppm / spec_ppm.abs().max(1e-9)) * 100.0;
+            let pre_grade = SpecGrade::from_pct_of_spec(pct_pre);
+            let (env_t, env_h, env_p) = (Some(config.ambient_temp_c), None, None);
+
+            completed += 1;
+            self.emit_point(RangePointResult {
+                index: completed,
+                completed_at: Utc::now(),
+                phase: CalibrationPhase::PerformanceVerification,
+                function: if two_wire { "OHM2W" } else { "OHM" }.to_string(),
+                range_token: pt.range_token.clone(),
+                point_label: format!(
+                    "{} ({})",
+                    pt.range_token,
+                    if two_wire { "2W" } else { "4W" }
+                ),
+                nominal_setpoint: Some(pt.value),
+                nominal: r_ref,
+                unit: "OHM".to_string(),
+                freq_hz: 0.0,
+                spec_ppm,
+                ref_uncert_ppm: None,
+                tur: None,
+                pre_stats,
+                post_stats: None,
+                applied_adjustment: None,
+                pre_grade,
+                post_grade: None,
+                pct_of_spec_pre: pct_pre,
+                pct_of_spec_post: None,
+                notes: format!(
+                    "5450A VALUE; characterized R_ref = {:.8} Ω (2WComp={}, ExtGuard={})",
+                    r_ref,
+                    if two_wire { "ON" } else { "OFF" },
+                    if ext_guard { "ON" } else { "OFF" }
+                ),
+                spec_source: format!(
+                    "Fluke 5450A {} ({})",
+                    if two_wire { "2W Comp" } else { "4W" },
+                    config.cal_spec_interval.as_str()
+                ),
+                skipped_reason: None,
+                env_temp_c: env_t,
+                env_rh_pct: env_h,
+                env_pressure_hpa: env_p,
+                env_temp_std_c: None,
+                env_rh_std_pct: None,
+                env_pressure_std_hpa: None,
+                env_sample_count: 0,
+                env_temp_samples_c: Vec::new(),
+                env_rh_samples_pct: Vec::new(),
+                env_pressure_samples_hpa: Vec::new(),
+                measured_freq_hz: None,
+                annotation: None,
+                dmm_range_label: Some(dmm.active_range_label(cal_fn)),
+                run_id: None,
+                attempt: Some(1),
+                capture_stage: None,
+                units_basis: None,
+                readback_source: Some(readback_source_3458a(config)),
+                instrument_roles: None,
+                post_run_id: None,
+                post_attempt: None,
+                superseded_post: Vec::new(),
+                point_id: String::new(),
+                readback_at: Some(Utc::now()),
+                failed_attempts: Vec::new(),
+                env_age_secs: None,
+            });
+        }
+
+        let _ = f5450.select_open();
+        if let Ok(live) = f5450.poll_live_state() {
+            let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                Self::synthesize_fluke5450a_live_state(&live),
+            ));
+            let _ = self.ev_tx.send(EngineEvent::Fluke5450aState(live));
+        }
+        dmm.release_to_free_run();
+
+        Ok(format!(
+            "Fluke 5450A resistance verification complete: {completed}/{total} points measured with VALUE; characterized readback."
+        ))
+    }
+
     fn handle_mil6010b_standby(&mut self, endpoint: EndpointConfig) {
         let tgt = endpoint.format_bus_target("MIL 6010B", true);
         let sess = match self.hub.open_session_with_timeout(
@@ -11301,6 +12031,12 @@ impl EngineWorker {
             };
 
         let mut records: Vec<LinearityPointRecord> = Vec::with_capacity(step_n);
+        if config.calibrator_family.is_fluke_5450a() {
+            return Err((
+                Vec::new(),
+                "Linearity sweep is not supported on Fluke 5450A (discrete cardinal resistance calibrator only)".to_string(),
+            ));
+        }
         let is_datron = config.calibrator_family.is_datron();
 
         if !is_datron {
@@ -12446,6 +13182,13 @@ impl EngineWorker {
         }
         let total_pts = schedule.len();
         let mut records: Vec<AcFlatnessPointRecord> = Vec::with_capacity(total_pts);
+        if config.calibrator_family.is_fluke_5450a() {
+            return Err((
+                Vec::new(),
+                "AC Flatness sweep is not supported on Fluke 5450A (resistance-only calibrator)"
+                    .to_string(),
+            ));
+        }
         let is_datron = config.calibrator_family.is_datron();
 
         if !is_datron {

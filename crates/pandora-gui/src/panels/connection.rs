@@ -43,7 +43,7 @@ const BACKEND_CHOICES: [(&str, &str); 7] = [
     ),
 ];
 
-const FLUKE_SIM_PROFILES: [(&str, &str, CalibratorFamily); 3] = [
+const FLUKE_SIM_PROFILES: [(&str, &str, CalibratorFamily); 4] = [
     (
         "fluke5720a",
         "Fluke 5720A Series II (+ 5725A Amplifier)",
@@ -58,6 +58,11 @@ const FLUKE_SIM_PROFILES: [(&str, &str, CalibratorFamily); 3] = [
         "fluke5730a",
         "Fluke 5730A High-Performance Calibrator (+ 5725A)",
         CalibratorFamily::Fluke5730A,
+    ),
+    (
+        "Fluke5450A",
+        "Fluke 5450A Resistance Calibrator (SHORT + 17 Cardinals)",
+        CalibratorFamily::Fluke5450A,
     ),
 ];
 
@@ -818,6 +823,7 @@ impl ConnectionPanel {
                                         CalibratorFamily::Fluke5700A,
                                         CalibratorFamily::Fluke5720A,
                                         CalibratorFamily::Fluke5730A,
+                                        CalibratorFamily::Fluke5450A,
                                         CalibratorFamily::Datron4708,
                                         CalibratorFamily::Datron4808,
                                     ] {
@@ -839,10 +845,16 @@ impl ConnectionPanel {
                     ui.add_space(8.0);
                 }
                 let is_datron = app.is_datron_active();
+                let is_5450a = app.is_fluke_5450a_active();
                 let (cal_sub, cal_visa_hint) = if is_datron {
                     (
                         "Datron / Wavetek 4708 or 4808 Multifunction Standard",
                         "e.g. GPIB0::16::INSTR",
+                    )
+                } else if is_5450a {
+                    (
+                        "Fluke 5450A Resistance Calibrator (IEEE-488.1, SHORT + 1 Ω..100 MΩ)",
+                        "e.g. GPIB0::11::INSTR",
                     )
                 } else {
                     (
