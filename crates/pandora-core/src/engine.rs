@@ -10413,6 +10413,15 @@ impl EngineWorker {
         bridge_config: pandora_instruments::Mil6010bConfig,
         target_samples: usize,
     ) {
+        if let Err(err) = bridge_config.validate() {
+            let msg = format!("MIL 6010B measurement rejected: {err}");
+            self.log(LogLevel::Error, msg.clone());
+            let _ = self.ev_tx.send(EngineEvent::Mil6010bRunFinished {
+                sample_count: 0,
+                message: msg,
+            });
+            return;
+        }
         self.emergency_stop.store(false, Ordering::SeqCst);
         let tgt = endpoint.format_bus_target("MIL 6010B", true);
         let sess = match self.hub.open_session_with_timeout(
@@ -10439,6 +10448,21 @@ impl EngineWorker {
         };
         let mut bridge = pandora_instruments::Mil6010bDriver::new(sess);
         let count = target_samples.max(1);
+        let point_label = format!(
+            "{} Ω (6010B DCC, Rs {} Ω)",
+            pandora_instruments::units::format_trimmed_value(bridge_config.rx_nominal_ohms, 6),
+            pandora_instruments::units::format_trimmed_value(bridge_config.rs_ohms, 6)
+        );
+        let run_started = Instant::now();
+        let mut acquired_rx_ohms: Vec<f64> = Vec::with_capacity(count);
+        let mut last_uncert_ppm = pandora_instruments::compute_measurand_uncertainty(
+            bridge_config.ratio_rx_over_rs(),
+            bridge_config.rx_nominal_ohms,
+            bridge_config.rs_uncert_ppm,
+        )
+        .0;
+        let mut last_ratio = bridge_config.ratio_rx_over_rs();
+
         let run_res: Result<usize, String> = (|| {
             bridge.standby().map_err(|e| e.to_string())?;
             bridge
@@ -10451,12 +10475,33 @@ impl EngineWorker {
                 .ev_tx
                 .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
             let mut acquired = 0usize;
-            for _ in 0..count {
+            for idx in 0..count {
                 if self.emergency_stop.load(Ordering::SeqCst) {
                     break;
                 }
                 let sample = bridge.read_next_sample().map_err(|e| e.to_string())?;
                 acquired += 1;
+                acquired_rx_ohms.push(sample.rx_ohms);
+                last_uncert_ppm = sample.uncertainty_ppm;
+                last_ratio = sample.ratio;
+                let _ = self.ev_tx.send(EngineEvent::LiveSample(LiveSampleEvent {
+                    point_label: point_label.clone(),
+                    function: "OHM".to_string(),
+                    stage: SampleStage::Pre,
+                    sample_index: idx,
+                    target_samples: count,
+                    elapsed_secs: run_started.elapsed().as_secs_f64(),
+                    nominal: bridge_config.rx_nominal_ohms,
+                    raw_reading: sample.rx_ohms,
+                    error_ppm: sample.deviation_ppm,
+                    spec_ppm: sample.uncertainty_ppm.max(0.01),
+                    tur: None,
+                    meter_temp_c: None,
+                    env_temp_c: None,
+                    env_rh_pct: None,
+                    env_pressure_hpa: None,
+                    measured_freq_hz: None,
+                }));
                 let _ = self.ev_tx.send(EngineEvent::Mil6010bSample(sample));
                 let _ = self
                     .ev_tx
@@ -10470,6 +10515,80 @@ impl EngineWorker {
         let _ = self
             .ev_tx
             .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
+
+        if !acquired_rx_ohms.is_empty() {
+            let pre_stats = SampleBurstStats::compute_with_discard(
+                bridge_config.rx_nominal_ohms,
+                acquired_rx_ohms,
+                0,
+                None,
+            );
+            let spec_ppm = last_uncert_ppm.max(0.01);
+            let pct_of_spec = (pre_stats.mean_ppm.abs() / spec_ppm) * 100.0;
+            let pre_grade = SpecGrade::from_pct_of_spec(pct_of_spec);
+            let _ = self.ev_tx.send(EngineEvent::PointCompleted(RangePointResult {
+                index: 0,
+                completed_at: Utc::now(),
+                phase: CalibrationPhase::PerformanceVerification,
+                function: "OHM".to_string(),
+                range_token: format!("DCC 1:{:.2}", last_ratio.max(1.0 / last_ratio.max(1e-12))),
+                point_label: point_label.clone(),
+                nominal_setpoint: Some(bridge_config.rx_nominal_ohms),
+                nominal: bridge_config.rx_nominal_ohms,
+                unit: "OHM".to_string(),
+                freq_hz: 0.0,
+                spec_ppm,
+                ref_uncert_ppm: Some(last_uncert_ppm),
+                tur: None,
+                pre_stats,
+                post_stats: None,
+                applied_adjustment: None,
+                pre_grade,
+                post_grade: None,
+                pct_of_spec_pre: pct_of_spec,
+                pct_of_spec_post: None,
+                notes: format!(
+                    "MIL 6010B DCC Bridge: Ratio Rx/Rs = {:.9}, Rs = {} Ω, Ix = {} mA, T = {} s, u(Rx) = ±{:.3} ppm",
+                    last_ratio,
+                    pandora_instruments::units::format_trimmed_value(bridge_config.rs_ohms, 6),
+                    pandora_instruments::units::format_trimmed_value(bridge_config.ix_ma, 3),
+                    bridge_config.reversal_time_secs,
+                    last_uncert_ppm
+                ),
+                spec_source: "MIL 6010B DCC Bridge Ratio Uncertainty".to_string(),
+                skipped_reason: None,
+                env_temp_c: None,
+                env_rh_pct: None,
+                env_pressure_hpa: None,
+                env_temp_std_c: None,
+                env_rh_std_pct: None,
+                env_pressure_std_hpa: None,
+                env_sample_count: 0,
+                env_temp_samples_c: Vec::new(),
+                env_rh_samples_pct: Vec::new(),
+                env_pressure_samples_hpa: Vec::new(),
+                measured_freq_hz: None,
+                annotation: None,
+                dmm_range_label: Some(format!(
+                    "Rx/Rs {:.4} (MIL 6010B)",
+                    last_ratio
+                )),
+                run_id: None,
+                attempt: Some(1),
+                capture_stage: Some(CaptureStageMode::AsFound),
+                units_basis: Some(crate::UnitsBasis::RelativeToNominal),
+                readback_source: None,
+                instrument_roles: None,
+                post_run_id: None,
+                post_attempt: None,
+                superseded_post: Vec::new(),
+                point_id: String::new(),
+                readback_at: Some(Utc::now()),
+                failed_attempts: Vec::new(),
+                env_age_secs: None,
+            }));
+        }
+
         match run_res {
             Ok(n) => {
                 let msg =
@@ -21388,6 +21507,7 @@ mod tests {
             wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
+            mil6010b_override: None,
         }]
     }
 
@@ -22572,6 +22692,7 @@ mod tests {
                 wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
+                mil6010b_override: None,
             },
             crate::protocol::EditableTestPoint {
                 enabled: true,
@@ -22594,6 +22715,7 @@ mod tests {
                 wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
+                mil6010b_override: None,
             },
             crate::protocol::EditableTestPoint {
                 enabled: true,
@@ -22616,6 +22738,7 @@ mod tests {
                 wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
+                mil6010b_override: None,
             },
         ];
         cfg.enabled_functions = vec!["DCV".into(), "ACV".into()];
@@ -22710,6 +22833,7 @@ mod tests {
             wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
+            mil6010b_override: None,
         }];
         cfg.enabled_functions = vec!["OHM2W".into()];
 
@@ -23039,6 +23163,7 @@ mod tests {
             wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
+            mil6010b_override: None,
         }];
 
         ch.cmd_tx
@@ -23416,6 +23541,7 @@ mod tests {
             wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
+            mil6010b_override: None,
         }
     }
 

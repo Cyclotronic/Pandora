@@ -635,6 +635,7 @@ pub struct Cal5700App {
     pub meter_sdm3065x_state: Option<pandora_instruments::SiglentSdm3065xLiveState>,
     pub detector_5790a_last_fault: Option<String>,
     pub active_meter_bezel_5790a: bool,
+    pub active_meter_bezel_mil6010b: bool,
     pub latest_measured_freq_hz: Option<f64>,
     pub calibrator_unknown_reason: Option<String>,
     pub aborted_banner: Option<(String, Option<PathBuf>)>,
@@ -1476,6 +1477,7 @@ impl Cal5700App {
             meter_sdm3065x_state: None,
             detector_5790a_last_fault: None,
             active_meter_bezel_5790a: false,
+            active_meter_bezel_mil6010b: false,
             latest_measured_freq_hz: None,
             calibrator_unknown_reason: None,
             aborted_banner: None,
@@ -6931,6 +6933,8 @@ impl Cal5700App {
             }
             EngineEvent::Mil6010bSample(rdg) => {
                 self.mil6010b_samples.push(rdg);
+                self.active_meter_bezel_mil6010b = true;
+                self.active_meter_bezel_5790a = false;
             }
             EngineEvent::Mil6010bRunFinished {
                 sample_count: _,

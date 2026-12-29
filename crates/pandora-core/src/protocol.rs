@@ -546,10 +546,11 @@ pub enum PointDetectorChoice {
     Hp3458ADci,
     Hp3458AAci,
     Fluke5790A,
+    Mil6010bDcc,
 }
 
 impl PointDetectorChoice {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Auto,
         Self::Hp3458ADcv,
         Self::Hp3458AAcv,
@@ -558,6 +559,7 @@ impl PointDetectorChoice {
         Self::Hp3458ADci,
         Self::Hp3458AAci,
         Self::Fluke5790A,
+        Self::Mil6010bDcc,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -570,6 +572,7 @@ impl PointDetectorChoice {
             Self::Hp3458ADci => "3458A DCI",
             Self::Hp3458AAci => "3458A ACI",
             Self::Fluke5790A => "Fluke 5790A AC",
+            Self::Mil6010bDcc => "MIL 6010B DCC",
         }
     }
 
@@ -583,6 +586,7 @@ impl PointDetectorChoice {
             Self::Hp3458ADci => "3458a_dci",
             Self::Hp3458AAci => "3458a_aci",
             Self::Fluke5790A => "5790a",
+            Self::Mil6010bDcc => "mil6010b",
         }
     }
 
@@ -595,6 +599,7 @@ impl PointDetectorChoice {
             "3458a_dci" | "hp3458a_dci" | "dci" => Self::Hp3458ADci,
             "3458a_aci" | "hp3458a_aci" | "aci" => Self::Hp3458AAci,
             "5790a" | "fluke5790a" | "fluke_5790a" => Self::Fluke5790A,
+            "mil6010b" | "6010b" | "dcc" | "mil_6010b" | "mil6010b_dcc" => Self::Mil6010bDcc,
             _ => Self::Auto,
         }
     }
@@ -703,6 +708,9 @@ pub struct EditableTestPoint {
     /// Optional per-point 2W/4W remote sense override (`Auto` defaults ACV to 2W local sense).
     #[serde(default)]
     pub sense_mode: SenseModeChoice,
+    /// Optional per-point MIL 6010B DCC bridge settings override when `detector_override == Mil6010bDcc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mil6010b_override: Option<pandora_instruments::Mil6010bConfig>,
 }
 
 impl EditableTestPoint {
@@ -751,6 +759,7 @@ impl EditableTestPoint {
             wiring_group,
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
+            mil6010b_override: None,
         }
     }
 }
@@ -1042,6 +1051,7 @@ pub fn default_editable_points_for_profile(
         wiring_group: None,
         parallel_triggers: Vec::new(),
         sense_mode: SenseModeChoice::Auto,
+        mil6010b_override: None,
     };
     match profile {
         VerificationPointProfile::Fluke5790AAcv => {
@@ -1093,6 +1103,7 @@ pub fn default_editable_points_for_profile(
                     wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
+                    mil6010b_override: None,
                 });
             }
             out.extend(
@@ -1122,6 +1133,7 @@ pub fn default_editable_points_for_profile(
                     wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
+                    mil6010b_override: None,
                 });
             }
             out.extend(
@@ -1151,6 +1163,7 @@ pub fn default_editable_points_for_profile(
                     wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
+                    mil6010b_override: None,
                 });
             }
             for r in ACV_3_23 {
@@ -1175,6 +1188,7 @@ pub fn default_editable_points_for_profile(
                     wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
+                    mil6010b_override: None,
                 });
             }
             let dci_zeroes = crate::manual_specs::zero_verify_points_for_function("DCI");
@@ -1207,6 +1221,7 @@ pub fn default_editable_points_for_profile(
                     wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
+                    mil6010b_override: None,
                 });
             }
             for r in ACI_VERIFY {
@@ -1231,6 +1246,7 @@ pub fn default_editable_points_for_profile(
                     wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
+                    mil6010b_override: None,
                 });
             }
             insert_required_protocol_gates(out)
@@ -3102,6 +3118,7 @@ pub fn import_editable_points_csv(path: &Path) -> Result<Vec<EditableTestPoint>,
             wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
+            mil6010b_override: None,
         });
     }
     Ok(pts)
@@ -5987,6 +6004,7 @@ pub fn default_editable_points_for_datron_profile(
                 wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
+                mil6010b_override: None,
             })
             .collect(),
     )
@@ -6170,6 +6188,7 @@ pub fn default_editable_points_for_fluke5450a(
             } else {
                 SenseModeChoice::FourWire
             },
+            mil6010b_override: None,
         };
         out.push(pt);
     }
@@ -6301,6 +6320,7 @@ pub fn datron_5790a_acv_points() -> Vec<EditableTestPoint> {
                 wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
+                mil6010b_override: None,
             });
         }
     }
@@ -6416,6 +6436,7 @@ pub fn fluke_5790a_alternate_acv_points(
                 wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
+                mil6010b_override: None,
             });
         }
     }
@@ -6647,6 +6668,7 @@ pub fn fluke_5790a_granular_acv_points(
                 wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
+                mil6010b_override: None,
             });
         }
     }
@@ -6718,6 +6740,7 @@ pub fn fluke_5790a_granular_aci_points(is_datron: bool) -> Vec<EditableTestPoint
                 wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
+                mil6010b_override: None,
             });
         }
     }
@@ -7996,6 +8019,7 @@ mod tests {
             wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
+            mil6010b_override: None,
         }];
 
         let path = std::env::temp_dir().join("cal5700_test_editable_points_v066.csv");
@@ -8198,6 +8222,7 @@ mod tests {
             wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
+            mil6010b_override: None,
         }];
         backfill_missing_custom_point_functions(
             &mut partial,

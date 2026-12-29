@@ -1300,6 +1300,7 @@ mod tests {
             wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
+            mil6010b_override: None,
         }
     }
 

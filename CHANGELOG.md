@@ -4,6 +4,26 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.27] - 2026-12-29
+
+### Changed
+- **Bench Connection Layout Consolidation (`pandora-gui`)**:
+  - Renamed the primary connection cards from **Source Calibrator (UUT)** and **Reference Multimeter** to **Source** and **Multimeter**, equalizing card heights so the two-column bench setup fills the window cleanly.
+  - Moved the **Active Calibrator** selector into the **Source** card, moved the **Primary DMM** selector into the **Multimeter** card, and integrated **Datron 1281 Advanced Controls** directly inside the **Multimeter** card instead of a separate box.
+- **Calibration Settings Layout & Equalized Columns (`pandora-gui`)**:
+  - Moved **Saved Procedures** beneath all calibration settings items.
+  - Equalized the two-column card heights (**Function Suites & Safety Interlocks** and **Reference Measurement & Bus Timing**) so empty vertical voids are eliminated.
+- **Top Status Readout Windows & 3-Column Meter Layout (`pandora-gui`)**:
+  - Stripped meaningless trailing zeros from primary readouts, uncertainties, and statistics in both the **Source** and **Multimeter** top VFD status windows.
+  - Refactored the top-right **Multimeter** VFD bezel into a 3-column layout so **Range**, **Uncertainty**, and **Spec** remain visible at all times in Column 2 while burst **Statistics** (`MEAN`, `MEDIAN`, `STDDEV`, `MIN`, `MAX`) appear in Column 3 with compressed vertical spacing.
+  - Removed the duplicate standalone MIL 6010B status card from the DCC Bridge tab and integrated **6010B** as a switchable tab on the top-right meter status window.
+- **MIL 6010B DCC Resistance Bridge 200 mA Limit, Test Point Editor Integration, 1:14 Ratio Guard & Results/Plots Reuse (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Raised the MIL 6010B maximum test current limit (`MIL6010B_MAX_IX_MA`) from `150 mA` to `200 mA` to match actual hardware capability.
+  - Added `PointDetectorChoice::Mil6010bDcc` and per-point MIL 6010B settings (`Rs`, `Rs` uncertainty, `Ix`, reversal period `T`, `M`, `J`, and ratio mode) in the **Test Points Editor**.
+  - Enforced the MIL 6010B **1:14 maximum bridge ratio** (`Rx / Rs` within `1/14 ..= 14`) in both UI and engine validation, displaying an error message and preventing invalid runs from starting.
+  - Computed measurand resistance `Rx` and combined uncertainty from the MIL 6010B DCC bridge ratio uncertainty (and optional `Rs` uncertainty) with ratio always defined as `Rx / Rs`.
+  - Streamed MIL 6010B bridge samples and completed runs directly into the shared **Results & Plots** live sample stream and completed results table.
+
 ## [0.7.26] - 2026-12-28
 
 ### Added

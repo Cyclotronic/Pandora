@@ -344,6 +344,7 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
             wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
+            mil6010b_override: None,
         });
     }
 
@@ -497,6 +498,7 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
         wiring_group: None,
         parallel_triggers,
         sense_mode,
+        mil6010b_override: None,
     })
 }
 
@@ -1083,6 +1085,7 @@ mod tests {
                 wiring_group: None,
                 parallel_triggers: vec!["3458A".to_string(), "5790A".to_string()],
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
+                mil6010b_override: None,
             },
             EditableTestPoint {
                 enabled: false,
@@ -1105,6 +1108,7 @@ mod tests {
                 wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
+                mil6010b_override: None,
             },
         ];
 

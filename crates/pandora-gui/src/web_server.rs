@@ -3313,6 +3313,7 @@ fn handle_http_connection(
                             wiring_group: None,
                             parallel_triggers: Vec::new(),
                             sense_mode: pandora_core::SenseModeChoice::Auto,
+                            mil6010b_override: None,
                         });
                         if let Err(msg) = validate_editable_test_point(&mut pt) {
                             let body = serde_json::json!({ "error": msg }).to_string();

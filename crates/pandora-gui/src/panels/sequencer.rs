@@ -1723,69 +1723,23 @@ impl SequencerPanel {
 
                 ui.add_space(10.0);
 
-                // 3. Saved Procedures
-                card_frame(pal).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Saved Procedures:").strong());
-                        if !app.profiles_store.workflow_presets.is_empty() {
-                            let names: Vec<String> = app
-                                .profiles_store
-                                .workflow_presets
-                                .iter()
-                                .map(|p| p.name.clone())
-                                .collect();
-                            for (idx, name) in names.iter().enumerate() {
-                                let is_active = app
-                                    .workflow_preset_name_input
-                                    .trim()
-                                    .eq_ignore_ascii_case(name);
-                                if ui.selectable_label(is_active, name).clicked() {
-                                    app.apply_saved_workflow_preset(idx);
-                                    if app.config.operation_mode.writes_nvm()
-                                        && !app.config.adjustments_unlocked
-                                    {
-                                        app.apply_operation_mode(OperationMode::BasicCalibration);
-                                    }
-                                }
-                            }
-                        }
-                        ui.add(
-                            egui::TextEdit::singleline(&mut app.workflow_preset_name_input)
-                                .hint_text("Save current procedure as...")
-                                .desired_width(195.0),
-                        );
-                        let can_save = !app.workflow_preset_name_input.trim().is_empty();
-                        if ui
-                            .add_enabled(can_save, egui::Button::new("Save Procedure"))
-                            .clicked()
-                        {
-                            app.save_current_workflow_preset();
-                        }
-                        let entered = app.workflow_preset_name_input.trim().to_string();
-                        let exists = !entered.is_empty()
-                            && app
-                                .profiles_store
-                                .workflow_presets
-                                .iter()
-                                .any(|p| p.name.trim().eq_ignore_ascii_case(&entered));
-                        if ui
-                            .add_enabled(exists, egui::Button::new("Delete"))
-                            .clicked()
-                        {
-                            app.delete_saved_workflow_preset(&entered);
-                        }
-                    });
-                });
-
-                ui.add_space(12.0);
-
-                // 4. Two-Column Calibration Settings Cards
+                // 3. Two-Column Calibration Settings Cards (equalized height to fill empty space)
                 let setup_columns = if ui.available_width() >= 1400.0 { 2 } else { 1 };
+                let seq_pair_h_id = egui::Id::new("seq_two_col_settings_h");
+                let prev_seq_pair_h: f32 = if setup_columns == 2 {
+                    ui.ctx()
+                        .data(|d| d.get_temp::<f32>(seq_pair_h_id))
+                        .unwrap_or(0.0)
+                } else {
+                    0.0
+                };
+                let mut left_col_natural_h = 0.0_f32;
+                let mut right_col_natural_h = 0.0_f32;
                 ui.columns(setup_columns, |cols| {
                     // Left Column: Function Suites, 5790A Transfer, Extended Standards & HV Lock
                     card_frame(pal).show(&mut cols[0], |ui| {
                         ui.set_width(ui.available_width());
+                        let left_inner = ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new("Function Suites & Safety Interlocks")
@@ -2170,11 +2124,20 @@ impl SequencerPanel {
                                     "Session-only (OFF by default on launch). Applies globally to Verification, AC Flatness, Linearity, and Diagnostics until the app is closed.",
                                 );
                             });
+                        });
+                        left_col_natural_h = left_inner.response.rect.height();
+                        if prev_seq_pair_h > left_col_natural_h {
+                            ui.allocate_space(egui::vec2(
+                                0.0,
+                                prev_seq_pair_h - left_col_natural_h,
+                            ));
+                        }
                     });
 
                     // Right Column: Reference Measurement, Cable Harness & Bus Timing
                     card_frame(pal).show(&mut cols[setup_columns - 1], |ui| {
                         ui.set_width(ui.available_width());
+                        let right_inner = ui.vertical(|ui| {
                         ui.label(
                             RichText::new("Reference Measurement & Bus Timing")
                                 .size(16.0)
@@ -3146,10 +3109,80 @@ impl SequencerPanel {
                                 );
                             }
                         });
+                        });
+                        right_col_natural_h = right_inner.response.rect.height();
+                        if prev_seq_pair_h > right_col_natural_h {
+                            ui.allocate_space(egui::vec2(
+                                0.0,
+                                prev_seq_pair_h - right_col_natural_h,
+                            ));
+                        }
                     });
                 });
+                if setup_columns == 2 {
+                    let target_h = left_col_natural_h.max(right_col_natural_h);
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(seq_pair_h_id, target_h));
+                }
 
                 Self::show_inline_live_sample_strip(app, ui, pal);
+
+                ui.add_space(10.0);
+
+                // 4. Saved Procedures (placed under all items)
+                card_frame(pal).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Saved Procedures:").strong());
+                        if !app.profiles_store.workflow_presets.is_empty() {
+                            let names: Vec<String> = app
+                                .profiles_store
+                                .workflow_presets
+                                .iter()
+                                .map(|p| p.name.clone())
+                                .collect();
+                            for (idx, name) in names.iter().enumerate() {
+                                let is_active = app
+                                    .workflow_preset_name_input
+                                    .trim()
+                                    .eq_ignore_ascii_case(name);
+                                if ui.selectable_label(is_active, name).clicked() {
+                                    app.apply_saved_workflow_preset(idx);
+                                    if app.config.operation_mode.writes_nvm()
+                                        && !app.config.adjustments_unlocked
+                                    {
+                                        app.apply_operation_mode(OperationMode::BasicCalibration);
+                                    }
+                                }
+                            }
+                        }
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.workflow_preset_name_input)
+                                .hint_text("Save current procedure as...")
+                                .desired_width(195.0),
+                        );
+                        let can_save = !app.workflow_preset_name_input.trim().is_empty();
+                        if ui
+                            .add_enabled(can_save, egui::Button::new("Save Procedure"))
+                            .clicked()
+                        {
+                            app.save_current_workflow_preset();
+                        }
+                        let entered = app.workflow_preset_name_input.trim().to_string();
+                        let exists = !entered.is_empty()
+                            && app
+                                .profiles_store
+                                .workflow_presets
+                                .iter()
+                                .any(|p| p.name.trim().eq_ignore_ascii_case(&entered));
+                        if ui
+                            .add_enabled(exists, egui::Button::new("Delete"))
+                            .clicked()
+                        {
+                            app.delete_saved_workflow_preset(&entered);
+                        }
+                    });
+                });
             });
     }
 
@@ -3512,6 +3545,7 @@ impl SequencerPanel {
                                     wiring_group: None,
                                     parallel_triggers: Vec::new(),
                                     sense_mode: pandora_core::SenseModeChoice::Auto,
+                                    mil6010b_override: None,
                                 };
                                 let sel_id = egui::Id::new("proto_custom_last_selected_row");
                                 let sel_row: Option<usize> =
@@ -4211,24 +4245,142 @@ impl SequencerPanel {
                                     attach_cell(&mut grid, &resp, 5);
 
                                     let resp = grid.column(&mut row, false, |ui| {
-                                        crate::theme::combo_box(("cust_pt_det", i))
-                                            .selected_text(pt.detector_override.label())
-                                            .width(118.0)
-                                            .show_ui(ui, |ui| {
-                                                for det in PointDetectorChoice::ALL {
-                                                    ui.selectable_value(
-                                                        &mut pt.detector_override,
-                                                        det,
-                                                        det.label(),
+                                        ui.horizontal(|ui| {
+                                            crate::theme::combo_box(("cust_pt_det", i))
+                                                .selected_text(pt.detector_override.label())
+                                                .width(118.0)
+                                                .show_ui(ui, |ui| {
+                                                    for det in PointDetectorChoice::ALL {
+                                                        ui.selectable_value(
+                                                            &mut pt.detector_override,
+                                                            det,
+                                                            det.label(),
+                                                        );
+                                                    }
+                                                })
+                                                .response
+                                                .on_hover_text(format!(
+                                                    "Detector: {} ({})",
+                                                    pt.detector_override.label(),
+                                                    pt.detector_override.short_code()
+                                                ));
+                                            if pt.detector_override
+                                                == PointDetectorChoice::Mil6010bDcc
+                                            {
+                                                let default_cfg = app.config.mil6010b_config.clone();
+                                                let pt_val = pt.value;
+                                                ui.menu_button("6010B ⚙", |ui| {
+                                                    ui.set_min_width(250.0);
+                                                    let cfg = pt.mil6010b_override.get_or_insert_with(
+                                                        || {
+                                                            let mut c = default_cfg;
+                                                            if pt_val > 0.0 {
+                                                                c.rx_nominal_ohms = pt_val;
+                                                            }
+                                                            c
+                                                        },
                                                     );
-                                                }
-                                            })
-                                            .response
-                                            .on_hover_text(format!(
-                                                "Detector: {} ({})",
-                                                pt.detector_override.label(),
-                                                pt.detector_override.short_code()
-                                            ));
+                                                    ui.label(
+                                                        RichText::new("MIL 6010B DCC Bridge Settings")
+                                                            .strong(),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                    egui::Grid::new(("pt_6010b_cfg", i))
+                                                        .num_columns(2)
+                                                        .spacing([8.0, 4.0])
+                                                        .show(ui, |ui| {
+                                                            ui.label("Ref Rs (Ω):");
+                                                            ui.add(
+                                                                egui::DragValue::new(&mut cfg.rs_ohms)
+                                                                    .speed(1e-3)
+                                                                    .range(1e-4..=1e9)
+                                                                    .fixed_decimals(6)
+                                                                    .suffix(" Ω"),
+                                                            );
+                                                            ui.end_row();
+                                                            ui.label("Rs Uncert (ppm):");
+                                                            ui.add(
+                                                                egui::DragValue::new(
+                                                                    &mut cfg.rs_uncert_ppm,
+                                                                )
+                                                                .speed(0.01)
+                                                                .range(0.0..=1000.0)
+                                                                .fixed_decimals(3)
+                                                                .suffix(" ppm"),
+                                                            );
+                                                            ui.end_row();
+                                                            ui.label("Test Ix (mA):");
+                                                            ui.add(
+                                                                egui::DragValue::new(&mut cfg.ix_ma)
+                                                                    .speed(0.5)
+                                                                    .range(
+                                                                        pandora_instruments::MIL6010B_MIN_IX_MA
+                                                                            ..=pandora_instruments::MIL6010B_MAX_IX_MA,
+                                                                    )
+                                                                    .fixed_decimals(3)
+                                                                    .suffix(" mA"),
+                                                            );
+                                                            ui.end_row();
+                                                            ui.label("Reversal T (s):");
+                                                            ui.add(
+                                                                egui::DragValue::new(
+                                                                    &mut cfg.reversal_time_secs,
+                                                                )
+                                                                .range(2..=999)
+                                                                .suffix(" s"),
+                                                            );
+                                                            ui.end_row();
+                                                            ui.label("Meas M / Stat J:");
+                                                            ui.horizontal(|ui| {
+                                                                ui.add(
+                                                                    egui::DragValue::new(
+                                                                        &mut cfg.meas_count,
+                                                                    )
+                                                                    .range(1..=100_000)
+                                                                    .prefix("M="),
+                                                                );
+                                                                ui.add(
+                                                                    egui::DragValue::new(
+                                                                        &mut cfg.stat_count,
+                                                                    )
+                                                                    .range(1..=100_000)
+                                                                    .prefix("J="),
+                                                                );
+                                                            });
+                                                            ui.end_row();
+                                                        });
+                                                    ui.checkbox(
+                                                        &mut cfg.output_is_ratio,
+                                                        "Bridge outputs Rx/Rs ratio",
+                                                    );
+                                                    let eff_rx = if pt_val > 0.0 {
+                                                        pt_val
+                                                    } else {
+                                                        cfg.rx_nominal_ohms
+                                                    };
+                                                    let ratio = if cfg.rs_ohms > 0.0 {
+                                                        eff_rx / cfg.rs_ohms
+                                                    } else {
+                                                        0.0
+                                                    };
+                                                    let ratio_ok = ((1.0
+                                                        / pandora_instruments::MIL6010B_MAX_RATIO)
+                                                        ..=pandora_instruments::MIL6010B_MAX_RATIO)
+                                                        .contains(&ratio);
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "Ratio Rx/Rs = {ratio:.4} (max 1:14)"
+                                                        ))
+                                                        .size(11.5)
+                                                        .color(if ratio_ok {
+                                                            pal.good
+                                                        } else {
+                                                            pal.bad
+                                                        }),
+                                                    );
+                                                });
+                                            }
+                                        });
                                     });
                                     attach_cell(&mut grid, &resp, 6);
 
@@ -4258,6 +4410,7 @@ impl SequencerPanel {
                                             && !matches!(
                                                 pt.detector_override,
                                                 PointDetectorChoice::Fluke5790A
+                                                    | PointDetectorChoice::Mil6010bDcc
                                             )
                                             && !(pt.detector_override == PointDetectorChoice::Auto
                                                 && app.config.use_5790a_for_acv
@@ -7080,6 +7233,7 @@ mod test_point_context_menu_tests {
                 reject_override: None,
                 detector_override: PointDetectorChoice::Auto,
                 sense_mode: pandora_core::SenseModeChoice::Auto,
+                mil6010b_override: None,
                 custom_ref_uncert_ppm: None,
                 dmm_range_override: None,
                 range_lock_from: None,

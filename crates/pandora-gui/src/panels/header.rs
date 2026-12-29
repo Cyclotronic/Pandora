@@ -6,7 +6,10 @@
 //!    IEEE-488 `Local` disconnect, and `EMERGENCY STANDBY (Esc)`.
 
 use crate::app::{Cal5700App, DriftLabSubView};
-use crate::formatting::{format_frequency, format_metrology_reading, format_setpoint};
+use crate::formatting::{
+    format_compact_decimal, format_frequency, format_metrology_reading, format_setpoint,
+    trim_trailing_zeros_in_readout,
+};
 use crate::service_manager::OsServiceState;
 use crate::theme::{draw_pill, Palette, VfdPalette};
 use crate::updater::{UpdateAvailability, UpdateUiState, APP_GIT_HASH, APP_VERSION_TAG};
@@ -1142,25 +1145,25 @@ impl HeaderPanel {
         let u_sym = Self::unit_symbol_from_hint(unit_hint);
         let mag = u_si.abs();
         if mag >= 1e6 {
-            format!("±{:.3} M{u_sym}", mag * 1e-6)
+            format!("±{} M{u_sym}", format_compact_decimal(mag * 1e-6, 3))
         } else if mag >= 1e3 && u_sym == "Ω" {
-            format!("±{:.3} k{u_sym}", mag * 1e-3)
+            format!("±{} k{u_sym}", format_compact_decimal(mag * 1e-3, 3))
         } else if mag >= 1.0 {
-            format!("±{mag:.3} {u_sym}")
+            format!("±{} {u_sym}", format_compact_decimal(mag, 3))
         } else if mag >= 1e-3 {
-            format!("±{:.3} m{u_sym}", mag * 1e3)
+            format!("±{} m{u_sym}", format_compact_decimal(mag * 1e3, 3))
         } else if mag >= 1e-6 {
-            format!("±{:.2} µ{u_sym}", mag * 1e6)
+            format!("±{} µ{u_sym}", format_compact_decimal(mag * 1e6, 2))
         } else if mag >= 1e-9 {
-            format!("±{:.2} n{u_sym}", mag * 1e9)
+            format!("±{} n{u_sym}", format_compact_decimal(mag * 1e9, 2))
         } else if mag == 0.0 {
-            format!("±0.00 {u_sym}")
+            format!("±0 {u_sym}")
         } else {
-            format!("±{mag:.2e} {u_sym}")
+            trim_trailing_zeros_in_readout(&format!("±{mag:.2e} {u_sym}"))
         }
     }
 
-    /// Computes live burst statistics (`min`, `max`, `median`, sample `std_dev`) over kept
+    /// Computes live burst statistics (`n`, `min`, `max`, `median`, `mean`, sample `std_dev`) over kept
     /// (non-settling, finite) samples in the active measurement burst.
     pub(crate) fn compute_live_burst_stats(
         samples: &[pandora_core::LiveSampleEvent],
@@ -1192,7 +1195,20 @@ impl HeaderPanel {
         Some((n, min_v, max_v, median_v, std_dev))
     }
 
-    /// Formats a burst statistic (`MIN`, `MAX`, `MEDIAN`) in both absolute SI units and ppm.
+    fn compute_live_burst_mean(samples: &[pandora_core::LiveSampleEvent]) -> Option<f64> {
+        let mut sum = 0.0_f64;
+        let mut n = 0usize;
+        for s in samples {
+            if s.stage != pandora_core::SampleStage::Settling && s.raw_reading.is_finite() {
+                sum += s.raw_reading;
+                n += 1;
+            }
+        }
+        (n > 0).then(|| sum / (n as f64))
+    }
+
+    /// Formats a burst statistic (`MEAN`, `MIN`, `MAX`, `MEDIAN`) in both absolute SI units and ppm
+    /// with meaningless trailing zeros removed.
     pub(crate) fn format_live_stat_abs_and_ppm(
         val: f64,
         nom_opt: Option<f64>,
@@ -1200,22 +1216,30 @@ impl HeaderPanel {
         unit_hint: &str,
         raw_sci: bool,
     ) -> String {
-        let abs_s = format_metrology_reading(val, unit_hint, 8, true, raw_sci);
+        let abs_s = trim_trailing_zeros_in_readout(&format_metrology_reading(
+            val, unit_hint, 8, true, raw_sci,
+        ));
         if let Some(nom) = nom_opt.filter(|n| n.is_finite() && n.abs() > 1e-12) {
             let ppm = ((val - nom) / nom.abs()) * 1e6;
             if ppm.is_finite() {
-                return format!("{abs_s} ({ppm:+.2} ppm)");
+                let sign = if ppm >= 0.0 { "+" } else { "" };
+                return format!("{abs_s} ({sign}{} ppm)", format_compact_decimal(ppm, 2));
             }
         } else if let Some(rng) = range_si.filter(|r| r.is_finite() && *r > 1e-12) {
             let ppm_fs = (val / rng) * 1e6;
             if ppm_fs.is_finite() {
-                return format!("{abs_s} ({ppm_fs:+.2} ppm FS)");
+                let sign = if ppm_fs >= 0.0 { "+" } else { "" };
+                return format!(
+                    "{abs_s} ({sign}{} ppm FS)",
+                    format_compact_decimal(ppm_fs, 2)
+                );
             }
         }
         abs_s
     }
 
-    /// Formats the burst sample standard deviation in both absolute SI units and ppm.
+    /// Formats the burst sample standard deviation in both absolute SI units and ppm
+    /// with meaningless trailing zeros removed.
     pub(crate) fn format_live_stddev_abs_and_ppm(
         sd: f64,
         nom_opt: Option<f64>,
@@ -1226,12 +1250,12 @@ impl HeaderPanel {
         if let Some(nom) = nom_opt.filter(|n| n.is_finite() && n.abs() > 1e-12) {
             let ppm = (sd / nom.abs()) * 1e6;
             if ppm.is_finite() {
-                return format!("{abs_s} (±{ppm:.2} ppm)");
+                return format!("{abs_s} (±{} ppm)", format_compact_decimal(ppm, 2));
             }
         } else if let Some(rng) = range_si.filter(|r| r.is_finite() && *r > 1e-12) {
             let ppm_fs = (sd / rng) * 1e6;
             if ppm_fs.is_finite() {
-                return format!("{abs_s} (±{ppm_fs:.2} ppm FS)");
+                return format!("{abs_s} (±{} ppm FS)", format_compact_decimal(ppm_fs, 2));
             }
         }
         abs_s
@@ -1245,28 +1269,81 @@ impl HeaderPanel {
         val_col: Color32,
     ) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.spacing_mut().item_spacing.x = 4.0;
             ui.add_sized(
-                [50.0, 15.0],
-                egui::Label::new(
-                    RichText::new(key)
-                        .size(10.0)
-                        .strong()
-                        .color(vfd.label_muted),
-                )
-                .truncate(),
+                [46.0, 13.5],
+                egui::Label::new(RichText::new(key).size(9.5).strong().color(vfd.label_muted))
+                    .truncate(),
             );
             ui.add(
                 egui::Label::new(
                     RichText::new(val)
                         .monospace()
-                        .size(11.6)
+                        .size(10.8)
                         .strong()
                         .color(val_col),
                 )
                 .truncate(),
             );
         });
+    }
+
+    fn draw_meter_bezel_tabs(
+        active_5790a: &mut bool,
+        active_6010b: &mut bool,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        primary_dmm: pandora_core::PrimaryReferenceDmm,
+        show_5790a_tab: bool,
+        show_6010b_tab: bool,
+    ) {
+        if !show_5790a_tab && !show_6010b_tab {
+            return;
+        }
+        let mk_tab = |ui: &mut egui::Ui, label: &str, active: bool| -> egui::Response {
+            let btn = if active {
+                egui::Button::new(
+                    RichText::new(label)
+                        .size(11.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.accent)
+            } else {
+                egui::Button::new(RichText::new(label).size(11.0))
+            };
+            ui.add(btn)
+        };
+        if show_6010b_tab
+            && mk_tab(ui, "6010B", *active_6010b)
+                .on_hover_text("Switch right status window to MIL 6010B DCC Resistance Bridge")
+                .clicked()
+        {
+            *active_6010b = true;
+            *active_5790a = false;
+        }
+        if show_5790a_tab
+            && mk_tab(ui, "5790A", !*active_6010b && *active_5790a)
+                .on_hover_text("Switch right status window to Fluke 5790A AC Standard")
+                .clicked()
+        {
+            *active_5790a = true;
+            *active_6010b = false;
+        }
+        if mk_tab(
+            ui,
+            primary_dmm.short_label(),
+            !*active_6010b && !*active_5790a,
+        )
+        .on_hover_text(format!(
+            "Switch right status window to {}",
+            primary_dmm.label()
+        ))
+        .clicked()
+        {
+            *active_5790a = false;
+            *active_6010b = false;
+        }
     }
 
     /// Computes the live manufacturer-specification uncertainty for the currently arriving
@@ -1315,7 +1392,10 @@ impl HeaderPanel {
         let u_si = (u_ppm * 1e-6) * scale;
         let abs_str = Self::format_plus_minus_si(u_si, unit_hint);
         if reading.abs() > 1e-12 {
-            Some(format!("{abs_str} ({u_ppm:.1} ppm)"))
+            Some(format!(
+                "{abs_str} ({} ppm)",
+                format_compact_decimal(u_ppm, 1)
+            ))
         } else {
             Some(abs_str)
         }
@@ -1691,15 +1771,17 @@ impl HeaderPanel {
                                                                 &cs.output_unit,
                                                             );
                                                         let val_txt = if app.raw_scientific_readout {
-                                                            format_metrology_reading(
-                                                                cs.output_value,
-                                                                disp_u,
-                                                                8,
-                                                                true,
-                                                                true,
+                                                            trim_trailing_zeros_in_readout(
+                                                                &format_metrology_reading(
+                                                                    cs.output_value,
+                                                                    disp_u,
+                                                                    8,
+                                                                    true,
+                                                                    true,
+                                                                ),
                                                             )
                                                         } else if cs.output_value == 0.0 {
-                                                            format!("+0.000 000 {disp_u}")
+                                                            format!("0 {disp_u}")
                                                         } else {
                                                             format_setpoint(cs.output_value, disp_u)
                                                         };
@@ -1790,7 +1872,10 @@ impl HeaderPanel {
 
                                                         let uncert_lbl =
                                                             if let Some(u) = cs.live_uncert_ppm {
-                                                                format!("±{u:.2} ppm")
+                                                                format!(
+                                                                    "±{} ppm",
+                                                                    format_compact_decimal(u, 2)
+                                                                )
                                                             } else {
                                                                 "—".to_string()
                                                             };
@@ -1817,7 +1902,10 @@ impl HeaderPanel {
                                                                 ui,
                                                                 &vfd,
                                                                 "CAL TEMP",
-                                                                &format!("{ct:.1} °C"),
+                                                                &format!(
+                                                                    "{} °C",
+                                                                    format_compact_decimal(ct, 1)
+                                                                ),
                                                                 vfd.title_fg,
                                                             );
                                                         } else {
@@ -2021,7 +2109,7 @@ impl HeaderPanel {
             });
 
             // =========================================================================
-            // 2. Reference Meter VFD Bezel (HP / Keysight 3458A or Fluke 5790A)
+            // 2. Reference Meter VFD Bezel (Primary DMM, Fluke 5790A, or MIL 6010B DCC)
             // =========================================================================
             ref_bezel_h = Self::draw_locked_bezel_shell(ui, inst_w, deck_h, &vfd, |ui| {
                             let primary_dmm = app.config.primary_dmm;
@@ -2038,18 +2126,24 @@ impl HeaderPanel {
                                 pandora_core::PrimaryReferenceDmm::Keithley2182 => app.meter_2182_state.is_some(),
                                 pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => app.meter_sdm3065x_state.is_some(),
                             };
-                            let both_meters_available = app.config.meter_3458a_enabled
-                                && primary_dmm_has_state
-                                && app.meter_5790a_state.is_some();
+                            let show_5790a_tab = app.meter_5790a_enabled
+                                || app.meter_5790a_state.is_some()
+                                || app.detector_5790a_last_fault.is_some();
+                            let show_6010b_tab = app.flavor == AppFlavor::Calibration
+                                || app.mil6010b_state.connected
+                                || app.mil6010b_running
+                                || !app.mil6010b_samples.is_empty();
                             let prefer_5790a_only =
                                 !app.config.meter_3458a_enabled && app.meter_5790a_enabled;
-                            let show_5790a_now = prefer_5790a_only
-                                || (app.active_meter_bezel_5790a
-                                    && (app.meter_5790a_state.is_some()
-                                        || app.detector_5790a_last_fault.is_some()))
-                                || (!primary_dmm_has_state
-                                    && (app.meter_5790a_state.is_some()
-                                        || app.detector_5790a_last_fault.is_some()));
+                            let show_6010b_now = app.active_meter_bezel_mil6010b && show_6010b_tab;
+                            let show_5790a_now = !show_6010b_now
+                                && (prefer_5790a_only
+                                    || (app.active_meter_bezel_5790a
+                                        && (app.meter_5790a_state.is_some()
+                                            || app.detector_5790a_last_fault.is_some()))
+                                    || (!primary_dmm_has_state
+                                        && (app.meter_5790a_state.is_some()
+                                            || app.detector_5790a_last_fault.is_some())));
                             let ref_nom_opt = app
                                 .calibrator_state
                                 .as_ref()
@@ -2057,7 +2151,327 @@ impl HeaderPanel {
                                 .map(|c| c.output_value)
                                 .or_else(|| app.live_pre_samples.last().map(|s| s.nominal));
 
-                            if !show_5790a_now {
+                            if show_6010b_now {
+                                // MIL 6010B DCC Resistance Bridge VFD Bezel Tab (3-column layout)
+                                let st = app.mil6010b_state.clone();
+                                let cfg = &app.config.mil6010b_config;
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(inner_w, 22.0),
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        Self::draw_meter_bezel_tabs(
+                                            &mut app.active_meter_bezel_5790a,
+                                            &mut app.active_meter_bezel_mil6010b,
+                                            ui,
+                                            pal,
+                                            primary_dmm,
+                                            show_5790a_tab,
+                                            show_6010b_tab,
+                                        );
+                                        if app.mil6010b_running {
+                                            draw_pill(ui, "MEASURING", Color32::WHITE, pal.accent);
+                                        } else if st.connected {
+                                            draw_pill(
+                                                ui,
+                                                "STANDBY",
+                                                Color32::from_rgb(10, 30, 18),
+                                                pal.good,
+                                            );
+                                        } else {
+                                            draw_pill(ui, "IDLE", vfd.title_fg, vfd.tile_stroke);
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new("MIL 6010B DCC Resistance Bridge")
+                                                        .size(12.6)
+                                                        .strong()
+                                                        .color(vfd.title_fg),
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
+                                Frame::NONE
+                                    .fill(vfd.glass_bg)
+                                    .stroke(Stroke::new(1.1_f32, vfd.glass_stroke))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(10, 6))
+                                    .show(ui, |ui| {
+                                        let gw = (inner_w - 22.2_f32).max(160.0);
+                                        let gh = glass_h - 14.2_f32;
+                                        ui.set_min_size(egui::vec2(gw, gh));
+                                        ui.set_max_size(egui::vec2(gw, gh));
+                                        let col1_w = (gw * 0.39).floor();
+                                        let col2_w = (gw * 0.27).floor();
+                                        let col3_w = (gw - col1_w - col2_w - 16.0).max(90.0);
+                                        let nom_ratio = cfg.ratio_rx_over_rs();
+                                        let (est_u_ppm, _) =
+                                            pandora_instruments::compute_measurand_uncertainty(
+                                                st.latest_reading
+                                                    .as_ref()
+                                                    .map(|r| r.ratio)
+                                                    .unwrap_or(nom_ratio),
+                                                st.latest_reading
+                                                    .as_ref()
+                                                    .map(|r| r.rx_ohms)
+                                                    .unwrap_or(cfg.rx_nominal_ohms),
+                                                cfg.rs_uncert_ppm,
+                                            );
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            // Col 1: Primary Rx Reading & Ratio
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(col1_w, gh),
+                                                egui::Layout::top_down(egui::Align::LEFT),
+                                                |ui| {
+                                                    ui.spacing_mut().item_spacing.y = 2.5;
+                                                    let rdg_txt = if let Some(ref rdg) =
+                                                        st.latest_reading
+                                                    {
+                                                        trim_trailing_zeros_in_readout(
+                                                            &format_metrology_reading(
+                                                                rdg.rx_ohms,
+                                                                "OHM",
+                                                                9,
+                                                                false,
+                                                                app.raw_scientific_readout,
+                                                            ),
+                                                        )
+                                                    } else if app.mil6010b_running {
+                                                        "BALANCING…".to_string()
+                                                    } else {
+                                                        "IDLE  •  6010B".to_string()
+                                                    };
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(rdg_txt)
+                                                                .monospace()
+                                                                .size(primary_digit_sz * 0.90)
+                                                                .strong()
+                                                                .color(vfd.meter_primary),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    let sub1 = if let Some(ref rdg) =
+                                                        st.latest_reading
+                                                    {
+                                                        format!(
+                                                            "Rx/Rs {} • #{}/{}",
+                                                            format_compact_decimal(rdg.ratio, 8),
+                                                            rdg.sample_index,
+                                                            app.mil6010b_target_samples
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "Nom Rx/Rs {} (max 14)",
+                                                            format_compact_decimal(nom_ratio, 4)
+                                                        )
+                                                    };
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(sub1)
+                                                                .monospace()
+                                                                .size(11.4)
+                                                                .color(vfd.secondary),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    if let Some(ref rdg) = st.latest_reading {
+                                                        let sign = if rdg.deviation_ppm >= 0.0 {
+                                                            "+"
+                                                        } else {
+                                                            ""
+                                                        };
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(format!(
+                                                                    "Dev {sign}{} ppm",
+                                                                    format_compact_decimal(
+                                                                        rdg.deviation_ppm,
+                                                                        3
+                                                                    )
+                                                                ))
+                                                                .monospace()
+                                                                .size(11.0)
+                                                                .color(vfd.tile_active_fg),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                            let (div1, _) = ui.allocate_exact_size(
+                                                egui::vec2(2.0, gh),
+                                                egui::Sense::hover(),
+                                            );
+                                            ui.painter().line_segment(
+                                                [div1.center_top(), div1.center_bottom()],
+                                                Stroke::new(1.0_f32, vfd.divider),
+                                            );
+                                            // Col 2: Ratio / Uncertainty / Spec (always shown)
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(col2_w, gh),
+                                                egui::Layout::top_down(egui::Align::LEFT),
+                                                |ui| {
+                                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                                    let r_now = st
+                                                        .latest_reading
+                                                        .as_ref()
+                                                        .map(|r| r.ratio)
+                                                        .unwrap_or(nom_ratio);
+                                                    Self::draw_vfd_aux_kv_compact(
+                                                        ui,
+                                                        &vfd,
+                                                        "RANGE",
+                                                        &format!(
+                                                            "1:{} (≤14)",
+                                                            format_compact_decimal(
+                                                                r_now.max(1.0 / r_now.max(1e-12)),
+                                                                3
+                                                            )
+                                                        ),
+                                                        vfd.secondary,
+                                                    );
+                                                    Self::draw_vfd_aux_kv_compact(
+                                                        ui,
+                                                        &vfd,
+                                                        "UNCERT",
+                                                        &format!(
+                                                            "±{} ppm",
+                                                            format_compact_decimal(est_u_ppm, 3)
+                                                        ),
+                                                        vfd.title_fg,
+                                                    );
+                                                    Self::draw_vfd_aux_kv_compact(
+                                                        ui,
+                                                        &vfd,
+                                                        "SPEC",
+                                                        &format!(
+                                                            "Rs {} Ω",
+                                                            format_compact_decimal(cfg.rs_ohms, 6)
+                                                        ),
+                                                        vfd.tile_active_fg,
+                                                    );
+                                                },
+                                            );
+                                            let (div2, _) = ui.allocate_exact_size(
+                                                egui::vec2(2.0, gh),
+                                                egui::Sense::hover(),
+                                            );
+                                            ui.painter().line_segment(
+                                                [div2.center_top(), div2.center_bottom()],
+                                                Stroke::new(1.0_f32, vfd.divider),
+                                            );
+                                            // Col 3: Compact Statistics
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(col3_w, gh),
+                                                egui::Layout::top_down(egui::Align::LEFT),
+                                                |ui| {
+                                                    ui.spacing_mut().item_spacing.y = 0.5;
+                                                    let fmt_s = |v: Option<f64>| match v {
+                                                        Some(x) => trim_trailing_zeros_in_readout(
+                                                            &format_metrology_reading(
+                                                                x,
+                                                                "OHM",
+                                                                8,
+                                                                false,
+                                                                app.raw_scientific_readout,
+                                                            ),
+                                                        ),
+                                                        None => "—".to_string(),
+                                                    };
+                                                    let sd_s = match (
+                                                        st.rolling_stdev_ohms,
+                                                        st.rolling_stdev_ppm,
+                                                    ) {
+                                                        (Some(sd_o), Some(sd_p)) => format!(
+                                                            "{} (±{} ppm)",
+                                                            Self::format_plus_minus_si(sd_o, "OHM"),
+                                                            format_compact_decimal(sd_p, 3)
+                                                        ),
+                                                        (Some(sd_o), None) => {
+                                                            Self::format_plus_minus_si(sd_o, "OHM")
+                                                        }
+                                                        _ => "—".to_string(),
+                                                    };
+                                                    Self::draw_vfd_aux_kv_compact(
+                                                        ui,
+                                                        &vfd,
+                                                        "MEAN",
+                                                        &fmt_s(st.rolling_mean_ohms),
+                                                        vfd.title_fg,
+                                                    );
+                                                    Self::draw_vfd_aux_kv_compact(
+                                                        ui,
+                                                        &vfd,
+                                                        "MEDIAN",
+                                                        &fmt_s(st.rolling_median_ohms),
+                                                        vfd.title_fg,
+                                                    );
+                                                    Self::draw_vfd_aux_kv_compact(
+                                                        ui,
+                                                        &vfd,
+                                                        "STDDEV",
+                                                        &sd_s,
+                                                        vfd.tile_active_fg,
+                                                    );
+                                                    Self::draw_vfd_aux_kv_compact(
+                                                        ui,
+                                                        &vfd,
+                                                        "MIN",
+                                                        &fmt_s(st.rolling_min_ohms),
+                                                        vfd.secondary,
+                                                    );
+                                                    Self::draw_vfd_aux_kv_compact(
+                                                        ui,
+                                                        &vfd,
+                                                        "MAX",
+                                                        &fmt_s(st.rolling_max_ohms),
+                                                        vfd.secondary,
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    });
+                                let tiles = [
+                                    (
+                                        "TEST Ix",
+                                        format!("{} mA", format_compact_decimal(cfg.ix_ma, 3)),
+                                        app.mil6010b_running,
+                                    ),
+                                    ("REV T", format!("{} s", cfg.reversal_time_secs), false),
+                                    (
+                                        "REF Rs",
+                                        format!("{} Ω", format_compact_decimal(cfg.rs_ohms, 6)),
+                                        false,
+                                    ),
+                                    (
+                                        "RATIO",
+                                        format_compact_decimal(
+                                            st.latest_reading
+                                                .as_ref()
+                                                .map(|r| r.ratio)
+                                                .unwrap_or_else(|| cfg.ratio_rx_over_rs()),
+                                            5,
+                                        ),
+                                        true,
+                                    ),
+                                    (
+                                        "STATE",
+                                        if app.mil6010b_running {
+                                            "ACTIVE".into()
+                                        } else if st.connected {
+                                            "READY".into()
+                                        } else {
+                                            "IDLE".into()
+                                        },
+                                        app.mil6010b_running,
+                                    ),
+                                ];
+                                Self::draw_vfd_annunciator_row(ui, &vfd, inner_w, &tiles);
+                            } else if !show_5790a_now {
                                 if primary_dmm != pandora_core::PrimaryReferenceDmm::Hp3458A && primary_dmm_has_state {
                                     // Dynamic Reference DMM VFD Bezel for all 9 non-3458A instruments
                                     let (
@@ -2460,14 +2874,15 @@ impl HeaderPanel {
                                         egui::vec2(inner_w, 22.0),
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if both_meters_available
-                                                && ui
-                                                    .add(egui::Button::new(RichText::new("5790A ⇄").size(12.0)))
-                                                    .on_hover_text("Switch meter bezel view to Fluke 5790A")
-                                                    .clicked()
-                                            {
-                                                app.active_meter_bezel_5790a = true;
-                                            }
+                                            Self::draw_meter_bezel_tabs(
+                                                &mut app.active_meter_bezel_5790a,
+                                                &mut app.active_meter_bezel_mil6010b,
+                                                ui,
+                                                pal,
+                                                primary_dmm,
+                                                show_5790a_tab,
+                                                show_6010b_tab,
+                                            );
                                             if is_unknown {
                                                 draw_pill(ui, "STATE UNKNOWN", Color32::WHITE, pal.bad);
                                             } else if is_local_unpolled {
@@ -2540,12 +2955,14 @@ impl HeaderPanel {
                                                     .filter(|v| v.is_finite());
                                                 let _ = reading_opt;
                                                 let rdg_txt = match live_rdg_opt {
-                                                    Some(v) => format_metrology_reading(
-                                                        v,
-                                                        unit_hint,
-                                                        9,
-                                                        true,
-                                                        app.raw_scientific_readout,
+                                                    Some(v) => trim_trailing_zeros_in_readout(
+                                                        &format_metrology_reading(
+                                                            v,
+                                                            unit_hint,
+                                                            9,
+                                                            true,
+                                                            app.raw_scientific_readout,
+                                                        ),
                                                     ),
                                                     None if app.phase_status.3 => {
                                                         "N/A  •  TRIGGER WAIT".to_string()
@@ -2593,22 +3010,29 @@ impl HeaderPanel {
                                                 let stat_nom_opt = live_sample
                                                     .map(|s| s.nominal)
                                                     .or(ref_nom_opt);
-                                                let left_pane_w = (gw * 0.48).floor();
-                                                let right_pane_w =
-                                                    (gw - left_pane_w - 14.0).max(110.0);
+                                                let burst_mean = if live_sample.is_some() {
+                                                    Self::compute_live_burst_mean(active_samples)
+                                                } else {
+                                                    None
+                                                };
+                                                let col1_w = (gw * 0.39).floor();
+                                                let col2_w = (gw * 0.27).floor();
+                                                let col3_w =
+                                                    (gw - col1_w - col2_w - 16.0).max(95.0);
 
                                                 ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                                    // Column 1: Primary Reading & Aperture/Period
                                                     ui.allocate_ui_with_layout(
-                                                        egui::vec2(left_pane_w, gh),
+                                                        egui::vec2(col1_w, gh),
                                                         egui::Layout::top_down(egui::Align::LEFT),
                                                         |ui| {
-                                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                                            ui.spacing_mut().item_spacing.y = 2.5;
                                                             ui.add(
                                                                 egui::Label::new(
                                                                     RichText::new(rdg_txt)
                                                                         .monospace()
-                                                                        .size(primary_digit_sz)
+                                                                        .size(primary_digit_sz * 0.90)
                                                                         .strong()
                                                                         .color(vfd.meter_primary),
                                                                 )
@@ -2616,19 +3040,19 @@ impl HeaderPanel {
                                                             );
                                                             let sub_s = if let Some(last_s) = live_sample {
                                                                 format!(
-                                                                    "Sample {}/{}  •  {}",
+                                                                    "Sample {}/{} • {}",
                                                                     last_s.sample_index + 1,
                                                                     last_s.target_samples,
                                                                     aper_s
                                                                 )
                                                             } else {
-                                                                format!("{func_s}  •  {aper_s}")
+                                                                format!("{func_s} • {aper_s}")
                                                             };
                                                             ui.add(
                                                                 egui::Label::new(
                                                                     RichText::new(sub_s)
                                                                         .monospace()
-                                                                        .size(12.4)
+                                                                        .size(11.4)
                                                                         .color(vfd.secondary),
                                                                 )
                                                                 .truncate(),
@@ -2637,10 +3061,10 @@ impl HeaderPanel {
                                                                 ui.add(
                                                                     egui::Label::new(
                                                                         RichText::new(format!(
-                                                                            "Period {period_txt}  •  ETA {eta_txt}"
+                                                                            "Per {period_txt} • ETA {eta_txt}"
                                                                         ))
                                                                         .monospace()
-                                                                        .size(11.4)
+                                                                        .size(10.8)
                                                                         .color(vfd.tile_active_fg),
                                                                     )
                                                                     .truncate(),
@@ -2649,132 +3073,175 @@ impl HeaderPanel {
                                                         },
                                                     );
 
-                                                    let (div_rect, _) = ui.allocate_exact_size(
+                                                    let (div1, _) = ui.allocate_exact_size(
                                                         egui::vec2(2.0, gh),
                                                         egui::Sense::hover(),
                                                     );
                                                     ui.painter().line_segment(
-                                                        [
-                                                            div_rect.center_top(),
-                                                            div_rect.center_bottom(),
-                                                        ],
+                                                        [div1.center_top(), div1.center_bottom()],
                                                         Stroke::new(1.0_f32, vfd.divider),
                                                     );
 
+                                                    // Column 2: Range, Uncertainty & Spec (ALWAYS shown)
                                                     ui.allocate_ui_with_layout(
-                                                        egui::vec2(right_pane_w, gh),
+                                                        egui::vec2(col2_w, gh),
                                                         egui::Layout::top_down(egui::Align::LEFT),
                                                         |ui| {
-                                                            if live_sample.is_some() {
-                                                                ui.spacing_mut().item_spacing.y = 2.0;
-                                                                Self::draw_vfd_aux_kv_compact(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "UNCERT",
-                                                                    live_uncert_txt
-                                                                        .as_deref()
-                                                                        .unwrap_or("—"),
-                                                                    vfd.secondary,
-                                                                );
-                                                                let (med_s, sd_s, min_s, max_s) =
-                                                                    if let Some((_, min_v, max_v, med_v, sd_opt)) =
-                                                                        burst_stats
-                                                                    {
-                                                                        (
-                                                                            Self::format_live_stat_abs_and_ppm(
-                                                                                med_v,
-                                                                                stat_nom_opt,
-                                                                                cur_range_si,
-                                                                                unit_hint,
-                                                                                app.raw_scientific_readout,
-                                                                            ),
-                                                                            sd_opt
-                                                                                .map(|sd| {
-                                                                                    Self::format_live_stddev_abs_and_ppm(
-                                                                                        sd,
-                                                                                        stat_nom_opt,
-                                                                                        cur_range_si,
-                                                                                        unit_hint,
-                                                                                    )
-                                                                                })
-                                                                                .unwrap_or_else(|| "—".to_string()),
-                                                                            Self::format_live_stat_abs_and_ppm(
-                                                                                min_v,
-                                                                                stat_nom_opt,
-                                                                                cur_range_si,
-                                                                                unit_hint,
-                                                                                app.raw_scientific_readout,
-                                                                            ),
-                                                                            Self::format_live_stat_abs_and_ppm(
-                                                                                max_v,
-                                                                                stat_nom_opt,
-                                                                                cur_range_si,
-                                                                                unit_hint,
-                                                                                app.raw_scientific_readout,
-                                                                            ),
-                                                                        )
-                                                                    } else {
-                                                                        (
-                                                                            "settling…".to_string(),
-                                                                            "—".to_string(),
-                                                                            "settling…".to_string(),
-                                                                            "settling…".to_string(),
-                                                                        )
-                                                                    };
-                                                                Self::draw_vfd_aux_kv_compact(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "MEDIAN",
-                                                                    &med_s,
-                                                                    vfd.title_fg,
-                                                                );
-                                                                Self::draw_vfd_aux_kv_compact(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "STDDEV",
-                                                                    &sd_s,
-                                                                    vfd.tile_active_fg,
-                                                                );
-                                                                Self::draw_vfd_aux_kv_compact(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "MIN",
-                                                                    &min_s,
-                                                                    vfd.secondary,
-                                                                );
-                                                                Self::draw_vfd_aux_kv_compact(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "MAX",
-                                                                    &max_s,
-                                                                    vfd.secondary,
-                                                                );
+                                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "RANGE",
+                                                                &range_s,
+                                                                vfd.secondary,
+                                                            );
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "UNCERT",
+                                                                live_uncert_txt
+                                                                    .as_deref()
+                                                                    .unwrap_or("—"),
+                                                                vfd.title_fg,
+                                                            );
+                                                            let spec_txt = if let Some(ls) = live_sample {
+                                                                if ls.spec_ppm.is_finite() && ls.spec_ppm > 0.0 {
+                                                                    format!(
+                                                                        "±{} ppm ({})",
+                                                                        format_compact_decimal(ls.spec_ppm, 2),
+                                                                        app.config.ref_spec_interval.as_str()
+                                                                    )
+                                                                } else {
+                                                                    app.config.ref_spec_interval.as_str().to_string()
+                                                                }
                                                             } else {
-                                                                ui.spacing_mut().item_spacing.y = 3.5;
-                                                                Self::draw_vfd_aux_kv(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "RANGE",
-                                                                    &range_s,
-                                                                    vfd.secondary,
-                                                                );
-                                                                Self::draw_vfd_aux_kv(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "INTEG",
-                                                                    &aper_s,
-                                                                    vfd.title_fg,
-                                                                );
-                                                                Self::draw_vfd_aux_kv(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "SPEC",
-                                                                    app.config
-                                                                        .ref_spec_interval
-                                                                        .as_str(),
-                                                                    vfd.tile_active_fg,
-                                                                );
-                                                            }
+                                                                app.config.ref_spec_interval.as_str().to_string()
+                                                            };
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "SPEC",
+                                                                &spec_txt,
+                                                                vfd.tile_active_fg,
+                                                            );
+                                                        },
+                                                    );
+
+                                                    let (div2, _) = ui.allocate_exact_size(
+                                                        egui::vec2(2.0, gh),
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    ui.painter().line_segment(
+                                                        [div2.center_top(), div2.center_bottom()],
+                                                        Stroke::new(1.0_f32, vfd.divider),
+                                                    );
+
+                                                    // Column 3: Statistics (compressed spacing)
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::vec2(col3_w, gh),
+                                                        egui::Layout::top_down(egui::Align::LEFT),
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.y = 0.5;
+                                                            let (mean_s, med_s, sd_s, min_s, max_s) =
+                                                                if let Some((_, min_v, max_v, med_v, sd_opt)) =
+                                                                    burst_stats
+                                                                {
+                                                                    (
+                                                                        burst_mean
+                                                                            .map(|mv| {
+                                                                                Self::format_live_stat_abs_and_ppm(
+                                                                                    mv,
+                                                                                    stat_nom_opt,
+                                                                                    cur_range_si,
+                                                                                    unit_hint,
+                                                                                    app.raw_scientific_readout,
+                                                                                )
+                                                                            })
+                                                                            .unwrap_or_else(|| "—".to_string()),
+                                                                        Self::format_live_stat_abs_and_ppm(
+                                                                            med_v,
+                                                                            stat_nom_opt,
+                                                                            cur_range_si,
+                                                                            unit_hint,
+                                                                            app.raw_scientific_readout,
+                                                                        ),
+                                                                        sd_opt
+                                                                            .map(|sd| {
+                                                                                Self::format_live_stddev_abs_and_ppm(
+                                                                                    sd,
+                                                                                    stat_nom_opt,
+                                                                                    cur_range_si,
+                                                                                    unit_hint,
+                                                                                )
+                                                                            })
+                                                                            .unwrap_or_else(|| "—".to_string()),
+                                                                        Self::format_live_stat_abs_and_ppm(
+                                                                            min_v,
+                                                                            stat_nom_opt,
+                                                                            cur_range_si,
+                                                                            unit_hint,
+                                                                            app.raw_scientific_readout,
+                                                                        ),
+                                                                        Self::format_live_stat_abs_and_ppm(
+                                                                            max_v,
+                                                                            stat_nom_opt,
+                                                                            cur_range_si,
+                                                                            unit_hint,
+                                                                            app.raw_scientific_readout,
+                                                                        ),
+                                                                    )
+                                                                } else if live_sample.is_some() {
+                                                                    (
+                                                                        "settling…".to_string(),
+                                                                        "settling…".to_string(),
+                                                                        "—".to_string(),
+                                                                        "settling…".to_string(),
+                                                                        "settling…".to_string(),
+                                                                    )
+                                                                } else {
+                                                                    (
+                                                                        "—".to_string(),
+                                                                        "—".to_string(),
+                                                                        "—".to_string(),
+                                                                        "—".to_string(),
+                                                                        "—".to_string(),
+                                                                    )
+                                                                };
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "MEAN",
+                                                                &mean_s,
+                                                                vfd.title_fg,
+                                                            );
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "MEDIAN",
+                                                                &med_s,
+                                                                vfd.title_fg,
+                                                            );
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "STDDEV",
+                                                                &sd_s,
+                                                                vfd.tile_active_fg,
+                                                            );
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "MIN",
+                                                                &min_s,
+                                                                vfd.secondary,
+                                                            );
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "MAX",
+                                                                &max_s,
+                                                                vfd.secondary,
+                                                            );
                                                         },
                                                     );
                                                 });
@@ -2803,18 +3270,15 @@ impl HeaderPanel {
                                         egui::vec2(inner_w, 22.0),
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if both_meters_available
-                                                && ui
-                                                    .add(egui::Button::new(
-                                                        RichText::new("5790A ⇄").size(12.0),
-                                                    ))
-                                                    .on_hover_text(
-                                                        "Switch meter bezel view to Fluke 5790A",
-                                                    )
-                                                    .clicked()
-                                            {
-                                                app.active_meter_bezel_5790a = true;
-                                            }
+                                            Self::draw_meter_bezel_tabs(
+                                                &mut app.active_meter_bezel_5790a,
+                                                &mut app.active_meter_bezel_mil6010b,
+                                                ui,
+                                                pal,
+                                                primary_dmm,
+                                                show_5790a_tab,
+                                                show_6010b_tab,
+                                            );
                                             if is_unknown {
                                                 draw_pill(
                                                     ui,
@@ -2966,12 +3430,14 @@ impl HeaderPanel {
                                                     .map(|s| s.raw_reading)
                                                     .filter(|v| v.is_finite());
                                                 let rdg_txt = match live_rdg_opt {
-                                                    Some(v) => format_metrology_reading(
-                                                        v,
-                                                        unit_hint,
-                                                        9,
-                                                        true,
-                                                        app.raw_scientific_readout,
+                                                    Some(v) => trim_trailing_zeros_in_readout(
+                                                        &format_metrology_reading(
+                                                            v,
+                                                            unit_hint,
+                                                            9,
+                                                            true,
+                                                            app.raw_scientific_readout,
+                                                        ),
                                                     ),
                                                     None if app.phase_status.3 => {
                                                         "N/A  •  TRIGGER WAIT".to_string()
@@ -3008,22 +3474,37 @@ impl HeaderPanel {
                                                 let stat_nom_opt = live_sample
                                                     .map(|s| s.nominal)
                                                     .or(ref_nom_opt);
-                                                let left_pane_w = (gw * 0.48).floor();
-                                                let right_pane_w =
-                                                    (gw - left_pane_w - 14.0).max(110.0);
+                                                let burst_mean = if live_sample.is_some() {
+                                                    Self::compute_live_burst_mean(active_samples)
+                                                } else {
+                                                    None
+                                                };
+                                                let col1_w = (gw * 0.39).floor();
+                                                let col2_w = (gw * 0.27).floor();
+                                                let col3_w =
+                                                    (gw - col1_w - col2_w - 16.0).max(95.0);
+                                                let rng_disp = format!(
+                                                    "{} {}",
+                                                    pandora_instruments::units::format_trimmed_value(
+                                                        ms.meter_range,
+                                                        6
+                                                    ),
+                                                    Self::unit_symbol_from_hint(unit_hint)
+                                                );
 
                                                 ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                                    // Column 1: Primary Reading & Aperture/Period
                                                     ui.allocate_ui_with_layout(
-                                                        egui::vec2(left_pane_w, gh),
+                                                        egui::vec2(col1_w, gh),
                                                         egui::Layout::top_down(egui::Align::LEFT),
                                                         |ui| {
-                                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                                            ui.spacing_mut().item_spacing.y = 2.5;
                                                             ui.add(
                                                                 egui::Label::new(
                                                                     RichText::new(rdg_txt)
                                                                         .monospace()
-                                                                        .size(primary_digit_sz)
+                                                                        .size(primary_digit_sz * 0.90)
                                                                         .strong()
                                                                         .color(vfd.meter_primary),
                                                                 )
@@ -3035,10 +3516,10 @@ impl HeaderPanel {
                                                                 .unwrap_or(ms.nplc * 1000.0 / 60.0);
                                                             let sub_s = if let Some(last_s) = live_sample {
                                                                 format!(
-                                                                    "Sample {}/{}  •  {} NPLC",
+                                                                    "Sample {}/{} • {} NPLC",
                                                                     last_s.sample_index + 1,
                                                                     last_s.target_samples,
-                                                                    ms.nplc
+                                                                    format_compact_decimal(ms.nplc, 3)
                                                                 )
                                                             } else if let Some(fh) = app
                                                                 .latest_measured_freq_hz
@@ -3051,21 +3532,22 @@ impl HeaderPanel {
                                                                 })
                                                             {
                                                                 format!(
-                                                                    "Freq {}  •  {}",
+                                                                    "Freq {} • {}",
                                                                     format_frequency(fh),
                                                                     ms.acv_mode
                                                                 )
                                                             } else {
                                                                 format!(
-                                                                    "Aperture {} NPLC ({:.1} ms)",
-                                                                    ms.nplc, aperture_ms
+                                                                    "{} NPLC ({} ms)",
+                                                                    format_compact_decimal(ms.nplc, 3),
+                                                                    format_compact_decimal(aperture_ms, 1)
                                                                 )
                                                             };
                                                             ui.add(
                                                                 egui::Label::new(
                                                                     RichText::new(sub_s)
                                                                         .monospace()
-                                                                        .size(12.4)
+                                                                        .size(11.4)
                                                                         .color(vfd.secondary),
                                                                 )
                                                                 .truncate(),
@@ -3074,10 +3556,10 @@ impl HeaderPanel {
                                                                 ui.add(
                                                                     egui::Label::new(
                                                                         RichText::new(format!(
-                                                                            "Period {period_txt}  •  ETA {eta_txt}"
+                                                                            "Per {period_txt} • ETA {eta_txt}"
                                                                         ))
                                                                         .monospace()
-                                                                        .size(11.4)
+                                                                        .size(10.8)
                                                                         .color(vfd.tile_active_fg),
                                                                     )
                                                                     .truncate(),
@@ -3086,154 +3568,175 @@ impl HeaderPanel {
                                                         },
                                                     );
 
-                                                    let (div_rect, _) = ui.allocate_exact_size(
+                                                    let (div1, _) = ui.allocate_exact_size(
                                                         egui::vec2(2.0, gh),
                                                         egui::Sense::hover(),
                                                     );
                                                     ui.painter().line_segment(
-                                                        [
-                                                            div_rect.center_top(),
-                                                            div_rect.center_bottom(),
-                                                        ],
+                                                        [div1.center_top(), div1.center_bottom()],
                                                         Stroke::new(1.0_f32, vfd.divider),
                                                     );
 
+                                                    // Column 2: Range, Uncertainty & Spec (ALWAYS shown)
                                                     ui.allocate_ui_with_layout(
-                                                        egui::vec2(right_pane_w, gh),
+                                                        egui::vec2(col2_w, gh),
                                                         egui::Layout::top_down(egui::Align::LEFT),
                                                         |ui| {
-                                                            if live_sample.is_some() {
-                                                                ui.spacing_mut().item_spacing.y = 2.0;
-                                                                Self::draw_vfd_aux_kv_compact(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "UNCERT",
-                                                                    live_uncert_txt
-                                                                        .as_deref()
-                                                                        .unwrap_or("—"),
-                                                                    vfd.secondary,
-                                                                );
-                                                                let (med_s, sd_s, min_s, max_s) =
-                                                                    if let Some((_, min_v, max_v, med_v, sd_opt)) =
-                                                                        burst_stats
-                                                                    {
-                                                                        (
-                                                                            Self::format_live_stat_abs_and_ppm(
-                                                                                med_v,
-                                                                                stat_nom_opt,
-                                                                                cur_range_si,
-                                                                                unit_hint,
-                                                                                app.raw_scientific_readout,
-                                                                            ),
-                                                                            sd_opt
-                                                                                .map(|sd| {
-                                                                                    Self::format_live_stddev_abs_and_ppm(
-                                                                                        sd,
-                                                                                        stat_nom_opt,
-                                                                                        cur_range_si,
-                                                                                        unit_hint,
-                                                                                    )
-                                                                                })
-                                                                                .unwrap_or_else(|| "—".to_string()),
-                                                                            Self::format_live_stat_abs_and_ppm(
-                                                                                min_v,
-                                                                                stat_nom_opt,
-                                                                                cur_range_si,
-                                                                                unit_hint,
-                                                                                app.raw_scientific_readout,
-                                                                            ),
-                                                                            Self::format_live_stat_abs_and_ppm(
-                                                                                max_v,
-                                                                                stat_nom_opt,
-                                                                                cur_range_si,
-                                                                                unit_hint,
-                                                                                app.raw_scientific_readout,
-                                                                            ),
-                                                                        )
-                                                                    } else {
-                                                                        (
-                                                                            "settling…".to_string(),
-                                                                            "—".to_string(),
-                                                                            "settling…".to_string(),
-                                                                            "settling…".to_string(),
-                                                                        )
-                                                                    };
-                                                                Self::draw_vfd_aux_kv_compact(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "MEDIAN",
-                                                                    &med_s,
-                                                                    vfd.title_fg,
-                                                                );
-                                                                Self::draw_vfd_aux_kv_compact(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "STDDEV",
-                                                                    &sd_s,
-                                                                    vfd.tile_active_fg,
-                                                                );
-                                                                Self::draw_vfd_aux_kv_compact(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "MIN",
-                                                                    &min_s,
-                                                                    vfd.secondary,
-                                                                );
-                                                                Self::draw_vfd_aux_kv_compact(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "MAX",
-                                                                    &max_s,
-                                                                    vfd.secondary,
-                                                                );
+                                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "RANGE",
+                                                                &rng_disp,
+                                                                vfd.secondary,
+                                                            );
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "UNCERT",
+                                                                live_uncert_txt
+                                                                    .as_deref()
+                                                                    .unwrap_or("—"),
+                                                                vfd.title_fg,
+                                                            );
+                                                            let spec_txt = if let Some(ls) = live_sample {
+                                                                if ls.spec_ppm.is_finite() && ls.spec_ppm > 0.0 {
+                                                                    format!(
+                                                                        "±{} ppm ({})",
+                                                                        format_compact_decimal(ls.spec_ppm, 2),
+                                                                        app.config.meter_ref_tier.label()
+                                                                    )
+                                                                } else {
+                                                                    app.config.meter_ref_tier.label().to_string()
+                                                                }
                                                             } else {
-                                                                ui.spacing_mut().item_spacing.y = 3.5;
-                                                                let t_txt = match ms.internal_temp_c
+                                                                app.config.meter_ref_tier.label().to_string()
+                                                            };
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "SPEC",
+                                                                &spec_txt,
+                                                                vfd.tile_active_fg,
+                                                            );
+                                                        },
+                                                    );
+
+                                                    let (div2, _) = ui.allocate_exact_size(
+                                                        egui::vec2(2.0, gh),
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    ui.painter().line_segment(
+                                                        [div2.center_top(), div2.center_bottom()],
+                                                        Stroke::new(1.0_f32, vfd.divider),
+                                                    );
+
+                                                    // Column 3: Statistics (compressed spacing)
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::vec2(col3_w, gh),
+                                                        egui::Layout::top_down(egui::Align::LEFT),
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.y = 0.5;
+                                                            let (mean_s, med_s, sd_s, min_s, max_s) =
+                                                                if let Some((_, min_v, max_v, med_v, sd_opt)) =
+                                                                    burst_stats
                                                                 {
-                                                                    Some(t) => format!("{t:.1} °C"),
-                                                                    None => "—".into(),
+                                                                    (
+                                                                        burst_mean
+                                                                            .map(|mv| {
+                                                                                Self::format_live_stat_abs_and_ppm(
+                                                                                    mv,
+                                                                                    stat_nom_opt,
+                                                                                    cur_range_si,
+                                                                                    unit_hint,
+                                                                                    app.raw_scientific_readout,
+                                                                                )
+                                                                            })
+                                                                            .unwrap_or_else(|| "—".to_string()),
+                                                                        Self::format_live_stat_abs_and_ppm(
+                                                                            med_v,
+                                                                            stat_nom_opt,
+                                                                            cur_range_si,
+                                                                            unit_hint,
+                                                                            app.raw_scientific_readout,
+                                                                        ),
+                                                                        sd_opt
+                                                                            .map(|sd| {
+                                                                                Self::format_live_stddev_abs_and_ppm(
+                                                                                    sd,
+                                                                                    stat_nom_opt,
+                                                                                    cur_range_si,
+                                                                                    unit_hint,
+                                                                                )
+                                                                            })
+                                                                            .unwrap_or_else(|| "—".to_string()),
+                                                                        Self::format_live_stat_abs_and_ppm(
+                                                                            min_v,
+                                                                            stat_nom_opt,
+                                                                            cur_range_si,
+                                                                            unit_hint,
+                                                                            app.raw_scientific_readout,
+                                                                        ),
+                                                                        Self::format_live_stat_abs_and_ppm(
+                                                                            max_v,
+                                                                            stat_nom_opt,
+                                                                            cur_range_si,
+                                                                            unit_hint,
+                                                                            app.raw_scientific_readout,
+                                                                        ),
+                                                                    )
+                                                                } else if live_sample.is_some() {
+                                                                    (
+                                                                        "settling…".to_string(),
+                                                                        "settling…".to_string(),
+                                                                        "—".to_string(),
+                                                                        "settling…".to_string(),
+                                                                        "settling…".to_string(),
+                                                                    )
+                                                                } else {
+                                                                    (
+                                                                        "—".to_string(),
+                                                                        "—".to_string(),
+                                                                        "—".to_string(),
+                                                                        "—".to_string(),
+                                                                        "—".to_string(),
+                                                                    )
                                                                 };
-                                                                Self::draw_vfd_aux_kv(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "TEMP?",
-                                                                    &t_txt,
-                                                                    vfd.secondary,
-                                                                );
-
-                                                                let acal_txt = match (
-                                                                    ms.internal_temp_c,
-                                                                    ms.last_acal_temp_c,
-                                                                ) {
-                                                                    (Some(now), Some(ac)) => {
-                                                                        format!(
-                                                                            "{ac:.1}°C (Δ{:+.1}°)",
-                                                                            now - ac
-                                                                        )
-                                                                    }
-                                                                    (_, Some(ac)) => {
-                                                                        format!("{ac:.1} °C")
-                                                                    }
-                                                                    _ => "Unrecorded".into(),
-                                                                };
-                                                                Self::draw_vfd_aux_kv(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "ACAL DCV",
-                                                                    &acal_txt,
-                                                                    vfd.title_fg,
-                                                                );
-
-                                                                Self::draw_vfd_aux_kv(
-                                                                    ui,
-                                                                    &vfd,
-                                                                    "REF TIER",
-                                                                    app.config
-                                                                        .meter_ref_tier
-                                                                        .label(),
-                                                                    vfd.tile_active_fg,
-                                                                );
-                                                            }
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "MEAN",
+                                                                &mean_s,
+                                                                vfd.title_fg,
+                                                            );
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "MEDIAN",
+                                                                &med_s,
+                                                                vfd.title_fg,
+                                                            );
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "STDDEV",
+                                                                &sd_s,
+                                                                vfd.tile_active_fg,
+                                                            );
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "MIN",
+                                                                &min_s,
+                                                                vfd.secondary,
+                                                            );
+                                                            Self::draw_vfd_aux_kv_compact(
+                                                                ui,
+                                                                &vfd,
+                                                                "MAX",
+                                                                &max_s,
+                                                                vfd.secondary,
+                                                            );
                                                         },
                                                     );
                                                 });
@@ -3284,6 +3787,15 @@ impl HeaderPanel {
                                         egui::vec2(inner_w, 22.0),
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
+                                            Self::draw_meter_bezel_tabs(
+                                                &mut app.active_meter_bezel_5790a,
+                                                &mut app.active_meter_bezel_mil6010b,
+                                                ui,
+                                                pal,
+                                                primary_dmm,
+                                                show_5790a_tab,
+                                                show_6010b_tab,
+                                            );
                                             draw_pill(
                                                 ui,
                                                 if app.config.meter_3458a_enabled {
@@ -3417,23 +3929,15 @@ impl HeaderPanel {
                                     egui::vec2(inner_w, 22.0),
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if both_meters_available
-                                            && ui
-                                                .add(egui::Button::new(
-                                                    RichText::new(format!(
-                                                        "{} ⇄",
-                                                        primary_dmm.short_label()
-                                                    ))
-                                                    .size(12.0),
-                                                ))
-                                                .on_hover_text(format!(
-                                                    "Switch meter bezel view to {}",
-                                                    primary_dmm.label()
-                                                ))
-                                                .clicked()
-                                        {
-                                            app.active_meter_bezel_5790a = false;
-                                        }
+                                        Self::draw_meter_bezel_tabs(
+                                            &mut app.active_meter_bezel_5790a,
+                                            &mut app.active_meter_bezel_mil6010b,
+                                            ui,
+                                            pal,
+                                            primary_dmm,
+                                            show_5790a_tab,
+                                            show_6010b_tab,
+                                        );
                                         if is_unknown {
                                             draw_pill(ui, "STATE UNKNOWN", Color32::WHITE, pal.bad);
                                         } else if is_local_unpolled {
@@ -3555,12 +4059,14 @@ impl HeaderPanel {
                                                     egui::Layout::top_down(egui::Align::LEFT),
                                                     |ui| {
                                                         ui.spacing_mut().item_spacing.y = 3.0;
-                                                        let val_txt = format_metrology_reading(
-                                                            fs.latest_volts,
-                                                            "V",
-                                                            8,
-                                                            true,
-                                                            app.raw_scientific_readout,
+                                                        let val_txt = trim_trailing_zeros_in_readout(
+                                                            &format_metrology_reading(
+                                                                fs.latest_volts,
+                                                                "V",
+                                                                8,
+                                                                true,
+                                                                app.raw_scientific_readout,
+                                                            ),
                                                         );
                                                         ui.add(
                                                             egui::Label::new(
@@ -3630,7 +4136,10 @@ impl HeaderPanel {
                                                         );
                                                         let uncert_str =
                                                             if let Some(u) = fs.live_uncert_ppm {
-                                                                format!("±{u:.2} ppm")
+                                                                format!(
+                                                                    "±{} ppm",
+                                                                    format_compact_decimal(u, 2)
+                                                                )
                                                             } else {
                                                                 "—".to_string()
                                                             };
@@ -3947,24 +4456,18 @@ mod tests {
             false,
         );
         assert!(med_txt.contains('Ω'), "expected Ω in {med_txt}");
-        assert!(
-            med_txt.contains("+46.00 ppm"),
-            "expected +46.00 ppm in {med_txt}"
-        );
+        assert!(med_txt.contains("+46 ppm"), "expected +46 ppm in {med_txt}");
 
         let sd_txt =
             HeaderPanel::format_live_stddev_abs_and_ppm(sd, Some(100.0), Some(100.0), "OHM");
         assert!(sd_txt.contains("µΩ"), "expected µΩ in {sd_txt}");
-        assert!(
-            sd_txt.contains("±6.00 ppm"),
-            "expected ±6.00 ppm in {sd_txt}"
-        );
+        assert!(sd_txt.contains("±6 ppm"), "expected ±6 ppm in {sd_txt}");
 
         let zero_sd_txt =
             HeaderPanel::format_live_stddev_abs_and_ppm(0.0001, Some(0.0), Some(100.0), "OHM");
         assert!(
-            zero_sd_txt.contains("±1.00 ppm FS"),
-            "expected ±1.00 ppm FS in {zero_sd_txt}"
+            zero_sd_txt.contains("±1 ppm FS"),
+            "expected ±1 ppm FS in {zero_sd_txt}"
         );
     }
 }

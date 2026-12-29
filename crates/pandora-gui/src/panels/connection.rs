@@ -126,9 +126,69 @@ impl ConnectionPanel {
         auto_confirm_gates_in_sim: &mut bool,
         sim_knobs_dirty: &mut bool,
     ) -> bool {
+        Self::show_endpoint_card_with_extras(
+            ui,
+            pal,
+            id_prefix,
+            title,
+            subtitle,
+            visa_hint,
+            connected_badge,
+            enabled_opt,
+            user_tag,
+            user_tag_hint,
+            keep_display_name,
+            probe_kind,
+            validation_result,
+            validation_pending,
+            card_action,
+            form,
+            discovered_visa,
+            inline_sim,
+            cal_family,
+            sim_knobs,
+            auto_confirm_gates_in_sim,
+            sim_knobs_dirty,
+            0.0,
+            |_| {},
+            |_| {},
+        )
+        .0
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_endpoint_card_with_extras(
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        id_prefix: &str,
+        title: &str,
+        subtitle: &str,
+        visa_hint: &str,
+        connected_badge: Option<String>,
+        enabled_opt: Option<(&mut bool, &str)>,
+        user_tag: &mut String,
+        user_tag_hint: &str,
+        keep_display_name: &mut bool,
+        probe_kind: pandora_instruments::InstrumentProbeKind,
+        validation_result: Option<&pandora_instruments::InstrumentValidationResult>,
+        validation_pending: bool,
+        card_action: &mut Option<EndpointCardAction>,
+        form: &mut EndpointFormState,
+        discovered_visa: &[DiscoveredResource],
+        inline_sim: InlineSimSection,
+        cal_family: &mut CalibratorFamily,
+        sim_knobs: &mut pandora_core::SimKnobs,
+        auto_confirm_gates_in_sim: &mut bool,
+        sim_knobs_dirty: &mut bool,
+        min_content_h: f32,
+        header_extra: impl FnOnce(&mut egui::Ui),
+        footer_extra: impl FnOnce(&mut egui::Ui),
+    ) -> (bool, f32) {
         let mut meta_changed = false;
+        let mut natural_h = 0.0_f32;
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let inner = ui.vertical(|ui| {
             let is_enabled = enabled_opt.as_ref().map_or(true, |(flag, _)| **flag);
             let (badge, badge_fg, badge_bg) = if !is_enabled {
                 ("Disabled (5790A Mode)", pal.text_muted, pal.card_alt_bg)
@@ -162,6 +222,8 @@ impl ConnectionPanel {
                 ui.label(RichText::new(title).size(16.5).strong());
                 ui.label(RichText::new(subtitle).size(12.5).color(pal.text_muted));
             }
+
+            header_extra(ui);
 
             if let Some((flag, toggle_lbl)) = enabled_opt {
                 ui.add_space(6.0);
@@ -714,8 +776,15 @@ impl ConnectionPanel {
                         }
                     });
             }
+
+            footer_extra(ui);
+            });
+            natural_h = inner.response.rect.height();
+            if min_content_h > natural_h {
+                ui.allocate_space(egui::vec2(0.0, min_content_h - natural_h));
+            }
         });
-        meta_changed
+        (meta_changed, natural_h)
     }
 
     #[allow(dead_code)]
@@ -808,42 +877,8 @@ impl ConnectionPanel {
                 let m3458a_en_before = app.config.meter_3458a_enabled;
                 let mut meta_changed = false;
                 let mut sim_knobs_dirty = false;
+                let mut switch_cal_to: Option<CalibratorFamily> = None;
 
-                if app.flavor == AppFlavor::Calibration {
-                    card_frame(pal).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal_wrapped(|ui| {
-                            draw_pill(ui, "ACTIVE CALIBRATOR", Color32::WHITE, pal.accent);
-                            let mut selected_fam = app.config.calibrator_family;
-                            crate::theme::combo_box("conn_active_calibrator_sel")
-                                .selected_text(selected_fam.label())
-                                .width(230.0)
-                                .show_ui(ui, |ui| {
-                                    for fam in [
-                                        CalibratorFamily::Fluke5700A,
-                                        CalibratorFamily::Fluke5720A,
-                                        CalibratorFamily::Fluke5730A,
-                                        CalibratorFamily::Fluke5450A,
-                                        CalibratorFamily::Datron4708,
-                                        CalibratorFamily::Datron4808,
-                                    ] {
-                                        ui.selectable_value(&mut selected_fam, fam, fam.label());
-                                    }
-                                });
-                            if selected_fam != app.config.calibrator_family {
-                                app.switch_calibrator_family(selected_fam);
-                            }
-                        });
-                        ui.label(
-                            RichText::new(
-                                "Per-model GPIB endpoints, options, and custom test points are stored independently in Pandora-Calibration.local.json. Switching disarms write-gates and never probes hardware until you click Connect / Validate.",
-                            )
-                            .size(11.8)
-                            .color(pal.text_muted),
-                        );
-                    });
-                    ui.add_space(8.0);
-                }
                 let is_datron = app.is_datron_active();
                 let is_5450a = app.is_fluke_5450a_active();
                 let (cal_sub, cal_visa_hint) = if is_datron {
@@ -863,7 +898,7 @@ impl ConnectionPanel {
                     )
                 };
 
-                // 1. Primary Required Instruments (Source Calibrator + Reference Multimeter)
+                // 1. Primary Required Instruments (Source + Multimeter)
                 let cal_probe_kind = if is_datron {
                     pandora_instruments::InstrumentProbeKind::Datron4708
                 } else {
@@ -875,13 +910,22 @@ impl ConnectionPanel {
                 let cal_val_pending = app.validation_pending.contains("cal");
                 let dmm_val_res = app.validation_results.get("dmm").cloned();
                 let dmm_val_pending = app.validation_pending.contains("dmm");
+                let primary_pair_h_id = egui::Id::new("conn_source_multimeter_pair_h");
+                let prev_pair_h: f32 = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<f32>(primary_pair_h_id))
+                    .unwrap_or(0.0);
+                let mut left_card_h = 0.0_f32;
+                let mut right_card_h = 0.0_f32;
+                let show_active_cal_picker = app.flavor == AppFlavor::Calibration;
+                let cur_cal_family = app.config.calibrator_family;
 
                 ui.columns(2, |cols| {
-                    meta_changed |= Self::show_endpoint_card(
+                    let (cal_changed, cal_h) = Self::show_endpoint_card_with_extras(
                         &mut cols[0],
                         pal,
                         "cal",
-                        "Source Calibrator (UUT)",
+                        "Source",
                         cal_sub,
                         cal_visa_hint,
                         cal_badge,
@@ -900,7 +944,49 @@ impl ConnectionPanel {
                         &mut app.sim_knobs,
                         &mut app.config.auto_confirm_gates_in_sim,
                         &mut sim_knobs_dirty,
+                        prev_pair_h,
+                        |ui| {
+                            if show_active_cal_picker {
+                                ui.add_space(6.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    draw_pill(ui, "ACTIVE CALIBRATOR", Color32::WHITE, pal.accent);
+                                    let mut selected_fam = cur_cal_family;
+                                    crate::theme::combo_box("conn_active_calibrator_sel")
+                                        .selected_text(selected_fam.label())
+                                        .width(230.0)
+                                        .show_ui(ui, |ui| {
+                                            for fam in [
+                                                CalibratorFamily::Fluke5700A,
+                                                CalibratorFamily::Fluke5720A,
+                                                CalibratorFamily::Fluke5730A,
+                                                CalibratorFamily::Fluke5450A,
+                                                CalibratorFamily::Datron4708,
+                                                CalibratorFamily::Datron4808,
+                                            ] {
+                                                ui.selectable_value(
+                                                    &mut selected_fam,
+                                                    fam,
+                                                    fam.label(),
+                                                );
+                                            }
+                                        });
+                                    if selected_fam != cur_cal_family {
+                                        switch_cal_to = Some(selected_fam);
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new(
+                                        "Per-model GPIB endpoints, options, and custom test points are stored independently. Switching disarms write-gates and never probes hardware until you click Connect / Validate.",
+                                    )
+                                    .size(11.4)
+                                    .color(pal.text_muted),
+                                );
+                            }
+                        },
+                        |_| {},
                     );
+                    meta_changed |= cal_changed;
+                    left_card_h = cal_h;
                     cols[1].vertical(|ui| {
                         let is_1271 = app.config.primary_dmm
                             == pandora_core::PrimaryReferenceDmm::Datron1271;
@@ -957,105 +1043,23 @@ impl ConnectionPanel {
                                 pandora_instruments::InstrumentProbeKind::Hp3458A
                             }
                         };
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Primary DMM:").strong().size(12.0));
-                            let prev_dmm = app.config.primary_dmm;
-                            crate::theme::combo_box("bench_primary_dmm_sel")
-                                .selected_text(app.config.primary_dmm.label())
-                                .width(210.0)
-                                .show_ui(ui, |ui| {
-                                    for dmm in pandora_core::PrimaryReferenceDmm::ALL {
-                                        ui.selectable_value(
-                                            &mut app.config.primary_dmm,
-                                            dmm,
-                                            dmm.label(),
-                                        );
-                                    }
-                                });
-                            if app.config.primary_dmm != prev_dmm {
-                                meta_changed = true;
-                                app.config.custom_points =
-                                    pandora_core::expand_zero_ohm_points_for_dmm(
-                                        std::mem::take(&mut app.config.custom_points),
-                                        app.config.primary_dmm,
-                                    );
-                                pandora_core::apply_optimal_dmm_ranges_to_points(
-                                    &mut app.config.custom_points,
-                                    app.config.primary_dmm,
-                                );
-                                if let Some((lo, hi, def)) =
-                                    pandora_core::dmm_nplc_bounds(app.config.primary_dmm)
-                                {
-                                    app.config.nplc = app.config.nplc.clamp(lo, hi);
-                                    if !app.config.nplc.is_finite() {
-                                        app.config.nplc = def;
-                                    }
-                                }
-                                match app.config.primary_dmm {
-                                    pandora_core::PrimaryReferenceDmm::Datron1271 => {
-                                        app.meter_ep_form.sim_profile = "datron1271".to_string();
-                                        app.config.uncertainty_budget.reference_instrument =
-                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Datron1271;
-                                    }
-                                    pandora_core::PrimaryReferenceDmm::Datron1281 => {
-                                        app.meter_ep_form.sim_profile = "datron1281".to_string();
-                                        app.config.uncertainty_budget.reference_instrument =
-                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Datron1281;
-                                    }
-                                    pandora_core::PrimaryReferenceDmm::Datron4950 => {
-                                        app.meter_ep_form.sim_profile = "datron4950".to_string();
-                                        app.config.uncertainty_budget.reference_instrument =
-                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Datron4950;
-                                    }
-                                    pandora_core::PrimaryReferenceDmm::Fluke8508a => {
-                                        app.meter_ep_form.sim_profile = "fluke8508a".to_string();
-                                        app.config.uncertainty_budget.reference_instrument =
-                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Fluke8508a;
-                                    }
-                                    pandora_core::PrimaryReferenceDmm::Keithley2001 => {
-                                        app.meter_ep_form.sim_profile = "keithley2001".to_string();
-                                        app.config.uncertainty_budget.reference_instrument =
-                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Keithley2001;
-                                    }
-                                    pandora_core::PrimaryReferenceDmm::Keithley2002 => {
-                                        app.meter_ep_form.sim_profile = "keithley2002".to_string();
-                                        app.config.uncertainty_budget.reference_instrument =
-                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Keithley2002;
-                                    }
-                                    pandora_core::PrimaryReferenceDmm::Hp34420a => {
-                                        app.meter_ep_form.sim_profile = "hp34420a".to_string();
-                                        app.config.uncertainty_budget.reference_instrument =
-                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Hp34420a;
-                                    }
-                                    pandora_core::PrimaryReferenceDmm::Keithley182 => {
-                                        app.meter_ep_form.sim_profile = "keithley182".to_string();
-                                        app.config.uncertainty_budget.reference_instrument =
-                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Keithley182;
-                                    }
-                                    pandora_core::PrimaryReferenceDmm::Keithley2182 => {
-                                        app.meter_ep_form.sim_profile = "keithley2182a".to_string();
-                                        app.config.uncertainty_budget.reference_instrument =
-                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Keithley2182A;
-                                    }
-                                    pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => {
-                                        app.meter_ep_form.sim_profile =
-                                            "siglent_sdm3065x".to_string();
-                                        app.config.uncertainty_budget.reference_instrument =
-                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::SiglentSdm3065x;
-                                    }
-                                    pandora_core::PrimaryReferenceDmm::Hp3458A => {
-                                        app.meter_ep_form.sim_profile = "hp3458a".to_string();
-                                        app.config.uncertainty_budget.reference_instrument =
-                                            pandora_core::uncertainty_budget::ReferenceInstrumentKind::Hp3458A;
-                                    }
-                                }
-                            }
-                        });
-                        meta_changed |= Self::show_endpoint_card(
+                        let mut dmm_switched_to: Option<pandora_core::PrimaryReferenceDmm> = None;
+                        let mut d1281_ctrl_changed = false;
+                        let prev_dmm = app.config.primary_dmm;
+                        let show_d1281_inline = is_1281 && app.config.meter_3458a_enabled;
+                        let d1281_input_term = &mut app.config.datron1281_input_terminal;
+                        let d1281_resl = &mut app.config.datron1281_resolution;
+                        let d1281_acv_hires = &mut app.config.datron1281_acv_hires;
+                        let d1281_acv_coup = &mut app.config.datron1281_acv_coupling;
+                        let d1281_acv_filt = &mut app.config.datron1281_acv_filter;
+                        let d1281_true_ohms = &mut app.config.datron1281_true_ohms;
+                        let d1281_guard = &mut app.config.datron1281_guard_mode;
+                        let d1281_selfcorr = &mut app.config.datron1281_selfcorr;
+                        let (dmm_changed, dmm_h) = Self::show_endpoint_card_with_extras(
                             ui,
                             pal,
                             "dmm",
-                            "Reference Multimeter",
+                            "Multimeter",
                             if is_1271 {
                                 "Datron / Wavetek 1271 (IEEE-488.2 • High-Res ACV & Front/Rear)"
                             } else if is_1281 {
@@ -1151,7 +1155,226 @@ impl ConnectionPanel {
                             &mut app.sim_knobs,
                             &mut app.config.auto_confirm_gates_in_sim,
                             &mut sim_knobs_dirty,
+                            prev_pair_h,
+                            |ui| {
+                                ui.add_space(6.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("Primary DMM:").strong().size(12.2));
+                                    let mut sel_dmm = prev_dmm;
+                                    crate::theme::combo_box("bench_primary_dmm_sel")
+                                        .selected_text(sel_dmm.label())
+                                        .width(230.0)
+                                        .show_ui(ui, |ui| {
+                                            for dmm in pandora_core::PrimaryReferenceDmm::ALL {
+                                                ui.selectable_value(&mut sel_dmm, dmm, dmm.label());
+                                            }
+                                        });
+                                    if sel_dmm != prev_dmm {
+                                        dmm_switched_to = Some(sel_dmm);
+                                    }
+                                });
+                            },
+                            |ui| {
+                                if show_d1281_inline {
+                                    ui.add_space(8.0);
+                                    ui.separator();
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new("Datron 1281 Advanced Controls")
+                                            .strong()
+                                            .size(12.2),
+                                    );
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("Input / Ratio:");
+                                        crate::theme::combo_box("d1281_input_term")
+                                            .selected_text(d1281_input_term.label())
+                                            .width(145.0)
+                                            .show_ui(ui, |ui| {
+                                                for term in
+                                                    pandora_instruments::Datron1281InputTerminal::ALL
+                                                {
+                                                    if ui
+                                                        .selectable_value(
+                                                            d1281_input_term,
+                                                            term,
+                                                            term.label(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        d1281_ctrl_changed = true;
+                                                    }
+                                                }
+                                            });
+                                        ui.label("Resolution:");
+                                        crate::theme::combo_box("d1281_resl")
+                                            .selected_text(d1281_resl.short_label())
+                                            .width(72.0)
+                                            .show_ui(ui, |ui| {
+                                                for res in
+                                                    pandora_instruments::Datron1281Resolution::ALL
+                                                {
+                                                    if ui
+                                                        .selectable_value(
+                                                            d1281_resl,
+                                                            res,
+                                                            res.label(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        d1281_ctrl_changed = true;
+                                                    }
+                                                }
+                                            });
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .checkbox(
+                                                d1281_acv_hires,
+                                                "High-Res ACV (6½d, FAST_OFF)",
+                                            )
+                                            .changed()
+                                        {
+                                            d1281_ctrl_changed = true;
+                                        }
+                                        crate::theme::combo_box("d1281_ac_coup")
+                                            .selected_text(d1281_acv_coup.command_token())
+                                            .width(72.0)
+                                            .show_ui(ui, |ui| {
+                                                for c in pandora_instruments::Datron1281Coupling::ALL
+                                                {
+                                                    if ui
+                                                        .selectable_value(
+                                                            d1281_acv_coup,
+                                                            c,
+                                                            c.label(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        d1281_ctrl_changed = true;
+                                                    }
+                                                }
+                                            });
+                                        crate::theme::combo_box("d1281_ac_filt")
+                                            .selected_text(d1281_acv_filt.label())
+                                            .width(120.0)
+                                            .show_ui(ui, |ui| {
+                                                for f in
+                                                    pandora_instruments::Datron1281AcFilterBand::ALL
+                                                {
+                                                    if ui
+                                                        .selectable_value(
+                                                            d1281_acv_filt,
+                                                            f,
+                                                            f.label(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        d1281_ctrl_changed = true;
+                                                    }
+                                                }
+                                            });
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.checkbox(d1281_true_ohms, "True-Ohms").changed() {
+                                            d1281_ctrl_changed = true;
+                                        }
+                                        let mut ext_grd = *d1281_guard
+                                            == pandora_instruments::Datron1281GuardMode::External;
+                                        if ui.checkbox(&mut ext_grd, "Ext Guard").changed() {
+                                            *d1281_guard = if ext_grd {
+                                                pandora_instruments::Datron1281GuardMode::External
+                                            } else {
+                                                pandora_instruments::Datron1281GuardMode::Internal
+                                            };
+                                            d1281_ctrl_changed = true;
+                                        }
+                                        if ui.checkbox(d1281_selfcorr, "SelfCorr").changed() {
+                                            d1281_ctrl_changed = true;
+                                        }
+                                    });
+                                }
+                            },
                         );
+                        meta_changed |= dmm_changed || d1281_ctrl_changed;
+                        right_card_h = dmm_h;
+                        if let Some(new_dmm) = dmm_switched_to {
+                            app.config.primary_dmm = new_dmm;
+                            meta_changed = true;
+                            app.config.custom_points =
+                                pandora_core::expand_zero_ohm_points_for_dmm(
+                                    std::mem::take(&mut app.config.custom_points),
+                                    app.config.primary_dmm,
+                                );
+                            pandora_core::apply_optimal_dmm_ranges_to_points(
+                                &mut app.config.custom_points,
+                                app.config.primary_dmm,
+                            );
+                            if let Some((lo, hi, def)) =
+                                pandora_core::dmm_nplc_bounds(app.config.primary_dmm)
+                            {
+                                app.config.nplc = app.config.nplc.clamp(lo, hi);
+                                if !app.config.nplc.is_finite() {
+                                    app.config.nplc = def;
+                                }
+                            }
+                            match app.config.primary_dmm {
+                                pandora_core::PrimaryReferenceDmm::Datron1271 => {
+                                    app.meter_ep_form.sim_profile = "datron1271".to_string();
+                                    app.config.uncertainty_budget.reference_instrument =
+                                        pandora_core::uncertainty_budget::ReferenceInstrumentKind::Datron1271;
+                                }
+                                pandora_core::PrimaryReferenceDmm::Datron1281 => {
+                                    app.meter_ep_form.sim_profile = "datron1281".to_string();
+                                    app.config.uncertainty_budget.reference_instrument =
+                                        pandora_core::uncertainty_budget::ReferenceInstrumentKind::Datron1281;
+                                }
+                                pandora_core::PrimaryReferenceDmm::Datron4950 => {
+                                    app.meter_ep_form.sim_profile = "datron4950".to_string();
+                                    app.config.uncertainty_budget.reference_instrument =
+                                        pandora_core::uncertainty_budget::ReferenceInstrumentKind::Datron4950;
+                                }
+                                pandora_core::PrimaryReferenceDmm::Fluke8508a => {
+                                    app.meter_ep_form.sim_profile = "fluke8508a".to_string();
+                                    app.config.uncertainty_budget.reference_instrument =
+                                        pandora_core::uncertainty_budget::ReferenceInstrumentKind::Fluke8508a;
+                                }
+                                pandora_core::PrimaryReferenceDmm::Keithley2001 => {
+                                    app.meter_ep_form.sim_profile = "keithley2001".to_string();
+                                    app.config.uncertainty_budget.reference_instrument =
+                                        pandora_core::uncertainty_budget::ReferenceInstrumentKind::Keithley2001;
+                                }
+                                pandora_core::PrimaryReferenceDmm::Keithley2002 => {
+                                    app.meter_ep_form.sim_profile = "keithley2002".to_string();
+                                    app.config.uncertainty_budget.reference_instrument =
+                                        pandora_core::uncertainty_budget::ReferenceInstrumentKind::Keithley2002;
+                                }
+                                pandora_core::PrimaryReferenceDmm::Hp34420a => {
+                                    app.meter_ep_form.sim_profile = "hp34420a".to_string();
+                                    app.config.uncertainty_budget.reference_instrument =
+                                        pandora_core::uncertainty_budget::ReferenceInstrumentKind::Hp34420a;
+                                }
+                                pandora_core::PrimaryReferenceDmm::Keithley182 => {
+                                    app.meter_ep_form.sim_profile = "keithley182".to_string();
+                                    app.config.uncertainty_budget.reference_instrument =
+                                        pandora_core::uncertainty_budget::ReferenceInstrumentKind::Keithley182;
+                                }
+                                pandora_core::PrimaryReferenceDmm::Keithley2182 => {
+                                    app.meter_ep_form.sim_profile = "keithley2182a".to_string();
+                                    app.config.uncertainty_budget.reference_instrument =
+                                        pandora_core::uncertainty_budget::ReferenceInstrumentKind::Keithley2182A;
+                                }
+                                pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => {
+                                    app.meter_ep_form.sim_profile = "siglent_sdm3065x".to_string();
+                                    app.config.uncertainty_budget.reference_instrument =
+                                        pandora_core::uncertainty_budget::ReferenceInstrumentKind::SiglentSdm3065x;
+                                }
+                                pandora_core::PrimaryReferenceDmm::Hp3458A => {
+                                    app.meter_ep_form.sim_profile = "hp3458a".to_string();
+                                    app.config.uncertainty_budget.reference_instrument =
+                                        pandora_core::uncertainty_budget::ReferenceInstrumentKind::Hp3458A;
+                                }
+                            }
+                        }
                         if is_1271 && app.config.meter_3458a_enabled {
                             ui.add_space(4.0);
                             egui::Frame::group(ui.style())
@@ -1553,138 +1776,6 @@ impl ConnectionPanel {
                                             } else {
                                                 pandora_instruments::Fluke8508aGuardMode::Internal
                                             };
-                                            meta_changed = true;
-                                        }
-                                    });
-                                });
-                        }
-                        if is_1281 && app.config.meter_3458a_enabled {
-                            ui.add_space(4.0);
-                            egui::Frame::group(ui.style())
-                                .fill(pal.card_bg)
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("Datron 1281 Advanced Controls")
-                                            .strong()
-                                            .size(12.0),
-                                    );
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label("Input / Ratio:");
-                                        crate::theme::combo_box("d1281_input_term")
-                                            .selected_text(
-                                                app.config.datron1281_input_terminal.label(),
-                                            )
-                                            .width(145.0)
-                                            .show_ui(ui, |ui| {
-                                                for term in pandora_instruments::Datron1281InputTerminal::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.datron1281_input_terminal,
-                                                            term,
-                                                            term.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        ui.label("Resolution:");
-                                        crate::theme::combo_box("d1281_resl")
-                                            .selected_text(
-                                                app.config.datron1281_resolution.short_label(),
-                                            )
-                                            .width(72.0)
-                                            .show_ui(ui, |ui| {
-                                                for res in pandora_instruments::Datron1281Resolution::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.datron1281_resolution,
-                                                            res,
-                                                            res.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.datron1281_acv_hires,
-                                                "High-Res ACV (6½d, FAST_OFF)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        crate::theme::combo_box("d1281_ac_coup")
-                                            .selected_text(
-                                                app.config.datron1281_acv_coupling.command_token(),
-                                            )
-                                            .width(72.0)
-                                            .show_ui(ui, |ui| {
-                                                for c in pandora_instruments::Datron1281Coupling::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.datron1281_acv_coupling,
-                                                            c,
-                                                            c.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        crate::theme::combo_box("d1281_ac_filt")
-                                            .selected_text(app.config.datron1281_acv_filter.label())
-                                            .width(120.0)
-                                            .show_ui(ui, |ui| {
-                                                for f in pandora_instruments::Datron1281AcFilterBand::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.datron1281_acv_filter,
-                                                            f,
-                                                            f.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.datron1281_true_ohms,
-                                                "True-Ohms",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        let mut ext_grd = app.config.datron1281_guard_mode
-                                            == pandora_instruments::Datron1281GuardMode::External;
-                                        if ui.checkbox(&mut ext_grd, "Ext Guard").changed() {
-                                            app.config.datron1281_guard_mode = if ext_grd {
-                                                pandora_instruments::Datron1281GuardMode::External
-                                            } else {
-                                                pandora_instruments::Datron1281GuardMode::Internal
-                                            };
-                                            meta_changed = true;
-                                        }
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.datron1281_selfcorr,
-                                                "SelfCorr",
-                                            )
-                                            .changed()
-                                        {
                                             meta_changed = true;
                                         }
                                     });
@@ -2308,6 +2399,11 @@ impl ConnectionPanel {
                         }
                     });
                 });
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(primary_pair_h_id, left_card_h.max(right_card_h)));
+                if let Some(fam) = switch_cal_to {
+                    app.switch_calibrator_family(fam);
+                }
                 if let Some(act) = cal_action {
                     app.validation_pending.insert("cal".to_string());
                     let ep = app.cal_ep_form.to_endpoint();

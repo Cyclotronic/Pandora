@@ -13,8 +13,11 @@ pub const MIL6010B_DEFAULT_GPIB_PAD: u8 = 15;
 /// Minimum supported test current `Ix` (mA).
 pub const MIL6010B_MIN_IX_MA: f64 = 0.001;
 
-/// Maximum supported internal test current `Ix` (mA) without external range extender.
-pub const MIL6010B_MAX_IX_MA: f64 = 150.0;
+/// Maximum supported internal test current `Ix` (mA) on MIL 6010B hardware.
+pub const MIL6010B_MAX_IX_MA: f64 = 200.0;
+
+/// Maximum supported resistance ratio (`Rx / Rs` or `Rs / Rx`) on the MIL 6010B DCC Bridge (1:14).
+pub const MIL6010B_MAX_RATIO: f64 = 14.0;
 
 #[derive(Debug, Error)]
 pub enum Mil6010bError {
@@ -40,6 +43,9 @@ pub struct Mil6010bConfig {
     /// Certified reference standard resistor `Rs` in Ohms (`A<Rs>`).
     #[serde(default = "default_rs_ohms")]
     pub rs_ohms: f64,
+    /// Optional certified uncertainty of reference standard `Rs` in ppm (combined RSS with 6010B bridge uncertainty).
+    #[serde(default)]
+    pub rs_uncert_ppm: f64,
     /// Nominal value of unknown resistor `Rx` in Ohms (`B<Rx>`).
     #[serde(default = "default_rx_nominal_ohms")]
     pub rx_nominal_ohms: f64,
@@ -83,6 +89,7 @@ impl Default for Mil6010bConfig {
             ix_ma: default_ix_ma(),
             reversal_time_secs: default_reversal_time_secs(),
             rs_ohms: default_rs_ohms(),
+            rs_uncert_ppm: 0.0,
             rx_nominal_ohms: default_rx_nominal_ohms(),
             meas_count: default_meas_count(),
             stat_count: default_stat_count(),
@@ -92,6 +99,15 @@ impl Default for Mil6010bConfig {
 }
 
 impl Mil6010bConfig {
+    /// Returns the nominal bridge ratio `Rx / Rs` (returns `0.0` if `rs_ohms <= 0`).
+    pub fn ratio_rx_over_rs(&self) -> f64 {
+        if self.rs_ohms.is_finite() && self.rs_ohms > 0.0 && self.rx_nominal_ohms.is_finite() {
+            self.rx_nominal_ohms / self.rs_ohms
+        } else {
+            0.0
+        }
+    }
+
     /// Validates all bridge configuration parameters before bus transmission.
     pub fn validate(&self) -> Result<(), Mil6010bError> {
         if !self.ix_ma.is_finite()
@@ -122,6 +138,23 @@ impl Mil6010bConfig {
             return Err(Mil6010bError::InvalidParameter(format!(
                 "unknown nominal Rx ({}) must be finite and > 0 Ohm",
                 self.rx_nominal_ohms
+            )));
+        }
+        let ratio = self.rx_nominal_ohms / self.rs_ohms;
+        let inv_ratio = self.rs_ohms / self.rx_nominal_ohms;
+        if ratio > MIL6010B_MAX_RATIO || inv_ratio > MIL6010B_MAX_RATIO {
+            return Err(Mil6010bError::InvalidParameter(format!(
+                "Invalid bridge ratio Rx/Rs = {ratio:.4} (Rx = {} Ω, Rs = {} Ω): MIL 6010B maximum ratio is 1:14 (valid Rx/Rs range: {:.4} ..= {:.0})",
+                self.rx_nominal_ohms,
+                self.rs_ohms,
+                1.0 / MIL6010B_MAX_RATIO,
+                MIL6010B_MAX_RATIO
+            )));
+        }
+        if !self.rs_uncert_ppm.is_finite() || self.rs_uncert_ppm < 0.0 {
+            return Err(Mil6010bError::InvalidParameter(format!(
+                "reference standard uncertainty Rs_uncert ({} ppm) must be finite and >= 0",
+                self.rs_uncert_ppm
             )));
         }
         if self.meas_count == 0 || self.stat_count == 0 {
@@ -155,6 +188,12 @@ pub struct Mil6010bReading {
     pub ratio: f64,
     pub rx_ohms: f64,
     pub deviation_ppm: f64,
+    /// Combined measurand uncertainty in ppm (MIL 6010B ratio uncertainty RSS with `Rs` uncertainty).
+    #[serde(default)]
+    pub uncertainty_ppm: f64,
+    /// Combined measurand uncertainty in Ohms (`rx_ohms * uncertainty_ppm * 1e-6`).
+    #[serde(default)]
+    pub uncertainty_ohms: f64,
 }
 
 /// Live telemetry snapshot of the MIL 6010B DCC Bridge for UI rendering.
@@ -235,7 +274,44 @@ pub fn parse_measurement_reply(raw: &str) -> Result<f64, Mil6010bError> {
     Ok(val)
 }
 
+/// Published MIL 6010B DCC bridge ratio accuracy in ppm as a function of measured ratio (`Rx / Rs`)
+/// and measurand resistance `Rx` (Ω).
+pub fn mil6010b_bridge_uncertainty_ppm(ratio: f64, rx_ohms: f64) -> f64 {
+    let eff_ratio = if ratio.is_finite() && ratio > 0.0 {
+        ratio.max(1.0 / ratio)
+    } else {
+        1.0
+    };
+    let ratio_base = if eff_ratio <= 10.0 { 0.01 } else { 0.02 };
+    let rx = rx_ohms.abs();
+    if (0.1..=10_000.0).contains(&rx) {
+        ratio_base
+    } else if rx < 0.1 {
+        (ratio_base * 2.0).max(0.05)
+    } else if rx <= 100_000.0 {
+        (ratio_base * 5.0).max(0.10)
+    } else {
+        (ratio_base * 25.0).max(0.50)
+    }
+}
+
+/// Computes combined measurand uncertainty `(uncertainty_ppm, uncertainty_ohms)` from the
+/// MIL 6010B DCC bridge ratio uncertainty and optional reference standard `Rs` uncertainty (ppm).
+pub fn compute_measurand_uncertainty(ratio: f64, rx_ohms: f64, rs_uncert_ppm: f64) -> (f64, f64) {
+    let u_bridge = mil6010b_bridge_uncertainty_ppm(ratio, rx_ohms);
+    let u_rs = if rs_uncert_ppm.is_finite() && rs_uncert_ppm > 0.0 {
+        rs_uncert_ppm
+    } else {
+        0.0
+    };
+    let u_ppm = (u_bridge * u_bridge + u_rs * u_rs).sqrt();
+    let u_ohms = rx_ohms.abs() * u_ppm * 1.0e-6;
+    (u_ppm, u_ohms)
+}
+
 /// Computes derived `(ratio, rx_ohms, deviation_ppm)` from a parsed bridge numeric reading.
+///
+/// Ratio is always `Rx / Rs`.
 pub fn compute_bridge_values(raw_value: f64, cfg: &Mil6010bConfig) -> (f64, f64, f64) {
     let (ratio, rx_ohms) = if cfg.output_is_ratio {
         (raw_value, raw_value * cfg.rs_ohms)
@@ -378,6 +454,8 @@ impl Mil6010bDriver {
         let raw_value = parse_measurement_reply(&raw)?;
         let (ratio, rx_ohms, deviation_ppm) =
             compute_bridge_values(raw_value, &self.live_state.config);
+        let (uncertainty_ppm, uncertainty_ohms) =
+            compute_measurand_uncertainty(ratio, rx_ohms, self.live_state.config.rs_uncert_ppm);
         self.samples_ohms.push(rx_ohms);
         let reading = Mil6010bReading {
             timestamp: Utc::now(),
@@ -387,6 +465,8 @@ impl Mil6010bDriver {
             ratio,
             rx_ohms,
             deviation_ppm,
+            uncertainty_ppm,
+            uncertainty_ohms,
         };
         self.update_rolling_stats(&reading);
         Ok(reading)
@@ -455,6 +535,7 @@ mod tests {
             ix_ma: 10.0,
             reversal_time_secs: 8,
             rs_ohms: 100.000_125,
+            rs_uncert_ppm: 0.5,
             rx_nominal_ohms: 100.0,
             meas_count: 10,
             stat_count: 10,
@@ -466,9 +547,37 @@ mod tests {
             vec!["I10.000", "T8", "A100.000125", "B100.000000", "M10"]
         );
 
+        let mut at_200 = cfg.clone();
+        at_200.ix_ma = 200.0;
+        assert!(at_200.build_config_commands().is_ok());
+
+        let mut over_200 = cfg.clone();
+        over_200.ix_ma = 200.1;
+        assert!(over_200.build_config_commands().is_err());
+
         let mut bad = cfg.clone();
         bad.ix_ma = 0.0;
         assert!(bad.build_config_commands().is_err());
+
+        // 1:14 ratio boundary enforcement (Rx/Rs)
+        let mut max_ratio_ok = cfg.clone();
+        max_ratio_ok.rs_ohms = 100.0;
+        max_ratio_ok.rx_nominal_ohms = 1400.0;
+        assert!(max_ratio_ok.validate().is_ok());
+
+        let mut over_ratio = cfg.clone();
+        over_ratio.rs_ohms = 100.0;
+        over_ratio.rx_nominal_ohms = 1400.1;
+        assert!(over_ratio.validate().is_err());
+
+        let mut under_ratio = cfg.clone();
+        under_ratio.rs_ohms = 1500.0;
+        under_ratio.rx_nominal_ohms = 100.0;
+        assert!(under_ratio.validate().is_err());
+
+        let (u_ppm, u_ohms) = compute_measurand_uncertainty(10.0, 1000.0, 0.0);
+        assert!((u_ppm - 0.01).abs() < 1e-12);
+        assert!((u_ohms - 1.0e-5).abs() < 1e-12);
     }
 
     #[test]

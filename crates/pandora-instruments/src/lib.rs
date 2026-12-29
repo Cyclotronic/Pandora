@@ -151,9 +151,10 @@ pub use keithley2182::{
     KEITHLEY2182_CH2_MAX_INPUT_V, KEITHLEY2182_DEFAULT_SECURITY_CODE,
 };
 pub use mil6010b::{
-    compute_bridge_values, is_status_standby_busy, parse_measurement_reply as parse_mil6010b_reply,
+    compute_bridge_values, compute_measurand_uncertainty, is_status_standby_busy,
+    mil6010b_bridge_uncertainty_ppm, parse_measurement_reply as parse_mil6010b_reply,
     Mil6010bConfig, Mil6010bDriver, Mil6010bError, Mil6010bLiveState, Mil6010bReading,
-    MIL6010B_DEFAULT_GPIB_PAD, MIL6010B_MAX_IX_MA, MIL6010B_MIN_IX_MA,
+    MIL6010B_DEFAULT_GPIB_PAD, MIL6010B_MAX_IX_MA, MIL6010B_MAX_RATIO, MIL6010B_MIN_IX_MA,
 };
 pub use pandora_transport::TransportError;
 pub use probe::{
