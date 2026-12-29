@@ -268,9 +268,37 @@ fn enforces_input_protection_limits() {
     assert!(validate_input_limits(Datron1281Function::DcVolts, 1000.0, None).is_ok());
     assert!(validate_input_limits(Datron1281Function::DcVolts, 1100.0, None).is_err());
     assert!(validate_input_limits(Datron1281Function::AcVolts, 1000.0, Some(1000.0)).is_ok());
-    // 1000 V * 50 kHz = 5e7 V*Hz > 2e7 V*Hz
+    // 1000 V * 50 kHz = 5e7 V*Hz > 3e7 V*Hz
     assert!(validate_input_limits(Datron1281Function::AcVolts, 1000.0, Some(50e3)).is_err());
-    assert!(validate_input_limits(Datron1281Function::DcCurrent, 1.5, None).is_err());
+    // Datron 1281 supports 199% nominal over-range on the 1 A range (up to 1.99 A)
+    assert!(validate_input_limits(Datron1281Function::DcCurrent, 1.9, None).is_ok());
+    assert!(validate_input_limits(Datron1281Function::AcCurrent, 1.9, Some(1000.0)).is_ok());
+    assert_eq!(
+        covering_1281_range(Datron1281Function::DcCurrent, 1.9),
+        Some(1.0)
+    );
+    assert_eq!(
+        covering_1281_range(Datron1281Function::AcCurrent, 1.9),
+        Some(1.0)
+    );
+    assert!(datron1281_uncertainty_for_value(
+        Datron1281Function::DcCurrent,
+        1.9,
+        None,
+        Datron1281CalWindow::Year1,
+        None
+    )
+    .is_some());
+    assert!(datron1281_uncertainty_for_value(
+        Datron1281Function::AcCurrent,
+        1.9,
+        Some(1000.0),
+        Datron1281CalWindow::Year1,
+        None
+    )
+    .is_some());
+    assert!(validate_input_limits(Datron1281Function::DcCurrent, 2.1, None).is_err());
+    assert!(validate_input_limits(Datron1281Function::AcCurrent, 2.1, Some(1000.0)).is_err());
 }
 
 #[test]

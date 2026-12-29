@@ -308,7 +308,8 @@ impl PrimaryReferenceDmm {
             Self::Fluke8508a => 20.0,
             Self::SiglentSdm3065x => 10.0,
             Self::Keithley2002 | Self::Keithley2001 => 2.1,
-            Self::Hp3458A | Self::Datron1281 | Self::Datron1271 | Self::Datron4950 => 1.05,
+            Self::Datron1281 => 1.99,
+            Self::Hp3458A | Self::Datron1271 | Self::Datron4950 => 1.05,
             Self::Hp34420a | Self::Keithley182 | Self::Keithley2182 => 0.0,
         }
     }
@@ -9023,7 +9024,8 @@ mod tests {
     #[test]
     fn primary_dmm_direct_envelope_reflects_active_meter_capabilities() {
         use pandora_instruments::CalFunction;
-        // Datron 1281 supports 1000 V RMS ACV up to 2e7 V*Hz (20 kHz), but only 1 A direct current
+        // Datron 1281 supports 1000 V RMS ACV up to 2e7 V*Hz (20 kHz) and 199% nominal
+        // over-range on the 1 A DCI/ACI range (up to 1.99 A direct).
         assert!(PrimaryReferenceDmm::Datron1281.supports_direct_point(
             CalFunction::AcVolts,
             1000.0,
@@ -9034,7 +9036,22 @@ mod tests {
             1000.0,
             Some(50_000.0)
         ));
+        assert!(PrimaryReferenceDmm::Datron1281.supports_direct_point(
+            CalFunction::DcCurrent,
+            1.9,
+            None
+        ));
+        assert!(PrimaryReferenceDmm::Datron1281.supports_direct_point(
+            CalFunction::AcCurrent,
+            1.9,
+            Some(1_000.0)
+        ));
         assert!(!PrimaryReferenceDmm::Datron1281.supports_direct_point(
+            CalFunction::DcCurrent,
+            2.1,
+            None
+        ));
+        assert!(!PrimaryReferenceDmm::Hp3458A.supports_direct_point(
             CalFunction::DcCurrent,
             1.9,
             None

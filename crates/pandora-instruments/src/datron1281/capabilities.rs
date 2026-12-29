@@ -17,8 +17,8 @@ pub const DATRON1281_MAX_ACV_RMS_V: f64 = 1000.0;
 /// Maximum rated AC voltage × frequency product (`3 × 10^7 V·Hz`).
 pub const DATRON1281_MAX_ACV_VOLT_HZ: f64 = 3.0e7;
 
-/// Maximum rated direct current input (`1 A` fused).
-pub const DATRON1281_MAX_CURRENT_A: f64 = 1.0;
+/// Maximum rated direct current input (`1 A` nominal range with 199% over-range = `1.99 A`, 2 A fused).
+pub const DATRON1281_MAX_CURRENT_A: f64 = 1.99;
 
 /// Maximum resistance range supporting True-Ohms (thermal EMF offset compensation).
 pub const DATRON1281_MAX_TRUE_OHMS: f64 = 100e3;
@@ -557,8 +557,8 @@ pub fn ranges_for_function(func: Datron1281Function) -> &'static [(f64, &'static
 }
 
 /// Selects the lowest Datron 1281 nominal range that covers `value.abs()`.
-/// Datron 1281 has 100% over-range on all ranges except `1000 V` (and `1 GΩ` / `1 A`),
-/// so nominal range selection uses `value.abs() <= range * 1.99999` (except top range `<= range`).
+/// Datron 1281 has 199% nominal over-range on all ranges including the `1 A` current range
+/// (up to `1.99 A`), except `1000 V` DCV/ACV and `1 GΩ` top ranges (`<= range`).
 pub fn covering_1281_range(func: Datron1281Function, value: f64) -> Option<f64> {
     if !value.is_finite() {
         return None;
@@ -566,8 +566,12 @@ pub fn covering_1281_range(func: Datron1281Function, value: f64) -> Option<f64> 
     let abs_v = value.abs();
     let table = ranges_for_function(func);
     let last_idx = table.len().saturating_sub(1);
+    let top_has_overrange = matches!(
+        func,
+        Datron1281Function::DcCurrent | Datron1281Function::AcCurrent
+    );
     for (idx, &(rng, _)) in table.iter().enumerate() {
-        let ceiling = if idx == last_idx {
+        let ceiling = if idx == last_idx && !top_has_overrange {
             rng * 1.0001
         } else {
             rng * 1.999
@@ -633,7 +637,7 @@ pub fn validate_input_limits(
         Datron1281Function::DcCurrent | Datron1281Function::AcCurrent => {
             if mag > DATRON1281_MAX_CURRENT_A * 1.0001 {
                 return Err(Datron1281Error::InputLimitExceeded(format!(
-                    "{mag} A exceeds Datron 1281 {DATRON1281_MAX_CURRENT_A:.0} A fused current limit"
+                    "{mag} A exceeds Datron 1281 {DATRON1281_MAX_CURRENT_A:.2} A direct current limit (1 A range, 199% over-range)"
                 )));
             }
         }

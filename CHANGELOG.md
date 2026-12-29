@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.28] - 2026-12-29
+
+### Fixed
+- **Datron 1281 Direct 1.9 A DCI & ACI Measurement Envelope (`pandora-instruments`, `pandora-core`)**:
+  - Updated Datron 1281 direct current ceiling (`DATRON1281_MAX_CURRENT_A` and `PrimaryReferenceDmm::Datron1281.max_direct_current_amps()`) to `1.99 A` to reflect the instrument's 199% nominal over-range on the `1 A` range.
+  - Enabled 199% over-range selection on the `1 A` DCI/ACI top range in `covering_1281_range()` so `1.9 A` points select the fixed `1 A` range and resolve printed Datron 1281 accuracy specifications cleanly.
+  - Fixed the verification sequencer's direct-current envelope check so `1.9 A` DCI and ACI points (e.g., Datron 4808 + Datron 1281) are measured directly instead of falling through to the `1.05 A` external-standard skip path, and aligned Fluke 57xx direct-current shunt gating with the active primary DMM's current ceiling.
+
 ## [0.7.27] - 2026-12-29
 
 ### Changed

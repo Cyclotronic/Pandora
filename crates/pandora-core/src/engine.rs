@@ -38,7 +38,7 @@ use pandora_instruments::{
 use pandora_transport::{
     gate::{
         HP3458A_HV_AC_MAX_FREQ_HZ, HP3458A_MAX_ACV_RMS_VOLTS, HP3458A_MAX_DCV_VOLTS,
-        HP3458A_MAX_DIRECT_AMPS, HP3458A_MAX_PEAK_VOLTS, HP3458A_MAX_VOLT_HZ,
+        HP3458A_MAX_PEAK_VOLTS, HP3458A_MAX_VOLT_HZ,
     },
     EndpointConfig, TransportHub, WriteGateMode,
 };
@@ -431,10 +431,11 @@ fn validate_point_against_3458a_specs(
     Ok(())
 }
 
-fn validate_current_shunt_for_3458a(
+fn validate_current_shunt_for_dmm(
     func_code: &str,
     amps: f64,
     freq_hz: f64,
+    max_direct_amps: f64,
     shunt_opt: Option<f64>,
 ) -> Result<Option<f64>, String> {
     if func_code != "DCI" && func_code != "ACI" {
@@ -443,8 +444,8 @@ fn validate_current_shunt_for_3458a(
     if !amps.is_finite() {
         return Err("Non-finite current setpoint".to_string());
     }
-    if amps.abs() <= HP3458A_MAX_DIRECT_AMPS {
-        // Points <= 1.05 A use the HP 3458A direct AMPS (I) terminal, never the external shunt.
+    if amps.abs() <= max_direct_amps {
+        // Points within the active DMM's direct current input envelope never use the external shunt.
         return Ok(None);
     }
     let Some(r) = shunt_opt else {
@@ -5852,23 +5853,28 @@ impl EngineWorker {
                 );
                 continue;
             }
+            let max_direct_i = config.primary_dmm.max_direct_current_amps();
             if (pt.function == "DCI" || pt.function == "ACI")
-                && pt.cal_value.abs() > HP3458A_MAX_DIRECT_AMPS
+                && pt.cal_value.abs() > max_direct_i
                 && config.external_shunt_ohms.is_none()
             {
                 self.log(
                     LogLevel::Warn,
                     format!(
-                        "Skipped `{}` ({} A): exceeds HP 3458A 1.05 A direct terminal limit (configure External Shunt)",
-                        pt.range_token, pt.cal_value
+                        "Skipped `{}` ({} A): exceeds {} {:.2} A direct terminal limit (configure External Shunt)",
+                        pt.range_token,
+                        pt.cal_value,
+                        config.primary_dmm.label(),
+                        max_direct_i
                     ),
                 );
                 continue;
             }
-            let active_shunt_ohms = validate_current_shunt_for_3458a(
+            let active_shunt_ohms = validate_current_shunt_for_dmm(
                 pt.function,
                 pt.cal_value,
                 pt.freq_hz,
+                max_direct_i,
                 config.external_shunt_ohms,
             )
             .map_err(CampaignAbort::Error)?;
@@ -7759,10 +7765,11 @@ impl EngineWorker {
                     && func_code == "DCV"
                     && max_row_mag >= 100.0
                     && config.extended_standards.use_752a_hv_dcv;
+                let max_direct_i = config.primary_dmm.max_direct_current_amps();
                 let configured_shunt = if is_extended
                     && (func_code == "DCI" || func_code == "ACI")
                     && config.extended_standards.use_fixed_current_shunts
-                    && row.nominal.abs() > HP3458A_MAX_DIRECT_AMPS
+                    && row.nominal.abs() > max_direct_i
                 {
                     Some(config.extended_standards.high_current_shunt_ohms)
                 } else {
@@ -7784,19 +7791,22 @@ impl EngineWorker {
                     continue;
                 }
                 if (func_code == "DCI" || func_code == "ACI")
-                    && row.nominal.abs() > HP3458A_MAX_DIRECT_AMPS
+                    && row.nominal.abs() > max_direct_i
                     && configured_shunt.is_none()
                 {
-                    let reason =
-                        "Exceeds HP 3458A 1.05 A direct input limit (no external shunt configured)"
-                            .to_string();
+                    let reason = format!(
+                        "Exceeds {} {:.2} A direct input limit (no external shunt configured)",
+                        config.primary_dmm.label(),
+                        max_direct_i
+                    );
                     emit_skipped(self, point_counter, reason, None);
                     continue;
                 }
-                let active_shunt_ohms = validate_current_shunt_for_3458a(
+                let active_shunt_ohms = validate_current_shunt_for_dmm(
                     func_code,
                     row.nominal,
                     row.freq_hz,
+                    max_direct_i,
                     configured_shunt,
                 )
                 .map_err(CampaignAbort::Error)?;
@@ -15566,11 +15576,14 @@ impl EngineWorker {
                 } else if matches!(
                     pt.cal_function,
                     CalFunction::DcCurrent | CalFunction::AcCurrent
-                ) && pt.nominal_value.abs() > config.primary_dmm.max_direct_current_amps()
-                {
-                    config.external_shunt_ohms.is_some()
-                        || (config.operation_mode == crate::OperationMode::ExtendedCalibration
-                            && config.extended_standards.use_fixed_current_shunts)
+                ) {
+                    if pt.nominal_value.abs() <= config.primary_dmm.max_direct_current_amps() {
+                        true
+                    } else {
+                        config.external_shunt_ohms.is_some()
+                            || (config.operation_mode == crate::OperationMode::ExtendedCalibration
+                                && config.extended_standards.use_fixed_current_shunts)
+                    }
                 } else if pt.cal_function == CalFunction::DcVolts && pt.nominal_value.abs() > 1005.0
                 {
                     config.operation_mode == crate::OperationMode::ExtendedCalibration
@@ -24860,5 +24873,96 @@ mod tests {
         let disk_rows = cal72_monitor::load_slot_csv(&csv_path, &cfg.slots[0].slot_id).unwrap();
         assert_eq!(disk_rows.len(), polls);
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn datron4808_with_datron1281_measures_1p9a_dci_and_aci_directly() {
+        let ch = spawn_engine_with_hub(TransportHub::new());
+        let out_dir = std::env::temp_dir().join(format!(
+            "pandora_4808_1281_1p9a_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(19)
+        ));
+        let mut dci_pt = crate::EditableTestPoint::new_gate("");
+        dci_pt.gate_before = None;
+        dci_pt.function = "DCI".to_string();
+        dci_pt.range_token = "R5".to_string();
+        dci_pt.value = 1.9;
+        dci_pt.unit = "A".to_string();
+        dci_pt.freq_hz = 0.0;
+
+        let mut aci_pt = crate::EditableTestPoint::new_gate("");
+        aci_pt.gate_before = None;
+        aci_pt.function = "ACI".to_string();
+        aci_pt.range_token = "R5".to_string();
+        aci_pt.value = 1.9;
+        aci_pt.unit = "A".to_string();
+        aci_pt.freq_hz = 1_000.0;
+
+        let mut config = RunConfiguration {
+            calibrator_family: CalibratorFamily::Datron4808,
+            primary_dmm: crate::PrimaryReferenceDmm::Datron1281,
+            calibrator_endpoint: EndpointConfig::Simulated {
+                profile: "datron4808".into(),
+                pad: 4,
+            },
+            meter_endpoint: EndpointConfig::Simulated {
+                profile: "datron1281".into(),
+                pad: 16,
+            },
+            point_profile: VerificationPointProfile::CustomTable,
+            custom_points: vec![dci_pt, aci_pt],
+            enabled_functions: vec!["DCI".into(), "ACI".into()],
+            readings_per_point: 2,
+            discard_first_readings: 0,
+            sim_fast_settle: true,
+            auto_confirm_gates_in_sim: true,
+            output_dir: out_dir.clone(),
+            ..Default::default()
+        };
+        config.uncertainty_budget.reference_instrument =
+            crate::uncertainty_budget::ReferenceInstrumentKind::Datron1281;
+
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config,
+                phases: vec![CalibrationPhase::PerformanceVerification],
+            })
+            .unwrap();
+
+        let mut results = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            match ch
+                .event_rx
+                .recv_timeout(std::time::Duration::from_millis(50))
+            {
+                Ok(EngineEvent::PointCompleted(pt)) => results.push(pt),
+                Ok(EngineEvent::CampaignFinished { .. }) => break,
+                _ => {}
+            }
+        }
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+
+        assert_eq!(results.len(), 2, "Expected both 1.9 A DCI and ACI points");
+        for pt in &results {
+            assert!(
+                pt.skipped_reason.is_none(),
+                "1.9 A {} point should not be skipped on Datron 1281: {:?}",
+                pt.function,
+                pt.skipped_reason
+            );
+            assert!(
+                (pt.pre_stats.mean - 1.9).abs() < 0.01,
+                "Expected ~1.9 A reading for {}, got {}",
+                pt.function,
+                pt.pre_stats.mean
+            );
+            assert!(
+                pt.ref_uncert_ppm.is_some(),
+                "Expected Datron 1281 uncertainty for 1.9 A {}",
+                pt.function
+            );
+        }
     }
 }
