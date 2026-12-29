@@ -15031,11 +15031,26 @@ impl Cal72MonitorWorker {
                 .as_ref()
                 .is_some_and(|c| c.monitoring_active && c.config.auto_resume_on_launch);
 
+        self.active = should_resume;
         if let Some(ref ckpt) = loaded_ckpt {
             self.last_cycle_utc = ckpt.last_cycle_utc;
-            self.next_due_utc = ckpt.next_due_utc;
+            let now = Utc::now();
+            let effective_secs = effective_cfg.effective_interval_secs();
+            let max_due = now + chrono::Duration::seconds(effective_secs as i64);
+            let mut clamped = false;
+            self.next_due_utc = ckpt.next_due_utc.map(|due| {
+                if due > max_due {
+                    clamped = true;
+                    compute_rescheduled_next_due(now, ckpt.last_cycle_utc, effective_secs)
+                        .min(max_due)
+                } else {
+                    due
+                }
+            });
+            if clamped && should_resume {
+                self.save_checkpoint();
+            }
         }
-        self.active = should_resume;
 
         let _ = self.ev_tx.send(EngineEvent::Cal72SessionLoaded {
             config: loaded_ckpt.map(|c| c.config),
@@ -16111,7 +16126,11 @@ impl Cal72MonitorWorker {
     }
 
     fn execute_cycle(&mut self) {
-        let planned_start = self.next_due_utc.unwrap_or_else(Utc::now);
+        let cycle_start = Utc::now();
+        let planned_start = self
+            .next_due_utc
+            .map(|due| due.min(cycle_start))
+            .unwrap_or(cycle_start);
         let enabled_slots: Vec<_> = self
             .config
             .slots
@@ -22425,5 +22444,300 @@ mod tests {
         let disk_rows = cal72_monitor::load_slot_csv(&csv_path, &cfg.slots[0].slot_id).unwrap();
         assert_eq!(disk_rows.len(), polls);
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    fn make_cal72_schedule_test_config(
+        tag: &str,
+        interval_secs: u32,
+    ) -> (std::path::PathBuf, Cal72MonitorConfig) {
+        let dir = std::env::temp_dir().join(format!(
+            "pandora_cal72_sched_{tag}_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = Cal72MonitorConfig::new_with_mode(true);
+        cfg.log_dir = dir.clone();
+        cfg.poll_mode = Cal72PollMode::PassiveReadOnly;
+        cfg.interval_minutes = (interval_secs / 60).max(1);
+        cfg.sim_accelerated_secs = interval_secs.max(1);
+        cfg.auto_resume_on_launch = true;
+        for (idx, slot) in cfg.slots.iter_mut().enumerate() {
+            slot.enabled = idx == 0;
+        }
+        (dir, cfg)
+    }
+
+    fn wait_for_manual_poll_completion(
+        event_rx: &crossbeam_channel::Receiver<EngineEvent>,
+    ) -> chrono::DateTime<Utc> {
+        let mut saw_slot_update = false;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Ok(ev) = event_rx.recv_timeout(Duration::from_millis(100)) {
+                match ev {
+                    EngineEvent::Cal72SlotUpdated { .. } => {
+                        saw_slot_update = true;
+                    }
+                    EngineEvent::Cal72Status {
+                        active: true,
+                        polling_now: false,
+                        last_cycle_utc: Some(_),
+                        next_due_utc: Some(due),
+                        ..
+                    } if saw_slot_update => {
+                        return due;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        panic!("timed out waiting for TriggerCal72PollNow completion");
+    }
+
+    #[test]
+    fn cal72_schedule_countdown_manual_capture_clamps_next_due() {
+        let interval_secs: i64 = 3600;
+        let (dir, cfg) = make_cal72_schedule_test_config("manual_capture", interval_secs as u32);
+        let ch = spawn_engine();
+
+        ch.cmd_tx
+            .send(EngineCommand::StartCal72Monitor {
+                config: cfg.clone(),
+                capture_immediately: false,
+            })
+            .unwrap();
+
+        let mut initial_due = None;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Ok(EngineEvent::Cal72Status {
+                active: true,
+                polling_now: false,
+                next_due_utc: Some(due),
+                ..
+            }) = ch.event_rx.recv_timeout(Duration::from_millis(100))
+            {
+                initial_due = Some(due);
+                break;
+            }
+        }
+        let initial_due = initial_due.expect("expected initial active Cal72Status");
+        assert!(
+            initial_due > Utc::now() + chrono::Duration::seconds(interval_secs - 60),
+            "initial scheduled due {initial_due} should be ~1h in the future"
+        );
+
+        let before_1 = Utc::now();
+        ch.cmd_tx
+            .send(EngineCommand::TriggerCal72PollNow {
+                config: cfg.clone(),
+            })
+            .unwrap();
+        let due_1 = wait_for_manual_poll_completion(&ch.event_rx);
+        let after_1 = Utc::now();
+        assert!(
+            due_1 >= before_1 + chrono::Duration::seconds(interval_secs)
+                && due_1 <= after_1 + chrono::Duration::seconds(interval_secs),
+            "first manual Capture Now must reset next_due_utc to [before+1h, after+1h], got {due_1} (initial {initial_due})"
+        );
+
+        let before_2 = Utc::now();
+        ch.cmd_tx
+            .send(EngineCommand::TriggerCal72PollNow { config: cfg })
+            .unwrap();
+        let due_2 = wait_for_manual_poll_completion(&ch.event_rx);
+        let after_2 = Utc::now();
+        assert!(
+            due_2 >= before_2 + chrono::Duration::seconds(interval_secs)
+                && due_2 <= after_2 + chrono::Duration::seconds(interval_secs),
+            "second consecutive manual Capture Now must reset next_due_utc to [before+1h, after+1h], got {due_2}"
+        );
+
+        let persisted = Cal72SessionCheckpoint::load(&dir).unwrap().unwrap();
+        assert_eq!(persisted.next_due_utc, Some(due_2));
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cal72_schedule_countdown_on_time_and_late_polls_preserve_grid() {
+        let interval_secs: i64 = 3600;
+        let (dir, cfg) = make_cal72_schedule_test_config("grid_alignment", interval_secs as u32);
+        let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
+        let (ev_tx, _ev_rx) = crossbeam_channel::unbounded();
+        let mut worker = Cal72MonitorWorker {
+            hub: TransportHub::new(),
+            cmd_rx,
+            ev_tx,
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            emergency_flag: Arc::new(AtomicBool::new(false)),
+            shutdown_flag: Arc::new(AtomicBool::new(false)),
+            leased_campaign_meter: Arc::new(std::sync::Mutex::new(None)),
+            active: true,
+            cycle_in_progress: false,
+            config: cfg,
+            last_cycle_utc: None,
+            next_due_utc: None,
+            histories: std::collections::BTreeMap::new(),
+            total_sample_counts: std::collections::BTreeMap::new(),
+            consecutive_comm_failures: 0,
+            deferred_cmds: std::collections::VecDeque::new(),
+            datalog_active: false,
+            datalog_config: None,
+            datalog_started_utc: None,
+            datalog_next_tick: None,
+            datalog_needs_reconfigure: false,
+            datalog_just_resumed_after_acal: false,
+            datalog_gaps: crate::datalogger::DatalogGapTracker::default(),
+        };
+        drop(cmd_tx);
+
+        // On-time / slightly late poll (30s past scheduled slot) preserves exact due + 1h grid.
+        let slightly_late_due = Utc::now() - chrono::Duration::seconds(30);
+        worker.next_due_utc = Some(slightly_late_due);
+        worker.execute_cycle();
+        assert_eq!(
+            worker.next_due_utc,
+            Some(slightly_late_due + chrono::Duration::seconds(interval_secs)),
+            "slightly late poll must advance on fixed due + interval grid"
+        );
+
+        // Multi-interval late poll (1.5h past scheduled slot) advances onto the +2h grid slot.
+        let multi_late_due = Utc::now() - chrono::Duration::seconds(5400);
+        worker.next_due_utc = Some(multi_late_due);
+        worker.execute_cycle();
+        assert_eq!(
+            worker.next_due_utc,
+            Some(multi_late_due + chrono::Duration::seconds(2 * interval_secs)),
+            "multi-interval late poll must preserve fixed grid alignment"
+        );
+
+        // Exact boundary on-time poll (due <= cycle_start) preserves due + 1h.
+        let boundary_due = Utc::now();
+        worker.next_due_utc = Some(boundary_due);
+        worker.execute_cycle();
+        assert_eq!(
+            worker.next_due_utc,
+            Some(boundary_due + chrono::Duration::seconds(interval_secs)),
+            "boundary on-time poll must preserve due + interval"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cal72_schedule_countdown_resume_clamps_drifted_checkpoint() {
+        let interval_secs: i64 = 3600;
+        let now = Utc::now();
+        let past_last = now - chrono::Duration::seconds(1200);
+        let future_last = now + chrono::Duration::seconds(600);
+        let normal_due = now + chrono::Duration::seconds(1500);
+
+        enum CaseExpect {
+            WithinInterval,
+            Exact(chrono::DateTime<Utc>),
+        }
+
+        let cases = [
+            (
+                "drifted_with_past_last_cycle",
+                Some(past_last),
+                Some(now + chrono::Duration::seconds(7100)),
+                CaseExpect::Exact(past_last + chrono::Duration::seconds(interval_secs)),
+            ),
+            (
+                "drifted_without_last_cycle",
+                None,
+                Some(now + chrono::Duration::seconds(10800)),
+                CaseExpect::WithinInterval,
+            ),
+            (
+                "drifted_with_future_last_cycle",
+                Some(future_last),
+                Some(now + chrono::Duration::seconds(7200)),
+                CaseExpect::WithinInterval,
+            ),
+            (
+                "non_drifted_preserved",
+                Some(past_last),
+                Some(normal_due),
+                CaseExpect::Exact(normal_due),
+            ),
+        ];
+
+        for (case_name, last_cycle_utc, ckpt_due, expect) in cases {
+            let (dir, cfg) = make_cal72_schedule_test_config(case_name, interval_secs as u32);
+            let ckpt = Cal72SessionCheckpoint {
+                schema_version: crate::record_upgrade::CHECKPOINT_SCHEMA_VERSION,
+                updated_at_utc: now,
+                monitoring_active: true,
+                last_cycle_utc,
+                next_due_utc: ckpt_due,
+                config: cfg,
+            };
+            ckpt.save(&dir).unwrap();
+
+            let ch = spawn_engine();
+            let before_resume = Utc::now();
+            ch.cmd_tx
+                .send(EngineCommand::LoadOrResumeCal72Session {
+                    log_dir: dir.clone(),
+                    allow_auto_resume: true,
+                })
+                .unwrap();
+
+            let mut loaded = None;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if let Ok(EngineEvent::Cal72SessionLoaded {
+                    active,
+                    next_due_utc,
+                    ..
+                }) = ch.event_rx.recv_timeout(Duration::from_millis(100))
+                {
+                    loaded = Some((active, next_due_utc));
+                    break;
+                }
+            }
+            let after_resume = Utc::now();
+            let (active, resumed_due) =
+                loaded.unwrap_or_else(|| panic!("{case_name}: expected Cal72SessionLoaded"));
+            assert!(active, "{case_name}: expected auto-resume active=true");
+            let resumed_due =
+                resumed_due.unwrap_or_else(|| panic!("{case_name}: expected Some(next_due_utc)"));
+
+            match expect {
+                CaseExpect::Exact(expected) => {
+                    assert_eq!(
+                        resumed_due, expected,
+                        "{case_name}: unexpected next_due_utc"
+                    );
+                }
+                CaseExpect::WithinInterval => {
+                    assert!(
+                        resumed_due >= before_resume + chrono::Duration::seconds(interval_secs)
+                            && resumed_due
+                                <= after_resume + chrono::Duration::seconds(interval_secs),
+                        "{case_name}: expected clamped next_due_utc within [before+1h, after+1h], got {resumed_due}"
+                    );
+                }
+            }
+            assert!(
+                resumed_due <= after_resume + chrono::Duration::seconds(interval_secs),
+                "{case_name}: resumed next_due_utc {resumed_due} exceeded now + interval"
+            );
+
+            let healed_ckpt = Cal72SessionCheckpoint::load(&dir).unwrap().unwrap();
+            assert_eq!(
+                healed_ckpt.next_due_utc,
+                Some(resumed_due),
+                "{case_name}: persisted checkpoint must reflect healed next_due_utc"
+            );
+
+            let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

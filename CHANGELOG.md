@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.148] - 2026-12-28
+
+### Fixed
+- **`Pandora-3458A` Scheduled Countdown Jump After Manual `Capture Now` & Checkpoint Resume (`pandora-core`)**:
+  - Updated `Cal72MonitorWorker::execute_cycle` to clamp `planned_start` to `next_due_utc.min(cycle_start)` when a manual `Capture Now` poll runs ahead of the scheduled deadline, preventing the next scheduled countdown from advancing from a future `next_due_utc` and jumping past one full interval while preserving fixed-grid alignment (`due + interval`) for on-time and late scheduled polls.
+  - Updated `Cal72MonitorWorker::handle_load_or_resume` to clamp any persisted checkpoint `next_due_utc` that exceeds `now + effective_interval_secs` via `compute_rescheduled_next_due` and persist the healed checkpoint on auto-resume.
+  - Added unit tests `engine::tests::cal72_schedule_countdown_manual_capture_clamps_next_due`, `engine::tests::cal72_schedule_countdown_on_time_and_late_polls_preserve_grid`, and `engine::tests::cal72_schedule_countdown_resume_clamps_drifted_checkpoint`.
+
 ## [0.6.147] - 2026-12-28
 
 ### Fixed
