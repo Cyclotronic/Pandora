@@ -4,6 +4,22 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.2] - 2026-12-29
+
+### Added
+- **Pandora 0.8.x Phase 3 — Full-Page Interactive Block Diagram Workspace (`pandora-gui`, `pandora-core`)**:
+  - Added the permanent full-page **Block Diagram** workspace tab (`WorkspaceTab::BlockDiagram`) across calibration flavors, displaying active bench instruments (from 1-instrument standalone open-terminal self-tests through 8+ instrument multi-standard setups) as draggable, role-colored blocks (`DUT`, `Measurement Reference`, `Standard`, `Auxiliary`) with terminal binding posts and orthogonal point-to-point routed wires colored by `SignalRole`.
+  - Added zero-bleed netlist synthesis (`synthesize_netlist_for_wiring_group`, `default_layout_for_bench`, `terminals_for_footprint` in `pandora-core::netlist`) driven strictly from active `BenchSetup` and `FootprintInventory` entries so Datron-only or standalone setups never display unrelated instrument strings.
+  - Added a collapsible **Instrument, Netlist & Interconnect Inspector** on the Block Diagram page allowing operators to inspect footprints, add/remove point-to-point terminal wires, and register passive `Interconnect` footprints (wire type, length, serial number, notes).
+  - Added **Export `.drawio`** and **Import `.drawio`** toolbar actions (with native Windows Explorer file dialogs and inline path fallback) wired directly to `export_drawio_xml` / `import_drawio_xml` so users can rearrange and annotate diagrams in draw.io and re-import them with all instrument, terminal, and interconnect linkages preserved.
+
+### Changed
+- **Retired Legacy Floating Wiring Modals in Favor of Pinned Block Diagram Gate Action Bar (`pandora-gui`, `pandora-core`)**:
+  - Added `OperatorGate::is_connection_gate()` and `OperatorGate::wiring_group()` to separate physical lead-connection gates (`WiringChange` and wiring-bearing `ProtocolStepGate`) from critical safety interlocks.
+  - Connection gates no longer open floating modal popups; instead, the application automatically switches to the full-page **Block Diagram** workspace, highlights live netlist diffs (`+ CONNECT` vs dashed `✕ DISCONNECT` leads against the last operator-confirmed bench netlist), and presents a pinned **Gate Action Bar** (`Confirmed — PROCEED`, `Skip Step`, `ABORT (STBY)`, harness selector, and Wiring Help).
+  - Starting a calibration campaign automatically switches to **Block Diagram** so active connections remain visible at all times.
+  - Preserved all critical non-wiring safety modals (`ConfirmHighVoltage` > 100 V interlock, `ConfirmCalStore` EEPROM bank write, `DiagnosticFaultHalt`, `AcalRecommended`, and non-wiring `ProtocolStepGate`).
+
 ## [0.8.1] - 2026-12-29
 
 ### Added

@@ -2,12 +2,22 @@
 //! non-blocking `EngineEvent` pump, and automated OpenGL screenshot review driver.
 
 use crate::panels::{
-    ac_flatness::AcFlatnessPanel, cal72_analyzer_ui::compute_deep_for_slot,
-    cal72_monitor::Cal72MonitorPanel, calcheck_service::CalCheckAndLinearityWorkspace,
-    config_modal::ConfigModal, connection::ConnectionPanel, dcc_bridge::DccBridgePanel,
-    gpib_monitor::GpibMonitor, header::HeaderPanel, modals::Modals,
-    options_drawer::OptionsDrawerPanel, plots::PlotsPanel, results::ResultsPanel,
-    sequencer::SequencerPanel, vault::VaultPanel,
+    ac_flatness::AcFlatnessPanel,
+    block_diagram::{BlockDiagramPanel, BlockDiagramState},
+    cal72_analyzer_ui::compute_deep_for_slot,
+    cal72_monitor::Cal72MonitorPanel,
+    calcheck_service::CalCheckAndLinearityWorkspace,
+    config_modal::ConfigModal,
+    connection::ConnectionPanel,
+    dcc_bridge::DccBridgePanel,
+    gpib_monitor::GpibMonitor,
+    header::HeaderPanel,
+    modals::Modals,
+    options_drawer::OptionsDrawerPanel,
+    plots::PlotsPanel,
+    results::ResultsPanel,
+    sequencer::SequencerPanel,
+    vault::VaultPanel,
 };
 use crate::presets::{
     LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
@@ -64,6 +74,7 @@ impl TopFunctionalArea {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceTab {
     Connect = 0,
+    BlockDiagram = 12,
     Workflow = 1,
     TestPointProtocol = 2,
     GraphAndResults = 3,
@@ -78,8 +89,9 @@ pub enum WorkspaceTab {
 }
 
 impl WorkspaceTab {
-    pub const ALL_CALIBRATOR: [Self; 12] = [
+    pub const ALL_CALIBRATOR: [Self; 13] = [
         Self::Connect,
+        Self::BlockDiagram,
         Self::Workflow,
         Self::TestPointProtocol,
         Self::GraphAndResults,
@@ -888,6 +900,7 @@ pub struct Cal5700App {
     pub service_preview_tab: usize,
 
     // Automated Visual QA Tour & Service/Linearity/AC Flatness Workspaces
+    pub block_diagram: BlockDiagramState,
     pub service_linearity_ws: CalCheckAndLinearityWorkspace,
     pub deep_cal_analyzer: crate::panels::cal_deep_analyzer_ui::CalDeepAnalyzerPanel,
     pub ac_flatness_ws: AcFlatnessPanel,
@@ -1650,6 +1663,7 @@ impl Cal5700App {
             service_op_in_flight: false,
             service_op_rx: None,
             service_preview_tab: 0,
+            block_diagram: BlockDiagramState::default(),
             service_linearity_ws: CalCheckAndLinearityWorkspace::default(),
             deep_cal_analyzer: crate::panels::cal_deep_analyzer_ui::CalDeepAnalyzerPanel::default(),
             ac_flatness_ws: AcFlatnessPanel::default(),
@@ -1660,6 +1674,34 @@ impl Cal5700App {
             last_bezel_heights: None,
             last_modal_rects: BTreeMap::new(),
         }
+    }
+
+    pub fn sync_block_diagram(&mut self, force: bool) {
+        let cal_ser = self.calibrator_state.as_ref().map(|c| c.serial.as_str());
+        let ac_ser = self.meter_5790a_state.as_ref().map(|m| m.serial.as_str());
+        let mil_active = self.mil6010b_running || !self.mil6010b_samples.is_empty();
+        self.block_diagram.sync_from_config(
+            &self.config,
+            cal_ser,
+            self.meter_5790a_enabled,
+            ac_ser,
+            mil_active,
+            force,
+        );
+    }
+
+    pub fn apply_block_diagram_connection_gate(&mut self, group: pandora_core::WiringGroup) {
+        let cal_ser = self.calibrator_state.as_ref().map(|c| c.serial.as_str());
+        let ac_ser = self.meter_5790a_state.as_ref().map(|m| m.serial.as_str());
+        let mil_active = self.mil6010b_running || !self.mil6010b_samples.is_empty();
+        self.block_diagram.apply_connection_gate(
+            &self.config,
+            cal_ser,
+            self.meter_5790a_enabled,
+            ac_ser,
+            mil_active,
+            group,
+        );
     }
 
     pub fn trigger_update_check(&mut self, ctx: &egui::Context) {
@@ -5756,7 +5798,11 @@ impl Cal5700App {
             .iter()
             .filter(|p| p.enabled)
             .count();
-        let nav_items: [(WorkspaceTab, &str, Option<String>); 12] = [
+        let conn_gate_pending = self
+            .pending_gate
+            .as_ref()
+            .is_some_and(|(_, g)| g.is_connection_gate());
+        let nav_items: [(WorkspaceTab, &str, Option<String>); 13] = [
             (
                 WorkspaceTab::Connect,
                 "Bench Connection",
@@ -5765,6 +5811,18 @@ impl Cal5700App {
                 } else {
                     self.cal_ep_form.backend_short_label().to_string()
                 }),
+            ),
+            (
+                WorkspaceTab::BlockDiagram,
+                "Block Diagram",
+                if conn_gate_pending {
+                    Some("GATE".to_string())
+                } else {
+                    Some(format!(
+                        "{} W",
+                        self.block_diagram.active_netlist.edges.len()
+                    ))
+                },
             ),
             (
                 WorkspaceTab::Workflow,
@@ -6557,10 +6615,47 @@ impl Cal5700App {
                     ui.add_space(8.0);
                 }
 
+                if self
+                    .pending_gate
+                    .as_ref()
+                    .is_some_and(|(_, g)| g.is_connection_gate())
+                    && self.active_workspace != WorkspaceTab::BlockDiagram
+                {
+                    Frame::NONE
+                        .fill(pal.accent.gamma_multiply(0.18))
+                        .stroke(Stroke::new(1.5_f32, pal.accent))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Connection gate waiting on Block Diagram")
+                                        .strong()
+                                        .size(13.5)
+                                        .color(pal.text_primary),
+                                );
+                                if ui
+                                    .button(
+                                        RichText::new("Open Block Diagram ->")
+                                            .strong()
+                                            .color(pal.accent_fg()),
+                                    )
+                                    .clicked()
+                                {
+                                    self.active_workspace = WorkspaceTab::BlockDiagram;
+                                }
+                            });
+                        });
+                    ui.add_space(6.0);
+                }
+
                 match self.flavor {
                     AppFlavor::Calibration | AppFlavor::Cal57xx | AppFlavor::Datron4708 => {
                         match self.active_workspace {
                             WorkspaceTab::Connect => ConnectionPanel::show(self, ui, &pal),
+                            WorkspaceTab::BlockDiagram => {
+                                BlockDiagramPanel::show(self, ui, &pal);
+                            }
                             WorkspaceTab::Workflow => {
                                 SequencerPanel::show_calibration_settings(self, ui, &pal);
                             }
@@ -6990,8 +7085,18 @@ impl Cal5700App {
                 if self.aborted_banner.take().is_some() {
                     self.phase_status = (None, "Waiting at a prompt".into(), 0.0, false);
                 }
+                let is_conn_gate = gate.is_connection_gate();
+                let wiring_grp = gate.wiring_group();
                 self.pending_gate_context = context;
                 self.pending_gate = Some((gate_id, gate));
+                if is_conn_gate {
+                    if let Some(grp) = wiring_grp {
+                        self.apply_block_diagram_connection_gate(grp);
+                    }
+                    if self.flavor != AppFlavor::Study3458a {
+                        self.active_workspace = WorkspaceTab::BlockDiagram;
+                    }
+                }
             }
             EngineEvent::LiveSample(sample) => {
                 self.live_burst_active = true;

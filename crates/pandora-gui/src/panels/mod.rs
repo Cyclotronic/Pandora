@@ -1,4 +1,5 @@
 pub mod ac_flatness;
+pub mod block_diagram;
 pub mod cal72_analyzer_ui;
 pub mod cal72_monitor;
 pub mod cal_deep_analyzer_ui;

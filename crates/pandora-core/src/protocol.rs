@@ -3130,6 +3130,33 @@ pub enum OperatorGate {
     },
 }
 
+impl OperatorGate {
+    /// Returns `true` when this gate is a physical wiring/connection gate that belongs on the
+    /// full-page Block Diagram workspace rather than a floating modal dialog.
+    ///
+    /// Critical safety gates (`ConfirmHighVoltage`, `ConfirmCalStore`, `DiagnosticFaultHalt`,
+    /// `AcalRecommended`, and non-wiring `ProtocolStepGate`) return `false` and remain modal.
+    pub fn is_connection_gate(&self) -> bool {
+        matches!(
+            self,
+            Self::WiringChange { .. }
+                | Self::ProtocolStepGate {
+                    wiring_group: Some(_),
+                    ..
+                }
+        )
+    }
+
+    /// Returns the associated [`WiringGroup`] if this gate is a connection gate.
+    pub fn wiring_group(&self) -> Option<WiringGroup> {
+        match self {
+            Self::WiringChange { group, .. } => Some(*group),
+            Self::ProtocolStepGate { wiring_group, .. } => *wiring_group,
+            _ => None,
+        }
+    }
+}
+
 /// Which calibrator a pending gate belongs to, so a front end shows only that instrument's wiring.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GateCalibrator {

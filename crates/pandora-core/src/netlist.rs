@@ -218,6 +218,491 @@ impl ConnectionNetlist {
     }
 }
 
+/// Computes a clean grid layout for all active non-interconnect instruments in `bench`.
+///
+/// Places DUT/Source/Calibrator blocks in the left column, Measurement References in the right
+/// column, and Standards/Auxiliaries in middle/lower slots so 1-instrument through 8+ instrument
+/// setups remain legible without overlapping blocks.
+pub fn default_layout_for_bench(
+    bench: &BenchSetup,
+    inventory: &FootprintInventory,
+) -> Vec<NetlistNodeLayout> {
+    let active: Vec<_> = bench
+        .active_instances()
+        .into_iter()
+        .filter(|inst| {
+            inventory
+                .get(&inst.footprint_id)
+                .map_or(true, |f| f.family != InstrumentFamily::Interconnect)
+        })
+        .collect();
+
+    if active.len() == 1 {
+        return vec![NetlistNodeLayout {
+            footprint_id: active[0].footprint_id.clone(),
+            x: 280.0,
+            y: 120.0,
+            width: 260.0,
+            height: 112.0,
+        }];
+    }
+
+    let mut left_col = Vec::new();
+    let mut mid_col = Vec::new();
+    let mut right_col = Vec::new();
+
+    for inst in active {
+        match inst.instrument_type {
+            InstrumentType::Dut => left_col.push(inst.footprint_id.clone()),
+            InstrumentType::MeasurementReference => right_col.push(inst.footprint_id.clone()),
+            InstrumentType::Standard | InstrumentType::Auxiliary => {
+                mid_col.push(inst.footprint_id.clone())
+            }
+        }
+    }
+
+    let has_mid = !mid_col.is_empty();
+    let left_x = 60.0;
+    let mid_x = 390.0;
+    let right_x = if has_mid { 720.0 } else { 500.0 };
+
+    let mut nodes = Vec::new();
+    for (row, fp) in left_col.into_iter().enumerate() {
+        nodes.push(NetlistNodeLayout {
+            footprint_id: fp,
+            x: left_x,
+            y: 70.0 + (row as f64) * 165.0,
+            width: 240.0,
+            height: 112.0,
+        });
+    }
+    for (row, fp) in mid_col.into_iter().enumerate() {
+        nodes.push(NetlistNodeLayout {
+            footprint_id: fp,
+            x: mid_x,
+            y: 70.0 + (row as f64) * 165.0,
+            width: 230.0,
+            height: 104.0,
+        });
+    }
+    for (row, fp) in right_col.into_iter().enumerate() {
+        nodes.push(NetlistNodeLayout {
+            footprint_id: fp,
+            x: right_x,
+            y: 70.0 + (row as f64) * 165.0,
+            width: 240.0,
+            height: 112.0,
+        });
+    }
+    nodes
+}
+
+/// Returns the ordered list of physical terminal names to render on an instrument block:
+/// all terminals referenced by `netlist.edges` for `footprint_id`, plus sensible default posts
+/// when the instrument currently has no attached wires (e.g. open-terminals standalone self-test).
+pub fn terminals_for_footprint(
+    netlist: &ConnectionNetlist,
+    footprint_id: &FootprintId,
+    family: Option<InstrumentFamily>,
+) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    let push_unique = |list: &mut Vec<String>, t: &str| {
+        if !list.iter().any(|existing| existing == t) {
+            list.push(t.to_string());
+        }
+    };
+    for edge in &netlist.edges {
+        if &edge.from.footprint_id == footprint_id {
+            push_unique(&mut terms, &edge.from.terminal);
+        }
+        if &edge.to.footprint_id == footprint_id {
+            push_unique(&mut terms, &edge.to.terminal);
+        }
+    }
+    if terms.is_empty() {
+        match family {
+            Some(InstrumentFamily::Calibrator | InstrumentFamily::Source) => {
+                for t in ["HI", "LO", "SENSE_HI", "SENSE_LO", "GUARD"] {
+                    push_unique(&mut terms, t);
+                }
+            }
+            Some(InstrumentFamily::Multimeter | InstrumentFamily::Voltmeter) => {
+                for t in ["INPUT_HI", "INPUT_LO", "SENSE_HI", "SENSE_LO", "GUARD"] {
+                    push_unique(&mut terms, t);
+                }
+            }
+            Some(InstrumentFamily::FixedPointStandard | InstrumentFamily::ManualDevice) => {
+                for t in ["HI", "LO", "GUARD"] {
+                    push_unique(&mut terms, t);
+                }
+            }
+            _ => {
+                for t in ["HI", "LO"] {
+                    push_unique(&mut terms, t);
+                }
+            }
+        }
+    }
+    terms
+}
+
+/// Synthesizes a zero-bleed point-to-point [`ConnectionNetlist`] for a [`crate::WiringGroup`]
+/// using only the active footprints present in `bench` and `inventory`.
+///
+/// Works transparently for 1-instrument standalone setups (open terminals / zero short) through
+/// 8+ instrument multi-standard setups without hardcoding any model names or instrument strings.
+pub fn synthesize_netlist_for_wiring_group(
+    group: crate::WiringGroup,
+    bench: &BenchSetup,
+    inventory: &FootprintInventory,
+    harness_mode: crate::CableHarnessMode,
+) -> ConnectionNetlist {
+    use crate::WiringGroup;
+
+    let eff_group = if group.is_selectable_dmm_harness_group() {
+        group.for_harness_mode(harness_mode)
+    } else {
+        group
+    };
+
+    let nodes = default_layout_for_bench(bench, inventory);
+    let active = bench.active_instances();
+
+    // Locate primary source/DUT, primary measurement reference, secondary standard, and default interconnect.
+    let find_by_type_and_family =
+        |inst_type: InstrumentType, families: &[InstrumentFamily]| -> Option<FootprintId> {
+            active.iter().find_map(|inst| {
+                if inst.instrument_type != inst_type {
+                    return None;
+                }
+                let fam = inventory.get(&inst.footprint_id).map(|f| f.family);
+                if fam.is_some_and(|f| families.contains(&f)) {
+                    Some(inst.footprint_id.clone())
+                } else {
+                    None
+                }
+            })
+        };
+
+    let source_fp = find_by_type_and_family(
+        InstrumentType::Dut,
+        &[InstrumentFamily::Calibrator, InstrumentFamily::Source],
+    )
+    .or_else(|| {
+        active
+            .iter()
+            .find(|i| i.instrument_type == InstrumentType::Dut)
+            .map(|i| i.footprint_id.clone())
+    });
+
+    let ref_fp = find_by_type_and_family(
+        InstrumentType::MeasurementReference,
+        &[InstrumentFamily::Multimeter, InstrumentFamily::Voltmeter],
+    )
+    .or_else(|| {
+        active
+            .iter()
+            .find(|i| i.instrument_type == InstrumentType::MeasurementReference)
+            .map(|i| i.footprint_id.clone())
+    });
+
+    let std_fp = active
+        .iter()
+        .find(|i| i.instrument_type == InstrumentType::Standard)
+        .map(|i| i.footprint_id.clone());
+
+    let default_interconnect = active.iter().find_map(|inst| {
+        inventory
+            .get(&inst.footprint_id)
+            .filter(|f| f.family == InstrumentFamily::Interconnect)
+            .map(|f| f.footprint_id.clone())
+    });
+
+    let mut edges: Vec<NetlistEdge> = Vec::new();
+    let mut next_edge = 1usize;
+    let mut add_edge = |from_fp: &FootprintId,
+                        from_term: &str,
+                        to_fp: &FootprintId,
+                        to_term: &str,
+                        role: SignalRole,
+                        label: Option<&str>| {
+        if let (Ok(from), Ok(to)) = (
+            TerminalRef::new(from_fp.clone(), from_term),
+            TerminalRef::new(to_fp.clone(), to_term),
+        ) {
+            edges.push(NetlistEdge {
+                id: format!("W{next_edge}"),
+                from,
+                to,
+                via_interconnect: default_interconnect.clone(),
+                signal_role: role,
+                label: label.map(str::to_string),
+            });
+            next_edge += 1;
+        }
+    };
+
+    let (name, description) = match eff_group {
+        WiringGroup::OpenTerminals => (
+            "Open Terminals (Disconnected)".to_string(),
+            "All front/rear measurement leads disconnected for standalone self-test or internal zero.".to_string(),
+        ),
+        WiringGroup::DmmVoltageLeads => {
+            if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
+                add_edge(src, "HI", dst, "INPUT_HI", SignalRole::ForceHi, None);
+                add_edge(src, "LO", dst, "INPUT_LO", SignalRole::ForceLo, None);
+            }
+            (
+                "2-Wire Voltage Leads (<= 200 V)".to_string(),
+                "Source HI/LO connected directly to Reference INPUT HI/LO.".to_string(),
+            )
+        }
+        WiringGroup::DmmHighVoltage2WireLeads => {
+            if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
+                add_edge(
+                    src,
+                    "HI",
+                    dst,
+                    "INPUT_HI",
+                    SignalRole::ForceHi,
+                    Some("1000V HV HI"),
+                );
+                add_edge(
+                    src,
+                    "LO",
+                    dst,
+                    "INPUT_LO",
+                    SignalRole::ForceLo,
+                    Some("1000V HV LO"),
+                );
+            }
+            (
+                "High-Voltage 2-Wire Leads (> 200 V)".to_string(),
+                "1000 V-rated 2-wire leads only; SENSE and AUX/CURRENT terminals must remain open.".to_string(),
+            )
+        }
+        WiringGroup::DmmResistance4WLeads => {
+            if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
+                add_edge(src, "HI", dst, "INPUT_HI", SignalRole::ForceHi, None);
+                add_edge(src, "LO", dst, "INPUT_LO", SignalRole::ForceLo, None);
+                add_edge(src, "SENSE_HI", dst, "SENSE_HI", SignalRole::SenseHi, None);
+                add_edge(src, "SENSE_LO", dst, "SENSE_LO", SignalRole::SenseLo, None);
+            }
+            (
+                "4-Wire Kelvin Resistance Leads".to_string(),
+                "Force HI/LO plus Sense HI/LO connected for 4-wire resistance verification.".to_string(),
+            )
+        }
+        WiringGroup::DmmHighResistance2WGuarded => {
+            if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
+                add_edge(src, "HI", dst, "INPUT_HI", SignalRole::ForceHi, None);
+                add_edge(src, "LO", dst, "INPUT_LO", SignalRole::ForceLo, None);
+                add_edge(src, "GUARD", dst, "GUARD", SignalRole::Guard, Some("Guard Shield"));
+            }
+            (
+                "2-Wire Guarded High-Resistance Leads".to_string(),
+                "Force HI/LO + Guard shield connected; Sense and Current leads disconnected.".to_string(),
+            )
+        }
+        WiringGroup::DmmCurrentLeads { external_shunt_ohms } => {
+            if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
+                if let Some(shunt_r) = external_shunt_ohms {
+                    let lbl = format!("Via {shunt_r} Ohm Shunt");
+                    add_edge(src, "AUX_I", dst, "INPUT_HI", SignalRole::CurrentHi, Some(&lbl));
+                    add_edge(src, "LO", dst, "INPUT_LO", SignalRole::CurrentLo, Some("Shunt Sense LO"));
+                } else {
+                    add_edge(src, "AUX_I", dst, "AMPS_I", SignalRole::CurrentHi, None);
+                    add_edge(src, "LO", dst, "INPUT_LO", SignalRole::CurrentLo, None);
+                }
+            }
+            let title = match external_shunt_ohms {
+                Some(r) => format!("Current Leads via {r} Ohm Shunt"),
+                None => "Direct Current Leads (<= 1 A)".to_string(),
+            };
+            (
+                title,
+                "Current output routed to reference current terminal or external precision shunt.".to_string(),
+            )
+        }
+        WiringGroup::DmmPentahose5Wire => {
+            if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
+                add_edge(src, "HI", dst, "INPUT_HI", SignalRole::ForceHi, None);
+                add_edge(src, "LO", dst, "INPUT_LO", SignalRole::ForceLo, None);
+                add_edge(src, "SENSE_HI", dst, "SENSE_HI", SignalRole::SenseHi, None);
+                add_edge(src, "SENSE_LO", dst, "SENSE_LO", SignalRole::SenseLo, None);
+                add_edge(src, "AUX_I", dst, "AMPS_I", SignalRole::CurrentHi, None);
+            }
+            (
+                "5-Wire Combined Harness (Pentahose)".to_string(),
+                "Combined Force HI/LO, Sense HI/LO, and Current harness for hands-free <= 200 V / <= 1 A runs.".to_string(),
+            )
+        }
+        WiringGroup::DmmHexahose6Wire => {
+            if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
+                add_edge(src, "HI", dst, "INPUT_HI", SignalRole::ForceHi, None);
+                add_edge(src, "LO", dst, "INPUT_LO", SignalRole::ForceLo, None);
+                add_edge(src, "SENSE_HI", dst, "SENSE_HI", SignalRole::SenseHi, None);
+                add_edge(src, "SENSE_LO", dst, "SENSE_LO", SignalRole::SenseLo, None);
+                add_edge(src, "AUX_I", dst, "AMPS_I", SignalRole::CurrentHi, None);
+                add_edge(src, "GUARD", dst, "GUARD", SignalRole::Guard, None);
+            }
+            (
+                "6-Wire Guarded Harness (Hexahose)".to_string(),
+                "5-wire combined harness plus Guard/Shield conductor.".to_string(),
+            )
+        }
+        WiringGroup::Extended5790AAcv { high_voltage_input } => {
+            if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
+                let term = if high_voltage_input { "HV_INPUT" } else { "INPUT_1" };
+                add_edge(
+                    src,
+                    "HI",
+                    dst,
+                    term,
+                    SignalRole::Coax,
+                    Some(if high_voltage_input { "HV AC Input" } else { "AC Transfer Input" }),
+                );
+                add_edge(src, "LO", dst, "LO_SHIELD", SignalRole::ForceLo, None);
+            }
+            (
+                if high_voltage_input {
+                    "AC Transfer Standard — High-Voltage Input".to_string()
+                } else {
+                    "AC Transfer Standard — Standard Input".to_string()
+                },
+                "Low-inductance coaxial / guarded connection to AC measurement standard.".to_string(),
+            )
+        }
+        WiringGroup::Extended752ADivider { ratio_100_to_1 } => {
+            let ratio_lbl = if ratio_100_to_1 { "100:1" } else { "10:1" };
+            if let (Some(src), Some(mid), Some(dst)) = (&source_fp, &std_fp, &ref_fp) {
+                add_edge(src, "HI", mid, "IN_HI", SignalRole::ForceHi, Some(ratio_lbl));
+                add_edge(src, "LO", mid, "IN_LO", SignalRole::ForceLo, None);
+                add_edge(mid, "OUT_HI", dst, "INPUT_HI", SignalRole::ForceHi, Some("Null/Divided HI"));
+                add_edge(mid, "OUT_LO", dst, "INPUT_LO", SignalRole::ForceLo, None);
+            } else if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
+                add_edge(src, "HI", dst, "INPUT_HI", SignalRole::ForceHi, Some(ratio_lbl));
+                add_edge(src, "LO", dst, "INPUT_LO", SignalRole::ForceLo, None);
+            }
+            (
+                format!("Reference Divider ({ratio_lbl})"),
+                "External precision divider connected between source and null/reference detector.".to_string(),
+            )
+        }
+        WiringGroup::Artifact10V { reversed_polarity } => {
+            if let (Some(std), Some(dst)) = (std_fp.as_ref().or(ref_fp.as_ref()), &source_fp) {
+                if reversed_polarity {
+                    add_edge(std, "HI", dst, "LO", SignalRole::ForceHi, Some("Reversed (-)"));
+                    add_edge(std, "LO", dst, "HI", SignalRole::ForceLo, Some("Reversed (+)"));
+                } else {
+                    add_edge(std, "HI", dst, "HI", SignalRole::ForceHi, Some("Normal (+)"));
+                    add_edge(std, "LO", dst, "LO", SignalRole::ForceLo, Some("Normal (-)"));
+                }
+            }
+            (
+                if reversed_polarity {
+                    "10 V DC Artifact (Reversed Polarity)".to_string()
+                } else {
+                    "10 V DC Artifact (Normal Polarity)".to_string()
+                },
+                "Low-thermal 10 V DC primary artifact connected to instrument input/output posts.".to_string(),
+            )
+        }
+        WiringGroup::ArtifactResistance4W { nominal_ohms } => {
+            if let (Some(std), Some(dst)) = (std_fp.as_ref().or(ref_fp.as_ref()), &source_fp) {
+                add_edge(std, "HI", dst, "HI", SignalRole::ForceHi, None);
+                add_edge(std, "LO", dst, "LO", SignalRole::ForceLo, None);
+                add_edge(std, "SENSE_HI", dst, "SENSE_HI", SignalRole::SenseHi, None);
+                add_edge(std, "SENSE_LO", dst, "SENSE_LO", SignalRole::SenseLo, None);
+            }
+            (
+                format!("{nominal_ohms} Ohm 4-Wire Resistance Artifact"),
+                "4-wire Kelvin connection to external primary resistance standard.".to_string(),
+            )
+        }
+        WiringGroup::Meter3458AZeroShort { rear_terminals } => {
+            if let Some(target) = ref_fp.as_ref().or(source_fp.as_ref()) {
+                let prefix = if rear_terminals { "REAR" } else { "FRONT" };
+                add_edge(
+                    target,
+                    &format!("{prefix}_HI"),
+                    target,
+                    &format!("{prefix}_LO"),
+                    SignalRole::Short,
+                    Some("4W Low-Thermal Short"),
+                );
+            }
+            (
+                format!(
+                    "4-Terminal Zero Short ({})",
+                    if rear_terminals { "Rear" } else { "Front" }
+                ),
+                "Low-thermal 4-wire shorting block installed across HI, LO, SENSE HI, SENSE LO.".to_string(),
+            )
+        }
+        WiringGroup::MeterDatron1281ZeroShort { channel } => {
+            if let Some(target) = ref_fp.as_ref().or(source_fp.as_ref()) {
+                let ch = match channel {
+                    1 => "REAR_A",
+                    2 => "REAR_B",
+                    _ => "FRONT",
+                };
+                add_edge(
+                    target,
+                    &format!("{ch}_HI"),
+                    target,
+                    &format!("{ch}_LO"),
+                    SignalRole::Short,
+                    Some("4W Zero Short"),
+                );
+            }
+            (
+                format!("4-Terminal Zero Short (Channel {channel})"),
+                "Low-thermal 4-wire zero short installed on selected input channel.".to_string(),
+            )
+        }
+        WiringGroup::Meter3458AArtifact10V | WiringGroup::MeterDatron1281Artifact10V => {
+            if let (Some(std), Some(dst)) = (std_fp.as_ref().or(source_fp.as_ref()), &ref_fp) {
+                add_edge(std, "HI", dst, "INPUT_HI", SignalRole::ForceHi, Some("10 V Ref HI"));
+                add_edge(std, "LO", dst, "INPUT_LO", SignalRole::ForceLo, Some("10 V Ref LO"));
+            }
+            (
+                "External 10 V DC Standard -> Reference Meter".to_string(),
+                "10 V DC standard connected to meter INPUT HI/LO.".to_string(),
+            )
+        }
+        WiringGroup::Meter3458AArtifact10k | WiringGroup::MeterDatron1281ArtifactOhms => {
+            if let (Some(std), Some(dst)) = (std_fp.as_ref().or(source_fp.as_ref()), &ref_fp) {
+                add_edge(std, "HI", dst, "INPUT_HI", SignalRole::ForceHi, None);
+                add_edge(std, "LO", dst, "INPUT_LO", SignalRole::ForceLo, None);
+                add_edge(std, "SENSE_HI", dst, "SENSE_HI", SignalRole::SenseHi, None);
+                add_edge(std, "SENSE_LO", dst, "SENSE_LO", SignalRole::SenseLo, None);
+            }
+            (
+                "External 4-Wire Resistance Standard -> Reference Meter".to_string(),
+                "4-wire resistance standard connected to meter INPUT + SENSE terminals.".to_string(),
+            )
+        }
+        WiringGroup::Meter3458AAcScal | WiringGroup::MeterDatron1281ExternalSource => {
+            if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
+                add_edge(src, "HI", dst, "INPUT_HI", SignalRole::Coax, Some("External Source HI"));
+                add_edge(src, "LO", dst, "INPUT_LO", SignalRole::ForceLo, Some("External Source LO"));
+            }
+            (
+                "External Calibration Source -> Reference Meter".to_string(),
+                "External calibrated source connected to reference meter input.".to_string(),
+            )
+        }
+    };
+
+    ConnectionNetlist {
+        name,
+        description,
+        nodes,
+        edges,
+    }
+}
+
 /// Metadata reconstructed when importing a draw.io XML block diagram back into Pandora.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportedDrawioNode {
@@ -856,5 +1341,125 @@ mod tests {
             Some("FP_LEAD_LO1")
         );
         assert!(!netlist.diff(&imported.netlist).requires_operator_gate());
+    }
+
+    #[test]
+    fn synthesize_netlist_single_instrument_open_terminals_has_zero_wires() {
+        let fp_cal = FootprintId::new("FP_CAL_4808_SOLO").unwrap();
+        let mut inv = FootprintInventory::default();
+        inv.upsert(InstrumentFootprint {
+            footprint_id: fp_cal.clone(),
+            display_tag: "Datron 4808 Solo".into(),
+            serial_number: "000001".into(),
+            manufacturer: "Datron".into(),
+            model: "4808".into(),
+            family: InstrumentFamily::Calibrator,
+            driver_id: "datron_4808".into(),
+            user_notes: String::new(),
+            pdf_report_path: None,
+            pdf_report_sha256: None,
+            cal_report_id: None,
+            interconnect: None,
+        });
+        let bench = BenchSetup {
+            name: "Standalone Self-Test".into(),
+            description: String::new(),
+            instances: vec![InstrumentInstance {
+                footprint_id: fp_cal.clone(),
+                instrument_type: InstrumentType::Dut,
+                enabled: true,
+                selected_spec_interval: None,
+                pre_commands: None,
+                endpoint_override: None,
+            }],
+        };
+        let net = synthesize_netlist_for_wiring_group(
+            crate::WiringGroup::OpenTerminals,
+            &bench,
+            &inv,
+            crate::CableHarnessMode::IndividualLeads,
+        );
+        assert_eq!(net.nodes.len(), 1);
+        assert!(net.edges.is_empty());
+        let terms = terminals_for_footprint(&net, &fp_cal, Some(InstrumentFamily::Calibrator));
+        assert!(terms.contains(&"HI".to_string()));
+        assert!(terms.contains(&"LO".to_string()));
+    }
+
+    #[test]
+    fn synthesize_netlist_datron_pair_zero_bleed_and_harness_modes() {
+        let (bench, inv, _) = sample_bench_and_netlist();
+        let net_2w = synthesize_netlist_for_wiring_group(
+            crate::WiringGroup::DmmVoltageLeads,
+            &bench,
+            &inv,
+            crate::CableHarnessMode::IndividualLeads,
+        );
+        assert_eq!(net_2w.edges.len(), 2);
+        let xml = export_drawio_xml(&net_2w, &bench, &inv);
+        assert!(!xml.contains("3458A"));
+        assert!(!xml.contains("5720A"));
+
+        let net_5w = synthesize_netlist_for_wiring_group(
+            crate::WiringGroup::DmmVoltageLeads,
+            &bench,
+            &inv,
+            crate::CableHarnessMode::Pentahose5Wire,
+        );
+        assert_eq!(net_5w.edges.len(), 5);
+        let diff = net_2w.diff(&net_5w);
+        assert!(diff.requires_operator_gate());
+        assert_eq!(diff.edges_to_connect.len(), 3);
+        assert!(diff.edges_to_disconnect.is_empty());
+
+        let net_6w = synthesize_netlist_for_wiring_group(
+            crate::WiringGroup::DmmVoltageLeads,
+            &bench,
+            &inv,
+            crate::CableHarnessMode::Hexahose6WireGuard,
+        );
+        assert_eq!(net_6w.edges.len(), 6);
+    }
+
+    #[test]
+    fn operator_gate_separates_connection_gates_from_critical_safety_modals() {
+        use crate::protocol::OperatorGate;
+        assert!(OperatorGate::WiringChange {
+            group: crate::WiringGroup::DmmVoltageLeads,
+            title: "Connect".into(),
+            instructions: "Connect leads".into(),
+        }
+        .is_connection_gate());
+        assert!(OperatorGate::ProtocolStepGate {
+            point_label: "10V".into(),
+            message: "Check leads".into(),
+            wiring_group: Some(crate::WiringGroup::DmmResistance4WLeads),
+        }
+        .is_connection_gate());
+        assert!(!OperatorGate::ProtocolStepGate {
+            point_label: "Note".into(),
+            message: "Pause".into(),
+            wiring_group: None,
+        }
+        .is_connection_gate());
+        assert!(!OperatorGate::ConfirmHighVoltage {
+            max_voltage_v: 1000.0,
+            function: "DCV".into(),
+        }
+        .is_connection_gate());
+        assert!(!OperatorGate::ConfirmCalStore {
+            shift_report: "OK".into(),
+        }
+        .is_connection_gate());
+        assert!(!OperatorGate::DiagnosticFaultHalt {
+            substate: "DIAG".into(),
+            faults: vec![],
+        }
+        .is_connection_gate());
+        assert!(!OperatorGate::AcalRecommended {
+            current_temp_c: 38.0,
+            last_acal_temp_c: Some(36.0),
+        }
+        .is_connection_gate());
     }
 }

@@ -363,3 +363,41 @@ pub fn pick_open_cal_report_txt(initial_dir: Option<&Path>) -> DialogOutcome {
         )
     }
 }
+
+pub fn pick_save_drawio_xml(initial_dir: Option<&Path>, default_filename: &str) -> DialogOutcome {
+    #[cfg(target_os = "windows")]
+    {
+        win32::show_file_dialog(
+            true,
+            "Export Block Diagram (.drawio XML)",
+            initial_dir,
+            Some(default_filename),
+            "draw.io XML Diagram (*.drawio;*.xml)\0*.drawio;*.xml\0All Files (*.*)\0*.*\0\0",
+            "drawio",
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (initial_dir, default_filename);
+        DialogOutcome::FallbackModalNeeded
+    }
+}
+
+pub fn pick_open_drawio_xml(initial_dir: Option<&Path>) -> DialogOutcome {
+    #[cfg(target_os = "windows")]
+    {
+        win32::show_file_dialog(
+            false,
+            "Import Block Diagram (.drawio XML)",
+            initial_dir,
+            None,
+            "draw.io XML Diagram (*.drawio;*.xml)\0*.drawio;*.xml\0All Files (*.*)\0*.*\0\0",
+            "drawio",
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = initial_dir;
+        DialogOutcome::FallbackModalNeeded
+    }
+}

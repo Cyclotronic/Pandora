@@ -2647,6 +2647,14 @@ impl Modals {
             return;
         };
 
+        // Pandora 0.8.x: Connection/wiring gates are rendered inline on the full-page
+        // Block Diagram workspace (pinned Gate Action Bar), never as floating modal popups.
+        // Critical safety gates (ConfirmHighVoltage, ConfirmCalStore, DiagnosticFaultHalt,
+        // AcalRecommended, and non-wiring ProtocolStepGate) remain modal dialogs.
+        if gate.is_connection_gate() {
+            return;
+        }
+
         // Dim background scrim so operator gate stands out cleanly
         let screen_rect = ctx.screen_rect();
         egui::Area::new(egui::Id::new("cal5700_modal_scrim"))

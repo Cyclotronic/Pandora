@@ -721,6 +721,8 @@ impl SequencerPanel {
                         app.run_index_base = app.completed_results.len();
                         app.live_pre_samples.clear();
                         app.live_post_samples.clear();
+                        app.sync_block_diagram(false);
+                        app.active_workspace = crate::WorkspaceTab::BlockDiagram;
                         let _ = app.channels.cmd_tx.send(EngineCommand::StartCampaign {
                             config: app.config.clone(),
                             phases,

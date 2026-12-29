@@ -1186,8 +1186,8 @@ mod tests {
         app.service_status_queried_once = true;
         assert_eq!(
             crate::WorkspaceTab::ALL_CALIBRATOR.len(),
-            12,
-            "calibrator tabs include the dedicated MIL 6010B DCC Bridge tab without duplicate Web & OS Service tab"
+            13,
+            "calibrator tabs include Block Diagram and MIL 6010B DCC Bridge without duplicate Web & OS Service tab"
         );
         assert!(!app.options_drawer_open);
         app.open_web_and_service_tab();
