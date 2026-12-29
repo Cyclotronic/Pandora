@@ -4119,11 +4119,18 @@ function openFreshModal() {
   const descEl = document.getElementById('fresh-desc');
   const actEl = document.getElementById('fresh-actions');
   if (isStudy) {
-    titleEl.textContent = 'Start New Fresh 3458A Study';
-    descEl.textContent = 'All existing CSV logs on disk are safely archived into a timestamped archive_<UTC>/ folder before resetting all meters to a clean Day-0 baseline.';
+    const slots = (S.state && Array.isArray(S.state.cal72_slots)) ? S.state.cal72_slots : [];
+    const totalPts = slots.reduce((acc, sl) => acc + ((sl && sl.samples_total) ? sl.samples_total : ((sl && sl.samples) ? sl.samples.length : 0)), 0);
+    const maxDays = slots.reduce((acc, sl) => Math.max(acc, (sl && sl.analysis && sl.analysis.elapsed_days) ? sl.analysis.elapsed_days : 0), 0);
+    titleEl.textContent = 'Start New Fresh 3458A Study (Archive & Reset Baseline)';
+    descEl.textContent = `Current session on disk: ${totalPts} recorded sample(s) across ${maxDays.toFixed(2)} day(s). All existing CSV logs on disk are safely archived into a timestamped archive_<UTC>/ folder before resetting all meters to a clean Day-0 baseline.`;
     actEl.innerHTML = `
-      <button class="btn-good" onclick="submitFreshSession(true)">Archive &amp; Start Polling Day-0</button>
-      <button class="btn-warn" onclick="submitFreshSession(false)">Archive &amp; Reset to Idle Day-0</button>
+      <label style="display:flex;align-items:center;gap:6px;width:100%;font-size:12.5px;margin-bottom:6px;cursor:pointer">
+        <input id="fresh-confirm-chk" type="checkbox" onchange="updateFreshConfirmState()"/>
+        <span>Confirm Archive: I confirm archiving all current 3458A CSV logs and resetting Day-0 baselines.</span>
+      </label>
+      <button id="btn-fresh-archive-start" class="btn-good" disabled onclick="submitFreshSession(true)">Archive &amp; Start Polling Day-0</button>
+      <button id="btn-fresh-archive-idle" class="btn-warn" disabled onclick="submitFreshSession(false)">Archive &amp; Reset to Idle Day-0</button>
       <button onclick="closeModals()">Cancel</button>`;
   } else {
     titleEl.textContent = 'Start New Fresh Calibration Session';
@@ -4134,7 +4141,21 @@ function openFreshModal() {
   }
   document.getElementById('fresh-modal').classList.add('open');
 }
+function updateFreshConfirmState() {
+  const chk = document.getElementById('fresh-confirm-chk');
+  const armed = !!(chk && chk.checked);
+  const bStart = document.getElementById('btn-fresh-archive-start');
+  const bIdle = document.getElementById('btn-fresh-archive-idle');
+  if (bStart) bStart.disabled = !armed;
+  if (bIdle) bIdle.disabled = !armed;
+  if (armed) document.getElementById('fresh-err').textContent = '';
+}
 async function submitFreshSession(startImmediately) {
+  const chk = document.getElementById('fresh-confirm-chk');
+  if (chk && !chk.checked) {
+    document.getElementById('fresh-err').textContent = 'Please check Confirm Archive before archiving and resetting Day-0.';
+    return;
+  }
   try {
     await api('/api/session/reset', 'POST', { start_immediately: startImmediately });
     closeModals();

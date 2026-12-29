@@ -3874,10 +3874,10 @@ impl Cal5700App {
         if persist_to_disk {
             pandora_transport::append_activity_log_entry(timestamp, &format!("{level:?}"), &msg);
         }
-        self.activity_log.push_front((timestamp, level, msg));
-        while self.activity_log.len() > crate::web_server::MAX_RETAINED_ACTIVITY_LOG {
+        while self.activity_log.len() >= crate::web_server::MAX_RETAINED_ACTIVITY_LOG {
             self.activity_log.pop_back();
         }
+        self.activity_log.push_front((timestamp, level, msg));
     }
 
     pub fn push_log(&mut self, level: LogLevel, msg: String) {
@@ -6444,10 +6444,10 @@ impl Cal5700App {
             }
             EngineEvent::Bus(ev) => {
                 if !self.gpib_paused {
-                    self.bus_events.push_front(ev);
-                    while self.bus_events.len() > crate::web_server::MAX_RETAINED_BUS_EVENTS {
+                    while self.bus_events.len() >= crate::web_server::MAX_RETAINED_BUS_EVENTS {
                         self.bus_events.pop_back();
                     }
+                    self.bus_events.push_front(ev);
                 }
             }
             EngineEvent::Log {
@@ -9570,7 +9570,7 @@ mod tests {
         let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
         let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
 
-        let total_bus = 5_200usize;
+        let total_bus = 3_500usize;
         for i in 0..total_bus {
             app.handle_event(EngineEvent::Bus(BusEvent {
                 seq: i as u64,
@@ -9591,7 +9591,7 @@ mod tests {
             format!("*IDN? {}", total_bus - 1)
         );
 
-        let total_logs = 2_500usize;
+        let total_logs = 1_000usize;
         for i in 0..total_logs {
             app.push_log(LogLevel::Info, format!("Log entry {i}"));
         }

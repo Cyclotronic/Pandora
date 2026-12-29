@@ -65,8 +65,8 @@ pub struct McpEngineSession {
 pub const MAX_MCP_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const MAX_MCP_HEADER_LINE_BYTES: usize = 8 * 1024;
 const MAX_MCP_HEADERS: usize = 32;
-const MAX_MCP_RETAINED_BUS_EVENTS: usize = 8_192;
-const MAX_MCP_RETAINED_ACTIVITY_LOG: usize = 4_096;
+const MAX_MCP_RETAINED_BUS_EVENTS: usize = 4_096;
+const MAX_MCP_RETAINED_ACTIVITY_LOG: usize = 1_024;
 
 #[derive(Debug, Clone)]
 pub struct McpTrackedState {
@@ -178,20 +178,20 @@ impl McpTrackedState {
                 self.discovered_visa = list;
             }
             EngineEvent::Bus(b) => {
-                self.bus_events.push_front(b);
-                while self.bus_events.len() > MAX_MCP_RETAINED_BUS_EVENTS {
+                while self.bus_events.len() >= MAX_MCP_RETAINED_BUS_EVENTS {
                     self.bus_events.pop_back();
                 }
+                self.bus_events.push_front(b);
             }
             EngineEvent::Log {
                 timestamp,
                 level,
                 message,
             } => {
-                self.activity_log.push_front((timestamp, level, message));
-                while self.activity_log.len() > MAX_MCP_RETAINED_ACTIVITY_LOG {
+                while self.activity_log.len() >= MAX_MCP_RETAINED_ACTIVITY_LOG {
                     self.activity_log.pop_back();
                 }
+                self.activity_log.push_front((timestamp, level, message));
             }
             EngineEvent::CalibratorState(s) => self.calibrator_state = Some(s),
             EngineEvent::MeterState(s) => self.meter_state = Some(s),

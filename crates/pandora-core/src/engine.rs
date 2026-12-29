@@ -624,11 +624,12 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
     let _ = thread::Builder::new()
         .name("cal5700-cmd-router".into())
         .spawn(move || {
+            let mut logged_paused: bool = false;
             let mut paused_at: Option<(Instant, String)> = None;
             while let Ok(cmd) = cmd_rx.recv() {
                 match cmd {
                     EngineCommand::SetPaused { paused: p } => {
-                        let was_paused = paused_router.swap(p, Ordering::SeqCst);
+                        paused_router.store(p, Ordering::SeqCst);
                         let _ = ev_tx_router.send(EngineEvent::PausedStateChanged { paused: p });
                         if p {
                             let step_lbl = if let Ok(lp) = last_phase_router.lock() {
@@ -640,7 +641,8 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                             } else {
                                 "active run".to_string()
                             };
-                            if !was_paused {
+                            if !logged_paused {
+                                logged_paused = true;
                                 paused_at = Some((Instant::now(), step_lbl.clone()));
                                 let _ = ev_tx_router.send(EngineEvent::Log {
                                     timestamp: Utc::now(),
@@ -658,7 +660,8 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                                     });
                                 }
                             }
-                        } else if was_paused {
+                        } else if logged_paused {
+                            logged_paused = false;
                             let msg = if let Some((started, step_lbl)) = paused_at.take() {
                                 let held_secs = started.elapsed().as_secs_f64();
                                 format!(
@@ -685,6 +688,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                     EngineCommand::EmergencyStandby => {
                         let _epoch = reset_epoch_router.fetch_add(1, Ordering::SeqCst) + 1;
                         paused_router.store(false, Ordering::SeqCst);
+                        logged_paused = false;
                         paused_at = None;
                         emergency_stop_router.store(true, Ordering::SeqCst);
                         // Reset All (Esc) aborts all active hardware workers, including the
@@ -18637,10 +18641,10 @@ mod tests {
             ..Default::default()
         };
 
-        // Test SetPaused -> Resume emits both PausedStateChanged and activity log lines
-        ch.cmd_tx
-            .send(EngineCommand::SetPaused { paused: true })
-            .unwrap();
+        // Test ch.set_paused(true) -> ch.set_paused(false) (the exact path used by desktop, TUI,
+        // and web interfaces, which updates the atomic pause flag before enqueueing SetPaused)
+        // emits both PausedStateChanged and activity log lines.
+        ch.set_paused(true);
         let mut saw_paused = false;
         let mut saw_pause_log = false;
         let deadline = Instant::now() + Duration::from_millis(800);
@@ -18658,11 +18662,12 @@ mod tests {
             }
         }
         assert!(saw_paused, "Should emit PausedStateChanged(true)");
-        assert!(saw_pause_log, "Should log pause to activity log");
+        assert!(
+            saw_pause_log,
+            "Should log pause to activity log via set_paused(true)"
+        );
 
-        ch.cmd_tx
-            .send(EngineCommand::SetPaused { paused: false })
-            .unwrap();
+        ch.set_paused(false);
         let mut saw_resumed = false;
         let mut saw_resume_log = false;
         let deadline2 = Instant::now() + Duration::from_millis(800);
@@ -18682,7 +18687,7 @@ mod tests {
         assert!(saw_resumed, "Should emit PausedStateChanged(false)");
         assert!(
             saw_resume_log,
-            "Should log resume with hold duration to activity log"
+            "Should log resume with hold duration to activity log via set_paused(false)"
         );
 
         // RunCalCheck

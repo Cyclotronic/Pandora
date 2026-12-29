@@ -4,6 +4,17 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.151] - 2026-12-29
+
+### Fixed
+- **Long-Running 3458A Session Memory Plateau (`pandora-core`, `pandora-gui`)**:
+  - Tightened in-memory ring-buffer retention bounds for `activity_log` (`1,024` entries) and `bus_events` (`4,096` entries) across `SharedWebSnapshot`, `McpTrackedState`, and desktop `Cal5700App` (full lossless activity and bus flight logs remain persisted on disk) and switched to pop-before-push eviction so `VecDeque` buffers stay strictly within their steady-state capacity without doubling during multi-hour stability monitoring sessions.
+- **Calibration Pause & Resume Activity Log Recording (`pandora-core`)**:
+  - Fixed `spawn_engine_with_hub`'s command router to track transition state (`logged_paused`, reset on `EmergencyStandby`) independently of the immediate atomic pause flag updated by `EngineChannels::set_paused()`, ensuring both `"Campaign paused by operator at: ..."` and `"Campaign resumed by operator after ... s hold"` lines are reliably written to the activity log when paused/resumed from desktop, TUI, or web interfaces.
+  - Updated `engine::tests::regression_pause_resume_and_calcheck_progress` to exercise `ch.set_paused(true)` / `ch.set_paused(false)` directly.
+- **`Pandora-3458A` Web Archive Confirmation Step (`pandora-gui`)**:
+  - Added an explicit confirmation checkbox (`Confirm Archive`) and current session summary (recorded sample count and elapsed days) to the 3458A Web UI Fresh Session modal (`web_ui.html`), disabling `Archive & Start Polling Day-0` and `Archive & Reset to Idle Day-0` until the operator explicitly confirms archiving current CSV logs and resetting Day-0 baselines.
+
 ## [0.6.150] - 2026-12-28
 
 ### Fixed

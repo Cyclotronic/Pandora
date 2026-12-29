@@ -64,9 +64,9 @@ const MAX_AUTH_BODY_BYTES: usize = 1024; // 1 KB max /api/auth body
 const MAX_HEADER_BYTES: usize = 8 * 1024; // 8 KB max HTTP headers
 const MAX_ACTIVE_CONNECTIONS: usize = 64;
 /// Maximum in-memory `BusEvent`s retained in `SharedWebSnapshot` (full history stays on disk in the rotating flight log).
-pub const MAX_RETAINED_BUS_EVENTS: usize = 8_192;
+pub const MAX_RETAINED_BUS_EVENTS: usize = 4_096;
 /// Maximum in-memory activity log entries retained in `SharedWebSnapshot` (full history stays on disk).
-pub const MAX_RETAINED_ACTIVITY_LOG: usize = 4_096;
+pub const MAX_RETAINED_ACTIVITY_LOG: usize = 1_024;
 const MAX_CONNS_PER_IP: usize = 8;
 const LOOPBACK_EMERGENCY_RESERVE: usize = 8;
 const HEADER_DEADLINE: Duration = Duration::from_secs(3);
@@ -400,10 +400,10 @@ impl SharedWebSnapshot {
     pub fn apply_engine_event(&mut self, ev: &EngineEvent) {
         match ev {
             EngineEvent::Bus(b) => {
-                self.bus_events.push_front(b.clone());
-                while self.bus_events.len() > MAX_RETAINED_BUS_EVENTS {
+                while self.bus_events.len() >= MAX_RETAINED_BUS_EVENTS {
                     self.bus_events.pop_back();
                 }
+                self.bus_events.push_front(b.clone());
                 self.bus_events_seq = self.bus_events_seq.wrapping_add(1);
             }
             EngineEvent::Log {
@@ -411,11 +411,11 @@ impl SharedWebSnapshot {
                 level,
                 message,
             } => {
-                self.activity_log
-                    .push_front((*timestamp, *level, message.clone()));
-                while self.activity_log.len() > MAX_RETAINED_ACTIVITY_LOG {
+                while self.activity_log.len() >= MAX_RETAINED_ACTIVITY_LOG {
                     self.activity_log.pop_back();
                 }
+                self.activity_log
+                    .push_front((*timestamp, *level, message.clone()));
                 self.activity_log_seq = self.activity_log_seq.wrapping_add(1);
             }
             EngineEvent::CalibratorState(s) => self.calibrator_state = Some(s.clone()),
@@ -790,10 +790,10 @@ impl pandora_core::mcp::McpStateSync for WebMcpSync {
                 && delta <= g.activity_log.len()
             {
                 for item in g.activity_log.iter().take(delta).rev() {
+                    while state.activity_log.len() >= MAX_RETAINED_ACTIVITY_LOG {
+                        state.activity_log.pop_back();
+                    }
                     state.activity_log.push_front(item.clone());
-                }
-                while state.activity_log.len() > MAX_RETAINED_ACTIVITY_LOG {
-                    state.activity_log.pop_back();
                 }
             } else {
                 state.activity_log = g.activity_log.clone();
@@ -809,10 +809,10 @@ impl pandora_core::mcp::McpStateSync for WebMcpSync {
                 && delta <= g.bus_events.len()
             {
                 for item in g.bus_events.iter().take(delta).rev() {
+                    while state.bus_events.len() >= MAX_RETAINED_BUS_EVENTS {
+                        state.bus_events.pop_back();
+                    }
                     state.bus_events.push_front(item.clone());
-                }
-                while state.bus_events.len() > MAX_RETAINED_BUS_EVENTS {
-                    state.bus_events.pop_back();
                 }
             } else {
                 state.bus_events = g.bus_events.clone();
@@ -5788,7 +5788,7 @@ mod tests {
     #[test]
     fn shared_web_snapshot_retains_uncapped_bus_and_activity_logs() {
         let mut snapshot = SharedWebSnapshot::new(AppFlavor::Cal57xx, true);
-        let total = 2_500usize;
+        let total = 1_000usize;
         for i in 0..total {
             snapshot.apply_engine_event(&EngineEvent::Bus(BusEvent {
                 seq: i as u64,
@@ -7697,6 +7697,9 @@ mod tests {
             "Release Instruments to Local Control",
             "Archive Current Results &amp; Start Fresh Session",
             "Archive &amp; Reset to Idle Day-0",
+            "id=\"fresh-confirm-chk\"",
+            "Confirm Archive:",
+            "updateFreshConfirmState()",
             "Wiring & Procedure Help",
             "Unlock High-Voltage Output (&gt; 100 V up to 1100 V)",
             "Open Help Manual",
