@@ -4,6 +4,32 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.30] - 2026-12-29
+
+### Added
+- **Alternate 4-Wire Resistance via DCC (`OHM-DCC`) Test Suite (`pandora-core`, `pandora-gui`)**:
+  - Added the `OHM-DCC` function suite covering `1 Ω` to `19 kΩ` (Fluke 57xx) and `10 Ω` to `10 kΩ` (Datron 4708/4808) without a `0 Ω` short point, automatically included in the editable test points table when the MIL 6010B DCC Bridge is enabled.
+  - Added `WriteGateMode::BridgeMeasurement` in `pandora-transport` so independent low-voltage DCC resistance bridge sessions (MIL 6010B) validate bridge-native IEEE-488 commands (`Q`, `S`, `L`, `R`, `K`, `U`, `I`, `T`, `A`, `B`, `M`, `J`, `Y`, `Z`, `X`, `H`, `E`, `W`, `V`, `O`) without applying calibrator HV or reference DMM interlocks.
+- **MIL 6010B Structured Status & Error Parsing (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added `parse_status_reply` (`<R|L><S|s><Q|q>`) and `parse_error_reply` (`E<cmd><code_digits>` covering error codes `2..=15` and `25`, such as `VALUE_OUT_RANGE`, `CHECK_CONNS`, `LOW_VOLT`, `RATIO_RANGE`) with human-readable status summaries and error surfacing in the activity log and 6010B bezel.
+  - Added support for `&`-prefixed ratio reports, automatic skipping of informational `D`/`#` report headers, and explicit handling of front-panel operator return-to-local (`A`) notifications.
+
+### Changed
+- **Setup, Optional Configurations & Multimeter Controls Consolidation (`pandora-gui`)**:
+  - Moved multimeter-specific additional controls (including Datron 1281 Advanced Controls) into **Setup & Settings -> Reference Measurement & Bus Timing** using a consistent layout across all supported DMM models.
+  - Moved **MIL 6010B DCC Resistance Bridge** connection settings into **Bench Connection -> Optional Configurations** alongside Fluke 5790A/B, renamed the section title to **Optional Configurations**, and moved active 6010B measurement parameters into **Setup & Settings -> Reference Measurement & Bus Timing** controlled by the main Start/Stop/Pause workflow.
+  - Consolidated MIL 6010B Measurement Count (`M`) and **Samples to Acquire** into a single control so both always stay synchronized.
+
+### Fixed
+- **MIL 6010B Measurement Command Guard Refusal (`pandora-transport`, `pandora-core`)**:
+  - Fixed `M<count>` (e.g. `M64`) being erroneously rejected by the Datron R2D2 calibrator command guard during MIL 6010B bridge runs, and removed the spurious `3458A` prefix from MIL 6010B bus log targets.
+- **VXI-11 GPIB Bus Scanner `read_stb` 15-Second Timeout (`pandora-transport`)**:
+  - Fixed `Vxi11Session::read_stb` ignoring the session's configured timeout and hardcoding a 15-second `io_timeout` (18-second RPC timeout), which caused empty GPIB addresses to stall for ~15 seconds each during E5810A VXI-11 scans. `read_stb` now honors the session timeout so per-PAD bus scans complete within the configured <= 2-second window.
+- **Test Points Editor Resistance Range Dropdown Revert (`pandora-gui`, `pandora-instruments`)**:
+  - Fixed selecting a resistance range in the Test Points Editor reverting to the previous range value, and added `R0` (`0 Ω`) range label mapping.
+- **Top-Right Multimeter Status Bezel Clipping (`pandora-gui`)**:
+  - Fixed vertical overflow in the top-right meter status window across all DMMs/detectors by tightening statistic row heights and layout allocation so function, settings, range, uncertainty, spec, and burst statistics fit cleanly without clipping.
+
 ## [0.7.29] - 2026-12-29
 
 ### Fixed

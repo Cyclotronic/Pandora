@@ -4,10 +4,9 @@
 use crate::panels::{
     ac_flatness::AcFlatnessPanel, cal72_analyzer_ui::compute_deep_for_slot,
     cal72_monitor::Cal72MonitorPanel, calcheck_service::CalCheckAndLinearityWorkspace,
-    config_modal::ConfigModal, connection::ConnectionPanel, dcc_bridge::DccBridgePanel,
-    gpib_monitor::GpibMonitor, header::HeaderPanel, modals::Modals,
-    options_drawer::OptionsDrawerPanel, plots::PlotsPanel, results::ResultsPanel,
-    sequencer::SequencerPanel, vault::VaultPanel,
+    config_modal::ConfigModal, connection::ConnectionPanel, gpib_monitor::GpibMonitor,
+    header::HeaderPanel, modals::Modals, options_drawer::OptionsDrawerPanel, plots::PlotsPanel,
+    results::ResultsPanel, sequencer::SequencerPanel, vault::VaultPanel,
 };
 use crate::presets::{
     LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
@@ -605,6 +604,7 @@ pub struct Cal5700App {
     pub fn_acv: bool,
     pub fn_ohm: bool,
     pub fn_ohm_2w: bool,
+    pub fn_ohm_dcc: bool,
     pub fn_dci: bool,
     pub fn_aci: bool,
     pub shunt_enabled: bool,
@@ -1027,6 +1027,7 @@ impl Cal5700App {
             self.fn_aci = false;
             self.fn_ohm = self.config.meter_3458a_enabled;
             self.fn_ohm_2w = false;
+            self.fn_ohm_dcc = false;
         }
         if self.config.operation_mode.writes_nvm() {
             self.config.operation_mode = OperationMode::BasicCalibration;
@@ -1449,6 +1450,7 @@ impl Cal5700App {
             fn_acv: false,
             fn_ohm: true,
             fn_ohm_2w: false,
+            fn_ohm_dcc: false,
             fn_dci: false,
             fn_aci: false,
             shunt_enabled: false,
@@ -2264,6 +2266,7 @@ impl Cal5700App {
             fn_acv: self.fn_acv,
             fn_ohm: self.fn_ohm,
             fn_ohm_2w: self.fn_ohm_2w,
+            fn_ohm_dcc: self.fn_ohm_dcc,
             fn_dci: self.fn_dci,
             fn_aci: self.fn_aci,
             nplc: self.config.nplc,
@@ -2419,6 +2422,10 @@ impl Cal5700App {
                 .enabled_functions
                 .iter()
                 .any(|f| f.eq_ignore_ascii_case("OHM2W"));
+            self.fn_ohm_dcc = mcp_cfg
+                .enabled_functions
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case("OHM-DCC"));
             self.fn_dci = mcp_cfg
                 .enabled_functions
                 .iter()
@@ -2683,6 +2690,7 @@ impl Cal5700App {
             self.fn_acv = snap.fn_acv;
             self.fn_ohm = snap.fn_ohm;
             self.fn_ohm_2w = snap.fn_ohm_2w;
+            self.fn_ohm_dcc = snap.fn_ohm_dcc;
             self.fn_dci = snap.fn_dci;
             self.fn_aci = snap.fn_aci;
             self.config.nplc = crate::limits::bound_nplc(snap.nplc);
@@ -3200,6 +3208,7 @@ impl Cal5700App {
             fn_acv: self.fn_acv,
             fn_ohm: self.fn_ohm,
             fn_ohm_2w: self.fn_ohm_2w,
+            fn_ohm_dcc: self.fn_ohm_dcc,
             fn_dci: self.fn_dci,
             fn_aci: self.fn_aci,
             use_5790a_for_acv: self.config.use_5790a_for_acv,
@@ -3246,6 +3255,7 @@ impl Cal5700App {
             self.fn_acv = p.fn_acv;
             self.fn_ohm = p.fn_ohm;
             self.fn_ohm_2w = p.fn_ohm_2w;
+            self.fn_ohm_dcc = p.fn_ohm_dcc;
             self.fn_dci = p.fn_dci;
             self.fn_aci = p.fn_aci;
             self.config.use_5790a_for_acv = p.use_5790a_for_acv;
@@ -3377,6 +3387,9 @@ impl Cal5700App {
             self.fn_ohm = false;
             self.fn_ohm_2w = false;
         }
+        if !self.config.mil6010b_enabled {
+            self.fn_ohm_dcc = false;
+        }
         // Only populate `meter_5790a_endpoint` when 5790A is explicitly enabled in Bench Connection
         // or selected for Alternate ACV/ACI. When both HP 3458A and Fluke 5790A are disabled, keep
         // `meter_5790a_endpoint` as `None` so calibrator-only checks & backups never probe 5790A.
@@ -3384,6 +3397,16 @@ impl Cal5700App {
             || self.config.use_5790a_for_acv
             || self.config.use_5790a_for_aci)
             .then(|| self.meter_5790a_form.to_endpoint());
+        self.config.mil6010b_endpoint = self
+            .config
+            .mil6010b_enabled
+            .then(|| self.mil6010b_ep_form.to_endpoint());
+        if self.config.mil6010b_enabled {
+            pandora_core::protocol::backfill_ohm_dcc_points(
+                &mut self.config.custom_points,
+                self.config.calibrator_family.is_datron(),
+            );
+        }
         self.config.io_timeout_secs = self.config.io_timeout_secs.clamp(1, 4_294_967);
         if let Some(ref mut ms) = self.config.io_timeout_ms {
             *ms = (*ms).max(1_000);
@@ -3414,6 +3437,9 @@ impl Cal5700App {
         }
         if self.fn_ohm_2w {
             fns.push("OHM2W".to_string());
+        }
+        if self.fn_ohm_dcc && self.config.mil6010b_enabled {
+            fns.push("OHM-DCC".to_string());
         }
         if self.fn_dci {
             fns.push("DCI".to_string());
@@ -5794,7 +5820,7 @@ impl Cal5700App {
             .iter()
             .filter(|p| p.enabled)
             .count();
-        let nav_items: [(WorkspaceTab, &str, Option<String>); 12] = [
+        let nav_items: [(WorkspaceTab, &str, Option<String>); 11] = [
             (
                 WorkspaceTab::Connect,
                 "Bench Connection",
@@ -5872,17 +5898,6 @@ impl Cal5700App {
                 } else {
                     format!("{} S/N", self.deep_cal_analyzer.discovered_stores.len())
                 }),
-            ),
-            (
-                WorkspaceTab::DccBridge,
-                "DCC Bridge (6010B)",
-                if self.mil6010b_running {
-                    Some("RUN".to_string())
-                } else if !self.mil6010b_samples.is_empty() {
-                    Some(format!("{} pts", self.mil6010b_samples.len()))
-                } else {
-                    Some("DCC".to_string())
-                },
             ),
             (
                 WorkspaceTab::GpibMonitor,
@@ -6706,7 +6721,10 @@ impl Cal5700App {
                                     &active_serial,
                                 );
                             }
-                            WorkspaceTab::DccBridge => DccBridgePanel::show(self, ui, &pal),
+                            WorkspaceTab::DccBridge => {
+                                self.active_workspace = WorkspaceTab::Workflow;
+                                SequencerPanel::show_calibration_settings(self, ui, &pal);
+                            }
                             WorkspaceTab::GpibMonitor => GpibMonitor::show(self, ui, &pal),
                         }
                     }

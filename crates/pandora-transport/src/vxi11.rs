@@ -2023,6 +2023,7 @@ pub struct Vxi11Session {
     monitor: BusMonitor,
     core: Vxi11LinkCore,
     io_options: Vxi11IoOptions,
+    stb_timeout: Duration,
     last_partial_read: Option<Vxi11PartialRead>,
     last_partial_write: Option<Vxi11PartialWrite>,
     post_timeout_mav_guard_until: Option<Instant>,
@@ -2232,6 +2233,7 @@ impl Vxi11Session {
             monitor,
             core,
             io_options,
+            stb_timeout: connect_timeout.clamp(Duration::from_millis(150), Duration::from_secs(15)),
             last_partial_read: None,
             last_partial_write: None,
             post_timeout_mav_guard_until: None,
@@ -3039,18 +3041,17 @@ impl GpibSession for Vxi11Session {
         args.extend_from_slice(&self.core.lid.to_be_bytes());
         args.extend_from_slice(&0u32.to_be_bytes()); // flags
         args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
-        let stb_io_ms = 15_000u32;
+        let stb_tmo = self.stb_timeout;
+        let stb_io_ms = stb_tmo.as_millis().clamp(150, 15_000) as u32;
         args.extend_from_slice(&stb_io_ms.to_be_bytes()); // io_timeout
+        let rpc_tmo = stb_tmo + Duration::from_millis(500);
 
-        let reply = match self
-            .core
-            .rpc_call(DEVICE_READSTB, &args, Duration::from_secs(18))
-        {
+        let reply = match self.core.rpc_call(DEVICE_READSTB, &args, rpc_tmo) {
             Ok(r) => r,
             Err(TransportError::Timeout(_)) => {
                 self.desync_suspected = true;
                 self.emit(BusDirection::Error, "read_stb", start.elapsed());
-                return Err(TransportError::Timeout(Duration::from_secs(15)));
+                return Err(TransportError::Timeout(stb_tmo));
             }
             Err(e) => {
                 self.desync_suspected = true;
@@ -3071,7 +3072,7 @@ impl GpibSession for Vxi11Session {
             if code == Vxi11ErrorCode::IoTimeout {
                 self.desync_suspected = true;
                 self.emit(BusDirection::Error, "read_stb", start.elapsed());
-                return Err(TransportError::Timeout(Duration::from_secs(15)));
+                return Err(TransportError::Timeout(stb_tmo));
             }
             self.emit(BusDirection::Error, "read_stb", start.elapsed());
             return Err(TransportError::Vxi11 {

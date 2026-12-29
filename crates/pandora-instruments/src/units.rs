@@ -282,7 +282,8 @@ pub fn human_datron_range_label(func: CalFunction, r_code: &str) -> String {
         },
         CalFunction::Resistance2W | CalFunction::Resistance4W => match r_code {
             // Standard Datron 4708 / 4808 R2..R9 resistance range table (matches F4R2..F4R9
-            // and DatronResistanceRangeBase::R2ToR9).
+            // and DatronResistanceRangeBase::R2ToR9), plus R0 for 0 Ω Short.
+            "R0" => Some("0 Ω"),
             "R2" => Some("10 Ω"),
             "R3" => Some("100 Ω"),
             "R4" => Some("1 kΩ"),

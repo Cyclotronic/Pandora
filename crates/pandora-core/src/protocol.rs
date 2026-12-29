@@ -2688,6 +2688,9 @@ pub struct RunConfiguration {
     /// External Precision Low-Voltage Divider profile (Keithley Model 262 or Custom/DIY, < 100 mV Extended Calibration Mode).
     #[serde(default)]
     pub precision_divider: crate::divider::PrecisionDividerProfile,
+    /// Enable MIL 6010B Direct Current Comparator (DCC) Resistance Bridge (Bench Connection -> Optional Configurations).
+    #[serde(default)]
+    pub mil6010b_enabled: bool,
     /// Optional Measurements International Model 6010B DCC Resistance Bridge endpoint.
     #[serde(default)]
     pub mil6010b_endpoint: Option<EndpointConfig>,
@@ -2731,6 +2734,11 @@ impl RunConfiguration {
         }
         if let Some(ref ep5790) = self.meter_5790a_endpoint {
             active.push(("AC Transfer Standard (Fluke 5790A)", ep5790));
+        }
+        if self.mil6010b_enabled {
+            if let Some(ref ep6010) = self.mil6010b_endpoint {
+                active.push(("DCC Resistance Bridge (MIL 6010B)", ep6010));
+            }
         }
         pandora_transport::detect_duplicate_endpoints(active)
     }
@@ -2890,6 +2898,7 @@ impl Default for RunConfiguration {
             siglent_sdm3065x_autozero: true,
             siglent_sdm3065x_high_z_10g: false,
             precision_divider: crate::divider::PrecisionDividerProfile::keithley_262_preset(),
+            mil6010b_enabled: false,
             mil6010b_endpoint: None,
             mil6010b_config: pandora_instruments::Mil6010bConfig::default(),
             mil6010b_in_main_sequencer: false,
@@ -6011,6 +6020,68 @@ pub fn default_editable_points_for_datron_profile(
     )
 }
 
+/// Builds the default `OHM-DCC` (Alternate 4-Wire Resistance via MIL 6010B DCC Bridge)
+/// calibration test points covering `1 Ω ..= 19 kΩ` without short (`0 Ω`).
+pub fn default_editable_points_for_ohm_dcc(is_datron: bool) -> Vec<EditableTestPoint> {
+    let items: &[(&str, f64)] = if is_datron {
+        &[
+            ("R2", 10.0),
+            ("R3", 100.0),
+            ("R4", 1_000.0),
+            ("R5", 10_000.0),
+        ]
+    } else {
+        &[
+            ("OHM1", 1.0),
+            ("OHM1.9", 1.9),
+            ("OHM10", 10.0),
+            ("OHM19", 19.0),
+            ("OHM100", 100.0),
+            ("OHM190", 190.0),
+            ("OHM1K", 1_000.0),
+            ("OHM1.9K", 1_900.0),
+            ("OHM10K", 10_000.0),
+            ("OHM19K", 19_000.0),
+        ]
+    };
+    items
+        .iter()
+        .map(|&(range_token, value)| EditableTestPoint {
+            enabled: true,
+            function: "OHM-DCC".to_string(),
+            range_token: range_token.to_string(),
+            value,
+            unit: "OHM".to_string(),
+            freq_hz: 0.0,
+            range_lock_from: None,
+            custom_ref_uncert_ppm: None,
+            dmm_range_override: None,
+            samples_override: None,
+            reject_override: None,
+            nplc_override: None,
+            aper_override: None,
+            soak_delay_secs: None,
+            detector_override: PointDetectorChoice::Mil6010bDcc,
+            max_retries: default_point_retries(),
+            gate_before: None,
+            wiring_group: None,
+            parallel_triggers: Vec::new(),
+            sense_mode: SenseModeChoice::FourWire,
+            mil6010b_override: None,
+        })
+        .collect()
+}
+
+/// Appends default `OHM-DCC` (1 Ω .. 19 kΩ, no short) test points to `points` if none are present.
+pub fn backfill_ohm_dcc_points(points: &mut Vec<EditableTestPoint>, is_datron: bool) {
+    if !points
+        .iter()
+        .any(|p| p.function.eq_ignore_ascii_case("OHM-DCC"))
+    {
+        points.extend(default_editable_points_for_ohm_dcc(is_datron));
+    }
+}
+
 /// Expands resistance zero-ohm (`0 Ω`) test points so every resistance function present in
 /// `points` (`OHM` / `OHM4W` and `OHM2W` / `RES2W`) tests `0 Ω` on ALL available resistance
 /// ranges of `dmm`, for any supported calibrator and DMM model.
@@ -9126,5 +9197,33 @@ mod tests {
         let unsupported = simulate_adjustment_plan(&cfg);
         assert_eq!(unsupported.len(), 1);
         assert!(unsupported[0].title.contains("Fluke 8508A"));
+    }
+
+    #[test]
+    fn ohm_dcc_default_points_cover_1_ohm_to_19_kohm_without_short() {
+        let fluke_pts = default_editable_points_for_ohm_dcc(false);
+        assert_eq!(fluke_pts.len(), 10);
+        assert_eq!(fluke_pts.first().unwrap().value, 1.0);
+        assert_eq!(fluke_pts.last().unwrap().value, 19_000.0);
+        for p in &fluke_pts {
+            assert_eq!(p.function, "OHM-DCC");
+            assert_eq!(p.unit, "OHM");
+            assert!(p.value >= 1.0 && p.value <= 19_000.0);
+            assert_eq!(p.detector_override, PointDetectorChoice::Mil6010bDcc);
+            assert_eq!(p.sense_mode, SenseModeChoice::FourWire);
+        }
+
+        let datron_pts = default_editable_points_for_ohm_dcc(true);
+        assert_eq!(datron_pts.len(), 4);
+        assert_eq!(datron_pts[0].range_token, "R2");
+        assert_eq!(datron_pts[0].value, 10.0);
+        assert_eq!(datron_pts[3].range_token, "R5");
+        assert_eq!(datron_pts[3].value, 10_000.0);
+
+        let mut combined = Vec::new();
+        backfill_ohm_dcc_points(&mut combined, false);
+        assert_eq!(combined.len(), 10);
+        backfill_ohm_dcc_points(&mut combined, false);
+        assert_eq!(combined.len(), 10, "backfill must be idempotent");
     }
 }

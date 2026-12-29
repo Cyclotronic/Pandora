@@ -80,6 +80,8 @@ pub struct SavedWorkflowPreset {
     pub fn_ohm: bool,
     #[serde(default)]
     pub fn_ohm_2w: bool,
+    #[serde(default)]
+    pub fn_ohm_dcc: bool,
     pub fn_dci: bool,
     pub fn_aci: bool,
     #[serde(default)]
@@ -200,6 +202,8 @@ pub struct LastSessionSnapshot {
     pub fn_ohm: bool,
     #[serde(default)]
     pub fn_ohm_2w: bool,
+    #[serde(default)]
+    pub fn_ohm_dcc: bool,
     pub fn_dci: bool,
     pub fn_aci: bool,
     pub nplc: f64,
@@ -938,6 +942,7 @@ mod tests {
             fn_acv: false,
             fn_ohm: false,
             fn_ohm_2w: false,
+            fn_ohm_dcc: false,
             fn_dci: false,
             fn_aci: false,
             use_5790a_for_acv: false,

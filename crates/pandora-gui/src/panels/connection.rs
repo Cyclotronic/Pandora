@@ -1044,17 +1044,7 @@ impl ConnectionPanel {
                             }
                         };
                         let mut dmm_switched_to: Option<pandora_core::PrimaryReferenceDmm> = None;
-                        let mut d1281_ctrl_changed = false;
                         let prev_dmm = app.config.primary_dmm;
-                        let show_d1281_inline = is_1281 && app.config.meter_3458a_enabled;
-                        let d1281_input_term = &mut app.config.datron1281_input_terminal;
-                        let d1281_resl = &mut app.config.datron1281_resolution;
-                        let d1281_acv_hires = &mut app.config.datron1281_acv_hires;
-                        let d1281_acv_coup = &mut app.config.datron1281_acv_coupling;
-                        let d1281_acv_filt = &mut app.config.datron1281_acv_filter;
-                        let d1281_true_ohms = &mut app.config.datron1281_true_ohms;
-                        let d1281_guard = &mut app.config.datron1281_guard_mode;
-                        let d1281_selfcorr = &mut app.config.datron1281_selfcorr;
                         let (dmm_changed, dmm_h) = Self::show_endpoint_card_with_extras(
                             ui,
                             pal,
@@ -1174,128 +1164,9 @@ impl ConnectionPanel {
                                     }
                                 });
                             },
-                            |ui| {
-                                if show_d1281_inline {
-                                    ui.add_space(8.0);
-                                    ui.separator();
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new("Datron 1281 Advanced Controls")
-                                            .strong()
-                                            .size(12.2),
-                                    );
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label("Input / Ratio:");
-                                        crate::theme::combo_box("d1281_input_term")
-                                            .selected_text(d1281_input_term.label())
-                                            .width(145.0)
-                                            .show_ui(ui, |ui| {
-                                                for term in
-                                                    pandora_instruments::Datron1281InputTerminal::ALL
-                                                {
-                                                    if ui
-                                                        .selectable_value(
-                                                            d1281_input_term,
-                                                            term,
-                                                            term.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        d1281_ctrl_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        ui.label("Resolution:");
-                                        crate::theme::combo_box("d1281_resl")
-                                            .selected_text(d1281_resl.short_label())
-                                            .width(72.0)
-                                            .show_ui(ui, |ui| {
-                                                for res in
-                                                    pandora_instruments::Datron1281Resolution::ALL
-                                                {
-                                                    if ui
-                                                        .selectable_value(
-                                                            d1281_resl,
-                                                            res,
-                                                            res.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        d1281_ctrl_changed = true;
-                                                    }
-                                                }
-                                            });
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui
-                                            .checkbox(
-                                                d1281_acv_hires,
-                                                "High-Res ACV (6½d, FAST_OFF)",
-                                            )
-                                            .changed()
-                                        {
-                                            d1281_ctrl_changed = true;
-                                        }
-                                        crate::theme::combo_box("d1281_ac_coup")
-                                            .selected_text(d1281_acv_coup.command_token())
-                                            .width(72.0)
-                                            .show_ui(ui, |ui| {
-                                                for c in pandora_instruments::Datron1281Coupling::ALL
-                                                {
-                                                    if ui
-                                                        .selectable_value(
-                                                            d1281_acv_coup,
-                                                            c,
-                                                            c.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        d1281_ctrl_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        crate::theme::combo_box("d1281_ac_filt")
-                                            .selected_text(d1281_acv_filt.label())
-                                            .width(120.0)
-                                            .show_ui(ui, |ui| {
-                                                for f in
-                                                    pandora_instruments::Datron1281AcFilterBand::ALL
-                                                {
-                                                    if ui
-                                                        .selectable_value(
-                                                            d1281_acv_filt,
-                                                            f,
-                                                            f.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        d1281_ctrl_changed = true;
-                                                    }
-                                                }
-                                            });
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui.checkbox(d1281_true_ohms, "True-Ohms").changed() {
-                                            d1281_ctrl_changed = true;
-                                        }
-                                        let mut ext_grd = *d1281_guard
-                                            == pandora_instruments::Datron1281GuardMode::External;
-                                        if ui.checkbox(&mut ext_grd, "Ext Guard").changed() {
-                                            *d1281_guard = if ext_grd {
-                                                pandora_instruments::Datron1281GuardMode::External
-                                            } else {
-                                                pandora_instruments::Datron1281GuardMode::Internal
-                                            };
-                                            d1281_ctrl_changed = true;
-                                        }
-                                        if ui.checkbox(d1281_selfcorr, "SelfCorr").changed() {
-                                            d1281_ctrl_changed = true;
-                                        }
-                                    });
-                                }
-                            },
+                            |_| {},
                         );
-                        meta_changed |= dmm_changed || d1281_ctrl_changed;
+                        meta_changed |= dmm_changed;
                         right_card_h = dmm_h;
                         if let Some(new_dmm) = dmm_switched_to {
                             app.config.primary_dmm = new_dmm;
@@ -1374,1028 +1245,6 @@ impl ConnectionPanel {
                                         pandora_core::uncertainty_budget::ReferenceInstrumentKind::Hp3458A;
                                 }
                             }
-                        }
-                        if is_1271 && app.config.meter_3458a_enabled {
-                            ui.add_space(4.0);
-                            egui::Frame::group(ui.style())
-                                .fill(pal.card_bg)
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("Datron 1271 Advanced Controls")
-                                            .strong()
-                                            .size(12.0),
-                                    );
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label("Input Terminals:");
-                                        crate::theme::combo_box("d1271_input_term")
-                                            .selected_text(
-                                                app.config.datron1271_input_terminal.label(),
-                                            )
-                                            .width(135.0)
-                                            .show_ui(ui, |ui| {
-                                                for term in pandora_instruments::Datron1271InputTerminal::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.datron1271_input_terminal,
-                                                            term,
-                                                            term.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        ui.label("Resolution:");
-                                        crate::theme::combo_box("d1271_resl")
-                                            .selected_text(
-                                                app.config.datron1271_resolution.short_label(),
-                                            )
-                                            .width(72.0)
-                                            .show_ui(ui, |ui| {
-                                                for res in pandora_instruments::Datron1271Resolution::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.datron1271_resolution,
-                                                            res,
-                                                            res.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.datron1271_acv_hires,
-                                                "High-Res ACV (6½d, FAST_OFF)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        crate::theme::combo_box("d1271_ac_coup")
-                                            .selected_text(
-                                                app.config.datron1271_acv_coupling.command_token(),
-                                            )
-                                            .width(72.0)
-                                            .show_ui(ui, |ui| {
-                                                for c in pandora_instruments::Datron1271Coupling::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.datron1271_acv_coupling,
-                                                            c,
-                                                            c.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        crate::theme::combo_box("d1271_ac_filt")
-                                            .selected_text(app.config.datron1271_acv_filter.label())
-                                            .width(120.0)
-                                            .show_ui(ui, |ui| {
-                                                for f in pandora_instruments::Datron1271AcFilterBand::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.datron1271_acv_filter,
-                                                            f,
-                                                            f.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.datron1271_true_ohms,
-                                                "True-Ohms",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        let mut ext_grd = app.config.datron1271_guard_mode
-                                            == pandora_instruments::Datron1271GuardMode::External;
-                                        if ui.checkbox(&mut ext_grd, "Ext Guard").changed() {
-                                            app.config.datron1271_guard_mode = if ext_grd {
-                                                pandora_instruments::Datron1271GuardMode::External
-                                            } else {
-                                                pandora_instruments::Datron1271GuardMode::Internal
-                                            };
-                                            meta_changed = true;
-                                        }
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.datron1271_selfcorr,
-                                                "SelfCorr",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                    });
-                                });
-                        }
-                        if is_4950 && app.config.meter_3458a_enabled {
-                            ui.add_space(4.0);
-                            egui::Frame::group(ui.style())
-                                .fill(pal.card_bg)
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("Datron 4950 Transfer Standard Controls")
-                                            .strong()
-                                            .size(12.0),
-                                    );
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(RichText::new("Input:").size(11.0));
-                                        crate::theme::combo_box("d4950_input_term")
-                                            .selected_text(
-                                                app.config.datron4950_input_terminal.label(),
-                                            )
-                                            .width(120.0)
-                                            .show_ui(ui, |ui| {
-                                                for term in
-                                                    pandora_instruments::Datron4950InputTerminal::ALL
-                                                {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app
-                                                                .config
-                                                                .datron4950_input_terminal,
-                                                            term,
-                                                            term.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        ui.label(RichText::new("Res:").size(11.0));
-                                        crate::theme::combo_box("d4950_res")
-                                            .selected_text(
-                                                app.config.datron4950_resolution.short_label(),
-                                            )
-                                            .width(58.0)
-                                            .show_ui(ui, |ui| {
-                                                for res in
-                                                    pandora_instruments::Datron4950Resolution::ALL
-                                                {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.datron4950_resolution,
-                                                            res,
-                                                            res.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.datron4950_acv_hires,
-                                                "High-Res ACV (6½d)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        crate::theme::combo_box("d4950_ac_coup")
-                                            .selected_text(
-                                                app.config.datron4950_acv_coupling.command_token(),
-                                            )
-                                            .width(72.0)
-                                            .show_ui(ui, |ui| {
-                                                for c in
-                                                    pandora_instruments::Datron4950Coupling::ALL
-                                                {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.datron4950_acv_coupling,
-                                                            c,
-                                                            c.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        crate::theme::combo_box("d4950_ac_filt")
-                                            .selected_text(app.config.datron4950_acv_filter.label())
-                                            .width(120.0)
-                                            .show_ui(ui, |ui| {
-                                                for f in
-                                                    pandora_instruments::Datron4950AcFilterBand::ALL
-                                                {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.datron4950_acv_filter,
-                                                            f,
-                                                            f.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.datron4950_true_ohms,
-                                                "True-Ohms",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.datron4950_shunt_4953,
-                                                "4953 10A Shunt",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.datron4950_selfcorr,
-                                                "SelfCorr",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        let mut ext_grd = app.config.datron4950_guard_mode
-                                            == pandora_instruments::Datron4950GuardMode::External;
-                                        if ui.checkbox(&mut ext_grd, "Ext Guard").changed() {
-                                            app.config.datron4950_guard_mode = if ext_grd {
-                                                pandora_instruments::Datron4950GuardMode::External
-                                            } else {
-                                                pandora_instruments::Datron4950GuardMode::Internal
-                                            };
-                                            meta_changed = true;
-                                        }
-                                    });
-                                });
-                        }
-                        if is_8508a && app.config.meter_3458a_enabled {
-                            ui.add_space(4.0);
-                            egui::Frame::group(ui.style())
-                                .fill(pal.card_bg)
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("Fluke 8508A Advanced Controls")
-                                            .strong()
-                                            .size(12.0),
-                                    );
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label("Input Routing:");
-                                        crate::theme::combo_box("f8508a_input_term")
-                                            .selected_text(
-                                                app.config.fluke8508a_input_terminal.label(),
-                                            )
-                                            .width(165.0)
-                                            .show_ui(ui, |ui| {
-                                                for term in pandora_instruments::Fluke8508aInputTerminal::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.fluke8508a_input_terminal,
-                                                            term,
-                                                            term.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        ui.label("Resolution:");
-                                        crate::theme::combo_box("f8508a_resl")
-                                            .selected_text(
-                                                app.config.fluke8508a_resolution.short_label(),
-                                            )
-                                            .width(72.0)
-                                            .show_ui(ui, |ui| {
-                                                for res in pandora_instruments::Fluke8508aResolution::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.fluke8508a_resolution,
-                                                            res,
-                                                            res.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.fluke8508a_acv_hires,
-                                                "High-Res ACV (6½d, FAST_OFF)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        crate::theme::combo_box("f8508a_ac_coup")
-                                            .selected_text(
-                                                app.config.fluke8508a_acv_coupling.command_token(),
-                                            )
-                                            .width(72.0)
-                                            .show_ui(ui, |ui| {
-                                                for c in pandora_instruments::Fluke8508aCoupling::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.fluke8508a_acv_coupling,
-                                                            c,
-                                                            c.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        crate::theme::combo_box("f8508a_ac_filt")
-                                            .selected_text(app.config.fluke8508a_acv_filter.label())
-                                            .width(120.0)
-                                            .show_ui(ui, |ui| {
-                                                for f in pandora_instruments::Fluke8508aAcFilterBand::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.fluke8508a_acv_filter,
-                                                            f,
-                                                            f.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.fluke8508a_true_ohms,
-                                                "True-Ohms",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        let mut ext_grd = app.config.fluke8508a_guard_mode
-                                            == pandora_instruments::Fluke8508aGuardMode::External;
-                                        if ui.checkbox(&mut ext_grd, "Ext Guard").changed() {
-                                            app.config.fluke8508a_guard_mode = if ext_grd {
-                                                pandora_instruments::Fluke8508aGuardMode::External
-                                            } else {
-                                                pandora_instruments::Fluke8508aGuardMode::Internal
-                                            };
-                                            meta_changed = true;
-                                        }
-                                    });
-                                });
-                        }
-                        if is_2001 && app.config.meter_3458a_enabled {
-                            ui.add_space(4.0);
-                            egui::Frame::group(ui.style())
-                                .fill(pal.card_bg)
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    let b_fw_unlocked = app
-                                        .meter_2001_state
-                                        .as_ref()
-                                        .map(|s| s.preamp_1801_firmware_supported)
-                                        .unwrap_or(false);
-                                    ui.label(
-                                        RichText::new("Keithley 2001 & Model 1801 Preamp Controls")
-                                            .strong()
-                                            .size(12.0),
-                                    );
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label("NPLC:");
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut app.config.keithley2001_nplc)
-                                                    .range(0.01..=10.0)
-                                                    .speed(0.1)
-                                                    .max_decimals(2),
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.keithley2001_ocomp,
-                                                "OCOMP (<= 20 kOhm)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.add_enabled_ui(b_fw_unlocked, |ui| {
-                                            if ui
-                                                .checkbox(
-                                                    &mut app.config.keithley2001_preamp_1801,
-                                                    "Model 1801 Preamp",
-                                                )
-                                                .changed()
-                                            {
-                                                meta_changed = true;
-                                            }
-                                            crate::theme::combo_box("k1801_filt")
-                                                .selected_text(
-                                                    app.config.keithley2001_preamp_filter.label(),
-                                                )
-                                                .width(125.0)
-                                                .show_ui(ui, |ui| {
-                                                    for spd in
-                                                        pandora_instruments::Keithley1801FilterSpeed::ALL
-                                                    {
-                                                        if ui
-                                                            .selectable_value(
-                                                                &mut app.config.keithley2001_preamp_filter,
-                                                                spd,
-                                                                spd.label(),
-                                                            )
-                                                            .changed()
-                                                        {
-                                                            meta_changed = true;
-                                                        }
-                                                    }
-                                                });
-                                        });
-                                        let fw_note = match app.meter_2001_state.as_ref() {
-                                            Some(s) if s.preamp_1801_firmware_supported => format!(
-                                                "Unlocked (FW {})",
-                                                s.identity.firmware_display_str()
-                                            ),
-                                            Some(s) => format!(
-                                                "Locked: FW {} (B-series required)",
-                                                s.identity.firmware_display_str()
-                                            ),
-                                            None => "Connect B-series FW to unlock 1801".to_string(),
-                                        };
-                                        ui.label(
-                                            RichText::new(fw_note).size(11.0).color(pal.text_muted),
-                                        );
-                                    });
-                                });
-                        }
-                        if is_34420a && app.config.meter_3458a_enabled {
-                            ui.add_space(4.0);
-                            egui::Frame::group(ui.style())
-                                .fill(pal.card_bg)
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("HP / Agilent 34420A Nanovoltmeter Controls")
-                                            .strong()
-                                            .size(12.0),
-                                    );
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label("Channel / Mode:");
-                                        crate::theme::combo_box("hp34420a_func")
-                                            .selected_text(app.config.hp34420a_function.label())
-                                            .width(180.0)
-                                            .show_ui(ui, |ui| {
-                                                for func in pandora_instruments::Hp34420aFunction::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.hp34420a_function,
-                                                            func,
-                                                            func.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        ui.label("NPLC:");
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut app.config.hp34420a_nplc)
-                                                    .range(0.02..=200.0)
-                                                    .speed(0.5),
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.hp34420a_filter_enabled,
-                                                "Input Filter",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        if app.config.hp34420a_filter_enabled {
-                                            crate::theme::combo_box("hp34420a_filt_type")
-                                                .selected_text(
-                                                    app.config.hp34420a_filter_type.label(),
-                                                )
-                                                .width(120.0)
-                                                .show_ui(ui, |ui| {
-                                                    for ft in [
-                                                        pandora_instruments::Hp34420aFilterType::Analog,
-                                                        pandora_instruments::Hp34420aFilterType::Digital,
-                                                        pandora_instruments::Hp34420aFilterType::Both,
-                                                    ] {
-                                                        if ui
-                                                            .selectable_value(
-                                                                &mut app.config.hp34420a_filter_type,
-                                                                ft,
-                                                                ft.label(),
-                                                            )
-                                                            .changed()
-                                                        {
-                                                            meta_changed = true;
-                                                        }
-                                                    }
-                                                });
-                                        }
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.hp34420a_zero_null_enabled,
-                                                "Zero-Point Null",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.hp34420a_polarity_reversal,
-                                                "Thermal EMF Reversal (±V)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                    });
-                                });
-                        }
-                        if is_182 && app.config.meter_3458a_enabled {
-                            ui.add_space(4.0);
-                            egui::Frame::group(ui.style())
-                                .fill(pal.card_bg)
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("Keithley 182 / 182-M Nanovoltmeter Controls")
-                                            .strong()
-                                            .size(12.0),
-                                    );
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label("Resolution:");
-                                        crate::theme::combo_box("k182_res")
-                                            .selected_text(app.config.keithley182_resolution.label())
-                                            .width(125.0)
-                                            .show_ui(ui, |ui| {
-                                                for res in pandora_instruments::Keithley182Resolution::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.keithley182_resolution,
-                                                            res,
-                                                            res.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        ui.label("Integration:");
-                                        crate::theme::combo_box("k182_speed")
-                                            .selected_text(
-                                                app.config.keithley182_integration_rate.label(),
-                                            )
-                                            .width(150.0)
-                                            .show_ui(ui, |ui| {
-                                                for rate in pandora_instruments::Keithley182IntegrationRate::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.keithley182_integration_rate,
-                                                            rate,
-                                                            rate.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        ui.label("Digital Filter:");
-                                        crate::theme::combo_box("k182_dfilt")
-                                            .selected_text(
-                                                app.config.keithley182_digital_filter.label(),
-                                            )
-                                            .width(110.0)
-                                            .show_ui(ui, |ui| {
-                                                for df in pandora_instruments::Keithley182DigitalFilter::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.keithley182_digital_filter,
-                                                            df,
-                                                            df.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.keithley182_analog_filter,
-                                                "Analog Filter (O1)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.keithley182_rel_enabled,
-                                                "Zero-Point Null (REL / Z1)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.keithley182_polarity_reversal,
-                                                "Thermal EMF Reversal (±V)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                    });
-                                });
-                        }
-                        if is_2182 && app.config.meter_3458a_enabled {
-                            ui.add_space(4.0);
-                            egui::Frame::group(ui.style())
-                                .fill(pal.card_bg)
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("Keithley 2182 / 2182A Nanovoltmeter Controls")
-                                            .strong()
-                                            .size(12.0),
-                                    );
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label("Channel:");
-                                        crate::theme::combo_box("k2182_ch")
-                                            .selected_text(app.config.keithley2182_channel.label())
-                                            .width(155.0)
-                                            .show_ui(ui, |ui| {
-                                                for ch in [
-                                                    pandora_instruments::Keithley2182Channel::Ch1,
-                                                    pandora_instruments::Keithley2182Channel::Ch2,
-                                                ] {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.keithley2182_channel,
-                                                            ch,
-                                                            ch.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.keithley2182_analog_filter,
-                                                "Analog Filter (LPAS)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.keithley2182_digital_filter,
-                                                "Digital Filter (DFIL)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.keithley2182_rel_enabled,
-                                                "Zero-Point Null (REL)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.keithley2182_polarity_reversal,
-                                                "Thermal EMF Reversal (±V)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                    });
-                                });
-                        }
-                        if app.config.meter_3458a_enabled && is_sdm3065x {
-                            ui.add_space(4.0);
-                            egui::Frame::group(ui.style())
-                                .fill(pal.card_bg)
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("Siglent SDM3065X SCPI Controls")
-                                            .strong()
-                                            .size(12.0),
-                                    );
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label("NPLC:");
-                                        crate::theme::combo_box("sdm3065x_nplc")
-                                            .selected_text(format!(
-                                                "{} PLC",
-                                                pandora_instruments::snap_sdm3065x_nplc(
-                                                    app.config.siglent_sdm3065x_nplc
-                                                )
-                                            ))
-                                            .width(95.0)
-                                            .show_ui(ui, |ui| {
-                                                for &nplc in
-                                                    &pandora_instruments::SDM3065X_VALID_NPLC
-                                                {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut app.config.siglent_sdm3065x_nplc,
-                                                            nplc,
-                                                            format!("{nplc} PLC"),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        meta_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.siglent_sdm3065x_autozero,
-                                                "Auto-Zero (ZERO:AUTO ON)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.siglent_sdm3065x_high_z_10g,
-                                                "High-Z >10 GΩ (200 mV / 2 V)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                    });
-                                });
-                        }
-                        if app.config.meter_3458a_enabled
-                            && (is_34420a
-                                || is_182
-                                || is_2182
-                                || app.config.precision_divider.enabled)
-                        {
-                            ui.add_space(4.0);
-                            egui::Frame::group(ui.style())
-                                .fill(pal.card_bg)
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        if ui
-                                            .checkbox(
-                                                &mut app.config.precision_divider.enabled,
-                                                "External Precision Divider (< 100 mV Extended Calibration)",
-                                            )
-                                            .changed()
-                                        {
-                                            meta_changed = true;
-                                        }
-                                        if ui.small_button("Keithley 262 Preset").clicked() {
-                                            let en = app.config.precision_divider.enabled;
-                                            app.config.precision_divider =
-                                                pandora_core::PrecisionDividerProfile::keithley_262_preset();
-                                            app.config.precision_divider.enabled = en;
-                                            meta_changed = true;
-                                        }
-                                        if ui.small_button("Custom DIY").clicked() {
-                                            let en = app.config.precision_divider.enabled;
-                                            app.config.precision_divider =
-                                                pandora_core::PrecisionDividerProfile::custom_diy_preset(
-                                                    "DIY",
-                                                    "Precision Divider",
-                                                    100.0,
-                                                    100.0,
-                                                    15.0,
-                                                    10.0,
-                                                );
-                                            app.config.precision_divider.enabled = en;
-                                            meta_changed = true;
-                                        }
-                                    });
-                                    if app.config.precision_divider.enabled {
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label("Make:");
-                                            if ui
-                                                .add(
-                                                    egui::TextEdit::singleline(
-                                                        &mut app.config.precision_divider.metadata.make,
-                                                    )
-                                                    .desired_width(80.0),
-                                                )
-                                                .changed()
-                                            {
-                                                meta_changed = true;
-                                            }
-                                            ui.label("Model:");
-                                            if ui
-                                                .add(
-                                                    egui::TextEdit::singleline(
-                                                        &mut app.config.precision_divider.metadata.model,
-                                                    )
-                                                    .desired_width(70.0),
-                                                )
-                                                .changed()
-                                            {
-                                                meta_changed = true;
-                                            }
-                                            ui.label("S/N:");
-                                            if ui
-                                                .add(
-                                                    egui::TextEdit::singleline(
-                                                        &mut app
-                                                            .config
-                                                            .precision_divider
-                                                            .metadata
-                                                            .serial_number,
-                                                    )
-                                                    .desired_width(85.0),
-                                                )
-                                                .changed()
-                                            {
-                                                meta_changed = true;
-                                            }
-                                        });
-                                        if !app.config.precision_divider.taps.is_empty() {
-                                            let idx = app
-                                                .config
-                                                .precision_divider
-                                                .selected_tap_index
-                                                .min(app.config.precision_divider.taps.len() - 1);
-                                            app.config.precision_divider.selected_tap_index = idx;
-                                            let tap_lbl =
-                                                app.config.precision_divider.taps[idx].label.clone();
-                                            ui.horizontal_wrapped(|ui| {
-                                                ui.label("Active Tap:");
-                                                crate::theme::combo_box("prec_div_tap")
-                                                    .selected_text(tap_lbl)
-                                                    .width(135.0)
-                                                    .show_ui(ui, |ui| {
-                                                        for (i, t) in app
-                                                            .config
-                                                            .precision_divider
-                                                            .taps
-                                                            .iter()
-                                                            .enumerate()
-                                                        {
-                                                            if ui
-                                                                .selectable_value(
-                                                                    &mut app
-                                                                        .config
-                                                                        .precision_divider
-                                                                        .selected_tap_index,
-                                                                    i,
-                                                                    &t.label,
-                                                                )
-                                                                .changed()
-                                                            {
-                                                                meta_changed = true;
-                                                            }
-                                                        }
-                                                    });
-                                                let tap = &mut app.config.precision_divider.taps[idx];
-                                                ui.label("K_actual:");
-                                                if ui
-                                                    .add(
-                                                        egui::DragValue::new(&mut tap.actual_ratio)
-                                                            .range(1.0..=1_000_000.0)
-                                                            .speed(0.001),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    meta_changed = true;
-                                                }
-                                                ui.label("±ppm:");
-                                                if ui
-                                                    .add(
-                                                        egui::DragValue::new(
-                                                            &mut tap.ratio_uncertainty_ppm,
-                                                        )
-                                                        .range(0.0..=10_000.0)
-                                                        .speed(0.5),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    meta_changed = true;
-                                                }
-                                            });
-                                        }
-                                        ui.horizontal_wrapped(|ui| {
-                                            if ui
-                                                .checkbox(
-                                                    &mut app
-                                                        .config
-                                                        .precision_divider
-                                                        .polarity_reversal_enabled,
-                                                    "Polarity Reversal (±V)",
-                                                )
-                                                .changed()
-                                            {
-                                                meta_changed = true;
-                                            }
-                                            if ui
-                                                .checkbox(
-                                                    &mut app
-                                                        .config
-                                                        .precision_divider
-                                                        .zero_nulling_enabled,
-                                                    "Zero-Point Nulling",
-                                                )
-                                                .changed()
-                                            {
-                                                meta_changed = true;
-                                            }
-                                            ui.label("Notes:");
-                                            if ui
-                                                .add(
-                                                    egui::TextEdit::singleline(
-                                                        &mut app
-                                                            .config
-                                                            .precision_divider
-                                                            .metadata
-                                                            .notes,
-                                                    )
-                                                    .desired_width(180.0),
-                                                )
-                                                .changed()
-                                            {
-                                                meta_changed = true;
-                                            }
-                                        });
-                                    }
-                                });
                         }
                     });
                 });
@@ -2523,7 +1372,7 @@ impl ConnectionPanel {
 
                 ui.add_space(10.0);
 
-                // 2. Chevron Collapsible Optional Configurations (Fluke 5790A/B AC Standard)
+                // 2. Chevron Collapsible Optional Configurations
                 let mut active_opt_tags = Vec::new();
                 if app.meter_5790a_enabled
                     || app.config.use_5790a_for_acv
@@ -2531,8 +1380,11 @@ impl ConnectionPanel {
                 {
                     active_opt_tags.push("5790A Enabled");
                 }
+                if app.config.mil6010b_enabled {
+                    active_opt_tags.push("MIL 6010B Enabled");
+                }
                 let opt_header = if active_opt_tags.is_empty() {
-                    "Optional Configurations (Fluke 5790A/B AC Measurement Standard)".to_string()
+                    "Optional Configurations".to_string()
                 } else {
                     format!(
                         "Optional Configurations  [{}]",
@@ -2673,6 +1525,323 @@ impl ConnectionPanel {
                                     }
                                 }
                             }
+                        }
+
+                        ui.add_space(8.0);
+                        card_frame(pal).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .checkbox(
+                                        &mut app.config.mil6010b_enabled,
+                                        RichText::new(
+                                            "MIL 6010B Direct Current Comparator (DCC) Resistance Bridge (Optional / Alternate 4W Resistance OHM-DCC)",
+                                        )
+                                        .size(15.0)
+                                        .strong(),
+                                    )
+                                    .changed()
+                                {
+                                    meta_changed = true;
+                                    if app.config.mil6010b_enabled {
+                                        pandora_core::protocol::backfill_ohm_dcc_points(
+                                            &mut app.config.custom_points,
+                                            is_datron,
+                                        );
+                                    } else {
+                                        app.fn_ohm_dcc = false;
+                                        app.config.use_mil6010b_for_ohms = false;
+                                        app.active_meter_bezel_mil6010b = false;
+                                    }
+                                }
+                            });
+                            ui.label(
+                                RichText::new(
+                                    "Enable when a physical or simulated Measurements International Model 6010B DCC bridge is attached on the bus (default GPIB PAD 15). Bridge parameters appear in Setup and settings -> Reference Measurement & Bus Timing, and OHM-DCC test points (1 Ω – 19 kΩ, no short) are exposed in the Test Points table.",
+                                )
+                                .size(12.2)
+                                .color(pal.text_muted),
+                            );
+                        });
+                        if app.config.mil6010b_enabled {
+                            ui.add_space(6.0);
+                            card_frame(pal).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new("MIL 6010B DCC Bridge Connection (Default GPIB PAD 15)")
+                                            .size(14.5)
+                                            .strong(),
+                                    );
+                                    if app.mil6010b_state.connected {
+                                        draw_pill(ui, "CONNECTED", Color32::WHITE, pal.good);
+                                    }
+                                });
+                                ui.add_space(6.0);
+
+                                let backends = [
+                                    "VISA (NI/Keysight)",
+                                    "Prologix Ethernet",
+                                    "Prologix USB",
+                                    "VXI-11 LAN (E5810A)",
+                                    "Simulated (MIL 6010B)",
+                                    "LXI Raw TCP",
+                                    "LXI VXI-11",
+                                ];
+                                let idx = app.mil6010b_ep_form.backend_idx.min(backends.len() - 1);
+                                egui::ComboBox::from_id_salt("conn_mil6010b_backend_combo")
+                                    .selected_text(backends[idx])
+                                    .width(220.0)
+                                    .show_ui(ui, |ui| {
+                                        for (i, label) in backends.iter().enumerate() {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut app.mil6010b_ep_form.backend_idx,
+                                                    i,
+                                                    *label,
+                                                )
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                                if i == 4 {
+                                                    app.mil6010b_ep_form.sim_profile =
+                                                        "mil6010b".to_string();
+                                                    app.mil6010b_ep_form.sim_pad =
+                                                        pandora_instruments::MIL6010B_DEFAULT_GPIB_PAD;
+                                                }
+                                            }
+                                        }
+                                    });
+                                ui.add_space(6.0);
+
+                                egui::Grid::new("conn_mil6010b_ep_grid")
+                                    .num_columns(2)
+                                    .spacing([10.0, 6.0])
+                                    .show(ui, |ui| match app.mil6010b_ep_form.backend_idx {
+                                        0 => {
+                                            ui.label("VISA Resource:");
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut app.mil6010b_ep_form.visa_resource,
+                                                    )
+                                                    .desired_width(210.0),
+                                                )
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                            }
+                                            ui.end_row();
+                                        }
+                                        1 => {
+                                            ui.label("Host / IP:");
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut app.mil6010b_ep_form.prologix_host,
+                                                    )
+                                                    .desired_width(170.0),
+                                                )
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                            }
+                                            ui.end_row();
+                                            ui.label("Port / GPIB PAD:");
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::DragValue::new(
+                                                            &mut app.mil6010b_ep_form.prologix_port,
+                                                        )
+                                                        .range(1..=65535),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                                ui.label("PAD:");
+                                                if ui
+                                                    .add(
+                                                        egui::DragValue::new(
+                                                            &mut app.mil6010b_ep_form.prologix_pad,
+                                                        )
+                                                        .range(0..=30),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                            });
+                                            ui.end_row();
+                                        }
+                                        2 => {
+                                            ui.label("Serial Port:");
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut app.mil6010b_ep_form.usb_port_name,
+                                                    )
+                                                    .desired_width(150.0),
+                                                )
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                            }
+                                            ui.end_row();
+                                            ui.label("GPIB PAD:");
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(
+                                                        &mut app.mil6010b_ep_form.usb_pad,
+                                                    )
+                                                    .range(0..=30),
+                                                )
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                            }
+                                            ui.end_row();
+                                        }
+                                        3 => {
+                                            ui.label("VXI-11 Host:");
+                                            if ui
+                                                .add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut app.mil6010b_ep_form.vxi11_host,
+                                                    )
+                                                    .desired_width(170.0),
+                                                )
+                                                .changed()
+                                            {
+                                                meta_changed = true;
+                                            }
+                                            ui.end_row();
+                                            ui.label("Interface / PAD:");
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::TextEdit::singleline(
+                                                            &mut app
+                                                                .mil6010b_ep_form
+                                                                .vxi11_interface,
+                                                        )
+                                                        .desired_width(80.0),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                                ui.label("PAD:");
+                                                if ui
+                                                    .add(
+                                                        egui::DragValue::new(
+                                                            &mut app.mil6010b_ep_form.vxi11_pad,
+                                                        )
+                                                        .range(0..=30),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                            });
+                                            ui.end_row();
+                                        }
+                                        4 => {
+                                            ui.label("Sim Profile:");
+                                            ui.label(
+                                                RichText::new(
+                                                    "Simulated MIL 6010B DCC Bridge (PAD 15)",
+                                                )
+                                                .color(pal.accent),
+                                            );
+                                            ui.end_row();
+                                        }
+                                        _ => {
+                                            ui.label("LXI Host / Port:");
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::TextEdit::singleline(
+                                                            &mut app.mil6010b_ep_form.lxi_host,
+                                                        )
+                                                        .desired_width(140.0),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::DragValue::new(
+                                                            &mut app.mil6010b_ep_form.lxi_port,
+                                                        )
+                                                        .range(1..=65535),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta_changed = true;
+                                                }
+                                            });
+                                            ui.end_row();
+                                        }
+                                    });
+
+                                ui.add_space(6.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            !app.mil6010b_running,
+                                            egui::Button::new("Query Status (Q)"),
+                                        )
+                                        .clicked()
+                                    {
+                                        let ep = app.mil6010b_ep_form.to_endpoint();
+                                        app.config.mil6010b_endpoint = Some(ep.clone());
+                                        let _ = app.channels.cmd_tx.send(
+                                            EngineCommand::QueryMil6010bStatus { endpoint: ep },
+                                        );
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            !app.mil6010b_running,
+                                            egui::Button::new("Standby (S)"),
+                                        )
+                                        .clicked()
+                                    {
+                                        let ep = app.mil6010b_ep_form.to_endpoint();
+                                        app.config.mil6010b_endpoint = Some(ep.clone());
+                                        let _ = app
+                                            .channels
+                                            .cmd_tx
+                                            .send(EngineCommand::StandbyMil6010b { endpoint: ep });
+                                    }
+                                    if ui.button("Use Simulated 6010B").clicked() {
+                                        app.mil6010b_ep_form =
+                                            EndpointFormState::default_mil6010b(true);
+                                        app.config.mil6010b_endpoint =
+                                            Some(app.mil6010b_ep_form.to_endpoint());
+                                        meta_changed = true;
+                                    }
+                                });
+                                if !app.mil6010b_state.status_raw.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Last Status (Q): `{}`",
+                                            app.mil6010b_state.status_raw
+                                        ))
+                                        .size(12.0)
+                                        .color(pal.text_secondary),
+                                    );
+                                }
+                                if let Some(ref msg) = app.mil6010b_last_status {
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        RichText::new(msg).size(11.8).color(pal.text_muted),
+                                    );
+                                }
+                            });
                         }
                         let _ = is_datron;
                     });

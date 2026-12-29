@@ -6326,6 +6326,7 @@ impl EngineWorker {
             aper_override: Option<f64>,
             soak_override_secs: Option<f64>,
             detector_override: PointDetectorChoice,
+            mil6010b_override: Option<pandora_instruments::Mil6010bConfig>,
             sense_mode: crate::protocol::SenseModeChoice,
             max_retries: usize,
             gate_before: Option<String>,
@@ -6399,6 +6400,7 @@ impl EngineWorker {
                             aper_override: None,
                             soak_override_secs: None,
                             detector_override: PointDetectorChoice::Auto,
+                            mil6010b_override: None,
                             sense_mode: crate::protocol::SenseModeChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
                             gate_before: None,
@@ -6409,6 +6411,51 @@ impl EngineWorker {
                             errata_note: None,
                         }
                     };
+                    if fu == "OHM-DCC" {
+                        for r in manual_specs::OHM_3_16 {
+                            if !(1.0..=19_000.0).contains(&r.nominal) {
+                                continue;
+                            }
+                            let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                                config.calibrator_family,
+                                "OHM",
+                                r.nominal,
+                                0.0,
+                                config.cal_spec_interval,
+                            )
+                            .unwrap_or_else(|| r.effective_spec_90d_ppm())
+                            .max(1e-6);
+                            dyn_rows.push(DynVerifyRow {
+                                func_code: "OHM-DCC".to_string(),
+                                unit_str: "OHM".to_string(),
+                                range_token: r.range_token.to_string(),
+                                nominal: r.nominal,
+                                freq_hz: 0.0,
+                                range_lock_from: r.range_lock_from,
+                                spec_fallback_ppm: fallback,
+                                ref_override_ppm: None,
+                                dmm_range_override: None,
+                                samples_override: None,
+                                reject_override: None,
+                                nplc_override: None,
+                                aper_override: None,
+                                soak_override_secs: None,
+                                detector_override: PointDetectorChoice::Mil6010bDcc,
+                                mil6010b_override: None,
+                                sense_mode: crate::protocol::SenseModeChoice::FourWire,
+                                max_retries: crate::protocol::default_point_retries(),
+                                gate_before: None,
+                                gate_wiring: None,
+                                parallel_triggers: Vec::new(),
+                                settle_secs: None,
+                                note: Some(
+                                    "Alternate 4-Wire Resistance via MIL 6010B DCC".to_string(),
+                                ),
+                                errata_note: None,
+                            });
+                        }
+                        continue;
+                    }
                     let (fc, u, tbl): (&str, &str, &[ManualVerificationRow]) = match fu.as_str() {
                         "OHM" => ("OHM", "OHM", manual_specs::OHM_3_16),
                         "OHM2W" | "RES2W" => ("OHM2W", "OHM", manual_specs::OHM_3_16),
@@ -6460,6 +6507,7 @@ impl EngineWorker {
                             aper_override: None,
                             soak_override_secs: None,
                             detector_override: PointDetectorChoice::Auto,
+                            mil6010b_override: None,
                             sense_mode: crate::protocol::SenseModeChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
                             gate_before: None,
@@ -6475,6 +6523,51 @@ impl EngineWorker {
             VerificationPointProfile::Dmm3458AAligned => {
                 for f in &config.enabled_functions {
                     let fc = f.trim().to_ascii_uppercase();
+                    if fc == "OHM-DCC" {
+                        for r in manual_specs::OHM_3_16 {
+                            if !(1.0..=19_000.0).contains(&r.nominal) {
+                                continue;
+                            }
+                            let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                                config.calibrator_family,
+                                "OHM",
+                                r.nominal,
+                                0.0,
+                                config.cal_spec_interval,
+                            )
+                            .unwrap_or_else(|| r.effective_spec_90d_ppm())
+                            .max(1e-6);
+                            dyn_rows.push(DynVerifyRow {
+                                func_code: "OHM-DCC".to_string(),
+                                unit_str: "OHM".to_string(),
+                                range_token: r.range_token.to_string(),
+                                nominal: r.nominal,
+                                freq_hz: 0.0,
+                                range_lock_from: r.range_lock_from,
+                                spec_fallback_ppm: fallback,
+                                ref_override_ppm: None,
+                                dmm_range_override: None,
+                                samples_override: None,
+                                reject_override: None,
+                                nplc_override: None,
+                                aper_override: None,
+                                soak_override_secs: None,
+                                detector_override: PointDetectorChoice::Mil6010bDcc,
+                                mil6010b_override: None,
+                                sense_mode: crate::protocol::SenseModeChoice::FourWire,
+                                max_retries: crate::protocol::default_point_retries(),
+                                gate_before: None,
+                                gate_wiring: None,
+                                parallel_triggers: Vec::new(),
+                                settle_secs: None,
+                                note: Some(
+                                    "Alternate 4-Wire Resistance via MIL 6010B DCC".to_string(),
+                                ),
+                                errata_note: None,
+                            });
+                        }
+                        continue;
+                    }
                     for ap in manual_specs::dmm_3458a_aligned_verify_points_for_function(&fc) {
                         let spec_fb = match config.cal_spec_interval {
                             manual_specs::CalInterval::Hours24
@@ -6499,6 +6592,7 @@ impl EngineWorker {
                             aper_override: None,
                             soak_override_secs: None,
                             detector_override: PointDetectorChoice::Auto,
+                            mil6010b_override: None,
                             sense_mode: crate::protocol::SenseModeChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
                             gate_before: None,
@@ -6556,6 +6650,7 @@ impl EngineWorker {
                             aper_override: cp.aper_override,
                             soak_override_secs: cp.soak_delay_secs,
                             detector_override: PointDetectorChoice::Fluke5790A,
+                            mil6010b_override: None,
                             sense_mode: crate::protocol::SenseModeChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
                             gate_before: None,
@@ -6593,6 +6688,7 @@ impl EngineWorker {
                             aper_override: cp.aper_override,
                             soak_override_secs: cp.soak_delay_secs,
                             detector_override: PointDetectorChoice::Fluke5790A,
+                            mil6010b_override: None,
                             sense_mode: crate::protocol::SenseModeChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
                             gate_before: None,
@@ -6653,6 +6749,7 @@ impl EngineWorker {
                         aper_override: cp.aper_override,
                         soak_override_secs: cp.soak_delay_secs,
                         detector_override: cp.detector_override,
+                        mil6010b_override: cp.mil6010b_override.clone(),
                         sense_mode: cp.sense_mode,
                         max_retries: cp.max_retries,
                         gate_before: cp.gate_before.clone(),
@@ -6737,6 +6834,7 @@ impl EngineWorker {
                         aper_override: cp.aper_override,
                         soak_override_secs: cp.soak_delay_secs,
                         detector_override: PointDetectorChoice::Fluke5790A,
+                        mil6010b_override: None,
                         sense_mode: cp.sense_mode,
                         max_retries: cp.max_retries,
                         gate_before: cp.gate_before.clone(),
@@ -6774,6 +6872,7 @@ impl EngineWorker {
                         aper_override: cp.aper_override,
                         soak_override_secs: cp.soak_delay_secs,
                         detector_override: PointDetectorChoice::Fluke5790A,
+                        mil6010b_override: None,
                         sense_mode: cp.sense_mode,
                         max_retries: cp.max_retries,
                         gate_before: cp.gate_before.clone(),
@@ -7182,6 +7281,262 @@ impl EngineWorker {
                         Err(CampaignAbort::Error(err_msg))
                     }
                 };
+
+                // Dedicated MIL 6010B DCC Resistance Bridge path (`OHM-DCC` / `PointDetectorChoice::Mil6010bDcc`)
+                let use_mil6010b_this_row = func_code == "OHM-DCC"
+                    || row.detector_override == PointDetectorChoice::Mil6010bDcc;
+                if use_mil6010b_this_row {
+                    let Some(ep6010) = config.mil6010b_endpoint.clone() else {
+                        handle_point_err(
+                            self,
+                            fluke,
+                            point_counter,
+                            "MIL 6010B DCC Bridge is not enabled or has no endpoint configured in 1. Bench Connection -> Optional Configurations.".to_string(),
+                            Vec::new(),
+                        )?;
+                        continue;
+                    };
+                    fluke
+                        .standby()
+                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                    self.emit_phase(
+                        Some(CalibrationPhase::PerformanceVerification),
+                        &format!(
+                            "{} OHM-DCC (6010B): {point_label} [{seen_rows}/{total_rows}]",
+                            if is_extended {
+                                "Extended Cal"
+                            } else {
+                                "Basic Cal"
+                            }
+                        ),
+                        seen_rows as f32 / (total_rows as f32),
+                        true,
+                    );
+                    let prog_res = fluke
+                        .program_and_verify_output(
+                            CalFunction::Resistance4W,
+                            row.nominal,
+                            0.0,
+                            true,
+                            false,
+                            false,
+                        )
+                        .map_err(|e| e.to_string())
+                        .and_then(|st| {
+                            if self.is_aborted_flag_or_epoch() {
+                                return Err("Emergency standby active".to_string());
+                            }
+                            fluke.operate().map_err(|e| e.to_string())?;
+                            Ok(st.output_value)
+                        });
+                    self.check_abort(fluke)?;
+                    let ref_nominal = match prog_res {
+                        Ok(v) => v,
+                        Err(msg) => {
+                            handle_point_err(self, fluke, point_counter, msg, Vec::new())?;
+                            continue;
+                        }
+                    };
+                    if let Some(st) = fluke.live_state() {
+                        let _ = self.ev_tx.send(EngineEvent::CalibratorState(st.clone()));
+                    }
+                    let mut bridge_cfg = row
+                        .mil6010b_override
+                        .clone()
+                        .unwrap_or_else(|| config.mil6010b_config.clone());
+                    bridge_cfg.rx_nominal_ohms = ref_nominal;
+                    if let Err(err) = bridge_cfg.validate() {
+                        let _ = fluke.standby();
+                        handle_point_err(
+                            self,
+                            fluke,
+                            point_counter,
+                            format!("MIL 6010B configuration rejected for {point_label}: {err}"),
+                            Vec::new(),
+                        )?;
+                        continue;
+                    }
+                    let (spec_ppm, spec_source) = match fluke.query_live_uncert(ref_nominal) {
+                        Ok(u) => (u.ppm.max(1e-6), "UNCERT? live".to_string()),
+                        Err(_) => (row.spec_fallback_ppm, "Protocol table fallback".to_string()),
+                    };
+                    let settle_secs = eff_soak_override.or(row.settle_secs).unwrap_or_else(|| {
+                        default_soak_delay_secs_for_point(
+                            config.calibrator_family,
+                            "OHM",
+                            &row.range_token,
+                            row.nominal,
+                            0.0,
+                        )
+                    });
+                    let eff_settle = if is_both_sim && config.sim_fast_settle {
+                        0.02
+                    } else {
+                        settle_secs
+                    };
+                    self.wait_with_countdown_and_abort(fluke, &row.range_token, eff_settle)?;
+
+                    let tgt = ep6010.format_bus_target("MIL 6010B", false);
+                    let sess = match self.hub.open_session_with_timeout(
+                        &tgt,
+                        ep6010.clone(),
+                        WriteGateMode::BridgeMeasurement,
+                        Duration::from_secs(15),
+                    ) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            let _ = fluke.standby();
+                            handle_point_err(
+                                self,
+                                fluke,
+                                point_counter,
+                                format!(
+                                    "MIL 6010B connect failed on {}: {e}",
+                                    ep6010.bus_summary()
+                                ),
+                                Vec::new(),
+                            )?;
+                            continue;
+                        }
+                    };
+                    let mut bridge = pandora_instruments::Mil6010bDriver::new(sess);
+                    let count = eff_samples.max(1);
+                    bridge_cfg.meas_count = count as u32;
+                    let run_started = Instant::now();
+                    let mut acquired_rx_ohms: Vec<f64> = Vec::with_capacity(count);
+                    let mut last_uncert_ppm = pandora_instruments::compute_measurand_uncertainty(
+                        bridge_cfg.ratio_rx_over_rs(),
+                        bridge_cfg.rx_nominal_ohms,
+                        bridge_cfg.rs_uncert_ppm,
+                    )
+                    .0;
+                    let mut last_ratio = bridge_cfg.ratio_rx_over_rs();
+
+                    let dcc_res: Result<(), String> = (|| {
+                        bridge.standby().map_err(|e| e.to_string())?;
+                        bridge.configure(&bridge_cfg).map_err(|e| e.to_string())?;
+                        bridge
+                            .start_measurement(bridge_cfg.stat_count)
+                            .map_err(|e| e.to_string())?;
+                        let _ = self
+                            .ev_tx
+                            .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
+                        for idx in 0..count {
+                            if self.is_aborted_flag_or_epoch() {
+                                return Err("Emergency standby active".to_string());
+                            }
+                            let sample = bridge.read_next_sample().map_err(|e| e.to_string())?;
+                            acquired_rx_ohms.push(sample.rx_ohms);
+                            last_uncert_ppm = sample.uncertainty_ppm;
+                            last_ratio = sample.ratio;
+                            let _ = self.ev_tx.send(EngineEvent::LiveSample(LiveSampleEvent {
+                                point_label: point_label.clone(),
+                                function: "OHM-DCC".to_string(),
+                                stage: active_sample_stage,
+                                sample_index: idx,
+                                target_samples: count,
+                                elapsed_secs: run_started.elapsed().as_secs_f64(),
+                                nominal: ref_nominal,
+                                raw_reading: sample.rx_ohms,
+                                error_ppm: sample.deviation_ppm,
+                                spec_ppm,
+                                tur: manual_specs::compute_tur(spec_ppm, last_uncert_ppm),
+                                meter_temp_c: None,
+                                env_temp_c: None,
+                                env_rh_pct: None,
+                                env_pressure_hpa: None,
+                                measured_freq_hz: None,
+                            }));
+                            let _ = self.ev_tx.send(EngineEvent::Mil6010bSample(sample));
+                            let _ = self
+                                .ev_tx
+                                .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
+                        }
+                        Ok(())
+                    })();
+                    let _ = bridge.standby();
+                    let _ = self
+                        .ev_tx
+                        .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
+                    let _ = fluke.standby();
+                    self.check_abort(fluke)?;
+                    if let Err(err_s) = dcc_res {
+                        handle_point_err(self, fluke, point_counter, err_s, Vec::new())?;
+                        continue;
+                    }
+                    let pre_stats = SampleBurstStats::compute_with_discard(
+                        ref_nominal,
+                        acquired_rx_ohms,
+                        eff_reject.min(count.saturating_sub(1)),
+                        Some(last_uncert_ppm),
+                    );
+                    let tur = pre_stats
+                        .full_meas_uncert_ppm
+                        .and_then(|u| manual_specs::compute_tur(spec_ppm, u));
+                    let pct_pre = (pre_stats.mean_ppm / spec_ppm.abs().max(1e-9)) * 100.0;
+                    let pre_grade = SpecGrade::from_pct_of_spec(pct_pre);
+                    let idx = *point_counter;
+                    *point_counter += 1;
+                    self.emit_point(RangePointResult {
+                        index: idx,
+                        completed_at: Utc::now(),
+                        phase: CalibrationPhase::PerformanceVerification,
+                        function: "OHM-DCC".to_string(),
+                        range_token: row.range_token,
+                        point_label,
+                        nominal_setpoint: Some(row.nominal),
+                        nominal: ref_nominal,
+                        unit: "OHM".to_string(),
+                        freq_hz: 0.0,
+                        spec_ppm,
+                        ref_uncert_ppm: Some(last_uncert_ppm),
+                        tur,
+                        pre_stats,
+                        post_stats: None,
+                        applied_adjustment: None,
+                        pre_grade,
+                        post_grade: None,
+                        pct_of_spec_pre: pct_pre,
+                        pct_of_spec_post: None,
+                        notes: format!(
+                            "Std: MIL 6010B DCC Bridge (Ratio Rx/Rs={:.9}, Rs={} Ω, Ix={} mA, T={} s, u=±{:.3} ppm)",
+                            last_ratio,
+                            pandora_instruments::units::format_trimmed_value(bridge_cfg.rs_ohms, 6),
+                            pandora_instruments::units::format_trimmed_value(bridge_cfg.ix_ma, 3),
+                            bridge_cfg.reversal_time_secs,
+                            last_uncert_ppm
+                        ),
+                        spec_source,
+                        skipped_reason: None,
+                        env_temp_c: None,
+                        env_rh_pct: None,
+                        env_pressure_hpa: None,
+                        env_temp_std_c: None,
+                        env_rh_std_pct: None,
+                        env_pressure_std_hpa: None,
+                        env_sample_count: 0,
+                        env_temp_samples_c: Vec::new(),
+                        env_rh_samples_pct: Vec::new(),
+                        env_pressure_samples_hpa: Vec::new(),
+                        measured_freq_hz: None,
+                        annotation: None,
+                        dmm_range_label: Some(format!("Rx/Rs {:.4} (MIL 6010B)", last_ratio)),
+                        run_id: None,
+                        attempt: Some(1),
+                        capture_stage: None,
+                        units_basis: None,
+                        readback_source: None,
+                        instrument_roles: None,
+                        post_run_id: None,
+                        post_attempt: None,
+                        superseded_post: Vec::new(),
+                        point_id: String::new(),
+                        readback_at: Some(Utc::now()),
+                        failed_attempts: Vec::new(),
+                        env_age_secs: None,
+                    });
+                    continue;
+                }
 
                 // Dedicated Fluke 5790A DCV / ACV / ACI / DCI path (3458A is NOT used at all on these points!)
                 if use_live_5790a {
@@ -9767,11 +10122,11 @@ impl EngineWorker {
     }
 
     fn handle_mil6010b_query_status(&mut self, endpoint: EndpointConfig) {
-        let tgt = endpoint.format_bus_target("MIL 6010B", true);
+        let tgt = endpoint.format_bus_target("MIL 6010B", false);
         let sess = match self.hub.open_session_with_timeout(
             &tgt,
             endpoint.clone(),
-            WriteGateMode::ReadOnly,
+            WriteGateMode::BridgeMeasurement,
             Duration::from_secs(10),
         ) {
             Ok(s) => s,
@@ -9789,9 +10144,13 @@ impl EngineWorker {
         let mut bridge = pandora_instruments::Mil6010bDriver::new(sess);
         match bridge.query_status() {
             Ok(st) => {
+                let summary = bridge.live_state().status_summary.clone();
                 self.log(
                     LogLevel::Success,
-                    format!("MIL 6010B status (Q): `{st}` on {}", endpoint.bus_summary()),
+                    format!(
+                        "MIL 6010B status (Q): `{st}` ({summary}) on {}",
+                        endpoint.bus_summary()
+                    ),
                 );
                 let _ = self
                     .ev_tx
@@ -9802,6 +10161,9 @@ impl EngineWorker {
                     LogLevel::Error,
                     format!("MIL 6010B status query failed: {e}"),
                 );
+                let _ = self
+                    .ev_tx
+                    .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
             }
         }
     }
@@ -10384,11 +10746,11 @@ impl EngineWorker {
     }
 
     fn handle_mil6010b_standby(&mut self, endpoint: EndpointConfig) {
-        let tgt = endpoint.format_bus_target("MIL 6010B", true);
+        let tgt = endpoint.format_bus_target("MIL 6010B", false);
         let sess = match self.hub.open_session_with_timeout(
             &tgt,
             endpoint.clone(),
-            WriteGateMode::ReadOnly,
+            WriteGateMode::BridgeMeasurement,
             Duration::from_secs(10),
         ) {
             Ok(s) => s,
@@ -10403,9 +10765,10 @@ impl EngineWorker {
         let mut bridge = pandora_instruments::Mil6010bDriver::new(sess);
         match bridge.standby() {
             Ok(st) => {
+                let summary = bridge.live_state().status_summary.clone();
                 self.log(
                     LogLevel::Success,
-                    format!("MIL 6010B placed in Standby (S) — status `{st}`"),
+                    format!("MIL 6010B placed in Standby (S) — status `{st}` ({summary})"),
                 );
                 let _ = self
                     .ev_tx
@@ -10413,6 +10776,9 @@ impl EngineWorker {
             }
             Err(e) => {
                 self.log(LogLevel::Error, format!("MIL 6010B Standby failed: {e}"));
+                let _ = self
+                    .ev_tx
+                    .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
             }
         }
     }
@@ -10420,9 +10786,13 @@ impl EngineWorker {
     fn handle_mil6010b_run(
         &mut self,
         endpoint: EndpointConfig,
-        bridge_config: pandora_instruments::Mil6010bConfig,
+        mut bridge_config: pandora_instruments::Mil6010bConfig,
         target_samples: usize,
     ) {
+        let count = (bridge_config.meas_count as usize)
+            .max(target_samples)
+            .max(1);
+        bridge_config.meas_count = count as u32;
         if let Err(err) = bridge_config.validate() {
             let msg = format!("MIL 6010B measurement rejected: {err}");
             self.log(LogLevel::Error, msg.clone());
@@ -10433,13 +10803,11 @@ impl EngineWorker {
             return;
         }
         self.emergency_stop.store(false, Ordering::SeqCst);
-        let tgt = endpoint.format_bus_target("MIL 6010B", true);
+        let tgt = endpoint.format_bus_target("MIL 6010B", false);
         let sess = match self.hub.open_session_with_timeout(
             &tgt,
             endpoint.clone(),
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: false,
-            },
+            WriteGateMode::BridgeMeasurement,
             Duration::from_secs(15),
         ) {
             Ok(s) => s,
@@ -10457,7 +10825,6 @@ impl EngineWorker {
             }
         };
         let mut bridge = pandora_instruments::Mil6010bDriver::new(sess);
-        let count = target_samples.max(1);
         let point_label = format!(
             "{} Ω (6010B DCC, Rs {} Ω)",
             pandora_instruments::units::format_trimmed_value(bridge_config.rx_nominal_ohms, 6),

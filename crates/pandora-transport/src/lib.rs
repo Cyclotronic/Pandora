@@ -691,6 +691,11 @@ pub enum WriteGateMode {
     /// Keysight U2722A): permits SMU sourcing, compliance, sensing, and sweep commands while
     /// blocking calibration/NVM writes and enforcing `> 100 V` high-voltage unlock.
     SmuCharacterization { allow_hv_above_100v: bool },
+    /// Independent low-voltage resistance bridge measurement mode (e.g. MIL 6010B DCC Bridge).
+    /// Bridge sessions are independent of calibrator HV / reference DMM interlocks; permits only
+    /// bridge measurement and configuration commands (`Q`, `S`, `L`, `R`, `K`, `U`, `I`, `T`,
+    /// `A`, `B`, `M`, `J`, `Y`, `Z`, `X`, `H`, `E`, `W`, `V`, `O`).
+    BridgeMeasurement,
 }
 
 #[derive(Debug, Error)]

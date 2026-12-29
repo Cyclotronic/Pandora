@@ -193,7 +193,7 @@ fn tokenize_step_fields(rest: &str) -> Result<Vec<String>, String> {
 
 fn infer_unit_for_func(func: &str) -> &'static str {
     match func.trim().to_ascii_uppercase().as_str() {
-        "OHM" | "OHMF" | "OHM2W" | "RES4W" | "RES2W" => "OHM",
+        "OHM" | "OHMF" | "OHM2W" | "OHM-DCC" | "OHMDCC" | "RES4W" | "RES2W" => "OHM",
         "DCI" | "ACI" => "A",
         _ => "V",
     }

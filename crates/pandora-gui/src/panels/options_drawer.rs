@@ -355,19 +355,6 @@ impl OptionsDrawerPanel {
                             }
                         });
                 });
-                ui.add_space(5.0);
-                if ui
-                    .checkbox(
-                        &mut app.config.mil6010b_in_main_sequencer,
-                        "Also expose MIL 6010B as Resistance Reference in Main Sequencer",
-                    )
-                    .on_hover_text(
-                        "Option A A/B UI toggle: keeps the dedicated DCC Bridge tab active while also exposing MIL 6010B controls inside the Main Sequencer workflow.",
-                    )
-                    .changed()
-                {
-                    app.persist_local_state();
-                }
             }
 
             ui.add_space(6.0);

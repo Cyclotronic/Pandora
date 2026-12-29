@@ -303,26 +303,28 @@ impl DccBridgePanel {
                         );
                         ui.end_row();
 
-                        ui.label("Measurement / Stats Count (M / J):");
+                        ui.label("Measurement / Samples (M) & Stats (J):");
                         ui.horizontal(|ui| {
-                            ui.add(
-                                egui::DragValue::new(&mut cfg.meas_count)
-                                    .range(1..=100_000)
-                                    .prefix("M="),
-                            );
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut cfg.meas_count)
+                                        .range(1..=100_000)
+                                        .prefix("M="),
+                                )
+                                .on_hover_text(
+                                    "Measurement count M (same as number of samples to acquire from the MIL 6010B).",
+                                )
+                                .changed()
+                            {
+                                app.mil6010b_target_samples = cfg.meas_count as usize;
+                            }
                             ui.add(
                                 egui::DragValue::new(&mut cfg.stat_count)
                                     .range(1..=100_000)
                                     .prefix("J="),
-                            );
+                            )
+                            .on_hover_text("Statistics batch count J");
                         });
-                        ui.end_row();
-
-                        ui.label("Samples to Acquire:");
-                        ui.add(
-                            egui::DragValue::new(&mut app.mil6010b_target_samples)
-                                .range(1..=10_000),
-                        );
                         ui.end_row();
                     });
 
@@ -388,7 +390,7 @@ impl DccBridgePanel {
                             let _ = app.channels.cmd_tx.send(EngineCommand::StartMil6010bRun {
                                 endpoint: ep,
                                 bridge_config: app.config.mil6010b_config.clone(),
-                                target_samples: app.mil6010b_target_samples,
+                                target_samples: app.config.mil6010b_config.meas_count as usize,
                             });
                         }
                     }

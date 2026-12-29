@@ -19,12 +19,70 @@ pub const MIL6010B_MAX_IX_MA: f64 = 200.0;
 /// Maximum supported resistance ratio (`Rx / Rs` or `Rs / Rx`) on the MIL 6010B DCC Bridge (1:14).
 pub const MIL6010B_MAX_RATIO: f64 = 14.0;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mil6010bBridgeError {
+    /// First character of the command that caused the error (e.g. `'M'`, `'I'`, `'T'`, `'A'`, `'B'`, `'J'`).
+    pub command: char,
+    /// Numeric error code reported by the MIL 6010B (`2..=15`, `25`).
+    pub code: u16,
+    /// Symbolic error name (e.g. `"CHECK_CONNS"`, `"VALUE_OUT_RANGE"`).
+    pub name: &'static str,
+    /// Human-readable description of the error.
+    pub description: &'static str,
+    /// Raw ASCII error string returned by the bridge (e.g. `"EM13"`).
+    pub raw: String,
+}
+
+impl std::fmt::Display for Mil6010bBridgeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "MIL 6010B error `{}` (cmd '{}', code {} {}): {}",
+            self.raw, self.command, self.code, self.name, self.description
+        )
+    }
+}
+
+/// Decoded 3-character MIL 6010B `Q` status reply (`<R|L><S|s><Q|q>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mil6010bStatus {
+    /// Raw trimmed status string (e.g. `"RSq"`).
+    pub raw: String,
+    /// `true` when bridge is under Remote IEEE-488 control (`'R'`).
+    pub remote: bool,
+    /// `true` when Standby is ON (`'S'`), `false` when Standby is OFF / active (`'s'`).
+    pub standby_on: bool,
+    /// `true` when the front-panel Remote key was pressed by the operator (`'Q'`).
+    pub remote_key_pressed: bool,
+}
+
+impl Mil6010bStatus {
+    /// Human-readable status summary for UI display and activity logging.
+    pub fn summary(&self) -> String {
+        let ctrl = if self.remote { "Remote" } else { "Local" };
+        let stby = if self.standby_on {
+            "Standby ON"
+        } else {
+            "Measuring (Standby OFF)"
+        };
+        if self.remote_key_pressed {
+            format!("{ctrl}, {stby}, Front-Panel Remote Key Pressed")
+        } else {
+            format!("{ctrl}, {stby}")
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum Mil6010bError {
     #[error("transport error: {0}")]
     Transport(#[from] TransportError),
     #[error("invalid MIL 6010B parameter: {0}")]
     InvalidParameter(String),
+    #[error("{0}")]
+    BridgeError(Mil6010bBridgeError),
+    #[error("MIL 6010B switched to local control by operator (front-panel Remote key pressed)")]
+    OperatorReturnedToLocal,
     #[error("parse error: {0}")]
     Parse(String),
     #[error("MIL 6010B standby/status poll timed out after {0} attempts")]
@@ -204,6 +262,10 @@ pub struct Mil6010bLiveState {
     pub standby: bool,
     pub measuring: bool,
     pub status_raw: String,
+    #[serde(default)]
+    pub status_summary: String,
+    #[serde(default)]
+    pub last_error: Option<String>,
     pub config: Mil6010bConfig,
     pub latest_reading: Option<Mil6010bReading>,
     pub sample_count: usize,
@@ -224,6 +286,8 @@ impl Default for Mil6010bLiveState {
             standby: true,
             measuring: false,
             status_raw: String::new(),
+            status_summary: String::new(),
+            last_error: None,
             config: Mil6010bConfig::default(),
             latest_reading: None,
             sample_count: 0,
@@ -238,7 +302,139 @@ impl Default for Mil6010bLiveState {
     }
 }
 
-/// Returns `true` when the MIL 6010B `Q` status string indicates a busy / standby-transition state
+/// Maps a MIL 6010B numeric error code to its `(symbolic_name, description)`.
+pub fn mil6010b_error_code_info(code: u16) -> (&'static str, &'static str) {
+    match code {
+        2 => (
+            "VALUE_OUT_RANGE",
+            "Command value is outside the allowed range",
+        ),
+        3 => (
+            "VALUE_MISSING",
+            "No value was provided for a command that requires one",
+        ),
+        5 => (
+            "ILLEGAL_NOW",
+            "Command cannot be executed during ongoing bridge activity",
+        ),
+        6 => ("TERM_EXPECTED", "Command terminator was missing"),
+        7 => (
+            "VAL_INVALID_CHAR",
+            "Command value contains a non-numeric character",
+        ),
+        8 => (
+            "NOT_REMOTE_CTRL",
+            "Command requires remote control while bridge is in local mode",
+        ),
+        9 => (
+            "VALUE_TOO_LONG",
+            "Command value string exceeds maximum length",
+        ),
+        10 => (
+            "VAL_BAD",
+            "Command value string cannot be decoded as a valid number",
+        ),
+        11 => (
+            "NEED_STANDBY_OFF",
+            "Command cannot be performed while Standby is ON",
+        ),
+        12 => (
+            "NEED_IX_ON",
+            "Command cannot be performed with zero primary current (Ix = 0)",
+        ),
+        13 => (
+            "CHECK_CONNS",
+            "Measurement failed — check for loose or intermittent resistor connections",
+        ),
+        14 => (
+            "LOW_VOLT",
+            "Measurement failed — primary current (Ix) setting is too low",
+        ),
+        15 => (
+            "RATIO_RANGE",
+            "Measurement failed — resistor ratio exceeds 6010B range",
+        ),
+        25 => ("ERROR_UNKNOWN", "Unspecified bridge error"),
+        _ => ("ERROR_UNKNOWN", "Unrecognized MIL 6010B error code"),
+    }
+}
+
+/// Parses a MIL 6010B error reply of the form `E<cmd><code_digits>` (e.g. `"EM13"`, `"EI2"`).
+///
+/// Returns `Some(Mil6010bBridgeError)` when `raw` starts with `'E'` followed by a command
+/// character and numeric error code; returns `None` for non-error replies.
+pub fn parse_error_reply(raw: &str) -> Option<Mil6010bBridgeError> {
+    let trimmed = raw.trim();
+    let mut chars = trimmed.chars();
+    if chars.next() != Some('E') {
+        return None;
+    }
+    let command = chars.next()?;
+    let rest: String = chars.collect();
+    if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let code = rest.parse::<u16>().ok()?;
+    let (name, description) = mil6010b_error_code_info(code);
+    Some(Mil6010bBridgeError {
+        command,
+        code,
+        name,
+        description,
+        raw: trimmed.to_string(),
+    })
+}
+
+/// Parses the 3-character MIL 6010B `Q` status reply (`<R|L><S|s><Q|q>`, e.g. `"RSq"`).
+///
+/// If the bridge replied with an `E<cmd><num>` error instead, returns `Err(Mil6010bError::BridgeError)`.
+pub fn parse_status_reply(raw: &str) -> Result<Mil6010bStatus, Mil6010bError> {
+    let trimmed = raw.trim();
+    if let Some(err) = parse_error_reply(trimmed) {
+        return Err(Mil6010bError::BridgeError(err));
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < 3 {
+        return Err(Mil6010bError::Parse(format!(
+            "MIL 6010B status reply `{trimmed}` is shorter than 3 characters"
+        )));
+    }
+    let remote = match bytes[0] {
+        b'R' => true,
+        b'L' => false,
+        _ => {
+            return Err(Mil6010bError::Parse(format!(
+                "unexpected MIL 6010B remote/local status byte in `{trimmed}`"
+            )))
+        }
+    };
+    let standby_on = match bytes[1] {
+        b'S' => true,
+        b's' => false,
+        _ => {
+            return Err(Mil6010bError::Parse(format!(
+                "unexpected MIL 6010B standby status byte in `{trimmed}`"
+            )))
+        }
+    };
+    let remote_key_pressed = match bytes[2] {
+        b'Q' => true,
+        b'q' => false,
+        _ => {
+            return Err(Mil6010bError::Parse(format!(
+                "unexpected MIL 6010B remote-key status byte in `{trimmed}`"
+            )))
+        }
+    };
+    Ok(Mil6010bStatus {
+        raw: trimmed.to_string(),
+        remote,
+        standby_on,
+        remote_key_pressed,
+    })
+}
+
+/// Returns `true` when the MIL 6010B `Q` status string indicates Standby is OFF / bridge is busy
 /// (character index 1 == `'s'`).
 pub fn is_status_standby_busy(status_reply: &str) -> bool {
     status_reply.as_bytes().get(1) == Some(&b's')
@@ -246,18 +442,25 @@ pub fn is_status_standby_busy(status_reply: &str) -> bool {
 
 /// Parses a MIL 6010B ASCII measurement reply.
 ///
-/// The bridge prefixes measurement lines with a single status character (e.g. `"R1.00000123"` or
-/// `" 1.00000123"`). If the first character is an ASCII letter, it is stripped before parsing;
-/// plain numeric replies (`"+1.00000123"`, `"100.00012"`) are also accepted directly.
+/// - Error replies (`E<cmd><num>`, e.g. `"EM13"`) return `Err(Mil6010bError::BridgeError)`.
+/// - To-Local report (`"A"`) returns `Err(Mil6010bError::OperatorReturnedToLocal)`.
+/// - Prefixed measurement replies (`"&1.00000123"`, `"R1.00000123"`, `"S100.0001"`) strip the
+///   single leading report-type character before parsing; plain numeric replies are also accepted.
 pub fn parse_measurement_reply(raw: &str) -> Result<f64, Mil6010bError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(Mil6010bError::Parse("empty MIL 6010B reading reply".into()));
     }
+    if let Some(err) = parse_error_reply(trimmed) {
+        return Err(Mil6010bError::BridgeError(err));
+    }
+    if trimmed == "A" {
+        return Err(Mil6010bError::OperatorReturnedToLocal);
+    }
     let candidate = if trimmed
         .chars()
         .next()
-        .is_some_and(|c| c.is_ascii_alphabetic())
+        .is_some_and(|c| c == '&' || c.is_ascii_alphabetic())
     {
         trimmed[1..].trim()
     } else {
@@ -362,13 +565,26 @@ impl Mil6010bDriver {
         self.link.target_name().to_ascii_lowercase().contains("sim")
     }
 
-    /// Queries the MIL 6010B status string (`Q`).
+    /// Queries the MIL 6010B status string (`Q`) and decodes `<R|L><S|s><Q|q>` or `E<cmd><num>`.
     pub fn query_status(&mut self) -> Result<String, Mil6010bError> {
         let reply = self.link.query("Q", self.io_timeout)?;
         let cleaned = reply.trim().to_string();
         self.live_state.connected = true;
         self.live_state.status_raw = cleaned.clone();
         self.live_state.updated_at = Utc::now();
+        if let Some(err) = parse_error_reply(&cleaned) {
+            self.live_state.last_error = Some(err.to_string());
+            self.live_state.status_summary = format!("Error: {} ({})", err.raw, err.name);
+            return Err(Mil6010bError::BridgeError(err));
+        }
+        if let Ok(parsed) = parse_status_reply(&cleaned) {
+            self.live_state.standby = parsed.standby_on;
+            self.live_state.measuring = !parsed.standby_on;
+            self.live_state.status_summary = parsed.summary();
+            self.live_state.last_error = None;
+        } else {
+            self.live_state.status_summary = cleaned.clone();
+        }
         Ok(cleaned)
     }
 
@@ -443,6 +659,9 @@ impl Mil6010bDriver {
     }
 
     /// Reads the next completed measurement line from the MIL 6010B and updates rolling stats.
+    ///
+    /// Automatically skips informational report headers (`D<desc>`, `#<index>`) emitted before
+    /// ratio/resistance lines, and surfaces any `E<cmd><num>` bridge error immediately.
     pub fn read_next_sample(&mut self) -> Result<Mil6010bReading, Mil6010bError> {
         let read_tmo = if self.is_simulated() {
             Duration::from_secs(5)
@@ -450,8 +669,32 @@ impl Mil6010bDriver {
             let rev_tmo = u64::from(self.live_state.config.reversal_time_secs) * 6 + 30;
             self.io_timeout.max(Duration::from_secs(rev_tmo.max(60)))
         };
-        let raw = self.link.read_to_eoi(read_tmo)?;
-        let raw_value = parse_measurement_reply(&raw)?;
+        let mut raw = String::new();
+        for _ in 0..5 {
+            raw = self.link.read_to_eoi(read_tmo)?;
+            let trimmed = raw.trim();
+            if trimmed.starts_with('D') || trimmed.starts_with('#') {
+                continue;
+            }
+            break;
+        }
+        let raw_value = match parse_measurement_reply(&raw) {
+            Ok(v) => {
+                self.live_state.last_error = None;
+                v
+            }
+            Err(Mil6010bError::BridgeError(err)) => {
+                self.live_state.last_error = Some(err.to_string());
+                self.live_state.status_summary = format!("Error: {} ({})", err.raw, err.name);
+                self.live_state.measuring = false;
+                self.live_state.standby = true;
+                return Err(Mil6010bError::BridgeError(err));
+            }
+            Err(e) => {
+                self.live_state.last_error = Some(e.to_string());
+                return Err(e);
+            }
+        };
         let (ratio, rx_ohms, deviation_ppm) =
             compute_bridge_values(raw_value, &self.live_state.config);
         let (uncertainty_ppm, uncertainty_ohms) =
@@ -590,7 +833,38 @@ mod tests {
         assert!((v1 - 1.000_002_5).abs() < 1e-12);
         let v2 = parse_measurement_reply(" 0.99999810").unwrap();
         assert!((v2 - 0.999_998_1).abs() < 1e-12);
+        let v3 = parse_measurement_reply("&1.00000500").unwrap();
+        assert!((v3 - 1.000_005).abs() < 1e-12);
         assert!(parse_measurement_reply("").is_err());
+
+        // Status decoding (`Q` reply)
+        let st = parse_status_reply("RSq").unwrap();
+        assert!(st.remote && st.standby_on && !st.remote_key_pressed);
+        assert_eq!(st.summary(), "Remote, Standby ON");
+        let st_busy = parse_status_reply("Rsq").unwrap();
+        assert!(st_busy.remote && !st_busy.standby_on && !st_busy.remote_key_pressed);
+        assert_eq!(st_busy.summary(), "Remote, Measuring (Standby OFF)");
+        let st_key = parse_status_reply("LSQ").unwrap();
+        assert!(!st_key.remote && st_key.standby_on && st_key.remote_key_pressed);
+
+        // Error decoding (`E<cmd><num>`)
+        let err13 = parse_error_reply("EM13").expect("EM13 must parse as bridge error");
+        assert_eq!(err13.command, 'M');
+        assert_eq!(err13.code, 13);
+        assert_eq!(err13.name, "CHECK_CONNS");
+        assert!(matches!(
+            parse_measurement_reply("EM15"),
+            Err(Mil6010bError::BridgeError(ref e)) if e.code == 15 && e.name == "RATIO_RANGE"
+        ));
+        assert!(matches!(
+            parse_status_reply("EI2"),
+            Err(Mil6010bError::BridgeError(ref e)) if e.code == 2 && e.name == "VALUE_OUT_RANGE"
+        ));
+        assert!(matches!(
+            parse_measurement_reply("A"),
+            Err(Mil6010bError::OperatorReturnedToLocal)
+        ));
+        assert!(parse_error_reply("RSq").is_none());
 
         let cfg = Mil6010bConfig {
             rs_ohms: 100.0,

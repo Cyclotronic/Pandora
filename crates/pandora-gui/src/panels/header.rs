@@ -1268,24 +1268,30 @@ impl HeaderPanel {
         val: &str,
         val_col: Color32,
     ) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add_sized(
-                [46.0, 13.5],
-                egui::Label::new(RichText::new(key).size(9.5).strong().color(vfd.label_muted))
+        let row_w = ui.available_width().max(48.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(row_w, 15.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().interact_size.y = 14.0;
+                ui.add_sized(
+                    [44.0, 14.0],
+                    egui::Label::new(RichText::new(key).size(9.5).strong().color(vfd.label_muted))
+                        .truncate(),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(val)
+                            .monospace()
+                            .size(10.6)
+                            .strong()
+                            .color(val_col),
+                    )
                     .truncate(),
-            );
-            ui.add(
-                egui::Label::new(
-                    RichText::new(val)
-                        .monospace()
-                        .size(10.8)
-                        .strong()
-                        .color(val_col),
-                )
-                .truncate(),
-            );
-        });
+                );
+            },
+        );
     }
 
     fn draw_meter_bezel_tabs(
@@ -1519,29 +1525,35 @@ impl HeaderPanel {
         val: &str,
         val_col: Color32,
     ) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.add_sized(
-                [56.0, 16.0],
-                egui::Label::new(
-                    RichText::new(key)
-                        .size(10.5)
-                        .strong()
-                        .color(vfd.label_muted),
-                )
-                .truncate(),
-            );
-            ui.add(
-                egui::Label::new(
-                    RichText::new(val)
-                        .monospace()
-                        .size(12.8)
-                        .strong()
-                        .color(val_col),
-                )
-                .truncate(),
-            );
-        });
+        let row_w = ui.available_width().max(64.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(row_w, 17.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().interact_size.y = 16.0;
+                ui.add_sized(
+                    [56.0, 16.0],
+                    egui::Label::new(
+                        RichText::new(key)
+                            .size(10.5)
+                            .strong()
+                            .color(vfd.label_muted),
+                    )
+                    .truncate(),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(val)
+                            .monospace()
+                            .size(12.8)
+                            .strong()
+                            .color(val_col),
+                    )
+                    .truncate(),
+                );
+            },
+        );
     }
 
     fn draw_locked_bezel_shell(
@@ -2129,7 +2141,7 @@ impl HeaderPanel {
                             let show_5790a_tab = app.meter_5790a_enabled
                                 || app.meter_5790a_state.is_some()
                                 || app.detector_5790a_last_fault.is_some();
-                            let show_6010b_tab = app.flavor == AppFlavor::Calibration
+                            let show_6010b_tab = app.config.mil6010b_enabled
                                 || app.mil6010b_state.connected
                                 || app.mil6010b_running
                                 || !app.mil6010b_samples.is_empty();
@@ -2254,14 +2266,26 @@ impl HeaderPanel {
                                                         )
                                                         .truncate(),
                                                     );
-                                                    let sub1 = if let Some(ref rdg) =
-                                                        st.latest_reading
+                                                    let sub1 = if let Some(ref err_msg) =
+                                                        st.last_error
+                                                    {
+                                                        err_msg.clone()
+                                                    } else if let Some(ref rdg) = st.latest_reading
                                                     {
                                                         format!(
                                                             "Rx/Rs {} • #{}/{}",
                                                             format_compact_decimal(rdg.ratio, 8),
                                                             rdg.sample_index,
-                                                            app.mil6010b_target_samples
+                                                            app.config
+                                                                .mil6010b_config
+                                                                .meas_count
+                                                                .max(1)
+                                                        )
+                                                    } else if !st.status_summary.is_empty() {
+                                                        format!(
+                                                            "{} • Nom Rx/Rs {}",
+                                                            st.status_summary,
+                                                            format_compact_decimal(nom_ratio, 4)
                                                         )
                                                     } else {
                                                         format!(
@@ -2269,12 +2293,17 @@ impl HeaderPanel {
                                                             format_compact_decimal(nom_ratio, 4)
                                                         )
                                                     };
+                                                    let sub1_col = if st.last_error.is_some() {
+                                                        Color32::from_rgb(255, 110, 110)
+                                                    } else {
+                                                        vfd.secondary
+                                                    };
                                                     ui.add(
                                                         egui::Label::new(
                                                             RichText::new(sub1)
                                                                 .monospace()
                                                                 .size(11.4)
-                                                                .color(vfd.secondary),
+                                                                .color(sub1_col),
                                                         )
                                                         .truncate(),
                                                     );

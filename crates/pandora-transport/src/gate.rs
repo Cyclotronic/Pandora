@@ -52,6 +52,9 @@ fn check_single_subcommand(
     mode: WriteGateMode,
 ) -> Result<(), TransportError> {
     let trimmed_sub = sub.trim();
+    if mode == WriteGateMode::BridgeMeasurement {
+        return check_bridge_measurement_command(trimmed_sub, full_cmd, mode);
+    }
     if is_datron_r2d2_candidate(trimmed_sub) {
         return check_datron_r2d2_command(trimmed_sub, full_cmd, mode);
     }
@@ -1151,6 +1154,9 @@ fn check_single_subcommand(
                     reason: "Voltage > 100 V requires explicit high-voltage unlock".into(),
                 });
             }
+        }
+        WriteGateMode::BridgeMeasurement => {
+            return check_bridge_measurement_command(trimmed_sub, full_cmd, mode);
         }
         WriteGateMode::SmuCharacterization {
             allow_hv_above_100v,
@@ -2779,9 +2785,93 @@ pub fn check_datron_r2d2_command(
         WriteGateMode::SmuCharacterization { .. } => {
             return refuse("Datron R2D2 commands are blocked in SmuCharacterization mode".into());
         }
+        WriteGateMode::BridgeMeasurement => {
+            return refuse("Datron R2D2 commands are blocked in BridgeMeasurement mode".into());
+        }
     }
 
     Ok(())
+}
+
+/// Validates independent low-voltage DCC resistance bridge commands (MIL 6010B IEEE-488 dialect).
+///
+/// Bridge sessions are independent of calibrator high-voltage and reference DMM interlocks, so
+/// bridge commands such as `M64` (measurement count) or `A1.000000` (Rs value) are validated
+/// strictly against the bridge command set without invoking Datron R2D2 calibrator rules.
+fn check_bridge_measurement_command(
+    sub: &str,
+    full_cmd: &str,
+    mode: WriteGateMode,
+) -> Result<(), TransportError> {
+    let refuse = |reason: String| {
+        Err(TransportError::GateRefused {
+            cmd: full_cmd.to_string(),
+            mode,
+            reason,
+        })
+    };
+    let s = sub.trim();
+    if s.is_empty() {
+        return Ok(());
+    }
+    if s.chars().any(char::is_whitespace) || s.ends_with('=') {
+        return refuse(format!(
+            "`{s}` is not a valid MIL 6010B bridge command in BridgeMeasurement mode"
+        ));
+    }
+    let bytes = s.as_bytes();
+    let head = (bytes[0] as char).to_ascii_uppercase();
+    let rest = &s[1..];
+    if rest.is_empty() {
+        // Single-character MIL 6010B control / query commands:
+        // Q (Query), S (Standby), L (Local), R (Remote), K (Local Lockout), U (Local Unlock),
+        // H (Bridge Alone), E (Extender 6011), W (Stop Waiting), V (1/10 rough current),
+        // Z (Ix * sqrt(2)), X (Ix / sqrt(2)), O (OK to instruction report).
+        if matches!(
+            head,
+            'Q' | 'S' | 'L' | 'R' | 'K' | 'U' | 'H' | 'E' | 'W' | 'V' | 'Z' | 'X' | 'O'
+        ) {
+            return Ok(());
+        }
+        return refuse(format!(
+            "Single-character command `{s}` is not permitted in BridgeMeasurement mode"
+        ));
+    }
+    match head {
+        // Floating-point parameters: I<mA> (test current), A<Rs>, B<Rx>
+        'I' | 'A' | 'B' => {
+            let val = rest
+                .parse::<f64>()
+                .map_err(|_| TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: format!("Bridge parameter `{s}` is not a valid number"),
+                })?;
+            if !val.is_finite() || val < 0.0 {
+                return refuse(format!("Bridge parameter `{s}` must be finite and >= 0"));
+            }
+            Ok(())
+        }
+        // Positive integer parameters: T<secs>, M<meas_count>, J<stat_count>, Y<stat_count>
+        'T' | 'M' | 'J' | 'Y' => {
+            let val = rest
+                .parse::<u64>()
+                .map_err(|_| TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: format!(
+                        "Bridge integer parameter `{s}` is not a valid unsigned integer"
+                    ),
+                })?;
+            if val == 0 {
+                return refuse(format!("Bridge integer parameter `{s}` must be >= 1"));
+            }
+            Ok(())
+        }
+        _ => refuse(format!(
+            "`{s}` is not a permitted bridge command in BridgeMeasurement mode"
+        )),
+    }
 }
 
 fn enforce_datron_hv_and_3458a_limits<F>(
@@ -3949,6 +4039,48 @@ mod tests {
             assert!(
                 check_gate(cmd, cal).is_ok(),
                 "`{cmd}` must pass CalibrationUnlocked"
+            );
+        }
+    }
+
+    #[test]
+    fn bridge_measurement_mode_allows_mil6010b_without_datron_interlock() {
+        let bm = WriteGateMode::BridgeMeasurement;
+        for cmd in [
+            "Q",
+            "S",
+            "L",
+            "R",
+            "I5.000",
+            "I200.000",
+            "T8",
+            "A1.000000",
+            "B10.000000",
+            "M64",
+            "M10",
+            "J10",
+            "Y10",
+            "Z",
+            "X",
+            "O",
+        ] {
+            assert!(
+                check_gate(cmd, bm).is_ok(),
+                "`{cmd}` must pass BridgeMeasurement mode"
+            );
+        }
+        for blocked in [
+            "C",
+            "FORMAT ALL",
+            "CAL_STORE",
+            "OUT 1000 V, 0 HZ",
+            "O1F0R8M1000=",
+            "M0",
+            "I-5.0",
+        ] {
+            assert!(
+                check_gate(blocked, bm).is_err(),
+                "`{blocked}` must be blocked in BridgeMeasurement mode"
             );
         }
     }

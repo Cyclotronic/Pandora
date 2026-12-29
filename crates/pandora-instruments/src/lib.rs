@@ -152,8 +152,11 @@ pub use keithley2182::{
 };
 pub use mil6010b::{
     compute_bridge_values, compute_measurand_uncertainty, is_status_standby_busy,
-    mil6010b_bridge_uncertainty_ppm, parse_measurement_reply as parse_mil6010b_reply,
-    Mil6010bConfig, Mil6010bDriver, Mil6010bError, Mil6010bLiveState, Mil6010bReading,
+    mil6010b_bridge_uncertainty_ppm, mil6010b_error_code_info,
+    parse_error_reply as parse_mil6010b_error_reply,
+    parse_measurement_reply as parse_mil6010b_reply,
+    parse_status_reply as parse_mil6010b_status_reply, Mil6010bBridgeError, Mil6010bConfig,
+    Mil6010bDriver, Mil6010bError, Mil6010bLiveState, Mil6010bReading, Mil6010bStatus,
     MIL6010B_DEFAULT_GPIB_PAD, MIL6010B_MAX_IX_MA, MIL6010B_MAX_RATIO, MIL6010B_MIN_IX_MA,
 };
 pub use pandora_transport::TransportError;
