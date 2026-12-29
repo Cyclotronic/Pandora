@@ -4532,6 +4532,13 @@ mod tests {
             raw_readings: Vec::new(),
             discarded_readings: Vec::new(),
             annotation: None,
+            spec_ppm: None,
+            ref_uncert_ppm: None,
+            tur: None,
+            pct_of_spec: None,
+            grade: None,
+            spec_source: None,
+            capture_context: None,
         }
     }
 
@@ -4927,6 +4934,13 @@ mod linearity_grid_regression_tests {
             discarded_readings: Vec::new(),
             completed_at: Utc::now(),
             annotation: None,
+            spec_ppm: None,
+            ref_uncert_ppm: None,
+            tur: None,
+            pct_of_spec: None,
+            grade: None,
+            spec_source: None,
+            capture_context: None,
         };
 
         // Gutter / column 0
@@ -4979,6 +4993,13 @@ mod linearity_grid_regression_tests {
             discarded_readings: Vec::new(),
             completed_at: Utc::now(),
             annotation: None,
+            spec_ppm: None,
+            ref_uncert_ppm: None,
+            tur: None,
+            pct_of_spec: None,
+            grade: None,
+            spec_source: None,
+            capture_context: None,
         };
 
         for (vp_w, vp_h, target_heights) in [

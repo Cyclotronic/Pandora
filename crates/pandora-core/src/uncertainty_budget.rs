@@ -504,6 +504,7 @@ pub fn evaluate_point_uncertainty(
     let budget = &cfg.uncertainty_budget;
     let fc = pt.function.trim().to_ascii_uppercase();
     let key = point_uncertainty_key(&fc, pt.value, pt.freq_hz);
+    let source_interval = cfg.cal_spec_interval;
     let interval = cfg.ref_spec_interval;
     let conf = budget.spec_confidence;
 
@@ -523,7 +524,7 @@ pub fn evaluate_point_uncertainty(
             } else {
                 DatronModel::Datron4808
             };
-            let d_intv = map_datron_interval(interval);
+            let d_intv = map_datron_interval(source_interval);
             let freq_opt = if pt.freq_hz > 0.0 {
                 Some(pt.freq_hz)
             } else {
@@ -531,7 +532,7 @@ pub fn evaluate_point_uncertainty(
             };
             if let Some(cal_fn) = map_cal_function(&fc) {
                 if let Some(spec) = lookup_datron_spec(model, d_intv, cal_fn, pt.value, freq_opt) {
-                    let is_short = interval == CalInterval::Hours24;
+                    let is_short = source_interval == CalInterval::Hours24;
                     let cal_std = if is_short {
                         None
                     } else if let Some(user_std) = budget.source_cal_std_uncert_ppm {
@@ -552,9 +553,9 @@ pub fn evaluate_point_uncertainty(
                     let basis = if is_short {
                         "Printed Rel. to Stds (24h)".to_string()
                     } else if cal_std.is_some() {
-                        format!("Printed Abs. ({}, Rel+CalStd)", interval.as_str())
+                        format!("Printed Abs. ({}, Rel+CalStd)", source_interval.as_str())
                     } else {
-                        format!("Printed Rel. to Stds ({})", interval.as_str())
+                        format!("Printed Rel. to Stds ({})", source_interval.as_str())
                     };
                     (
                         Some(spec.gain_ppm),
@@ -585,24 +586,28 @@ pub fn evaluate_point_uncertainty(
                 &fc,
                 pt.value,
                 pt.freq_hz,
-                interval,
+                source_interval,
                 conf,
                 use_5725a,
             ) {
                 let basis = if res.is_relative_to_standards {
                     format!(
                         "Printed Rel. to Stds ({}, {})",
-                        interval.as_str(),
+                        source_interval.as_str(),
                         conf.label()
                     )
                 } else if res.is_extrapolated {
                     format!(
                         "Extrapolated Abs. ({}, {})",
-                        interval.as_str(),
+                        source_interval.as_str(),
                         conf.label()
                     )
                 } else {
-                    format!("Printed Abs. ({}, {})", interval.as_str(), conf.label())
+                    format!(
+                        "Printed Abs. ({}, {})",
+                        source_interval.as_str(),
+                        conf.label()
+                    )
                 };
                 (
                     Some(res.gain_ppm),

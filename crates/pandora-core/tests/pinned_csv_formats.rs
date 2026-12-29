@@ -214,6 +214,13 @@ fn linearity_record() -> LinearityPointRecord {
         raw_readings: vec![],
         discarded_readings: vec![],
         annotation: Some("note".to_string()),
+        spec_ppm: None,
+        ref_uncert_ppm: None,
+        tur: None,
+        pct_of_spec: None,
+        grade: None,
+        spec_source: None,
+        capture_context: None,
     }
 }
 
@@ -250,6 +257,10 @@ fn ac_flatness_record() -> AcFlatnessPointRecord {
         discarded_readings: vec![],
         is_reference_point: false,
         annotation: Some("note".to_string()),
+        tur: None,
+        grade: None,
+        spec_source: None,
+        capture_context: None,
     }
 }
 

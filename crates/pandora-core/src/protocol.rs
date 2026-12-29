@@ -3428,6 +3428,10 @@ pub struct RangePointResult {
     /// point was given up), oldest first. Absent in the file when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed_attempts: Vec<FailedAttempt>,
+    /// Capture-time hardware context (participating Footprints, SI ranges, mode flags) used by
+    /// the live post-capture uncertainty recalculation engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_context: Option<crate::live_eval::CaptureHardwareContext>,
 }
 
 /// One failed try of a point.
@@ -4570,6 +4574,27 @@ pub struct LinearityPointRecord {
     /// Optional operator point/row annotation.
     #[serde(default)]
     pub annotation: Option<String>,
+    /// Evaluated source / UUT specification limit (ppm), populated by live recalculation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_ppm: Option<f64>,
+    /// Evaluated combined reference uncertainty (ppm), populated by live recalculation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_uncert_ppm: Option<f64>,
+    /// Evaluated Test Uncertainty Ratio (`spec_ppm / ref_uncert_ppm`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tur: Option<f64>,
+    /// Evaluated percentage of specification (`|raw_error_ppm_fs| / spec_ppm * 100`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pct_of_spec: Option<f64>,
+    /// Evaluated specification grade for this linearity datapoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<SpecGrade>,
+    /// Human-readable source label for the active specification evaluation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_source: Option<String>,
+    /// Capture-time hardware context for live post-capture uncertainty recalculation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_context: Option<crate::live_eval::CaptureHardwareContext>,
 }
 
 /// Computes ordinary least-squares straight-line INL residuals (`ppm of full_scale`) across DC sweep points
@@ -5014,6 +5039,15 @@ pub struct AcFlatnessPointRecord {
     pub uut_spec_ppm: Option<f64>,
     #[serde(default)]
     pub pct_of_spec: Option<f64>,
+    /// Evaluated Test Uncertainty Ratio (`uut_spec_ppm / ref_uncert_ppm`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tur: Option<f64>,
+    /// Evaluated specification grade for this AC flatness datapoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<SpecGrade>,
+    /// Human-readable source label for the active specification evaluation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_source: Option<String>,
     pub kept_samples: usize,
     pub discarded_samples: usize,
     #[serde(default)]
@@ -5037,6 +5071,9 @@ pub struct AcFlatnessPointRecord {
     /// Optional operator point/row annotation.
     #[serde(default)]
     pub annotation: Option<String>,
+    /// Capture-time hardware context for live post-capture uncertainty recalculation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_context: Option<crate::live_eval::CaptureHardwareContext>,
 }
 
 /// Converts a linear amplitude gain ratio to dB (`20 * log10(gain)`).
@@ -5191,6 +5228,9 @@ pub struct CalibrationDatasetFile {
     /// Immutable resolved test plan(s) captured at campaign start (`DESIGN.md` Section 5.2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resolved_plans: Vec<crate::resolved_plan::ResolvedTestPlan>,
+    /// Optional post-capture evaluation profile (per-footprint spec selections and overrides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation_profile: Option<crate::live_eval::EvaluationProfile>,
     pub results: Vec<RangePointResult>,
 }
 
@@ -5235,6 +5275,7 @@ pub fn save_calibration_results_file_with_plans(
         lab_env_summary: LabEnvSummary::from_results(results),
         resolved_plans: resolved_plans.to_vec(),
         results: results.to_vec(),
+        evaluation_profile: None,
     };
     let file =
         std::fs::File::create(&actual_path).map_err(|e| format!("Failed to create file: {e}"))?;
@@ -7999,6 +8040,7 @@ mod tests {
             readback_at: None,
             failed_attempts: Vec::new(),
             env_age_secs: None,
+            capture_context: None,
         };
         assert!(zero_pt.is_zero_point());
         assert_eq!(zero_pt.human_cal_range(false), "220 mV");
@@ -8487,6 +8529,7 @@ mod tests {
             readback_at: None,
             failed_attempts: Vec::new(),
             env_age_secs: None,
+            capture_context: None,
         }
     }
 
@@ -8762,6 +8805,10 @@ mod tests {
                 raw_readings: Vec::new(),
                 discarded_readings: Vec::new(),
                 annotation: None,
+                tur: None,
+                grade: None,
+                spec_source: None,
+                capture_context: None,
             },
             AcFlatnessPointRecord {
                 point_index: 1,
@@ -8795,6 +8842,10 @@ mod tests {
                 raw_readings: Vec::new(),
                 discarded_readings: Vec::new(),
                 annotation: None,
+                tur: None,
+                grade: None,
+                spec_source: None,
+                capture_context: None,
             },
         ];
         recompute_ac_flatness_relative_metrics(&mut recs, 1000.0);
@@ -8885,6 +8936,7 @@ mod tests {
             readback_at: None,
             failed_attempts: Vec::new(),
             env_age_secs: None,
+            capture_context: None,
         };
         assert_eq!(r.clean_test_point(false), "0 Ω (10 Ω)");
         assert_eq!(r.clean_test_point(true), "0 Ohm (10 Ω)");

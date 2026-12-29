@@ -6132,6 +6132,7 @@ impl EngineWorker {
                 readback_at: Some(Utc::now()),
                 failed_attempts: Vec::new(),
                 env_age_secs: None,
+                capture_context: None,
             });
         }
 
@@ -6764,6 +6765,7 @@ impl EngineWorker {
                             readback_at: None,
                             failed_attempts: Vec::new(),
                             env_age_secs: None,
+                            capture_context: None,
                         });
                     };
 
@@ -7017,6 +7019,7 @@ impl EngineWorker {
                             readback_at: None,
                             failed_attempts: failed,
                             env_age_secs: None,
+                            capture_context: None,
                         });
                         Ok(())
                     } else {
@@ -7598,6 +7601,7 @@ impl EngineWorker {
                         readback_at: final_readback_at,
                         failed_attempts,
                         env_age_secs: None,
+                        capture_context: None,
                     });
                     continue;
                 }
@@ -8260,6 +8264,7 @@ impl EngineWorker {
                     readback_at: Some(Utc::now()),
                     failed_attempts: Vec::new(),
                     env_age_secs: None,
+                    capture_context: None,
                 });
             }
         }
@@ -11668,6 +11673,13 @@ impl EngineWorker {
                     raw_readings: st.all_raw_kept_readings().to_vec(),
                     discarded_readings: st.all_raw_discarded_readings().to_vec(),
                     annotation: None,
+                    spec_ppm: None,
+                    ref_uncert_ppm: None,
+                    tur: None,
+                    pct_of_spec: None,
+                    grade: None,
+                    spec_source: None,
+                    capture_context: None,
                 };
                 let _ = self
                     .ev_tx
@@ -12149,6 +12161,13 @@ impl EngineWorker {
                     raw_readings: st.all_raw_kept_readings().to_vec(),
                     discarded_readings: st.all_raw_discarded_readings().to_vec(),
                     annotation: None,
+                    spec_ppm: None,
+                    ref_uncert_ppm: None,
+                    tur: None,
+                    pct_of_spec: None,
+                    grade: None,
+                    spec_source: None,
+                    capture_context: None,
                 };
                 let _ = self
                     .ev_tx
@@ -12966,6 +12985,10 @@ impl EngineWorker {
                             discarded_readings: st.all_raw_discarded_readings().to_vec(),
                             is_reference_point: is_ref_pt,
                             annotation: is_ref_pt.then(|| "Reference Point".to_string()),
+                            tur: None,
+                            grade: None,
+                            spec_source: None,
+                            capture_context: None,
                         };
                         records.push(rec.clone());
                         recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
@@ -13567,6 +13590,10 @@ impl EngineWorker {
                             discarded_readings: st.all_raw_discarded_readings().to_vec(),
                             is_reference_point: is_ref_pt,
                             annotation: is_ref_pt.then(|| "Reference Point".to_string()),
+                            tur: None,
+                            grade: None,
+                            spec_source: None,
+                            capture_context: None,
                         };
                         records.push(rec.clone());
                         recompute_ac_flatness_relative_metrics(&mut records, sweep.ref_freq_hz);
@@ -14801,6 +14828,7 @@ impl EngineWorker {
                         readback_at: None,
                         failed_attempts: Vec::new(),
                         env_age_secs: None,
+                        capture_context: None,
                     });
                     skipped_pts += 1;
                     completed_pts += 1;
@@ -15031,6 +15059,7 @@ impl EngineWorker {
                             readback_at: None,
                             failed_attempts: Vec::new(),
                             env_age_secs: None,
+                            capture_context: None,
                         });
                         *cp_cnt += 1;
                         Ok(())
@@ -15657,6 +15686,7 @@ impl EngineWorker {
                     readback_at: Some(Utc::now()),
                     failed_attempts: Vec::new(),
                     env_age_secs: None,
+                    capture_context: None,
                 });
                 measured_pts += 1;
                 completed_pts += 1;
@@ -21582,6 +21612,7 @@ mod tests {
             readback_at: None,
             failed_attempts: Vec::new(),
             env_age_secs: None,
+            capture_context: None,
         };
 
         let fault2 = JournalWriteFaultGuard::arm(&out_dir2, 2);

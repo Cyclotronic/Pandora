@@ -490,6 +490,7 @@ mod tests {
             readback_at: None,
             failed_attempts: Vec::new(),
             env_age_secs: None,
+            capture_context: None,
         }
     }
 

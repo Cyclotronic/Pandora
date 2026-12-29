@@ -2524,6 +2524,10 @@ mod tests {
             completed_at: Utc::now(),
             is_reference_point: false,
             annotation: None,
+            tur: None,
+            grade: None,
+            spec_source: None,
+            capture_context: None,
         };
 
         // Check gutter / column 0
@@ -2585,6 +2589,10 @@ mod tests {
                 .unwrap(),
             is_reference_point: false,
             annotation: None,
+            tur: None,
+            grade: None,
+            spec_source: None,
+            capture_context: None,
         }
     }
 

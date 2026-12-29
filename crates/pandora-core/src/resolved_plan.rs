@@ -214,6 +214,12 @@ pub struct ResolvedTestPlan {
     pub limits: ResolvedRunLimits,
     /// Canonical SHA-256 hex digest over this plan's fields (excluding `plan_sha256` itself).
     pub plan_sha256: String,
+    /// Canonical SHA-256 hex digest over the *physical execution plan only* (setpoints, ranges,
+    /// NPLC, soak, samples, safety limits), excluding post-capture evaluation fields
+    /// (`spec_limit_ppm`, `ref_uncert_override_ppm`, `cal_spec_interval`, `ref_spec_interval`,
+    /// `custom_ref_uncert_ppm`) so live spec profile changes do not invalidate the physical seal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physical_plan_sha256: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -231,6 +237,83 @@ struct PlanSealView<'a> {
     points: &'a [ResolvedTestPoint],
     ranges: &'a [ResolvedRangeSummary],
     settings: &'a ResolvedRunSettings,
+    limits: &'a ResolvedRunLimits,
+}
+
+#[derive(Serialize)]
+struct PhysicalPointSealView<'a> {
+    step_index: usize,
+    phase: CalibrationPhase,
+    point_id: &'a str,
+    is_gate: bool,
+    function: &'a str,
+    range_token: &'a str,
+    nominal: f64,
+    unit: &'a str,
+    freq_hz: f64,
+    range_lock_from: Option<f64>,
+    detector: &'a str,
+    dmm_range: Option<f64>,
+    effective_nplc: f64,
+    effective_samples: usize,
+    effective_reject: usize,
+    effective_soak_secs: f64,
+    max_retries: usize,
+    requires_hv_unlock: bool,
+    gate_before: Option<&'a str>,
+    parallel_triggers: &'a [String],
+}
+
+#[derive(Serialize)]
+struct PhysicalSettingsSealView<'a> {
+    io_timeout_ms: u32,
+    ambient_temp_c: f64,
+    nplc: f64,
+    readings_per_point: usize,
+    discard_first_readings: usize,
+    global_soak_delay_secs: Option<f64>,
+    perform_adjustment: bool,
+    allow_hv_above_100v: bool,
+    meter_3458a_enabled: bool,
+    use_5790a_for_acv: bool,
+    use_5790a_for_aci: bool,
+    keep_source_alive_5790a: bool,
+    fluke_5790_model: Option<Fluke5790Model>,
+    meter_5790a_input: Option<Meter5790AInputChoice>,
+    meter_5790a_hires: Option<bool>,
+    meter_5790a_dfilt_mode: Option<Meter5790ADfiltMode>,
+    meter_5790a_ext_guard: Option<bool>,
+    meter_ref_tier: Meter3458ARefTier,
+    meter_ocomp_mode: MeterOcompMode,
+    meter_ocomp_delay_secs: f64,
+    meter_3458a_blank_display: bool,
+    cable_harness: CableHarnessMode,
+    current_post: CurrentPostChoice,
+    ext_guard_enabled: bool,
+    external_shunt_ohms: Option<f64>,
+    a40b_shunt_resistance_override_ohms: Option<f64>,
+    dont_stop_on_faults: bool,
+    sim_fast_settle: bool,
+    auto_confirm_gates_in_sim: bool,
+    datron_options: &'a [String],
+    env_sensor_enabled: bool,
+}
+
+#[derive(Serialize)]
+struct PhysicalPlanSealView<'a> {
+    run_id: &'a str,
+    resolved_at_utc: &'a DateTime<Utc>,
+    app_version: &'a str,
+    calibrator_family: CalibratorFamily,
+    operation_mode: OperationMode,
+    capture_stage: CaptureStageMode,
+    phases: &'a [CalibrationPhase],
+    point_profile: VerificationPointProfile,
+    enabled_functions: &'a [String],
+    instrument_roles: &'a InstrumentRoles,
+    points: Vec<PhysicalPointSealView<'a>>,
+    ranges: &'a [ResolvedRangeSummary],
+    settings: PhysicalSettingsSealView<'a>,
     limits: &'a ResolvedRunLimits,
 }
 
@@ -259,9 +342,100 @@ impl ResolvedTestPlan {
         hex::encode(hasher.finalize())
     }
 
+    /// Computes the SHA-256 hex digest over only the physical execution plan (excluding
+    /// spec limits, spec intervals, and uncertainty overrides).
+    pub fn compute_physical_sha256(&self) -> String {
+        let points: Vec<PhysicalPointSealView<'_>> = self
+            .points
+            .iter()
+            .map(|p| PhysicalPointSealView {
+                step_index: p.step_index,
+                phase: p.phase,
+                point_id: &p.point_id,
+                is_gate: p.is_gate,
+                function: &p.function,
+                range_token: &p.range_token,
+                nominal: p.nominal,
+                unit: &p.unit,
+                freq_hz: p.freq_hz,
+                range_lock_from: p.range_lock_from,
+                detector: &p.detector,
+                dmm_range: p.dmm_range,
+                effective_nplc: p.effective_nplc,
+                effective_samples: p.effective_samples,
+                effective_reject: p.effective_reject,
+                effective_soak_secs: p.effective_soak_secs,
+                max_retries: p.max_retries,
+                requires_hv_unlock: p.requires_hv_unlock,
+                gate_before: p.gate_before.as_deref(),
+                parallel_triggers: &p.parallel_triggers,
+            })
+            .collect();
+        let settings = PhysicalSettingsSealView {
+            io_timeout_ms: self.settings.io_timeout_ms,
+            ambient_temp_c: self.settings.ambient_temp_c,
+            nplc: self.settings.nplc,
+            readings_per_point: self.settings.readings_per_point,
+            discard_first_readings: self.settings.discard_first_readings,
+            global_soak_delay_secs: self.settings.global_soak_delay_secs,
+            perform_adjustment: self.settings.perform_adjustment,
+            allow_hv_above_100v: self.settings.allow_hv_above_100v,
+            meter_3458a_enabled: self.settings.meter_3458a_enabled,
+            use_5790a_for_acv: self.settings.use_5790a_for_acv,
+            use_5790a_for_aci: self.settings.use_5790a_for_aci,
+            keep_source_alive_5790a: self.settings.keep_source_alive_5790a,
+            fluke_5790_model: self.settings.fluke_5790_model,
+            meter_5790a_input: self.settings.meter_5790a_input,
+            meter_5790a_hires: self.settings.meter_5790a_hires,
+            meter_5790a_dfilt_mode: self.settings.meter_5790a_dfilt_mode,
+            meter_5790a_ext_guard: self.settings.meter_5790a_ext_guard,
+            meter_ref_tier: self.settings.meter_ref_tier,
+            meter_ocomp_mode: self.settings.meter_ocomp_mode,
+            meter_ocomp_delay_secs: self.settings.meter_ocomp_delay_secs,
+            meter_3458a_blank_display: self.settings.meter_3458a_blank_display,
+            cable_harness: self.settings.cable_harness,
+            current_post: self.settings.current_post,
+            ext_guard_enabled: self.settings.ext_guard_enabled,
+            external_shunt_ohms: self.settings.external_shunt_ohms,
+            a40b_shunt_resistance_override_ohms: self.settings.a40b_shunt_resistance_override_ohms,
+            dont_stop_on_faults: self.settings.dont_stop_on_faults,
+            sim_fast_settle: self.settings.sim_fast_settle,
+            auto_confirm_gates_in_sim: self.settings.auto_confirm_gates_in_sim,
+            datron_options: &self.settings.datron_options,
+            env_sensor_enabled: self.settings.env_sensor_enabled,
+        };
+        let view = PhysicalPlanSealView {
+            run_id: &self.run_id,
+            resolved_at_utc: &self.resolved_at_utc,
+            app_version: &self.app_version,
+            calibrator_family: self.calibrator_family,
+            operation_mode: self.operation_mode,
+            capture_stage: self.capture_stage,
+            phases: &self.phases,
+            point_profile: self.point_profile,
+            enabled_functions: &self.enabled_functions,
+            instrument_roles: &self.instrument_roles,
+            points,
+            ranges: &self.ranges,
+            settings,
+            limits: &self.limits,
+        };
+        let bytes = serde_json::to_vec(&view).unwrap_or_default();
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        hex::encode(hasher.finalize())
+    }
+
     /// Returns `true` when `plan_sha256` matches the recomputed canonical digest of this plan.
     pub fn verify_sha256(&self) -> bool {
         !self.plan_sha256.is_empty() && self.plan_sha256 == self.compute_sha256()
+    }
+
+    /// Returns `true` when `physical_plan_sha256` is present and matches the physical seal.
+    pub fn verify_physical_sha256(&self) -> bool {
+        self.physical_plan_sha256
+            .as_deref()
+            .is_some_and(|h| !h.is_empty() && h == self.compute_physical_sha256())
     }
 
     /// Number of non-gate measurement points in this resolved plan.
@@ -1316,8 +1490,10 @@ pub fn resolve_test_plan(
         settings,
         limits,
         plan_sha256: String::new(),
+        physical_plan_sha256: None,
     };
     plan.plan_sha256 = plan.compute_sha256();
+    plan.physical_plan_sha256 = Some(plan.compute_physical_sha256());
     plan
 }
 
@@ -1544,6 +1720,24 @@ mod tests {
         assert_eq!(lp.limits, plan.limits);
         assert_eq!(lp.plan_sha256, plan.plan_sha256);
         assert!(lp.verify_sha256());
+        assert!(lp.verify_physical_sha256());
+
+        let mut re_evaluated = lp.clone();
+        re_evaluated.settings.cal_spec_interval = CalInterval::Hours24;
+        re_evaluated.settings.ref_spec_interval = CalInterval::Hours24;
+        re_evaluated.settings.custom_ref_uncert_ppm = Some(0.5);
+        if let Some(first) = re_evaluated.points.first_mut() {
+            first.spec_limit_ppm = Some(12.34);
+            first.ref_uncert_override_ppm = Some(0.75);
+        }
+        assert!(
+            re_evaluated.verify_physical_sha256(),
+            "Changing post-capture spec intervals/overrides must not break physical_plan_sha256"
+        );
+        assert!(
+            !re_evaluated.verify_sha256(),
+            "Legacy full plan_sha256 still detects full-struct mutation"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

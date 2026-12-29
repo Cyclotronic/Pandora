@@ -199,6 +199,7 @@ pub fn compute_live_samples_gum_mc(
         readback_at: None,
         failed_attempts: Vec::new(),
         env_age_secs: None,
+        capture_context: None,
     };
 
     Some(compute_point_gum_mc(&tmp_pt, false, in_ppm, 0))
@@ -1075,6 +1076,7 @@ mod tests {
             readback_at: None,
             failed_attempts: Vec::new(),
             env_age_secs: None,
+            capture_context: None,
         };
 
         let dist_ppm = compute_point_gum_mc(&pt, false, true, 50_000);
@@ -1155,6 +1157,13 @@ mod tests {
             raw_readings: Vec::new(),
             discarded_readings: Vec::new(),
             annotation: None,
+            spec_ppm: None,
+            ref_uncert_ppm: None,
+            tur: None,
+            pct_of_spec: None,
+            grade: None,
+            spec_source: None,
+            capture_context: None,
         };
         let lin_yaml = std::env::temp_dir().join("cal5700_suncal_lin_export_test.yaml");
         let lin_written = export_linearity_suncal_yaml(&lin_rec, 10.0, 0.5, &lin_yaml).unwrap();
@@ -1385,6 +1394,7 @@ mod tests {
                 readback_at: None,
                 failed_attempts: Vec::new(),
                 env_age_secs: None,
+                capture_context: None,
             }
         };
 
@@ -1460,6 +1470,13 @@ mod tests {
             raw_readings: Vec::new(),
             discarded_readings: Vec::new(),
             annotation: None,
+            spec_ppm: None,
+            ref_uncert_ppm: None,
+            tur: None,
+            pct_of_spec: None,
+            grade: None,
+            spec_source: None,
+            capture_context: None,
         };
         let y_d =
             export_linearity_suncal_yaml(&lin_rec, 10.0, 0.8, &dir.join("lin_step.yaml")).unwrap();
@@ -1532,6 +1549,13 @@ mod tests {
             raw_readings: Vec::new(),
             discarded_readings: Vec::new(),
             annotation: None,
+            spec_ppm: None,
+            ref_uncert_ppm: None,
+            tur: None,
+            pct_of_spec: None,
+            grade: None,
+            spec_source: None,
+            capture_context: None,
         };
         assert!(export_linearity_suncal_yaml(&lin_bad, 10.0, 0.5, &dir.join("bad.yaml")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1607,6 +1631,7 @@ mod tests {
             readback_at: None,
             failed_attempts: Vec::new(),
             env_age_secs: None,
+            capture_context: None,
         };
 
         let dist = compute_point_gum_mc(&pt, false, true, 0);

@@ -502,6 +502,7 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
             readback_at: None,
             failed_attempts: Vec::new(),
             env_age_secs: None,
+            capture_context: None,
         });
 
         let neg_stats = pandora_core::SampleBurstStats::compute_with_discard(
@@ -564,6 +565,7 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
             readback_at: None,
             failed_attempts: Vec::new(),
             env_age_secs: None,
+            capture_context: None,
         });
 
         let hf_stats = pandora_core::SampleBurstStats::compute_with_discard(
@@ -626,6 +628,7 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
             readback_at: None,
             failed_attempts: Vec::new(),
             env_age_secs: None,
+            capture_context: None,
         });
 
         let cert_pdf = out_dir.join(format!("{}_certificate.pdf", flavor.bin_name()));
@@ -683,6 +686,10 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
                     discarded_readings: Vec::new(),
                     is_reference_point: false,
                     annotation: None,
+                    tur: None,
+                    grade: None,
+                    spec_source: None,
+                    capture_context: None,
                 });
             }
         }

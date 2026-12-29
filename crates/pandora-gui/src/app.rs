@@ -4455,6 +4455,7 @@ impl Cal5700App {
                 readback_at: None,
                 failed_attempts: Vec::new(),
                 env_age_secs: None,
+                capture_context: None,
             });
         }
         self.resync_result_selection();
@@ -4875,6 +4876,13 @@ impl Cal5700App {
                     raw_readings: vec![meas; 12],
                     discarded_readings: Vec::new(),
                     annotation: None,
+                    spec_ppm: None,
+                    ref_uncert_ppm: None,
+                    tur: None,
+                    pct_of_spec: None,
+                    grade: None,
+                    spec_source: None,
+                    capture_context: None,
                 });
             }
             pandora_core::compute_best_fit_inl_ppm_fs(&mut lin_pts, 10.0);
@@ -4948,6 +4956,10 @@ impl Cal5700App {
                         discarded_readings: Vec::new(),
                         is_reference_point: false,
                         annotation: None,
+                        tur: None,
+                        grade: None,
+                        spec_source: None,
+                        capture_context: None,
                     });
                     p_idx += 1;
                 }
@@ -9025,6 +9037,7 @@ mod tests {
             readback_at: None,
             failed_attempts: Vec::new(),
             env_age_secs: None,
+            capture_context: None,
         };
         let fixed_yaml = std::env::temp_dir().join("pandora_corpus_pt08_fixed.yaml");
         pandora_core::gum_mc::export_suncal_yaml_stage(&pt_real, Some(false), &fixed_yaml)

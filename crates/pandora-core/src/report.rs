@@ -4483,6 +4483,7 @@ mod tests {
             readback_at: None,
             failed_attempts: Vec::new(),
             env_age_secs: None,
+            capture_context: None,
         }
     }
 
@@ -4897,6 +4898,13 @@ mod tests {
                 raw_readings: Vec::new(),
                 discarded_readings: Vec::new(),
                 annotation: None,
+                spec_ppm: None,
+                ref_uncert_ppm: None,
+                tur: None,
+                pct_of_spec: None,
+                grade: None,
+                spec_source: None,
+                capture_context: None,
             });
         }
         let dir = std::env::temp_dir().join("cal5700_linearity_pdf_test");
@@ -5170,6 +5178,10 @@ mod tests {
             discarded_readings: Vec::new(),
             is_reference_point: false,
             annotation: None,
+            tur: None,
+            grade: None,
+            spec_source: None,
+            capture_context: None,
         }];
         let flat_pdf = write_ac_flatness_pdf_report(
             &flat_cfg,
@@ -5242,6 +5254,10 @@ mod tests {
                 discarded_readings: Vec::new(),
                 is_reference_point: false,
                 annotation: None,
+                tur: None,
+                grade: None,
+                spec_source: None,
+                capture_context: None,
             };
         // Past run had 1.0 V @ 100 Hz and 20.0 V @ 100 kHz; last run has 5.0 V @ 1 kHz (same amp_index=0)
         let recs = vec![

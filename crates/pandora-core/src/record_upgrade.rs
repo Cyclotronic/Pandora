@@ -27,7 +27,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Current version of the results / session dataset JSON (also the `ExportCsvJson` bundle).
-pub const DATASET_SCHEMA_VERSION: u32 = 3;
+pub const DATASET_SCHEMA_VERSION: u32 = 4;
 /// Current version of the record journal (`pandora_records_<run id>.log`; legacy `.jsonl`).
 pub const JOURNAL_SCHEMA_VERSION: u32 = 4;
 /// Current version of the stability-monitor slot log (`<slot>_cal72.csv`, pipe-delimited from v3).
@@ -70,7 +70,7 @@ pub type JsonStep = fn(Value) -> Result<Value, UpgradeError>;
 pub type TextStep = fn(&str) -> Result<String, UpgradeError>;
 
 /// Steps of the dataset JSON; entry `i` upgrades version `i + 1` to `i + 2`.
-pub const DATASET_STEPS: &[JsonStep] = &[dataset_v1_to_v2, dataset_v2_to_v3];
+pub const DATASET_STEPS: &[JsonStep] = &[dataset_v1_to_v2, dataset_v2_to_v3, dataset_v3_to_v4];
 /// Steps of one record journal line.
 pub const JOURNAL_STEPS: &[JsonStep] = &[
     journal_line_v1_to_v2,
@@ -322,6 +322,82 @@ fn dataset_v1_to_v2(mut v: Value) -> Result<Value, UpgradeError> {
 fn dataset_v2_to_v3(mut v: Value) -> Result<Value, UpgradeError> {
     if let Some(o) = v.as_object_mut() {
         o.insert("schema_version".into(), 3.into());
+    }
+    Ok(v)
+}
+
+/// Derives an honest partial `capture_context` from legacy `instrument_roles` / `readback_source`
+/// when absent. Fields that cannot be derived (such as SI hardware ranges or mode flags) stay
+/// absent rather than being invented.
+fn fill_legacy_capture_context(record: &mut Value) {
+    let Some(o) = record.as_object_mut() else {
+        return;
+    };
+    if o.get("capture_context").is_some_and(|c| !c.is_null()) {
+        return;
+    }
+    let src_drv = o
+        .get("instrument_roles")
+        .and_then(|r| r.get("source"))
+        .and_then(Value::as_str)
+        .and_then(crate::live_eval::infer_driver_id_from_label);
+    let ref_drv = o
+        .get("instrument_roles")
+        .and_then(|r| r.get("reference_meter"))
+        .and_then(Value::as_str)
+        .and_then(crate::live_eval::infer_driver_id_from_label)
+        .or_else(|| {
+            o.get("readback_source")
+                .and_then(Value::as_str)
+                .and_then(crate::live_eval::infer_driver_id_from_label)
+        });
+    if src_drv.is_none() && ref_drv.is_none() {
+        return;
+    }
+    let mut ctx = Map::new();
+    if let Some(s) = src_drv {
+        ctx.insert("source_driver_id".into(), Value::String(s.to_string()));
+        ctx.insert(
+            "source_footprint_id".into(),
+            Value::String(format!("FP_LEGACY_{}", s.to_ascii_uppercase())),
+        );
+    }
+    if let Some(r) = ref_drv {
+        ctx.insert("reference_driver_id".into(), Value::String(r.to_string()));
+        ctx.insert(
+            "reference_footprint_id".into(),
+            Value::String(format!("FP_LEGACY_{}", r.to_ascii_uppercase())),
+        );
+    }
+    if let Some(tok) = o.get("range_token").and_then(Value::as_str) {
+        if !tok.is_empty() {
+            ctx.insert("source_range_token".into(), Value::String(tok.to_string()));
+        }
+    }
+    if let Some(lbl) = o.get("dmm_range_label").and_then(Value::as_str) {
+        if !lbl.is_empty() {
+            ctx.insert(
+                "reference_range_token".into(),
+                Value::String(lbl.to_string()),
+            );
+        }
+    }
+    o.insert("capture_context".into(), Value::Object(ctx));
+}
+
+/// Dataset v3 -> v4: datasets gain optional `evaluation_profile` and records gain optional
+/// `capture_context` (participating Footprints, driver IDs, SI ranges, mode flags) for live
+/// post-capture uncertainty recalculation. Legacy records with `instrument_roles` or
+/// `readback_source` receive an honestly derived partial `capture_context`; unavailable fields
+/// stay absent.
+fn dataset_v3_to_v4(mut v: Value) -> Result<Value, UpgradeError> {
+    if let Some(results) = v.get_mut("results").and_then(Value::as_array_mut) {
+        for r in results {
+            fill_legacy_capture_context(r);
+        }
+    }
+    if let Some(o) = v.as_object_mut() {
+        o.insert("schema_version".into(), 4.into());
     }
     Ok(v)
 }

@@ -488,3 +488,31 @@ fn json_float_roundtrip_is_bit_for_bit_exact() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn dataset_v3_upgrades_to_v4_and_derives_honest_capture_context() {
+    let dir = scratch_dir("upgrade_dataset_v3_v4");
+    let src = copy_fixture(&dir, "dataset.v3.json", "results_v3.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&src).unwrap()).unwrap();
+    // Add instrument_roles to row 0 to verify honest derivation of capture_context.
+    v["results"][0]["instrument_roles"] = serde_json::json!({
+        "source": "Datron 4808",
+        "reference_meter": "Datron 1281",
+        "ac_transfer_standard": null,
+        "environment_sensor": null
+    });
+    std::fs::write(&src, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+
+    let (ds, found) = load_calibration_results_file_upgraded(&src).unwrap();
+    assert_eq!(found, 3);
+    assert_eq!(ds.schema_version, DATASET_SCHEMA_VERSION);
+    let ctx0 = ds.results[0]
+        .capture_context
+        .as_ref()
+        .expect("row 0 should derive partial capture_context from instrument_roles");
+    assert_eq!(ctx0.source_driver_id.as_deref(), Some("datron_4808"));
+    assert_eq!(ctx0.reference_driver_id.as_deref(), Some("datron_1281"));
+    assert_eq!(ctx0.source_range_si, None); // unavailable -> stays absent
+    assert_eq!(ds.results[1].capture_context, None); // no roles -> stays absent
+    let _ = std::fs::remove_dir_all(dir);
+}

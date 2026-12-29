@@ -6495,6 +6495,7 @@ mod tests {
                 readback_at: None,
                 failed_attempts: Vec::new(),
                 env_age_secs: None,
+                capture_context: None,
             });
             g.ac_flatness_records
                 .push(pandora_core::AcFlatnessPointRecord {
@@ -6529,6 +6530,10 @@ mod tests {
                     discarded_readings: Vec::new(),
                     is_reference_point: true,
                     annotation: None,
+                    tur: None,
+                    grade: None,
+                    spec_source: None,
+                    capture_context: None,
                 });
             g.linearity_records.push(LinearityPointRecord {
                 step_index: 0,
@@ -6555,6 +6560,13 @@ mod tests {
                 raw_readings: Vec::new(),
                 discarded_readings: Vec::new(),
                 annotation: None,
+                spec_ppm: None,
+                ref_uncert_ppm: None,
+                tur: None,
+                pct_of_spec: None,
+                grade: None,
+                spec_source: None,
+                capture_context: None,
             });
         }
 
@@ -6787,6 +6799,10 @@ mod tests {
             discarded_readings: Vec::new(),
             is_reference_point: idx == 0,
             annotation: None,
+            tur: None,
+            grade: None,
+            spec_source: None,
+            capture_context: None,
         }
     }
 
@@ -6816,6 +6832,13 @@ mod tests {
             raw_readings: Vec::new(),
             discarded_readings: Vec::new(),
             annotation: None,
+            spec_ppm: None,
+            ref_uncert_ppm: None,
+            tur: None,
+            pct_of_spec: None,
+            grade: None,
+            spec_source: None,
+            capture_context: None,
         }
     }
 
@@ -7405,6 +7428,7 @@ mod tests {
                 readback_at: None,
                 failed_attempts: Vec::new(),
                 env_age_secs: None,
+                capture_context: None,
             });
         }
 
@@ -7849,6 +7873,7 @@ mod tests {
                 readback_at: None,
                 failed_attempts: Vec::new(),
                 env_age_secs: None,
+                capture_context: None,
             });
             g.apply_engine_event(&EngineEvent::Bus(BusEvent {
                 seq: 42,

@@ -4,6 +4,21 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.1] - 2026-12-29
+
+### Added
+- **Pandora 0.8.x Phase 2 — Live Post-Capture Uncertainty Recalculation Engine (`pandora-core`)**:
+  - Added `CaptureHardwareContext` and `CaptureModeFlags` (`live_eval.rs`) on `RangePointResult`, `AcFlatnessPointRecord`, and `LinearityPointRecord` so captured datapoints preserve participating `FootprintId`s, IAL `driver_id`s, numeric SI hardware ranges, range tokens, and datasheet-affecting mode flags (True-Ohms/OCOMP, Fluke 5725A booster, Keithley 1801 preamp, HP 3458A stability tier, Fluke 5790A input/HiRes, external shunt resistance, AC filter band).
+  - Added evaluated uncertainty/verdict fields (`spec_ppm`, `ref_uncert_ppm`, `tur`, `pct_of_spec`, `grade`, `spec_source`) to `LinearityPointRecord` and `tur`/`grade`/`spec_source` to `AcFlatnessPointRecord` so all three measurement result families participate uniformly in post-capture evaluation.
+  - Added `EvaluationProfile`, `FootprintSpecProfile`, `FootprintSpecSelection` (`PublishedInterval`, `AsCalibratedReport`, `CustomFixedPpm`), and `UserPointOverride` keyed by collision-free `(point_id, footprint_id)` keys (`point_footprint_override_key`), decoupled from the immutable physical execution plan.
+  - Added `lookup_driver_spec_ppm()` and global `recalculate_all()` (`recalculate_range_point`, `recalculate_ac_flatness_point`, `recalculate_linearity_point`) to recompute non-user-overridden specifications, combined RSS reference uncertainties, TUR, `% of Spec`, and `SpecGrade` verdicts across Main Results, AC Flatness/WBV, and Linearity/INL sweeps — supporting both per-instrument published intervals and attached `DigitalCalReport` as-calibrated certificates while preserving explicit per-point operator overrides.
+  - Added `ResolvedTestPlan::physical_plan_sha256` (`compute_physical_sha256`, `verify_physical_sha256`) sealing only the physical execution plan (setpoints, ranges, NPLC, soak, samples, safety limits) so post-capture spec profile changes do not invalidate the physical campaign seal.
+  - Bumped dataset schema version to `DATASET_SCHEMA_VERSION = 4` (`record_upgrade.rs`) with pure forward-migration `dataset_v3_to_v4` that honestly derives partial `CaptureHardwareContext` from legacy `instrument_roles` / `readback_source` without inventing unavailable fields.
+
+### Fixed
+- **Per-Instrument Spec Interval Isolation (`pandora-core`)**:
+  - Fixed `evaluate_point_uncertainty()` in `uncertainty_budget.rs` to evaluate source calibrator specifications using `cal_spec_interval` rather than reusing `ref_spec_interval` for both source and reference instruments.
+
 ## [0.8.0] - 2026-12-29
 
 ### Added

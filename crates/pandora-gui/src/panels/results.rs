@@ -1439,6 +1439,7 @@ mod tests {
             readback_at: None,
             failed_attempts: Vec::new(),
             env_age_secs: None,
+            capture_context: None,
         };
 
         assert_eq!(result_cell(&r, false, 3).display, "—"); // Calibrator Output

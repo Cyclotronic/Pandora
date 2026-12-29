@@ -211,6 +211,13 @@ mod tests {
             raw_readings: vec![10.000009, 10.000010, 10.000011],
             discarded_readings: vec![10.000050],
             annotation: None,
+            spec_ppm: None,
+            ref_uncert_ppm: None,
+            tur: None,
+            pct_of_spec: None,
+            grade: None,
+            spec_source: None,
+            capture_context: None,
         };
         let path = dir.join("lin.raw.json");
         let file = PandoraRawDataFile::new(
