@@ -2001,11 +2001,11 @@ impl PlotsPanel {
                                         Some([x, (s.meter_temp_c? - t0) * 10.0])
                                     })
                                     .collect();
-                                plot_ui.line(
-                                    Line::new(t_pts)
-                                        .name("3458A ΔT (0.1°C × 10)")
-                                        .color(pal.weak),
+                                let dmm_temp_lbl = format!(
+                                    "{} ΔT (0.1°C × 10)",
+                                    app.config.primary_dmm.short_label()
                                 );
+                                plot_ui.line(Line::new(t_pts).name(dmm_temp_lbl).color(pal.weak));
                             }
                         }
                     }

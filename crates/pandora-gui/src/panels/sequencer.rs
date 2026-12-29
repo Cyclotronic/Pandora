@@ -17,7 +17,7 @@ use egui_extras::{Column, TableBuilder};
 use egui_plot::{HLine, Line, LineStyle, Plot, Points};
 use pandora_core::{
     default_editable_points_for_profile, export_pps_spell,
-    manual_specs::{CalInterval, Meter3458ARefTier, VerificationPointProfile},
+    manual_specs::{CalInterval, VerificationPointProfile},
     parse_pps_spell,
     protocol::{
         default_editable_points_for_5790a_ac, default_editable_points_for_5790a_acv,
@@ -1421,7 +1421,7 @@ impl SequencerPanel {
         Self::show_calibration_settings(app, ui, pal);
     }
 
-    /// Workspace 2: `2. Calibration Settings` (read-only BIPM/GUM calibration settings).
+    /// Workspace 2: `Calibration Parameters` (read-only BIPM/GUM calibration parameters & specifications).
     pub fn show_calibration_settings(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         let is_datron =
             app.flavor == crate::AppFlavor::Datron4708 || app.config.calibrator_family.is_datron();
@@ -1431,7 +1431,7 @@ impl SequencerPanel {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.label(
-                    RichText::new("Setup and settings")
+                    RichText::new("Calibration Parameters")
                         .size(28.0)
                         .strong()
                         .color(pal.accent_fg()),
@@ -1737,6 +1737,8 @@ impl SequencerPanel {
                         ui.add_space(8.0);
                         ui.separator();
                         ui.add_space(4.0);
+                        let active_dmm_label = app.config.primary_dmm.label();
+                        let active_dmm_short = app.config.primary_dmm.short_label();
                         let _c_acv = ui
                             .checkbox(
                                 &mut app.config.use_5790a_for_acv,
@@ -1746,9 +1748,9 @@ impl SequencerPanel {
                                     "Alternate ACV via Fluke 5790A — 2.2 mV to 1100 V (10 Hz - 1 MHz)"
                                 },
                             )
-                            .on_hover_text(
-                                "Runs the Alternate ACV suite on the Fluke 5790A / 5790B independently of standard HP 3458A ACV (you can enable either or both).",
-                            );
+                            .on_hover_text(format!(
+                                "Runs the Alternate ACV suite on the Fluke 5790A / 5790B independently of standard {active_dmm_label} ACV (you can enable either or both)."
+                            ));
                         let _c_aci = ui
                             .checkbox(
                                 &mut app.config.use_5790a_for_aci,
@@ -1758,9 +1760,9 @@ impl SequencerPanel {
                                     "Alternate ACI via Fluke 5790A — 220 µA to 2.2 A (11 A) via A40B"
                                 },
                             )
-                            .on_hover_text(
-                                "Runs the Alternate ACI suite across an A40B shunt on the Fluke 5790A / 5790B independently of standard HP 3458A ACI (you can enable either or both).",
-                            );
+                            .on_hover_text(format!(
+                                "Runs the Alternate ACI suite across an A40B shunt on the Fluke 5790A / 5790B independently of standard {active_dmm_label} ACI (you can enable either or both)."
+                            ));
                         if app.config.use_5790a_for_acv || app.config.use_5790a_for_aci {
                             ui.add_space(4.0);
                             ui.checkbox(
@@ -1841,7 +1843,7 @@ impl SequencerPanel {
                             ui.horizontal_wrapped(|ui| {
                                 ui.checkbox(
                                     &mut app.config.extended_standards.use_752a_hv_dcv,
-                                    "Fluke 752A + 3458A/Null (HV DCV):",
+                                    format!("Fluke 752A + {active_dmm_short}/Null (HV DCV):"),
                                 );
                                 ui.add_enabled(
                                     app.config.extended_standards.use_752a_hv_dcv,
@@ -1855,13 +1857,22 @@ impl SequencerPanel {
                                 );
                             });
                             ui.horizontal_wrapped(|ui| {
+                                let acv_ceil_v = match app.config.primary_dmm {
+                                    PrimaryReferenceDmm::Hp3458A => 700,
+                                    PrimaryReferenceDmm::Keithley2001
+                                    | PrimaryReferenceDmm::Keithley2002
+                                    | PrimaryReferenceDmm::SiglentSdm3065x => 750,
+                                    _ => 1000,
+                                };
                                 ui.checkbox(
                                     &mut app.config.extended_standards.use_5790a_acv,
-                                    "Fluke 5790A AC Note (>700 V manual; <=700 V via 3458A):",
+                                    format!(
+                                        "Fluke 5790A AC Note (>{acv_ceil_v} V manual; <={acv_ceil_v} V via {active_dmm_short}):"
+                                    ),
                                 )
-                                .on_hover_text(
-                                    "Automated GPIB ACV measurements run on the HP 3458A within 700 V RMS / 1000 V pk using 3458A specs; >700 V AC points are marked for manual 5790A readout.",
-                                );
+                                .on_hover_text(format!(
+                                    "Automated GPIB ACV measurements run on {active_dmm_label} within {acv_ceil_v} V RMS using its published specs; >{acv_ceil_v} V AC points are marked for manual 5790A readout."
+                                ));
                                 ui.add_enabled(
                                     app.config.extended_standards.use_5790a_acv,
                                     egui::DragValue::new(
@@ -2556,125 +2567,6 @@ impl SequencerPanel {
                                 });
                                 ui.end_row();
 
-                                ui.label("Calibrator Spec Limits:");
-                                ui.horizontal(|ui| {
-                                    crate::theme::combo_box("seq_cal_spec_intv")
-                                        .selected_text(app.config.cal_spec_interval.as_str())
-                                        .width(96.0)
-                                        .show_ui(ui, |ui| {
-                                            ui.selectable_value(
-                                                &mut app.config.cal_spec_interval,
-                                                CalInterval::Hours24,
-                                                "24 Hours",
-                                            );
-                                            ui.selectable_value(
-                                                &mut app.config.cal_spec_interval,
-                                                CalInterval::Days90,
-                                                "90 Days",
-                                            );
-                                            ui.selectable_value(
-                                                &mut app.config.cal_spec_interval,
-                                                CalInterval::Days180,
-                                                "180 Days",
-                                            );
-                                            ui.selectable_value(
-                                                &mut app.config.cal_spec_interval,
-                                                CalInterval::Year1,
-                                                "1 Year",
-                                            );
-                                            ui.selectable_value(
-                                                &mut app.config.cal_spec_interval,
-                                                CalInterval::Years2,
-                                                "2 Years",
-                                            );
-                                        });
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} published tolerances ({})",
-                                            app.config.calibrator_family.label(),
-                                            app.config.cal_spec_interval.as_str()
-                                        ))
-                                        .size(12.0)
-                                        .color(pal.text_muted),
-                                    );
-                                });
-                                ui.end_row();
-
-                                ui.label("Reference Spec Limits:");
-                                ui.horizontal(|ui| {
-                                    crate::theme::combo_box("seq_tur_intv")
-                                        .selected_text(app.config.ref_spec_interval.as_str())
-                                        .width(96.0)
-                                        .show_ui(ui, |ui| {
-                                            ui.selectable_value(
-                                                &mut app.config.ref_spec_interval,
-                                                CalInterval::Hours24,
-                                                "24 Hours",
-                                            );
-                                            ui.selectable_value(
-                                                &mut app.config.ref_spec_interval,
-                                                CalInterval::Days90,
-                                                "90 Days",
-                                            );
-                                            ui.selectable_value(
-                                                &mut app.config.ref_spec_interval,
-                                                CalInterval::Days180,
-                                                "180 Days",
-                                            );
-                                            ui.selectable_value(
-                                                &mut app.config.ref_spec_interval,
-                                                CalInterval::Year1,
-                                                "1 Year",
-                                            );
-                                            if dmm_kind != PrimaryReferenceDmm::SiglentSdm3065x {
-                                                ui.selectable_value(
-                                                    &mut app.config.ref_spec_interval,
-                                                    CalInterval::Years2,
-                                                    "2 Years",
-                                                );
-                                            }
-                                        });
-                                    if dmm_kind == PrimaryReferenceDmm::Hp3458A {
-                                        crate::theme::combo_box("seq_3458a_tier")
-                                            .selected_text(app.config.meter_ref_tier.short_label())
-                                            .width(185.0)
-                                            .show_ui(ui, |ui| {
-                                                ui.selectable_value(
-                                                    &mut app.config.meter_ref_tier,
-                                                    Meter3458ARefTier::Opt002,
-                                                    "3458A Opt 002 (4 ppm/yr)",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut app.config.meter_ref_tier,
-                                                    Meter3458ARefTier::Standard,
-                                                    "3458A Standard (8 ppm/yr)",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut app.config.meter_ref_tier,
-                                                    Meter3458ARefTier::Hfl,
-                                                    "3458A HFL (2 ppm/yr)",
-                                                );
-                                            })
-                                            .response
-                                            .on_hover_text(
-                                                "HP / Agilent / Keysight 3458A stability tier: Standard (8 ppm/yr), Opt 002 (4 ppm/yr), or HFL (2 ppm/yr)",
-                                            );
-                                        app.config.meter_has_opt002 =
-                                            app.config.meter_ref_tier != Meter3458ARefTier::Standard;
-                                    } else {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} published tolerances ({})",
-                                                dmm_kind.label(),
-                                                app.config.ref_spec_interval.as_str()
-                                            ))
-                                            .size(12.0)
-                                            .color(pal.text_muted),
-                                        );
-                                    }
-                                });
-                                ui.end_row();
-
                                 let show_5790a_params = app.meter_5790a_enabled
                                     || app.config.use_5790a_for_acv
                                     || app.config.use_5790a_for_aci;
@@ -2900,17 +2792,28 @@ impl SequencerPanel {
                                     }),
                             );
                             ui.add_space(4.0);
+                            let ref_dmm_label = app.config.primary_dmm.label();
+                            let ref_dmm_hint = match app.config.primary_dmm {
+                                PrimaryReferenceDmm::Hp3458A => "e.g. AZERO ON; NDIG 8",
+                                PrimaryReferenceDmm::Datron1281
+                                | PrimaryReferenceDmm::Datron1271 => "e.g. DCV 10,RESL7",
+                                PrimaryReferenceDmm::Datron4950 => "e.g. DCV 10",
+                                PrimaryReferenceDmm::Fluke8508a => "e.g. DCV 20,RESL8",
+                                _ => "e.g. :SENS:FUNC 'VOLT:DC'",
+                            };
                             ui.label(
-                                RichText::new("Reference Meter (3458A) pre-run commands:")
-                                    .size(12.0)
-                                    .color(pal.text_secondary),
+                                RichText::new(format!(
+                                    "Reference Meter ({ref_dmm_label}) pre-run commands:"
+                                ))
+                                .size(12.0)
+                                .color(pal.text_secondary),
                             );
                             ui.add(
                                 egui::TextEdit::multiline(&mut app.config.pre_run_meter_cmds)
                                     .desired_rows(2)
                                     .desired_width(f32::INFINITY)
                                     .code_editor()
-                                    .hint_text("e.g. AZERO ON; NDIG 8"),
+                                    .hint_text(ref_dmm_hint),
                             );
                             if app.meter_5790a_enabled
                                 || app.config.use_5790a_for_acv
@@ -2933,6 +2836,11 @@ impl SequencerPanel {
                         });
                     });
                 });
+
+                ui.add_space(10.0);
+
+                // Dynamic Per-Instrument Calibration Specifications (live post-capture recalculation)
+                crate::panels::cal_specs::CalibrationSpecsPanel::show(app, ui, pal);
 
                 Self::show_inline_live_sample_strip(app, ui, pal);
             });
@@ -4081,10 +3989,10 @@ impl SequencerPanel {
                                             })
                                             .response
                                             .on_hover_text(
-                                                "HP 3458A ACV/ACI Aperture (APER command: 5e-7 ..= 1.0 s)",
+                                                "ACV/ACI Aperture integration time (APER command: 5e-7 ..= 1.0 s)",
                                             )
                                             .on_disabled_hover_text(
-                                                "APER applies to HP 3458A ACV/ACI only (not used by Fluke 5790A / 5790B)",
+                                                "APER applies to supported Reference DMM ACV/ACI only (not used by Fluke 5790A / 5790B)",
                                             );
                                         } else {
                                             let mut has_nplc = pt.nplc_override.is_some();
@@ -4115,7 +4023,7 @@ impl SequencerPanel {
                                             })
                                             .response
                                             .on_disabled_hover_text(
-                                                "NPLC applies to HP 3458A only (not used by Fluke 5790A / 5790B)",
+                                                "NPLC applies to the active Reference DMM only (not used by Fluke 5790A / 5790B)",
                                             );
                                         }
                                     });
@@ -5141,11 +5049,15 @@ impl SequencerPanel {
                                             );
                                             ui.end_row();
                                             ui.label("Calibration Audit Note:");
+                                            let cal_note_hint = format!(
+                                                "e.g. 2026-12-28 {} / Ref Std",
+                                                app.config.calibrator_family.label()
+                                            );
                                             ui.add(
                                                 egui::TextEdit::singleline(
                                                     &mut d1281.cal_notes_stamp,
                                                 )
-                                                .hint_text("e.g. 2026-12-28 5720A / 732B")
+                                                .hint_text(cal_note_hint)
                                                 .desired_width(210.0),
                                             );
                                             ui.end_row();

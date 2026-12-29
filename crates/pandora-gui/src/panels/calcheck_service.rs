@@ -3666,7 +3666,7 @@ impl LinearitySweepPanel {
             } else {
                 meter_state
                     .map(|m| m.id_string.clone())
-                    .unwrap_or_else(|| "Primary 3458A".to_string())
+                    .unwrap_or_else(|| format!("Primary {}", self.sweep.ref_meter.label()))
             };
 
             let trace_palette = [
@@ -4112,6 +4112,64 @@ impl LinearitySweepPanel {
                     }
                 }
             });
+            let eval_count = self
+                .records
+                .iter()
+                .filter(|r| r.spec_ppm.is_some() || r.grade.is_some())
+                .count();
+            if eval_count > 0 {
+                let pass_n = self
+                    .records
+                    .iter()
+                    .filter(|r| {
+                        matches!(
+                            r.grade,
+                            Some(pandora_core::SpecGrade::Good | pandora_core::SpecGrade::Pass)
+                        )
+                    })
+                    .count();
+                let warn_n = self
+                    .records
+                    .iter()
+                    .filter(|r| r.grade == Some(pandora_core::SpecGrade::Weak))
+                    .count();
+                let fail_n = self
+                    .records
+                    .iter()
+                    .filter(|r| {
+                        matches!(
+                            r.grade,
+                            Some(pandora_core::SpecGrade::Fail | pandora_core::SpecGrade::Bad)
+                        )
+                    })
+                    .count();
+                let min_tur = self
+                    .records
+                    .iter()
+                    .filter_map(|r| r.tur)
+                    .fold(f64::INFINITY, f64::min);
+                let max_pct = self
+                    .records
+                    .iter()
+                    .filter_map(|r| r.pct_of_spec)
+                    .fold(0.0_f64, f64::max);
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    draw_pill(ui, "LIVE SPEC EVAL", Color32::WHITE, pal.accent);
+                    ui.label(
+                        RichText::new(format!(
+                            "{eval_count} pts evaluated • Pass {pass_n} / Warn {warn_n} / Fail {fail_n} • Max %Spec: {max_pct:.1}%{}",
+                            if min_tur.is_finite() {
+                                format!(" • Min TUR: {min_tur:.2}:1")
+                            } else {
+                                String::new()
+                            }
+                        ))
+                        .size(12.0)
+                        .color(pal.text_secondary),
+                    );
+                });
+            }
             ui.add_space(4.0);
 
             use crate::grid::Grid;

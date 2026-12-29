@@ -110,7 +110,9 @@ fn calibrator_footprint_meta(
 ) -> (&'static str, &'static str, &'static str, &'static str) {
     match family {
         CalibratorFamily::Fluke5700A => ("FP_CAL_5700A_A", "Fluke", "5700A", "fluke_5700a"),
-        CalibratorFamily::Fluke5700Aep => ("FP_CAL_5700AEP_A", "Fluke", "5700A EP", "fluke_5700a"),
+        CalibratorFamily::Fluke5700Aep => {
+            ("FP_CAL_5700AEP_A", "Fluke", "5700A EP", "fluke_5700aep")
+        }
         CalibratorFamily::Fluke5720A => ("FP_CAL_5720A_A", "Fluke", "5720A", "fluke_5720a"),
         CalibratorFamily::Fluke5730A => ("FP_CAL_5730A_A", "Fluke", "5730A", "fluke_5730a"),
         CalibratorFamily::Datron4808 => {

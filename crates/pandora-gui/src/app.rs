@@ -901,6 +901,9 @@ pub struct Cal5700App {
 
     // Automated Visual QA Tour & Service/Linearity/AC Flatness Workspaces
     pub block_diagram: BlockDiagramState,
+    pub driver_registry: pandora_instruments::ial::DriverRegistry,
+    pub evaluation_profile: pandora_core::EvaluationProfile,
+    pub last_recalc_summary: Option<pandora_core::RecalculationSummary>,
     pub service_linearity_ws: CalCheckAndLinearityWorkspace,
     pub deep_cal_analyzer: crate::panels::cal_deep_analyzer_ui::CalDeepAnalyzerPanel,
     pub ac_flatness_ws: AcFlatnessPanel,
@@ -1664,6 +1667,9 @@ impl Cal5700App {
             service_op_rx: None,
             service_preview_tab: 0,
             block_diagram: BlockDiagramState::default(),
+            driver_registry: pandora_instruments::ial::DriverRegistry::with_builtin_drivers(),
+            evaluation_profile: pandora_core::EvaluationProfile::default(),
+            last_recalc_summary: None,
             service_linearity_ws: CalCheckAndLinearityWorkspace::default(),
             deep_cal_analyzer: crate::panels::cal_deep_analyzer_ui::CalDeepAnalyzerPanel::default(),
             ac_flatness_ws: AcFlatnessPanel::default(),
@@ -1688,6 +1694,118 @@ impl Cal5700App {
             mil_active,
             force,
         );
+    }
+
+    /// Synchronizes `evaluation_profile.footprint_profiles` so every active non-interconnect
+    /// instrument in `block_diagram.bench_setup` has a valid `FootprintSpecProfile` while
+    /// preserving any existing operator selections, attached certificates, and point overrides.
+    pub fn sync_evaluation_profile_from_bench(&mut self) {
+        use pandora_core::live_eval::{FootprintSpecProfile, FootprintSpecSelection};
+        use pandora_instruments::ial::{InstrumentFamily, InstrumentType};
+
+        for inst in self.block_diagram.bench_setup.active_instances() {
+            let Some(fp) = self.block_diagram.inventory.get(&inst.footprint_id) else {
+                continue;
+            };
+            if fp.family == InstrumentFamily::Interconnect {
+                continue;
+            }
+            let supported = crate::panels::cal_specs::supported_intervals_for_driver(
+                &self.driver_registry,
+                &fp.driver_id,
+            );
+            let preferred_iv = match inst.instrument_type {
+                InstrumentType::Dut => self.config.cal_spec_interval,
+                _ => self.config.ref_spec_interval,
+            };
+            let resolved_iv = if supported.iter().any(|(iv, _)| *iv == preferred_iv) {
+                preferred_iv
+            } else {
+                supported
+                    .iter()
+                    .find(|(iv, _)| *iv == pandora_core::manual_specs::CalInterval::Year1)
+                    .or_else(|| supported.first())
+                    .map(|(iv, _)| *iv)
+                    .unwrap_or(pandora_core::manual_specs::CalInterval::Year1)
+            };
+
+            let entry = self
+                .evaluation_profile
+                .footprint_profiles
+                .entry(inst.footprint_id.clone())
+                .or_insert_with(|| {
+                    let mut p = FootprintSpecProfile::published(
+                        inst.footprint_id.clone(),
+                        fp.driver_id.clone(),
+                        resolved_iv,
+                    );
+                    if fp.driver_id == "hp_3458a" {
+                        p.meter_3458a_tier = Some(self.config.meter_ref_tier);
+                    }
+                    p
+                });
+
+            // Keep driver_id aligned if footprint metadata changed.
+            if entry.driver_id != fp.driver_id {
+                entry.driver_id = fp.driver_id.clone();
+            }
+            // Clamp published interval if the driver no longer supports it.
+            if let FootprintSpecSelection::PublishedInterval(cur_iv) = entry.selection {
+                if !supported.iter().any(|(iv, _)| *iv == cur_iv) {
+                    entry.selection = FootprintSpecSelection::PublishedInterval(resolved_iv);
+                }
+            }
+        }
+    }
+
+    /// Runs global live post-capture uncertainty recalculation across Main Results (and Plots),
+    /// DUT AC Flatness, WBV Test, and Linearity sweeps using `self.evaluation_profile`,
+    /// preserving all per-point user overrides.
+    pub fn recalculate_all_results(&mut self) -> pandora_core::RecalculationSummary {
+        self.evaluation_profile.evaluated_at_utc = Utc::now();
+        let mut summary = pandora_core::recalculate_all(
+            &mut self.completed_results,
+            &mut self.ac_flatness_ws.records,
+            &mut self.service_linearity_ws.linearity.records,
+            &self.evaluation_profile,
+        );
+        let wbv_summary = pandora_core::recalculate_all(
+            &mut [],
+            &mut self.wbv_test_ws.records,
+            &mut [],
+            &self.evaluation_profile,
+        );
+        summary.ac_flatness_points_updated += wbv_summary.ac_flatness_points_updated;
+        summary.preserved_user_overrides += wbv_summary.preserved_user_overrides;
+
+        // Refresh AC Flatness / WBV / Linearity chart bounds and web snapshot if active.
+        if summary.ac_flatness_points_updated > 0 {
+            self.ac_flatness_ws.reset_bounds_nonce =
+                self.ac_flatness_ws.reset_bounds_nonce.wrapping_add(1);
+            self.wbv_test_ws.reset_bounds_nonce =
+                self.wbv_test_ws.reset_bounds_nonce.wrapping_add(1);
+        }
+        if summary.linearity_points_updated > 0 {
+            self.service_linearity_ws.linearity.reset_bounds_nonce = self
+                .service_linearity_ws
+                .linearity
+                .reset_bounds_nonce
+                .wrapping_add(1);
+        }
+        if let Ok(mut g) = self.shared_web.write() {
+            if summary.main_points_updated > 0 {
+                g.completed_results = self.completed_results.clone();
+            }
+            if summary.ac_flatness_points_updated > 0 {
+                g.ac_flatness_records = self.ac_flatness_ws.records.clone();
+                g.wbv_records = self.wbv_test_ws.records.clone();
+            }
+            if summary.linearity_points_updated > 0 {
+                g.linearity_records = self.service_linearity_ws.linearity.records.clone();
+            }
+        }
+        self.last_recalc_summary = Some(summary.clone());
+        summary
     }
 
     pub fn apply_block_diagram_connection_gate(&mut self, group: pandora_core::WiringGroup) {
@@ -5826,7 +5944,7 @@ impl Cal5700App {
             ),
             (
                 WorkspaceTab::Workflow,
-                "Setup and settings",
+                "Calibration Parameters",
                 self.phase_status
                     .3
                     .then(|| format!("{:.0}%", self.phase_status.2 * 100.0)),

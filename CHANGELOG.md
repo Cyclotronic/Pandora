@@ -4,6 +4,22 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.3] - 2026-12-29
+
+### Added
+- **Pandora 0.8.x Phase 4 — Dynamic Per-Instrument `Calibration Specifications` Panel & Live Global Recalculation (`pandora-gui`)**:
+  - Added the dedicated **Calibration Specifications** section (`cal_specs.rs`) inside **Calibration Parameters**, dynamically rendering one selector row per active non-interconnect instrument in the `BenchSetup` (`<Tag> — <Type> — <Family> — <Model>`): 1 row for single-instrument standalone self-test setups and N rows for multi-instrument setups.
+  - Constrained each instrument's interval selector strictly to the specification intervals published by its IAL driver in `DriverRegistry`, with driver-scoped inline options (`hp_3458a` stability tier, `datron_4708`/`datron_4808` factory calibration uncertainty inclusion, `fluke_57xx` 95%/99% confidence level), **Custom Fixed (ppm)** overrides, and per-footprint **Attach Cert JSON…** support for `DigitalCalReport` as-calibrated evaluation.
+  - Wired `Cal5700App::sync_evaluation_profile_from_bench()` and `Cal5700App::recalculate_all_results()` so any specification change immediately triggers global live post-capture recalculation across **Main Results**, **Plots**, **AC Flatness**, **WBV Test**, and **Linearity** while preserving per-point operator overrides and updating the web snapshot and Linearity live evaluation summary bar.
+
+### Changed
+- **Renamed `Setup and settings` to `Calibration Parameters` (`pandora-gui`)**:
+  - Renamed the left navigation rail tab and workspace header from `Setup and settings` to **Calibration Parameters** and moved the legacy `Calibrator Spec Limits` and `Reference Spec Limits` rows out of *Reference Measurement & Bus Timing* into the new dynamic **Calibration Specifications** section.
+
+### Fixed
+- **Zero-Bleed Instrument Label Cleanup (`pandora-gui`)**:
+  - Eliminated remaining hardcoded `3458A` / `5720A` strings across **Calibration Parameters** (Alternate ACV/ACI tooltips, Extended Calibration HV DCV & AC note labels, Reference Meter pre-run command header & protocol-specific hint text), **Test Points Editor** (APER/NPLC tooltips), **Plots** (burst temperature overlay legend), **Linearity** (primary meter fallback label), and **Adjustments** (Datron 1281 audit note hint), and corrected `Fluke5700Aep` footprint driver mapping to `fluke_5700aep`.
+
 ## [0.8.2] - 2026-12-29
 
 ### Added
