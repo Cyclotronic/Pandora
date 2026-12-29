@@ -416,6 +416,20 @@ impl ResultsPanel {
                 }
             });
 
+            // Collapsible Calibration Specifications limits & live recalculation block (#10)
+            ui.add_space(4.0);
+            egui::CollapsingHeader::new(
+                RichText::new("Calibration Specifications & Live Recalculation")
+                    .strong()
+                    .size(12.5)
+                    .color(pal.accent_fg()),
+            )
+            .id_salt("results_cal_specs_collapsible")
+            .default_open(false)
+            .show(ui, |ui| {
+                crate::panels::cal_specs::CalibrationSpecsPanel::show(app, ui, pal);
+            });
+
             // Action & Dataset Toolbar (Save PDF, Export CSV+JSON, Save Data, Load Data + Append, Clear All)
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;

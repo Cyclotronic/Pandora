@@ -33,6 +33,10 @@ use pandora_instruments::MeterOcompMode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TestPointContextAction {
+    AddPointAbove(usize, bool),
+    AddGateAbove(usize),
+    AddPointBelow(usize, bool),
+    AddGateBelow(usize),
     Disable(Vec<usize>),
     Enable(Vec<usize>),
     Cut(Vec<usize>),
@@ -41,8 +45,39 @@ enum TestPointContextAction {
     Delete(Vec<usize>),
 }
 
-/// Applies a multi-row right-click context action (`Disable`, `Enable`, `Cut`, `Copy`, `Paste`,
-/// `Delete`) to `points` and `clipboard`. Returns the updated anchor/selected row index if any.
+fn new_default_custom_point(is_datron: bool) -> EditableTestPoint {
+    EditableTestPoint {
+        enabled: true,
+        function: "DCV".to_string(),
+        range_token: if is_datron {
+            "R6".to_string()
+        } else {
+            "DC11V".to_string()
+        },
+        value: 10.0,
+        unit: "V".to_string(),
+        freq_hz: 0.0,
+        custom_ref_uncert_ppm: None,
+        dmm_range_override: None,
+        samples_override: None,
+        reject_override: None,
+        range_lock_from: None,
+        nplc_override: None,
+        aper_override: None,
+        soak_delay_secs: None,
+        detector_override: PointDetectorChoice::Auto,
+        max_retries: pandora_core::protocol::default_point_retries(),
+        gate_before: None,
+        wiring_group: None,
+        parallel_triggers: Vec::new(),
+        sense_mode: pandora_core::SenseModeChoice::Auto,
+        mil6010b_override: None,
+    }
+}
+
+/// Applies a multi-row right-click context action (`Add Point/Gate above/below`, `Disable`,
+/// `Enable`, `Cut`, `Copy`, `Paste`, `Delete`) to `points` and `clipboard`.
+/// Returns the updated anchor/selected row index if any.
 fn apply_test_point_context_action(
     points: &mut Vec<EditableTestPoint>,
     clipboard: &mut Vec<EditableTestPoint>,
@@ -56,6 +91,40 @@ fn apply_test_point_context_action(
     };
 
     match action {
+        TestPointContextAction::AddPointAbove(anchor, is_datron) => {
+            let insert_at = anchor.min(points.len());
+            points.insert(insert_at, new_default_custom_point(is_datron));
+            Some(insert_at)
+        }
+        TestPointContextAction::AddGateAbove(anchor) => {
+            let insert_at = anchor.min(points.len());
+            points.insert(
+                insert_at,
+                EditableTestPoint::new_gate("Verify wiring / safety connections before continuing"),
+            );
+            Some(insert_at)
+        }
+        TestPointContextAction::AddPointBelow(anchor, is_datron) => {
+            let insert_at = if points.is_empty() {
+                0
+            } else {
+                (anchor + 1).min(points.len())
+            };
+            points.insert(insert_at, new_default_custom_point(is_datron));
+            Some(insert_at)
+        }
+        TestPointContextAction::AddGateBelow(anchor) => {
+            let insert_at = if points.is_empty() {
+                0
+            } else {
+                (anchor + 1).min(points.len())
+            };
+            points.insert(
+                insert_at,
+                EditableTestPoint::new_gate("Verify wiring / safety connections before continuing"),
+            );
+            Some(insert_at)
+        }
         TestPointContextAction::Disable(rows) => {
             let rows = normalize(rows, points.len());
             for &r in &rows {
@@ -127,16 +196,19 @@ fn show_test_point_row_context_menu(
     row_idx: usize,
     selected_rows: &[usize],
     clipboard_len: usize,
+    is_datron: bool,
     pal: &Palette,
     pending_action: &mut Option<TestPointContextAction>,
 ) {
     resp.context_menu(|ui| {
+        ui.set_min_width(190.0);
         let targets: Vec<usize> = if selected_rows.contains(&row_idx) && !selected_rows.is_empty() {
             selected_rows.to_vec()
         } else {
             vec![row_idx]
         };
         let n = targets.len();
+        let top_anchor = targets.first().copied().unwrap_or(row_idx);
         let paste_anchor = targets.last().copied().unwrap_or(row_idx);
 
         ui.label(
@@ -148,6 +220,34 @@ fn show_test_point_row_context_menu(
             .small()
             .color(pal.text_secondary),
         );
+        ui.separator();
+
+        if ui.button("Add Point above").clicked() {
+            *pending_action = Some(TestPointContextAction::AddPointAbove(top_anchor, is_datron));
+            ui.close_menu();
+        }
+        if ui
+            .button(RichText::new("Add Gate above").color(pal.weak))
+            .clicked()
+        {
+            *pending_action = Some(TestPointContextAction::AddGateAbove(top_anchor));
+            ui.close_menu();
+        }
+        if ui.button("Add Point below").clicked() {
+            *pending_action = Some(TestPointContextAction::AddPointBelow(
+                paste_anchor,
+                is_datron,
+            ));
+            ui.close_menu();
+        }
+        if ui
+            .button(RichText::new("Add Gate below").color(pal.weak))
+            .clicked()
+        {
+            *pending_action = Some(TestPointContextAction::AddGateBelow(paste_anchor));
+            ui.close_menu();
+        }
+
         ui.separator();
 
         let disable_lbl = if n > 1 {
@@ -3729,9 +3829,6 @@ impl SequencerPanel {
 
                 ui.add_space(10.0);
 
-                // Dynamic Per-Instrument Calibration Specifications (live post-capture recalculation)
-                crate::panels::cal_specs::CalibrationSpecsPanel::show(app, ui, pal);
-
                 Self::show_inline_live_sample_strip(app, ui, pal);
 
                 ui.add_space(10.0);
@@ -4126,68 +4223,6 @@ impl SequencerPanel {
                             app.config.point_profile = VerificationPointProfile::CustomTable;
                         }
                         if app.config.point_profile == VerificationPointProfile::CustomTable {
-                            if ui.button("+ Add Point").clicked() {
-                                let new_pt = EditableTestPoint {
-                                    enabled: true,
-                                    function: "DCV".to_string(),
-                                    range_token: if is_datron {
-                                        "R6".to_string()
-                                    } else {
-                                        "DC11V".to_string()
-                                    },
-                                    value: 10.0,
-                                    unit: "V".to_string(),
-                                    freq_hz: 0.0,
-                                    custom_ref_uncert_ppm: None,
-                                    dmm_range_override: None,
-                                    samples_override: None,
-                                    reject_override: None,
-                                    range_lock_from: None,
-                                    nplc_override: None,
-                                    aper_override: None,
-                                    soak_delay_secs: None,
-                                    detector_override: PointDetectorChoice::Auto,
-                                    max_retries: pandora_core::protocol::default_point_retries(),
-                                    gate_before: None,
-                                    wiring_group: None,
-                                    parallel_triggers: Vec::new(),
-                                    sense_mode: pandora_core::SenseModeChoice::Auto,
-                                    mil6010b_override: None,
-                                };
-                                let sel_id = egui::Id::new("proto_custom_last_selected_row");
-                                let sel_row: Option<usize> =
-                                    ui.ctx().data(|d| d.get_temp(sel_id));
-                                if let Some(idx) = sel_row.filter(|&i| i < app.config.custom_points.len()) {
-                                    let insert_at = idx + 1;
-                                    app.config.custom_points.insert(insert_at, new_pt);
-                                    ui.ctx().data_mut(|d| d.insert_temp(sel_id, insert_at));
-                                } else {
-                                    app.config.custom_points.push(new_pt);
-                                }
-                            }
-                            if ui
-                                .button(RichText::new("+ Add Gate").color(pal.weak))
-                                .on_hover_text(
-                                    "Insert an explicit operator confirmation GATE row below the selected row (pauses calibrator in STBY with your prompt)",
-                                )
-                                .clicked()
-                            {
-                                let new_gate = EditableTestPoint::new_gate(
-                                    "Verify wiring / safety connections before continuing",
-                                );
-                                let sel_id = egui::Id::new("proto_custom_last_selected_row");
-                                let sel_row: Option<usize> =
-                                    ui.ctx().data(|d| d.get_temp(sel_id));
-                                if let Some(idx) =
-                                    sel_row.filter(|&i| i < app.config.custom_points.len())
-                                {
-                                    let insert_at = idx + 1;
-                                    app.config.custom_points.insert(insert_at, new_gate);
-                                    ui.ctx().data_mut(|d| d.insert_temp(sel_id, insert_at));
-                                } else {
-                                    app.config.custom_points.push(new_gate);
-                                }
-                            }
                             if ui.button("Enable All").clicked() {
                                 for p in &mut app.config.custom_points {
                                     p.enabled = true;
@@ -4644,6 +4679,7 @@ impl SequencerPanel {
                                             i,
                                             &selected_rows_for_ctx,
                                             clipboard_len,
+                                            is_datron,
                                             pal,
                                             &mut pending_ctx_action,
                                         );

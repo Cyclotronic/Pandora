@@ -2501,8 +2501,8 @@ impl HeaderPanel {
                                 ];
                                 Self::draw_vfd_annunciator_row(ui, &vfd, inner_w, &tiles);
                             } else if !show_5790a_now {
-                                if primary_dmm != pandora_core::PrimaryReferenceDmm::Hp3458A && primary_dmm_has_state {
-                                    // Dynamic Reference DMM VFD Bezel for all 9 non-3458A instruments
+                                if primary_dmm_has_state {
+                                    // Unified Dynamic Reference DMM VFD Bezel for all 11 supported DMMs (including HP 3458A)
                                     let (
                                         title_s,
                                         is_unknown,
@@ -2517,6 +2517,78 @@ impl HeaderPanel {
                                         input_s,
                                         cond_s,
                                     ) = match primary_dmm {
+                                        pandora_core::PrimaryReferenceDmm::Hp3458A => {
+                                            let ms = app.meter_state.as_ref().unwrap();
+                                            let unk = matches!(
+                                                ms.state_certainty,
+                                                pandora_instruments::HardwareStateCertainty::Unknown { .. }
+                                            );
+                                            let loc = matches!(
+                                                ms.state_certainty,
+                                                pandora_instruments::HardwareStateCertainty::LocalControlUnknown
+                                            );
+                                            let reason = match &ms.state_certainty {
+                                                pandora_instruments::HardwareStateCertainty::Unknown { reason } => reason.clone(),
+                                                _ => String::new(),
+                                            };
+                                            let title = if ms.id_string.is_empty() {
+                                                "HP / Keysight 3458A Reference DMM".to_string()
+                                            } else {
+                                                ms.id_string.clone()
+                                            };
+                                            let pill = if let Some(t) = ms.internal_temp_c {
+                                                if ms.acal_recommended() {
+                                                    format!("{t:.1}°C • ACAL REC")
+                                                } else {
+                                                    format!("{t:.1}°C • ACAL OK")
+                                                }
+                                            } else {
+                                                "8.5-DIGIT HPL".to_string()
+                                            };
+                                            let fn_up = ms.active_function.trim().to_ascii_uppercase();
+                                            let (fn_lbl, unit_lbl) = match fn_up.as_str() {
+                                                "DCV" => ("DCV", "V"),
+                                                "ACV" | "ACDCV" => ("ACV", "V"),
+                                                "DCI" => ("DCI", "A"),
+                                                "ACI" | "ACDCI" => ("ACI", "A"),
+                                                "OHM" | "OHM2W" => ("OHM 2W", "Ω"),
+                                                "OHMF" | "OHM4W" => ("OHM 4W", "Ω"),
+                                                "FREQ" => ("FREQ", "Hz"),
+                                                _ => ("DCV", "V"),
+                                            };
+                                            let rng_txt = if ms.meter_range > 0.0 {
+                                                format_compact_decimal(ms.meter_range, 4)
+                                            } else {
+                                                "AUTO".to_string()
+                                            };
+                                            let cond = if ms.display_state
+                                                == Some(pandora_instruments::Hp3458ADisplayState::Off)
+                                            {
+                                                "VFD BLANKED".to_string()
+                                            } else if ms.acal_recommended() {
+                                                "ACAL REC".to_string()
+                                            } else {
+                                                "READY".to_string()
+                                            };
+                                            (
+                                                title,
+                                                unk,
+                                                loc,
+                                                reason,
+                                                pill,
+                                                ms.latest_reading.or_else(|| {
+                                                    app.live_pre_samples
+                                                        .last()
+                                                        .map(|p| p.raw_reading)
+                                                }),
+                                                unit_lbl,
+                                                fn_lbl.to_string(),
+                                                rng_txt,
+                                                format!("{:.2} NPLC", ms.nplc),
+                                                "FRONT".to_string(),
+                                                cond,
+                                            )
+                                        }
                                         pandora_core::PrimaryReferenceDmm::Keithley2002 => {
                                             let s = app.meter_2002_state.as_ref().unwrap();
                                             let unk = matches!(
@@ -2883,20 +2955,6 @@ impl HeaderPanel {
                                                 },
                                             )
                                         }
-                                        _ => {
-                                            (
-                                                format!("{} Reference DMM", primary_dmm.label()),
-                                                false, false, String::new(),
-                                                "ONLINE".to_string(),
-                                                app.live_pre_samples.last().map(|p| p.raw_reading),
-                                                "V",
-                                                "DCV".to_string(),
-                                                "—".to_string(),
-                                                format!("{:.2} NPLC", app.config.nplc),
-                                                "FRONT".to_string(),
-                                                "READY".to_string(),
-                                            )
-                                        }
                                     };
 
                                     ui.allocate_ui_with_layout(
@@ -2921,6 +2979,23 @@ impl HeaderPanel {
                                             }
                                             if !m3458a_tag.is_empty() {
                                                 draw_pill(ui, &Self::truncate_bar_text(&m3458a_tag, 16), pal.accent_fg(), pal.accent_soft_bg);
+                                            }
+                                            if primary_dmm
+                                                == pandora_core::PrimaryReferenceDmm::Hp3458A
+                                                && app
+                                                    .meter_state
+                                                    .as_ref()
+                                                    .and_then(|ms| ms.display_state)
+                                                    == Some(
+                                                        pandora_instruments::Hp3458ADisplayState::Off,
+                                                    )
+                                            {
+                                                draw_pill(
+                                                    ui,
+                                                    "VFD BLANKED",
+                                                    pal.weak,
+                                                    pal.card_alt_bg,
+                                                );
                                             }
                                             ui.with_layout(
                                                 egui::Layout::left_to_right(egui::Align::Center),

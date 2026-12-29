@@ -24,6 +24,32 @@ pub enum GpibScannedKind {
     Keithley2182,
     SiglentSdm3065x,
     OtherScpi,
+    /// Active GPIB listener confirmed via IEEE-488.1 Serial Poll that did not reply to
+    /// `ID?`, `*IDN?`, or `V3=` (treated as legacy without sending additional commands).
+    UnidentifiedListener,
+}
+
+impl GpibScannedKind {
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Hp3458A => "HP 3458A",
+            Self::Fluke57xx => "Fluke 57xx",
+            Self::Fluke5790A => "Fluke 5790A",
+            Self::Datron4708Or4808 => "Datron 4708/4808",
+            Self::Datron1271 => "Datron 1271",
+            Self::Datron1281 => "Datron 1281",
+            Self::Datron4950 => "Datron 4950",
+            Self::Fluke8508a => "Fluke 8508A",
+            Self::Keithley2001 => "Keithley 2001",
+            Self::Keithley2002 => "Keithley 2002",
+            Self::Hp34420a => "HP 34420A",
+            Self::Keithley182 => "Keithley 182",
+            Self::Keithley2182 => "Keithley 2182/A",
+            Self::SiglentSdm3065x => "Siglent SDM3065X",
+            Self::OtherScpi => "SCPI Instrument",
+            Self::UnidentifiedListener => "Unidentified",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,7 +133,8 @@ where
 
         // Step 0: Passive listener check via IEEE-488.1 Serial Poll (`read_stb`) so non-listening
         // addresses bail out immediately without issuing a GPIB device clear (`SDC`) or writes.
-        let listener_present = hub
+        let spoll_t0 = Instant::now();
+        let spoll_stb = match hub
             .open_session_with_timeout(
                 &format!("scan_spoll_pad_{pad}"),
                 ep.clone(),
@@ -115,11 +142,14 @@ where
                 t,
             )
             .and_then(|mut s| s.read_stb())
-            .is_ok();
-        if !listener_present {
-            on_progress(pad, hi, None);
-            continue;
-        }
+        {
+            Ok(stb) => stb,
+            Err(_) => {
+                on_progress(pad, hi, None);
+                continue;
+            }
+        };
+        let spoll_ms = spoll_t0.elapsed().as_millis() as u64;
 
         // Step 1: Probe with `"3458"` in `target_name` so VISA enables `\n` termination on a cold
         // power-on 3458A (`END OFF`), skipping up to 3 queued autonomous `TARM AUTO` readings.
@@ -288,6 +318,50 @@ where
                     }
                 }
             }
+        }
+
+        // Step 3: Datron 4708 / 4808 R2D2 firmware query (`V3=`) on confirmed listeners that did
+        // not reply to `ID?` or `*IDN?`.
+        if found.is_none() && !cancel.load(Ordering::Relaxed) && !gateway_wedged {
+            if let Ok(mut sess) = hub.open_session_with_timeout(
+                &format!("scan_datron_pad_{pad}"),
+                ep.clone(),
+                WriteGateMode::ReadOnly,
+                t,
+            ) {
+                let t2 = Instant::now();
+                if let Ok(v3_raw) = sess.query("V3=", t) {
+                    let v3 = v3_raw.trim();
+                    if !v3.is_empty() && v3.chars().any(|c| c.is_ascii_alphanumeric()) {
+                        let elapsed_ms = t2.elapsed().as_millis() as u64;
+                        let _ = sess.go_local();
+                        found = Some(GpibScanHit {
+                            pad,
+                            endpoint: ep.clone(),
+                            kind: GpibScannedKind::Datron4708Or4808,
+                            id_string: v3.to_string(),
+                            firmware_or_rev: v3.to_string(),
+                            temp_c: None,
+                            response_ms: elapsed_ms,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Step 4: Confirmed GPIB listener did not reply to `ID?`, `*IDN?`, or `V3=`.
+        // Treat as legacy instrument — do NOT send any additional commands that could lock it up,
+        // and report it as "Unidentified" with its serial-poll status byte.
+        if found.is_none() && !cancel.load(Ordering::Relaxed) {
+            found = Some(GpibScanHit {
+                pad,
+                endpoint: ep.clone(),
+                kind: GpibScannedKind::UnidentifiedListener,
+                id_string: format!("Unidentified (STB 0x{spoll_stb:02X})"),
+                firmware_or_rev: String::new(),
+                temp_c: None,
+                response_ms: spoll_ms,
+            });
         }
 
         on_progress(pad, hi, found.as_ref());

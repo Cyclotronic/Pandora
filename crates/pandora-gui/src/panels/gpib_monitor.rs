@@ -309,9 +309,33 @@ impl GpibMonitor {
                         && Self::resolve_cal_console_target(app).2);
                 let is_5790a_mode =
                     app.flavor != AppFlavor::Study3458a && app.console_cal_target_idx == 2;
-                let presets: &[(&str, &str, ManualBusOp)] = if is_3458a_mode {
+                let is_primary_dmm_target =
+                    app.flavor != AppFlavor::Study3458a && app.console_cal_target_idx == 1;
+                let scanned_hit_kind = if app.flavor != AppFlavor::Study3458a
+                    && app.console_cal_target_idx >= 3
+                    && app.console_cal_target_idx != usize::MAX
+                {
+                    app.gpib_scan_hits
+                        .get(app.console_cal_target_idx - 3)
+                        .map(|h| h.kind.clone())
+                } else {
+                    None
+                };
+
+                // Generic presets always available
+                let generic_presets: &[(&str, &str, ManualBusOp)] = &[
+                    ("*IDN?", "*IDN?", ManualBusOp::Query),
+                    ("ID?", "ID?", ManualBusOp::Query),
+                    ("*TST?", "*TST?", ManualBusOp::Query),
+                ];
+
+                // Instrument-specific presets only when recognized
+                let inst_presets: &[(&str, &str, ManualBusOp)] = if is_3458a_mode
+                    || matches!(
+                        scanned_hit_kind,
+                        Some(pandora_instruments::GpibScannedKind::Hp3458A)
+                    ) {
                     &[
-                        ("ID?", "ID?", ManualBusOp::Query),
                         ("REV?", "REV?", ManualBusOp::Query),
                         ("TEMP?", "TEMP?", ManualBusOp::Query),
                         ("CAL? 72", "CAL? 72", ManualBusOp::Query),
@@ -320,9 +344,13 @@ impl GpibMonitor {
                         ("CALNUM?", "CALNUM?", ManualBusOp::Query),
                         ("ERRSTR?", "ERRSTR?", ManualBusOp::Query),
                     ]
-                } else if is_5790a_mode {
+                } else if is_5790a_mode
+                    || matches!(
+                        scanned_hit_kind,
+                        Some(pandora_instruments::GpibScannedKind::Fluke5790A)
+                    )
+                {
                     &[
-                        ("*IDN?", "*IDN?", ManualBusOp::Query),
                         ("RANGE?", "RANGE?", ManualBusOp::Query),
                         ("INPUT?", "INPUT?", ManualBusOp::Query),
                         ("VAL?", "VAL?", ManualBusOp::Query),
@@ -331,7 +359,58 @@ impl GpibMonitor {
                         ("FAULT?", "FAULT?", ManualBusOp::Query),
                         ("RANGE 1000", "RANGE 1000", ManualBusOp::Write),
                     ]
-                } else if app.is_datron_active() {
+                } else if is_primary_dmm_target
+                    || matches!(
+                        scanned_hit_kind,
+                        Some(
+                            pandora_instruments::GpibScannedKind::Datron1271
+                                | pandora_instruments::GpibScannedKind::Datron1281
+                                | pandora_instruments::GpibScannedKind::Datron4950
+                                | pandora_instruments::GpibScannedKind::Fluke8508a
+                                | pandora_instruments::GpibScannedKind::Keithley2001
+                                | pandora_instruments::GpibScannedKind::Keithley2002
+                                | pandora_instruments::GpibScannedKind::Hp34420a
+                                | pandora_instruments::GpibScannedKind::Keithley2182
+                                | pandora_instruments::GpibScannedKind::SiglentSdm3065x
+                        )
+                    )
+                {
+                    let is_datron_dmm = matches!(
+                        scanned_hit_kind,
+                        Some(
+                            pandora_instruments::GpibScannedKind::Datron1271
+                                | pandora_instruments::GpibScannedKind::Datron1281
+                                | pandora_instruments::GpibScannedKind::Datron4950
+                                | pandora_instruments::GpibScannedKind::Fluke8508a
+                        )
+                    ) || (is_primary_dmm_target
+                        && matches!(
+                            app.config.primary_dmm,
+                            pandora_core::PrimaryReferenceDmm::Datron1271
+                                | pandora_core::PrimaryReferenceDmm::Datron1281
+                                | pandora_core::PrimaryReferenceDmm::Datron4950
+                                | pandora_core::PrimaryReferenceDmm::Fluke8508a
+                        ));
+                    if is_datron_dmm {
+                        &[
+                            ("CNFTST?", "CNFTST?", ManualBusOp::Query),
+                            ("ERR?", "ERR?", ManualBusOp::Query),
+                            ("X?", "X?", ManualBusOp::Query),
+                            ("CAL_INFO?", "CAL_INFO?", ManualBusOp::Query),
+                        ]
+                    } else {
+                        &[
+                            (":SYST:ERR?", ":SYST:ERR?", ManualBusOp::Query),
+                            ("READ?", "READ?", ManualBusOp::Query),
+                            ("FETCH?", "FETCH?", ManualBusOp::Query),
+                            ("*OPC?", "*OPC?", ManualBusOp::Query),
+                        ]
+                    }
+                } else if matches!(
+                    scanned_hit_kind,
+                    Some(pandora_instruments::GpibScannedKind::Datron4708Or4808)
+                ) || (app.console_cal_target_idx == 0 && app.is_datron_active())
+                {
                     &[
                         ("V3= (FW ID)", "V3=", ManualBusOp::Query),
                         ("V2= (Status)", "V2=", ManualBusOp::Query),
@@ -342,9 +421,12 @@ impl GpibMonitor {
                         ("O0= (Stby)", "O0=", ManualBusOp::Write),
                         ("Q2= (Term)", "Q2=", ManualBusOp::Write),
                     ]
-                } else {
+                } else if matches!(
+                    scanned_hit_kind,
+                    Some(pandora_instruments::GpibScannedKind::Fluke57xx)
+                ) || (app.console_cal_target_idx == 0 && !app.is_datron_active())
+                {
                     &[
-                        ("*IDN?", "*IDN?", ManualBusOp::Query),
                         ("ISR?", "ISR?", ManualBusOp::Query),
                         ("OUT?", "OUT?", ManualBusOp::Query),
                         ("RANGE?", "RANGE?", ManualBusOp::Query),
@@ -352,8 +434,11 @@ impl GpibMonitor {
                         ("FAULT?", "FAULT?", ManualBusOp::Query),
                         ("STBY", "STBY", ManualBusOp::Write),
                     ]
+                } else {
+                    // Unidentified or custom unrecognized target: generic presets only.
+                    &[]
                 };
-                for &(lbl, cmd, op) in presets {
+                for &(lbl, cmd, op) in generic_presets.iter().chain(inst_presets.iter()) {
                     if ui.small_button(lbl).clicked() {
                         app.console_query = cmd.to_string();
                         Self::dispatch_console_op(app, op);
@@ -1405,7 +1490,7 @@ impl GpibMonitor {
                 for col in [
                     "PAD",
                     "Detected Type",
-                    "ID? / *IDN? Reply",
+                    "ID? / *IDN? / V3= Reply",
                     "REV / FW",
                     "TEMP?",
                     "Latency",
@@ -1420,8 +1505,6 @@ impl GpibMonitor {
                 body.rows(28.0, app.gpib_scan_hits.len(), |mut row| {
                     let row_idx = row.index();
                     let hit = app.gpib_scan_hits[row_idx].clone();
-                    let is_3458a =
-                        matches!(hit.kind, pandora_instruments::GpibScannedKind::Hp3458A);
                     row.col(|ui| {
                         ui.label(
                             RichText::new(format!("PAD {}", hit.pad))
@@ -1431,11 +1514,7 @@ impl GpibMonitor {
                         );
                     });
                     row.col(|ui| {
-                        if is_3458a {
-                            draw_pill(ui, "HP 3458A DETECTED", Color32::WHITE, pal.good);
-                        } else {
-                            ui.label(format!("{:?}", hit.kind));
-                        }
+                        ui.label(RichText::new(hit.kind.label()).strong());
                     });
                     row.col(|ui| {
                         ui.monospace(&hit.id_string);
@@ -1459,13 +1538,8 @@ impl GpibMonitor {
                                 let btn = egui::Button::new(
                                     RichText::new("+ Assign Slot & Return")
                                         .strong()
-                                        .color(if is_3458a {
-                                            Color32::WHITE
-                                        } else {
-                                            pal.text_primary
-                                        }),
+                                        .color(pal.text_primary),
                                 );
-                                let btn = if is_3458a { btn.fill(pal.good) } else { btn };
                                 if ui.add(btn).clicked() {
                                     let lbl = format!("3458A PAD {}", hit.pad);
                                     if let Some(slot) =
@@ -1511,27 +1585,9 @@ impl GpibMonitor {
                                     app.return_from_gpib_scanner();
                                 }
                             } else {
-                                let is_cal_kind = matches!(
-                                    hit.kind,
-                                    pandora_instruments::GpibScannedKind::Fluke57xx
-                                        | pandora_instruments::GpibScannedKind::Datron4708Or4808
+                                let cal_btn = egui::Button::new(
+                                    RichText::new("Use as Calibrator").size(12.0),
                                 );
-                                let is_5790_kind = matches!(
-                                    hit.kind,
-                                    pandora_instruments::GpibScannedKind::Fluke5790A
-                                );
-
-                                let cal_btn = if is_cal_kind {
-                                    egui::Button::new(
-                                        RichText::new("Use as Calibrator")
-                                            .size(12.0)
-                                            .strong()
-                                            .color(Color32::WHITE),
-                                    )
-                                    .fill(pal.good)
-                                } else {
-                                    egui::Button::new(RichText::new("Use as Calibrator").size(12.0))
-                                };
                                 if ui.add(cal_btn).clicked() {
                                     app.cal_ep_form =
                                         EndpointFormState::from_endpoint(&hit.endpoint);
@@ -1546,17 +1602,8 @@ impl GpibMonitor {
                                     }
                                 }
 
-                                let dmm_btn = if is_3458a {
-                                    egui::Button::new(
-                                        RichText::new("Use as DMM")
-                                            .size(12.0)
-                                            .strong()
-                                            .color(Color32::WHITE),
-                                    )
-                                    .fill(pal.good)
-                                } else {
-                                    egui::Button::new(RichText::new("Use as DMM").size(12.0))
-                                };
+                                let dmm_btn =
+                                    egui::Button::new(RichText::new("Use as DMM").size(12.0));
                                 if ui.add(dmm_btn).clicked() {
                                     app.meter_ep_form =
                                         EndpointFormState::from_endpoint(&hit.endpoint);
@@ -1573,17 +1620,9 @@ impl GpibMonitor {
                                 }
 
                                 if app.flavor != AppFlavor::Datron4708 {
-                                    let m90_btn = if is_5790_kind {
-                                        egui::Button::new(
-                                            RichText::new("Use as 5790A")
-                                                .size(12.0)
-                                                .strong()
-                                                .color(Color32::WHITE),
-                                        )
-                                        .fill(pal.good)
-                                    } else {
-                                        egui::Button::new(RichText::new("Use as 5790A").size(12.0))
-                                    };
+                                    let m90_btn = egui::Button::new(
+                                        RichText::new("Use as 5790A").size(12.0),
+                                    );
                                     if ui.add(m90_btn).clicked() {
                                         app.meter_5790a_form =
                                             EndpointFormState::from_endpoint(&hit.endpoint);

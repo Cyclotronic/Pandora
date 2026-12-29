@@ -182,6 +182,8 @@ pub struct BlockDiagramState {
     pub drawio_path_text: String,
     /// Whether the inline fallback path bar is visible.
     pub show_path_bar: bool,
+    /// Whether the in-app IAL Driver & Instrument Library Audit panel is open.
+    pub show_ial_audit: bool,
 }
 
 impl Default for BlockDiagramState {
@@ -218,6 +220,7 @@ impl Default for BlockDiagramState {
             status_banner: None,
             drawio_path_text: "pandora_block_diagram.drawio".to_string(),
             show_path_bar: false,
+            show_ial_audit: false,
         }
     }
 }
@@ -502,7 +505,7 @@ impl BlockDiagramState {
                     manufacturer: "Bench".to_string(),
                     model: "Low-Thermal Leads".to_string(),
                     family: InstrumentFamily::Interconnect,
-                    driver_id: "interconnect_generic".to_string(),
+                    driver_id: "generic_interconnect".to_string(),
                     user_notes: "Default calibration interconnect".to_string(),
                     pdf_report_path: None,
                     pdf_report_sha256: None,
@@ -1104,6 +1107,11 @@ impl BlockDiagramPanel {
             Self::show_drawio_path_bar(app, ui, pal);
         }
 
+        if app.block_diagram.show_ial_audit {
+            ui.add_space(4.0);
+            Self::show_ial_driver_audit(app, ui, pal);
+        }
+
         ui.add_space(6.0);
 
         // 3. Main Split: Interactive Point-to-Point Canvas + Optional Right-Hand Inspector
@@ -1424,11 +1432,67 @@ impl BlockDiagramPanel {
                     ui.separator();
 
                     if ui
+                        .button("Regenerate System")
+                        .on_hover_text(
+                            "Rebuild Block Diagram instruments and default wiring from Bench Connection and Calibration Parameters",
+                        )
+                        .clicked()
+                    {
+                        app.block_diagram.user_customized = false;
+                        app.block_diagram.last_bench_signature.clear();
+                        let cal_sn = app
+                            .calibrator_state
+                            .as_ref()
+                            .map(|c| c.serial.clone())
+                            .filter(|s| !s.trim().is_empty());
+                        let m5790_sn = app
+                            .meter_5790a_state
+                            .as_ref()
+                            .map(|m| m.serial.clone())
+                            .filter(|s| !s.trim().is_empty());
+                        let mil6010b_active = app.config.mil6010b_enabled
+                            || app.mil6010b_state.connected
+                            || app.mil6010b_running;
+                        app.block_diagram.sync_from_config(
+                            &app.config,
+                            cal_sn.as_deref(),
+                            app.meter_5790a_enabled,
+                            m5790_sn.as_deref(),
+                            mil6010b_active,
+                            true,
+                        );
+                        app.block_diagram.auto_arrange();
+                        app.block_diagram.status_banner = Some((
+                            false,
+                            format!(
+                                "Regenerated system from Bench Connection & Calibration Parameters ({} node(s), {} wire(s)).",
+                                app.block_diagram.active_netlist.nodes.len(),
+                                app.block_diagram.active_netlist.edges.len(),
+                            ),
+                        ));
+                    }
+
+                    if ui
                         .button("Auto-Arrange")
                         .on_hover_text("Reset instrument block coordinates to default column layout")
                         .clicked()
                     {
                         app.block_diagram.auto_arrange();
+                    }
+
+                    let audit_lbl = if app.block_diagram.show_ial_audit {
+                        "Hide IAL Audit"
+                    } else {
+                        "IAL Library Audit"
+                    };
+                    if ui
+                        .button(audit_lbl)
+                        .on_hover_text(
+                            "Show all registered IAL instrument drivers, families, functions, and fixed terminals",
+                        )
+                        .clicked()
+                    {
+                        app.block_diagram.show_ial_audit = !app.block_diagram.show_ial_audit;
                     }
 
                     if ui.small_button("−").clicked() {
@@ -1547,6 +1611,107 @@ impl BlockDiagramPanel {
                         }
                     });
                 });
+            });
+    }
+
+    fn show_ial_driver_audit(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let reg = pandora_instruments::DriverRegistry::with_builtin_drivers();
+        Frame::NONE
+            .fill(pal.card_alt_bg)
+            .stroke(Stroke::new(1.0_f32, pal.border))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "IAL Driver & Instrument Library Audit ({} registered drivers across {} families)",
+                            reg.all().count(),
+                            InstrumentFamily::ALL.len(),
+                        ))
+                        .strong()
+                        .size(13.0)
+                        .color(pal.text_primary),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Close").clicked() {
+                            app.block_diagram.show_ial_audit = false;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("ial_driver_audit_scroll")
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        for family in InstrumentFamily::ALL {
+                            let drivers = reg.by_family(family);
+                            if drivers.is_empty() {
+                                continue;
+                            }
+                            egui::CollapsingHeader::new(
+                                RichText::new(format!(
+                                    "{} ({})",
+                                    family.label(),
+                                    drivers.len()
+                                ))
+                                .strong()
+                                .color(pal.accent),
+                            )
+                            .id_salt(format!("ial_audit_fam_{}", family.pps_code()))
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                egui::Grid::new(format!(
+                                    "ial_audit_grid_{}",
+                                    family.pps_code()
+                                ))
+                                .striped(true)
+                                .spacing([12.0, 3.0])
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new("Driver ID").strong().size(11.5));
+                                    ui.label(RichText::new("Model").strong().size(11.5));
+                                    ui.label(RichText::new("Mode").strong().size(11.5));
+                                    ui.label(RichText::new("PAD").strong().size(11.5));
+                                    ui.label(RichText::new("Fixed Terminals").strong().size(11.5));
+                                    ui.end_row();
+                                    for drv in drivers {
+                                        let m = pandora_instruments::InstrumentDriver::metadata(drv);
+                                        ui.label(
+                                            RichText::new(&m.driver_id)
+                                                .monospace()
+                                                .size(11.5),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} {}",
+                                                m.manufacturer, m.model
+                                            ))
+                                            .size(11.5),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!("{:?}", m.control_mode))
+                                                .size(11.5)
+                                                .color(pal.text_secondary),
+                                        );
+                                        let pad_s = m
+                                            .default_gpib_pad
+                                            .map(|p| p.to_string())
+                                            .unwrap_or_else(|| "—".to_string());
+                                        ui.label(RichText::new(pad_s).monospace().size(11.5));
+                                        let terms: Vec<&str> =
+                                            m.terminals.iter().map(|t| t.id.as_str()).collect();
+                                        ui.label(
+                                            RichText::new(terms.join(", "))
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(pal.text_secondary),
+                                        );
+                                        ui.end_row();
+                                    }
+                                });
+                            });
+                        }
+                    });
             });
     }
 
@@ -2405,7 +2570,7 @@ impl BlockDiagramPanel {
                                             manufacturer: "Bench".to_string(),
                                             model: "Interconnect".to_string(),
                                             family: InstrumentFamily::Interconnect,
-                                            driver_id: "interconnect_generic".to_string(),
+                                            driver_id: "generic_interconnect".to_string(),
                                             user_notes: app.block_diagram.new_ic_notes.clone(),
                                             pdf_report_path: None,
                                             pdf_report_sha256: None,
@@ -2740,7 +2905,7 @@ impl BlockDiagramPanel {
                                             manufacturer: "Bench".to_string(),
                                             model: "Interconnect".to_string(),
                                             family: InstrumentFamily::Interconnect,
-                                            driver_id: "interconnect_generic".to_string(),
+                                            driver_id: "generic_interconnect".to_string(),
                                             user_notes: app.block_diagram.new_ic_notes.clone(),
                                             pdf_report_path: None,
                                             pdf_report_sha256: None,

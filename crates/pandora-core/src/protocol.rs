@@ -282,6 +282,22 @@ impl PrimaryReferenceDmm {
         }
     }
 
+    pub const fn default_sim_profile(self) -> &'static str {
+        match self {
+            Self::Hp3458A => "hp3458a",
+            Self::Datron1271 => "datron1271",
+            Self::Datron1281 => "datron1281",
+            Self::Datron4950 => "datron4950",
+            Self::Fluke8508a => "fluke8508a",
+            Self::Keithley2001 => "keithley2001",
+            Self::Keithley2002 => "keithley2002",
+            Self::Hp34420a => "hp34420a",
+            Self::Keithley182 => "keithley182",
+            Self::Keithley2182 => "keithley2182",
+            Self::SiglentSdm3065x => "siglent_sdm3065x",
+        }
+    }
+
     /// Maximum direct AC voltage input (V RMS) supported without an external AC transfer standard.
     pub const fn max_direct_acv_rms(self) -> f64 {
         match self {
@@ -4453,23 +4469,26 @@ impl From<CalCheckExecution> for CalCheckSummary {
     }
 }
 
-/// Optional pre-sweep `ACAL` mode for HP 3458A meters before running a Linearity / AC Flatness sweep.
+/// Optional pre-sweep `ACAL` (HP 3458A) or internal `Selfcal (*CAL?)` (Datron 1281/1271, Fluke 8508A)
+/// before running a Linearity / AC Flatness sweep.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum LinearityPreAcal {
     #[default]
     Off,
     Dcv,
     All,
+    Selfcal,
 }
 
 impl LinearityPreAcal {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Dcv, Self::All];
+    pub const ALL: [Self; 4] = [Self::Off, Self::Dcv, Self::All, Self::Selfcal];
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Off => "ACAL Off",
+            Self::Off => "Off",
             Self::Dcv => "ACAL DCV",
             Self::All => "ACAL ALL",
+            Self::Selfcal => "Selfcal (*CAL?)",
         }
     }
 }
@@ -4561,6 +4580,22 @@ impl LinearityRefMeter {
             Self::Keithley182 => "Keithley 182",
             Self::Keithley2182 => "Keithley 2182/A",
             Self::SiglentSdm3065x => "Siglent SDM3065X",
+        }
+    }
+
+    pub const fn from_primary_dmm(dmm: PrimaryReferenceDmm) -> Self {
+        match dmm {
+            PrimaryReferenceDmm::Hp3458A => Self::Hp3458A,
+            PrimaryReferenceDmm::Datron1271 => Self::Datron1271,
+            PrimaryReferenceDmm::Datron1281 => Self::Datron1281,
+            PrimaryReferenceDmm::Datron4950 => Self::Datron4950,
+            PrimaryReferenceDmm::Fluke8508a => Self::Fluke8508a,
+            PrimaryReferenceDmm::Keithley2001 => Self::Keithley2001,
+            PrimaryReferenceDmm::Keithley2002 => Self::Keithley2002,
+            PrimaryReferenceDmm::Hp34420a => Self::Hp34420a,
+            PrimaryReferenceDmm::Keithley182 => Self::Keithley182,
+            PrimaryReferenceDmm::Keithley2182 => Self::Keithley2182,
+            PrimaryReferenceDmm::SiglentSdm3065x => Self::SiglentSdm3065x,
         }
     }
 }

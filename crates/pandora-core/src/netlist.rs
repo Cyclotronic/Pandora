@@ -321,12 +321,18 @@ pub fn terminals_for_footprint(
     }
     if terms.is_empty() {
         match family {
-            Some(InstrumentFamily::Calibrator | InstrumentFamily::Source) => {
+            Some(
+                InstrumentFamily::Calibrator | InstrumentFamily::Source | InstrumentFamily::Smu,
+            ) => {
                 for t in ["HI", "LO", "SENSE_HI", "SENSE_LO", "GUARD"] {
                     push_unique(&mut terms, t);
                 }
             }
-            Some(InstrumentFamily::Multimeter | InstrumentFamily::Voltmeter) => {
+            Some(
+                InstrumentFamily::Multimeter
+                | InstrumentFamily::Voltmeter
+                | InstrumentFamily::Electrometer,
+            ) => {
                 for t in ["INPUT_HI", "INPUT_LO", "SENSE_HI", "SENSE_LO", "GUARD"] {
                     push_unique(&mut terms, t);
                 }

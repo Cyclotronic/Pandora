@@ -825,16 +825,65 @@ mod tests {
             "Expected renamed 'Calibration Parameters' heading"
         );
         assert!(
-            joined.contains("CALIBRATION SPECIFICATIONS"),
-            "Expected 'CALIBRATION SPECIFICATIONS' section"
-        );
-        assert!(
             !joined.contains("Setup and settings"),
             "Legacy 'Setup and settings' string must not appear"
         );
         assert!(
             !joined.contains("3458A") && !joined.contains("5720A"),
             "Datron 4808 + 1281 Calibration Parameters page must have zero 3458A/5720A bleed; got:\n{joined}"
+        );
+
+        // Calibration Specifications moved to a collapsible block under Calibration Results (#10).
+        let out_results = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1440.0, 1200.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::panels::results::ResultsPanel::show(&mut app, ui, &pal);
+                });
+            },
+        );
+        let mut results_texts = Vec::new();
+        collect_rendered_strings(&out_results.shapes, &mut results_texts);
+        let results_joined = results_texts.join("\n");
+        assert!(
+            results_joined.contains("Calibration Specifications & Live Recalculation"),
+            "Expected collapsible Calibration Specifications header in Results & Plots"
+        );
+        assert!(
+            !results_joined.contains("3458A") && !results_joined.contains("5720A"),
+            "Datron 4808 + 1281 Results & Plots must have zero 3458A/5720A bleed; got:\n{results_joined}"
+        );
+
+        let out_specs = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1440.0, 1200.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    CalibrationSpecsPanel::show(&mut app, ui, &pal);
+                });
+            },
+        );
+        let mut specs_texts = Vec::new();
+        collect_rendered_strings(&out_specs.shapes, &mut specs_texts);
+        let specs_joined = specs_texts.join("\n");
+        assert!(
+            specs_joined.contains("CALIBRATION SPECIFICATIONS"),
+            "Expected 'CALIBRATION SPECIFICATIONS' section"
+        );
+        assert!(
+            !specs_joined.contains("3458A") && !specs_joined.contains("5720A"),
+            "Datron 4808 + 1281 Calibration Specifications must have zero 3458A/5720A bleed; got:\n{specs_joined}"
         );
     }
 }

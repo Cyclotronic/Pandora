@@ -2355,11 +2355,16 @@ impl LinearitySweepPanel {
         ));
     }
 
-    fn apply_function_defaults(&mut self, func: &str, is_datron: bool) {
+    fn apply_function_defaults(
+        &mut self,
+        func: &str,
+        is_datron: bool,
+        primary_dmm: pandora_core::PrimaryReferenceDmm,
+    ) {
         self.sweep.function = func.to_string();
         self.sweep.dmm_range_override = None;
         if matches!(func, "OHM" | "DCI") {
-            self.sweep.ref_meter = LinearityRefMeter::Hp3458A;
+            self.sweep.ref_meter = LinearityRefMeter::from_primary_dmm(primary_dmm);
         }
         match func {
             "DCV" => {
@@ -2486,7 +2491,7 @@ impl LinearitySweepPanel {
         // 1. Compact Sweep Configuration & Multi-Meter Fleet Bar
         let can_use_5790a = matches!(self.sweep.function.as_str(), "DCV" | "ACV" | "ACI");
         if !can_use_5790a {
-            self.sweep.ref_meter = LinearityRefMeter::Hp3458A;
+            self.sweep.ref_meter = LinearityRefMeter::from_primary_dmm(config.primary_dmm);
         } else if !config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some() {
             self.sweep.ref_meter = LinearityRefMeter::Fluke5790A;
         }
@@ -2498,7 +2503,7 @@ impl LinearitySweepPanel {
                 for f in ["DCV", "ACV", "OHM", "DCI", "ACI"] {
                     let active = self.sweep.function.eq_ignore_ascii_case(f);
                     if ui.selectable_label(active, f).clicked() {
-                        self.apply_function_defaults(f, is_datron);
+                        self.apply_function_defaults(f, is_datron, config.primary_dmm);
                         let cal_fn = match self.sweep.function.to_ascii_uppercase().as_str() {
                             "ACV" => CalFunction::AcVolts,
                             "OHM" => CalFunction::Resistance4W,
@@ -2772,9 +2777,12 @@ impl LinearitySweepPanel {
                     );
                 }
 
-                if self.sweep.ref_meter == LinearityRefMeter::Hp3458A
+                if self.sweep.ref_meter != LinearityRefMeter::Fluke5790A
                     && config.primary_dmm == pandora_core::PrimaryReferenceDmm::Hp3458A
                 {
+                    if self.sweep.pre_acal == LinearityPreAcal::Selfcal {
+                        self.sweep.pre_acal = LinearityPreAcal::Off;
+                    }
                     ui.separator();
                     ui.label("Pre-ACAL:");
                     crate::theme::combo_box("lin_pre_acal")
@@ -2789,19 +2797,30 @@ impl LinearitySweepPanel {
                                 ui.selectable_value(&mut self.sweep.pre_acal, mode, mode.label());
                             }
                         });
-                }
-
-                ui.separator();
-                let aux_en = self.sweep.aux_meters.iter().filter(|m| m.enabled).count();
-                let fleet_lbl = format!("Instruments ({} active) v", 1 + aux_en);
-                if ui
-                    .selectable_label(self.show_aux_meters_drawer, fleet_lbl)
-                    .on_hover_text(
-                        "Configure up to 8 instruments in parallel (1 Primary Reference + up to 7 Auxiliary DMMs of any supported model)",
+                } else if self.sweep.ref_meter != LinearityRefMeter::Fluke5790A
+                    && matches!(
+                        config.primary_dmm,
+                        pandora_core::PrimaryReferenceDmm::Datron1281
+                            | pandora_core::PrimaryReferenceDmm::Datron1271
+                            | pandora_core::PrimaryReferenceDmm::Fluke8508a
                     )
-                    .clicked()
                 {
-                    self.show_aux_meters_drawer = !self.show_aux_meters_drawer;
+                    if matches!(
+                        self.sweep.pre_acal,
+                        LinearityPreAcal::Dcv | LinearityPreAcal::All
+                    ) {
+                        self.sweep.pre_acal = LinearityPreAcal::Off;
+                    }
+                    ui.separator();
+                    ui.label("Pre-Selfcal:");
+                    crate::theme::combo_box("lin_pre_selfcal")
+                        .selected_text(self.sweep.pre_acal.label())
+                        .width(116.0)
+                        .show_ui(ui, |ui| {
+                            for mode in [LinearityPreAcal::Off, LinearityPreAcal::Selfcal] {
+                                ui.selectable_value(&mut self.sweep.pre_acal, mode, mode.label());
+                            }
+                        });
                 }
             });
 
@@ -2865,26 +2884,44 @@ impl LinearitySweepPanel {
                 );
                 let nplc_bounds = pandora_core::dmm_nplc_bounds(config.primary_dmm);
                 let lin_nplc_enabled =
-                    self.sweep.ref_meter == LinearityRefMeter::Hp3458A && nplc_bounds.is_some();
-                let (nplc_lo, nplc_hi) = nplc_bounds.map(|(a, b, _)| (a, b)).unwrap_or((0.01, 100.0));
+                    self.sweep.ref_meter != LinearityRefMeter::Fluke5790A && nplc_bounds.is_some();
                 if lin_nplc_enabled {
+                    let (nplc_lo, nplc_hi) = nplc_bounds
+                        .map(|(a, b, _)| (a, b))
+                        .unwrap_or((0.01, 100.0));
                     self.sweep.nplc = self.sweep.nplc.clamp(nplc_lo, nplc_hi);
+                    ui.label(RichText::new("NPLC:").color(pal.text_primary));
+                    ui.add(
+                        egui::DragValue::new(&mut self.sweep.nplc)
+                            .speed(0.5)
+                            .range(nplc_lo..=nplc_hi)
+                            .fixed_decimals(2),
+                    )
+                    .on_hover_text(format!(
+                        "{} NPLC bounds: {nplc_lo}..={nplc_hi}",
+                        config.primary_dmm.short_label()
+                    ));
+                } else if self.sweep.ref_meter != LinearityRefMeter::Fluke5790A {
+                    let res_lbl = match config.primary_dmm {
+                        pandora_core::PrimaryReferenceDmm::Datron1281 => {
+                            format!("Resolution: {}", config.datron1281_resolution.label())
+                        }
+                        pandora_core::PrimaryReferenceDmm::Datron1271 => {
+                            format!("Resolution: {}", config.datron1271_resolution.label())
+                        }
+                        pandora_core::PrimaryReferenceDmm::Fluke8508a => {
+                            format!("Resolution: {}", config.fluke8508a_resolution.label())
+                        }
+                        pandora_core::PrimaryReferenceDmm::Datron4950 => {
+                            format!("Resolution: {}", config.datron4950_resolution.label())
+                        }
+                        _ => "Resolution: Driver Default".to_string(),
+                    };
+                    ui.label(RichText::new(res_lbl).size(12.0).color(pal.text_secondary))
+                        .on_hover_text(
+                            "This instrument configures integration via Resolution in Calibration Parameters rather than NPLC.",
+                        );
                 }
-                ui.label(RichText::new("NPLC:").color(if lin_nplc_enabled {
-                    pal.text_primary
-                } else {
-                    pal.text_muted
-                }));
-                ui.add_enabled(
-                    lin_nplc_enabled,
-                    egui::DragValue::new(&mut self.sweep.nplc)
-                        .speed(0.5)
-                        .range(nplc_lo..=nplc_hi)
-                        .fixed_decimals(2),
-                )
-                .on_disabled_hover_text(
-                    "NPLC applies to NPLC-based Reference DMMs only (not used by Fluke 5790A or resolution-based DMMs)",
-                );
                 ui.label("Samples:");
                 let samples_resp = ui.add(
                     egui::DragValue::new(&mut self.sweep.samples_per_step).range(1..=1_000_000),
@@ -2928,6 +2965,19 @@ impl LinearitySweepPanel {
 
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
+                let aux_en = self.sweep.aux_meters.iter().filter(|m| m.enabled).count();
+                let fleet_lbl = format!("Instruments ({} active) v", 1 + aux_en);
+                if ui
+                    .selectable_label(self.show_aux_meters_drawer, fleet_lbl)
+                    .on_hover_text(
+                        "Configure up to 8 instruments in parallel (1 Primary Reference + up to 7 Auxiliary DMMs of any supported model)",
+                    )
+                    .clicked()
+                {
+                    self.show_aux_meters_drawer = !self.show_aux_meters_drawer;
+                }
+                ui.separator();
+
                 let start_btn = egui::Button::new(
                     RichText::new("Start Linearity Sweep")
                         .size(14.0)
@@ -3378,28 +3428,61 @@ impl LinearitySweepPanel {
                                 ui.add(egui::DragValue::new(&mut f.vxi11_pad).range(0..=30));
                             }
                             _ => {
-                                ui.weak("Sim 3458A");
+                                ui.weak(format!("Sim {}", m.meter_kind.short_label()));
                             }
                         }
-                        ui.label("NPLC:");
-                        ui.add(
-                            egui::DragValue::new(&mut m.nplc)
-                                .speed(0.5)
-                                .range(0.001..=1000.0)
-                                .fixed_decimals(2),
-                        );
-                        crate::theme::combo_box(format!("aux_m_acal_{i}"))
-                            .selected_text(m.pre_acal.label())
-                            .width(92.0)
-                            .show_ui(ui, |ui| {
-                                for mode in [
-                                    LinearityPreAcal::Off,
-                                    LinearityPreAcal::Dcv,
-                                    LinearityPreAcal::All,
-                                ] {
-                                    ui.selectable_value(&mut m.pre_acal, mode, mode.label());
-                                }
-                            });
+                        if let Some((lo, hi, _)) = pandora_core::dmm_nplc_bounds(m.meter_kind) {
+                            m.nplc = m.nplc.clamp(lo, hi);
+                            ui.label("NPLC:");
+                            ui.add(
+                                egui::DragValue::new(&mut m.nplc)
+                                    .speed(0.5)
+                                    .range(lo..=hi)
+                                    .fixed_decimals(2),
+                            );
+                        } else {
+                            ui.weak("Res-based");
+                        }
+                        if m.meter_kind == pandora_core::PrimaryReferenceDmm::Hp3458A {
+                            if m.pre_acal == LinearityPreAcal::Selfcal {
+                                m.pre_acal = LinearityPreAcal::Off;
+                            }
+                            crate::theme::combo_box(format!("aux_m_acal_{i}"))
+                                .selected_text(m.pre_acal.label())
+                                .width(92.0)
+                                .show_ui(ui, |ui| {
+                                    for mode in [
+                                        LinearityPreAcal::Off,
+                                        LinearityPreAcal::Dcv,
+                                        LinearityPreAcal::All,
+                                    ] {
+                                        ui.selectable_value(&mut m.pre_acal, mode, mode.label());
+                                    }
+                                });
+                        } else if matches!(
+                            m.meter_kind,
+                            pandora_core::PrimaryReferenceDmm::Datron1281
+                                | pandora_core::PrimaryReferenceDmm::Datron1271
+                                | pandora_core::PrimaryReferenceDmm::Fluke8508a
+                        ) {
+                            if matches!(
+                                m.pre_acal,
+                                LinearityPreAcal::Dcv | LinearityPreAcal::All
+                            ) {
+                                m.pre_acal = LinearityPreAcal::Off;
+                            }
+                            crate::theme::combo_box(format!("aux_m_selfcal_{i}"))
+                                .selected_text(m.pre_acal.label())
+                                .width(112.0)
+                                .show_ui(ui, |ui| {
+                                    for mode in [LinearityPreAcal::Off, LinearityPreAcal::Selfcal]
+                                    {
+                                        ui.selectable_value(&mut m.pre_acal, mode, mode.label());
+                                    }
+                                });
+                        } else {
+                            m.pre_acal = LinearityPreAcal::Off;
+                        }
                         if ui.small_button("Remove").clicked() {
                             remove_idx = Some(i);
                         }
@@ -4043,11 +4126,16 @@ impl LinearitySweepPanel {
                 {
                     ui.separator();
                     let fs = self.sweep.full_scale_value.abs().max(1e-9);
-                    let ref_ppm_fs = match config.effective_meter_ref_tier() {
-                        pandora_core::manual_specs::Meter3458ARefTier::Hfl => 0.15,
-                        pandora_core::manual_specs::Meter3458ARefTier::Opt002 => 0.25,
-                        pandora_core::manual_specs::Meter3458ARefTier::Standard => 0.50,
-                    };
+                    let ref_ppm_fs = pandora_core::primary_dmm::primary_dmm_uncertainty_ppm(
+                        config.primary_dmm,
+                        &self.sweep.function,
+                        fs,
+                        self.sweep.freq_hz,
+                        config.ref_spec_interval,
+                        config.effective_meter_ref_tier(),
+                        self.sweep.dmm_range_override.or(Some(fs)),
+                    )
+                    .unwrap_or(1.0);
                     if ui
                         .small_button(format!("Suncal (.yaml, Step #{})", sel_rec.step_index + 1))
                         .on_hover_text("Export this captured INL step to a Sandia Suncal .yaml project file")

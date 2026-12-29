@@ -91,7 +91,7 @@ const HP3458A_SIM_PROFILES: [(&str, &str); 4] = [
 
 enum InlineSimSection {
     Calibrator { is_datron: bool },
-    Meter3458A,
+    ReferenceDmm(pandora_core::PrimaryReferenceDmm),
     Meter5790A,
 }
 
@@ -572,25 +572,35 @@ impl ConnectionPanel {
                                         *sim_knobs_dirty = true;
                                     }
                                 }
-                                InlineSimSection::Meter3458A => {
+                                InlineSimSection::ReferenceDmm(dmm_kind) => {
+                                    let is_3458 =
+                                        dmm_kind == pandora_core::PrimaryReferenceDmm::Hp3458A;
                                     ui.label(
-                                        RichText::new("Virtual 3458A Profile & Impairment Options")
-                                            .size(13.0)
-                                            .strong()
-                                            .color(pal.accent_fg()),
+                                        RichText::new(format!(
+                                            "Virtual {} Profile & Impairment Options",
+                                            dmm_kind.short_label()
+                                        ))
+                                        .size(13.0)
+                                        .strong()
+                                        .color(pal.accent_fg()),
                                     );
                                     ui.add_space(4.0);
                                     egui::Grid::new(format!("{id_prefix}_sim_dmm_grid"))
                                         .num_columns(2)
                                         .spacing([10.0, 6.0])
                                         .show(ui, |ui| {
-                                            ui.label("Simulated 3458A Profile:");
-                                            let cur_desc = HP3458A_SIM_PROFILES
-                                                .iter()
-                                                .find(|(k, _)| form.sim_profile.eq_ignore_ascii_case(k))
-                                                .map(|(_, d)| *d)
-                                                .unwrap_or(HP3458A_SIM_PROFILES[0].1);
-                                            crate::theme::combo_box(format!("{id_prefix}_sim_dmm_cb"))
+                                            if is_3458 {
+                                                ui.label("Simulated 3458A Profile:");
+                                                let cur_desc = HP3458A_SIM_PROFILES
+                                                    .iter()
+                                                    .find(|(k, _)| {
+                                                        form.sim_profile.eq_ignore_ascii_case(k)
+                                                    })
+                                                    .map(|(_, d)| *d)
+                                                    .unwrap_or(HP3458A_SIM_PROFILES[0].1);
+                                                crate::theme::combo_box(format!(
+                                                    "{id_prefix}_sim_dmm_cb"
+                                                ))
                                                 .selected_text(cur_desc)
                                                 .width((ui.available_width() - 8.0).max(160.0))
                                                 .show_ui(ui, |ui| {
@@ -598,17 +608,38 @@ impl ConnectionPanel {
                                                         let is_sel = form
                                                             .sim_profile
                                                             .eq_ignore_ascii_case(k);
-                                                        if ui.selectable_label(is_sel, desc).clicked() {
+                                                        if ui
+                                                            .selectable_label(is_sel, desc)
+                                                            .clicked()
+                                                        {
                                                             form.sim_profile = k.to_string();
                                                             meta_changed = true;
                                                         }
                                                     }
                                                 });
-                                            ui.end_row();
+                                                ui.end_row();
+                                            } else {
+                                                ui.label(format!(
+                                                    "Simulated {} Profile:",
+                                                    dmm_kind.short_label()
+                                                ));
+                                                let expected_profile =
+                                                    dmm_kind.default_sim_profile();
+                                                if form.sim_profile != expected_profile {
+                                                    form.sim_profile =
+                                                        expected_profile.to_string();
+                                                    meta_changed = true;
+                                                }
+                                                ui.monospace(expected_profile);
+                                                ui.end_row();
+                                            }
 
                                             ui.label("Simulated GPIB PAD:");
                                             if ui
-                                                .add(egui::DragValue::new(&mut form.sim_pad).range(0..=30))
+                                                .add(
+                                                    egui::DragValue::new(&mut form.sim_pad)
+                                                        .range(0..=30),
+                                                )
                                                 .changed()
                                             {
                                                 meta_changed = true;
@@ -1140,7 +1171,7 @@ impl ConnectionPanel {
                             &mut dmm_action,
                             &mut app.meter_ep_form,
                             &app.discovered_visa,
-                            InlineSimSection::Meter3458A,
+                            InlineSimSection::ReferenceDmm(prev_dmm),
                             &mut app.config.calibrator_family,
                             &mut app.sim_knobs,
                             &mut app.config.auto_confirm_gates_in_sim,

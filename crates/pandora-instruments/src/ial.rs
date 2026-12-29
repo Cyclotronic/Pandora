@@ -98,8 +98,12 @@ impl InstrumentType {
 pub enum InstrumentFamily {
     /// Multifunction remotely programmable calibrator (e.g. Fluke 5720A, Datron 4808).
     Calibrator,
-    /// Simplified or single-function programmable source (e.g. Fluke 5450A, SMU).
+    /// Simplified or single-function programmable source (e.g. Arroyo 5300 TECSource).
     Source,
+    /// Source-Measure Unit (e.g. Keithley 2450, 236/237/238, 2510).
+    Smu,
+    /// High-impedance electrometer / picoammeter (e.g. Keithley 6517A/B).
+    Electrometer,
     /// Multifunction remotely controlled multimeter (e.g. HP 3458A, Datron 1281, Fluke 8508A).
     Multimeter,
     /// Single-function voltmeter or nanovoltmeter (e.g. Keithley 182, Keithley 2182A).
@@ -113,9 +117,11 @@ pub enum InstrumentFamily {
 }
 
 impl InstrumentFamily {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Calibrator,
         Self::Source,
+        Self::Smu,
+        Self::Electrometer,
         Self::Multimeter,
         Self::Voltmeter,
         Self::FixedPointStandard,
@@ -127,6 +133,8 @@ impl InstrumentFamily {
         match self {
             Self::Calibrator => "Calibrator",
             Self::Source => "Source",
+            Self::Smu => "SMU",
+            Self::Electrometer => "Electrometer",
             Self::Multimeter => "Multimeter",
             Self::Voltmeter => "Voltmeter",
             Self::FixedPointStandard => "Fixed Point Standard",
@@ -139,6 +147,8 @@ impl InstrumentFamily {
         match self {
             Self::Calibrator => "calibrator",
             Self::Source => "source",
+            Self::Smu => "smu",
+            Self::Electrometer => "electrometer",
             Self::Multimeter => "multimeter",
             Self::Voltmeter => "voltmeter",
             Self::FixedPointStandard => "fixed_point_standard",
@@ -151,6 +161,8 @@ impl InstrumentFamily {
         match raw.trim().to_ascii_lowercase().as_str() {
             "calibrator" | "cal" => Ok(Self::Calibrator),
             "source" | "src" => Ok(Self::Source),
+            "smu" => Ok(Self::Smu),
+            "electrometer" | "elec" => Ok(Self::Electrometer),
             "multimeter" | "dmm" => Ok(Self::Multimeter),
             "voltmeter" | "nvm" => Ok(Self::Voltmeter),
             "fixed_point_standard" | "fixed_standard" | "artifact" => Ok(Self::FixedPointStandard),
@@ -352,8 +364,18 @@ impl DriverRegistry {
             .insert(driver.metadata().driver_id.clone(), driver);
     }
 
+    /// Normalizes legacy/alias driver IDs (such as `"interconnect_generic"` from early 0.8.x
+    /// saved setups) to their canonical registered IAL driver ID.
+    pub fn normalize_driver_id(driver_id: &str) -> &str {
+        match driver_id {
+            "interconnect_generic" => "generic_interconnect",
+            other => other,
+        }
+    }
+
     pub fn get(&self, driver_id: &str) -> Option<&StaticDriverDescriptor> {
-        self.drivers.get(driver_id)
+        let canonical = Self::normalize_driver_id(driver_id);
+        self.drivers.get(canonical)
     }
 
     pub fn all(&self) -> impl Iterator<Item = &StaticDriverDescriptor> {
@@ -522,26 +544,71 @@ impl BenchSetup {
     }
 }
 
-fn standard_calibrator_terminals() -> Vec<TerminalSpec> {
-    vec![
+fn standard_calibrator_terminals(has_rs232: bool) -> Vec<TerminalSpec> {
+    let mut terms = vec![
         TerminalSpec::new("HI", "OUTPUT HI", Some(1100)),
         TerminalSpec::new("LO", "OUTPUT LO", Some(1100)),
         TerminalSpec::new("SENSE_HI", "SENSE HI", Some(250)),
         TerminalSpec::new("SENSE_LO", "SENSE LO", Some(250)),
         TerminalSpec::new("GUARD", "GUARD", Some(250)),
         TerminalSpec::new("AUX", "AUX CURRENT", Some(250)),
-    ]
+        TerminalSpec::new("IEEE-488", "IEEE-488", None),
+    ];
+    if has_rs232 {
+        terms.push(TerminalSpec::new("RS232", "RS-232", None));
+    }
+    terms.push(TerminalSpec::new("EARTH", "EARTH", None));
+    terms
 }
 
-fn standard_dmm_terminals(max_v: u32) -> Vec<TerminalSpec> {
-    vec![
+fn standard_dmm_terminals(max_v: u32, multi_input: bool, has_20a: bool) -> Vec<TerminalSpec> {
+    let mut terms = vec![
         TerminalSpec::new("HI", "INPUT HI", Some(max_v)),
         TerminalSpec::new("LO", "INPUT LO", Some(max_v)),
         TerminalSpec::new("SENSE_HI", "SENSE HI", Some(200)),
         TerminalSpec::new("SENSE_LO", "SENSE LO", Some(200)),
         TerminalSpec::new("GUARD", "GUARD", Some(200)),
         TerminalSpec::new("AMPS_I", "AMPS (I)", Some(250)),
-    ]
+    ];
+    if has_20a {
+        terms.push(TerminalSpec::new("AMPS_20A", "AMPS 20A", Some(250)));
+    }
+    if multi_input {
+        terms.push(TerminalSpec::new("REAR_HI", "REAR INPUT HI", Some(max_v)));
+        terms.push(TerminalSpec::new("REAR_LO", "REAR INPUT LO", Some(max_v)));
+        terms.push(TerminalSpec::new(
+            "REAR_SENSE_HI",
+            "REAR SENSE HI",
+            Some(200),
+        ));
+        terms.push(TerminalSpec::new(
+            "REAR_SENSE_LO",
+            "REAR SENSE LO",
+            Some(200),
+        ));
+    }
+    terms.push(TerminalSpec::new("IEEE-488", "IEEE-488", None));
+    terms.push(TerminalSpec::new("EARTH", "EARTH", None));
+    terms
+}
+
+fn two_end_terminals(pairs: &[(&str, &str)], max_v: Option<u32>) -> Vec<TerminalSpec> {
+    let mut out = Vec::with_capacity(pairs.len() * 2);
+    for (id, label) in pairs {
+        out.push(TerminalSpec::new(
+            &format!("A_{id}"),
+            &format!("END A {label}"),
+            max_v,
+        ));
+    }
+    for (id, label) in pairs {
+        out.push(TerminalSpec::new(
+            &format!("B_{id}"),
+            &format!("END B {label}"),
+            max_v,
+        ));
+    }
+    out
 }
 
 fn standard_cal_intervals() -> Vec<DriverSpecInterval> {
@@ -582,7 +649,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Calibrator,
             control_mode: ControlMode::Remote,
             supported_functions: mfc_funcs.clone(),
-            terminals: standard_calibrator_terminals(),
+            terminals: standard_calibrator_terminals(true),
             spec_intervals: standard_cal_intervals(),
             protection_envelope: InputProtectionEnvelope::default(),
             default_gpib_pad: Some(1),
@@ -594,7 +661,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Calibrator,
             control_mode: ControlMode::Remote,
             supported_functions: mfc_funcs.clone(),
-            terminals: standard_calibrator_terminals(),
+            terminals: standard_calibrator_terminals(true),
             spec_intervals: standard_cal_intervals(),
             protection_envelope: InputProtectionEnvelope::default(),
             default_gpib_pad: Some(1),
@@ -606,7 +673,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Calibrator,
             control_mode: ControlMode::Remote,
             supported_functions: mfc_funcs.clone(),
-            terminals: standard_calibrator_terminals(),
+            terminals: standard_calibrator_terminals(true),
             spec_intervals: standard_cal_intervals(),
             protection_envelope: InputProtectionEnvelope::default(),
             default_gpib_pad: Some(1),
@@ -618,7 +685,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Calibrator,
             control_mode: ControlMode::Remote,
             supported_functions: mfc_funcs.clone(),
-            terminals: standard_calibrator_terminals(),
+            terminals: standard_calibrator_terminals(true),
             spec_intervals: standard_cal_intervals(),
             protection_envelope: InputProtectionEnvelope::default(),
             default_gpib_pad: Some(1),
@@ -630,7 +697,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Calibrator,
             control_mode: ControlMode::Remote,
             supported_functions: vec![DcVolts, AcVolts, DcCurrent, AcCurrent, Resistance4W],
-            terminals: standard_calibrator_terminals(),
+            terminals: standard_calibrator_terminals(false),
             spec_intervals: vec![
                 DriverSpecInterval::new("24h", "24 Hours"),
                 DriverSpecInterval::new("90d", "90 Days"),
@@ -646,7 +713,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Calibrator,
             control_mode: ControlMode::Remote,
             supported_functions: mfc_funcs,
-            terminals: standard_calibrator_terminals(),
+            terminals: standard_calibrator_terminals(false),
             spec_intervals: vec![
                 DriverSpecInterval::new("24h", "24 Hours"),
                 DriverSpecInterval::new("90d", "90 Days"),
@@ -662,7 +729,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Calibrator,
             control_mode: ControlMode::Remote,
             supported_functions: vec![Resistance4W, Resistance2W],
-            terminals: standard_calibrator_terminals(),
+            terminals: standard_calibrator_terminals(false),
             spec_intervals: vec![
                 DriverSpecInterval::new("90d", "90 Days"),
                 DriverSpecInterval::new("6m", "6 Months"),
@@ -670,6 +737,131 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             ],
             protection_envelope: InputProtectionEnvelope::default(),
             default_gpib_pad: Some(14),
+        },
+        // Programmable Sources, SMUs & Electrometers
+        InstrumentDriverMeta {
+            driver_id: "arroyo_5300".into(),
+            manufacturer: "Arroyo".into(),
+            model: "5300 TECSource".into(),
+            family: InstrumentFamily::Source,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![Temperature],
+            terminals: vec![
+                TerminalSpec::new("TEC_POS", "TEC +", Some(15)),
+                TerminalSpec::new("TEC_NEG", "TEC -", Some(15)),
+                TerminalSpec::new("SENSOR_HI", "SENSOR HI", Some(5)),
+                TerminalSpec::new("SENSOR_LO", "SENSOR LO", Some(5)),
+                TerminalSpec::new("USB", "USB", None),
+                TerminalSpec::new("RS232", "RS-232", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
+            ],
+            spec_intervals: vec![DriverSpecInterval::new("1y", "1 Year")],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "keithley_2450".into(),
+            manufacturer: "Keithley".into(),
+            model: "2450 SMU".into(),
+            family: InstrumentFamily::Smu,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![DcVolts, DcCurrent, Resistance2W, Resistance4W],
+            terminals: vec![
+                TerminalSpec::new("FORCE_HI", "FORCE HI", Some(210)),
+                TerminalSpec::new("FORCE_LO", "FORCE LO", Some(210)),
+                TerminalSpec::new("SENSE_HI", "SENSE HI", Some(210)),
+                TerminalSpec::new("SENSE_LO", "SENSE LO", Some(210)),
+                TerminalSpec::new("GUARD", "GUARD", Some(210)),
+                TerminalSpec::new("IEEE-488", "IEEE-488", None),
+                TerminalSpec::new("LAN", "LAN", None),
+                TerminalSpec::new("USB", "USB", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
+            ],
+            spec_intervals: vec![DriverSpecInterval::new("1y", "1 Year")],
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(210.0),
+                max_ac_volts_rms: None,
+                max_ac_volt_hz: None,
+                max_dc_amps: Some(1.05),
+                max_ac_amps_rms: None,
+                max_sense_peak_volts: Some(210.0),
+            },
+            default_gpib_pad: Some(18),
+        },
+        InstrumentDriverMeta {
+            driver_id: "keithley_237".into(),
+            manufacturer: "Keithley".into(),
+            model: "236/237/238 HV SMU".into(),
+            family: InstrumentFamily::Smu,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![DcVolts, DcCurrent],
+            terminals: vec![
+                TerminalSpec::new("OUTPUT_HI", "OUTPUT HI", Some(1100)),
+                TerminalSpec::new("OUTPUT_LO", "OUTPUT LO", Some(1100)),
+                TerminalSpec::new("SENSE_HI", "SENSE HI", Some(1100)),
+                TerminalSpec::new("SENSE_LO", "SENSE LO", Some(1100)),
+                TerminalSpec::new("GUARD", "GUARD", Some(1100)),
+                TerminalSpec::new("IEEE-488", "IEEE-488", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
+            ],
+            spec_intervals: vec![DriverSpecInterval::new("1y", "1 Year")],
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(1100.0),
+                max_ac_volts_rms: None,
+                max_ac_volt_hz: None,
+                max_dc_amps: Some(0.1),
+                max_ac_amps_rms: None,
+                max_sense_peak_volts: Some(1100.0),
+            },
+            default_gpib_pad: Some(16),
+        },
+        InstrumentDriverMeta {
+            driver_id: "keithley_2510".into(),
+            manufacturer: "Keithley".into(),
+            model: "2510 TEC SourceMeter".into(),
+            family: InstrumentFamily::Smu,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![Temperature, Resistance4W],
+            terminals: vec![
+                TerminalSpec::new("TEC_HI", "TEC HI", Some(10)),
+                TerminalSpec::new("TEC_LO", "TEC LO", Some(10)),
+                TerminalSpec::new("SENSE_HI", "SENSE HI", Some(10)),
+                TerminalSpec::new("SENSE_LO", "SENSE LO", Some(10)),
+                TerminalSpec::new("IEEE-488", "IEEE-488", None),
+                TerminalSpec::new("RS232", "RS-232", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
+            ],
+            spec_intervals: vec![DriverSpecInterval::new("1y", "1 Year")],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: Some(15),
+        },
+        InstrumentDriverMeta {
+            driver_id: "keithley_6517b".into(),
+            manufacturer: "Keithley".into(),
+            model: "6517A/B Electrometer".into(),
+            family: InstrumentFamily::Electrometer,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![DcVolts, DcCurrent, Resistance2W, Temperature],
+            terminals: vec![
+                TerminalSpec::new("TRIAX_HI", "INPUT TRIAX HI", Some(210)),
+                TerminalSpec::new("LO", "INPUT LO", Some(210)),
+                TerminalSpec::new("GUARD", "GUARD", Some(210)),
+                TerminalSpec::new("V_SOURCE_HI", "V-SOURCE HI", Some(1000)),
+                TerminalSpec::new("V_SOURCE_LO", "V-SOURCE LO", Some(1000)),
+                TerminalSpec::new("IEEE-488", "IEEE-488", None),
+                TerminalSpec::new("RS232", "RS-232", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
+            ],
+            spec_intervals: vec![DriverSpecInterval::new("1y", "1 Year")],
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(210.0),
+                max_ac_volts_rms: None,
+                max_ac_volt_hz: None,
+                max_dc_amps: Some(0.02),
+                max_ac_amps_rms: None,
+                max_sense_peak_volts: None,
+            },
+            default_gpib_pad: Some(27),
         },
         // Reference Multimeters & AC Standards
         InstrumentDriverMeta {
@@ -679,7 +871,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Multimeter,
             control_mode: ControlMode::Remote,
             supported_functions: dmm_funcs.clone(),
-            terminals: standard_dmm_terminals(1000),
+            terminals: standard_dmm_terminals(1000, false, false),
             spec_intervals: vec![
                 DriverSpecInterval::new("24h", "24 Hours"),
                 DriverSpecInterval::new("90d", "90 Days"),
@@ -703,7 +895,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Multimeter,
             control_mode: ControlMode::Remote,
             supported_functions: dmm_funcs.clone(),
-            terminals: standard_dmm_terminals(1000),
+            terminals: standard_dmm_terminals(1000, true, false),
             spec_intervals: standard_cal_intervals(),
             protection_envelope: InputProtectionEnvelope {
                 max_dc_volts: Some(1000.0),
@@ -722,7 +914,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Multimeter,
             control_mode: ControlMode::Remote,
             supported_functions: dmm_funcs.clone(),
-            terminals: standard_dmm_terminals(1000),
+            terminals: standard_dmm_terminals(1000, true, false),
             spec_intervals: standard_cal_intervals(),
             protection_envelope: InputProtectionEnvelope {
                 max_dc_volts: Some(1000.0),
@@ -741,7 +933,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Multimeter,
             control_mode: ControlMode::Remote,
             supported_functions: dmm_funcs.clone(),
-            terminals: standard_dmm_terminals(1000),
+            terminals: standard_dmm_terminals(1000, false, false),
             spec_intervals: standard_cal_intervals(),
             protection_envelope: InputProtectionEnvelope {
                 max_dc_volts: Some(1000.0),
@@ -760,7 +952,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Multimeter,
             control_mode: ControlMode::Remote,
             supported_functions: dmm_funcs.clone(),
-            terminals: standard_dmm_terminals(1000),
+            terminals: standard_dmm_terminals(1000, true, true),
             spec_intervals: standard_cal_intervals(),
             protection_envelope: InputProtectionEnvelope {
                 max_dc_volts: Some(1000.0),
@@ -781,8 +973,12 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             supported_functions: vec![AcVolts, DcVolts, WidebandAc],
             terminals: vec![
                 TerminalSpec::new("INPUT_1", "INPUT 1", Some(1000)),
-                TerminalSpec::new("INPUT_2", "INPUT 2 (HV)", Some(1000)),
+                TerminalSpec::new("INPUT_2_HI", "INPUT 2 FORCE HI", Some(1000)),
+                TerminalSpec::new("INPUT_2_LO", "INPUT 2 FORCE LO", Some(1000)),
+                TerminalSpec::new("AMPS_I", "AMPS (I)", Some(250)),
                 TerminalSpec::new("WIDEBAND", "WIDEBAND N", Some(7)),
+                TerminalSpec::new("IEEE-488", "IEEE-488", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
             ],
             spec_intervals: standard_cal_intervals(),
             protection_envelope: InputProtectionEnvelope {
@@ -802,7 +998,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Multimeter,
             control_mode: ControlMode::Remote,
             supported_functions: dmm_funcs.clone(),
-            terminals: standard_dmm_terminals(1000),
+            terminals: standard_dmm_terminals(1000, false, false),
             spec_intervals: standard_cal_intervals(),
             protection_envelope: InputProtectionEnvelope {
                 max_dc_volts: Some(1000.0),
@@ -821,7 +1017,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Multimeter,
             control_mode: ControlMode::Remote,
             supported_functions: dmm_funcs.clone(),
-            terminals: standard_dmm_terminals(1000),
+            terminals: standard_dmm_terminals(1000, false, false),
             spec_intervals: standard_cal_intervals(),
             protection_envelope: InputProtectionEnvelope {
                 max_dc_volts: Some(1000.0),
@@ -834,13 +1030,61 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             default_gpib_pad: Some(16),
         },
         InstrumentDriverMeta {
+            driver_id: "keithley_dmm6500".into(),
+            manufacturer: "Keithley".into(),
+            model: "DMM6500".into(),
+            family: InstrumentFamily::Multimeter,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![
+                DcVolts,
+                AcVolts,
+                DcCurrent,
+                AcCurrent,
+                Resistance2W,
+                Resistance4W,
+                Frequency,
+                Temperature,
+            ],
+            terminals: vec![
+                TerminalSpec::new("HI", "INPUT HI", Some(1000)),
+                TerminalSpec::new("LO", "INPUT LO", Some(1000)),
+                TerminalSpec::new("SENSE_HI", "SENSE HI", Some(350)),
+                TerminalSpec::new("SENSE_LO", "SENSE LO", Some(350)),
+                TerminalSpec::new("AMPS_I", "AMPS 3A", Some(250)),
+                TerminalSpec::new("AMPS_10A", "AMPS 10A", Some(250)),
+                TerminalSpec::new("LAN", "LAN", None),
+                TerminalSpec::new("USB", "USB", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
+            ],
+            spec_intervals: standard_cal_intervals(),
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(1000.0),
+                max_ac_volts_rms: Some(750.0),
+                max_ac_volt_hz: Some(3.0e5),
+                max_dc_amps: Some(10.0),
+                max_ac_amps_rms: Some(10.0),
+                max_sense_peak_volts: Some(350.0),
+            },
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
             driver_id: "siglent_sdm3065x".into(),
             manufacturer: "Siglent".into(),
             model: "SDM3065X".into(),
             family: InstrumentFamily::Multimeter,
             control_mode: ControlMode::Remote,
             supported_functions: dmm_funcs,
-            terminals: standard_dmm_terminals(1000),
+            terminals: vec![
+                TerminalSpec::new("HI", "INPUT HI", Some(1000)),
+                TerminalSpec::new("LO", "INPUT LO", Some(1000)),
+                TerminalSpec::new("SENSE_HI", "SENSE HI", Some(200)),
+                TerminalSpec::new("SENSE_LO", "SENSE LO", Some(200)),
+                TerminalSpec::new("GUARD", "GUARD", Some(200)),
+                TerminalSpec::new("AMPS_I", "AMPS (I)", Some(250)),
+                TerminalSpec::new("LAN", "LAN", None),
+                TerminalSpec::new("USB", "USB", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
+            ],
             spec_intervals: standard_cal_intervals(),
             protection_envelope: InputProtectionEnvelope {
                 max_dc_volts: Some(1000.0),
@@ -850,6 +1094,26 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
                 max_ac_amps_rms: Some(10.0),
                 max_sense_peak_volts: Some(200.0),
             },
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "fluke_1529".into(),
+            manufacturer: "Fluke".into(),
+            model: "1529 Chub-E4".into(),
+            family: InstrumentFamily::Multimeter,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![Temperature, Resistance4W],
+            terminals: vec![
+                TerminalSpec::new("CH1", "CH1 PROBE", Some(5)),
+                TerminalSpec::new("CH2", "CH2 PROBE", Some(5)),
+                TerminalSpec::new("CH3", "CH3 PROBE", Some(5)),
+                TerminalSpec::new("CH4", "CH4 PROBE", Some(5)),
+                TerminalSpec::new("RS232", "RS-232", None),
+                TerminalSpec::new("IEEE-488", "IEEE-488", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
+            ],
+            spec_intervals: vec![DriverSpecInterval::new("1y", "1 Year")],
+            protection_envelope: InputProtectionEnvelope::default(),
             default_gpib_pad: None,
         },
         // Nanovoltmeters / Voltmeters
@@ -865,6 +1129,9 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
                 TerminalSpec::new("CH1_LO", "CH1 LO", Some(120)),
                 TerminalSpec::new("CH2_HI", "CH2 HI", Some(12)),
                 TerminalSpec::new("CH2_LO", "CH2 LO", Some(12)),
+                TerminalSpec::new("EARTH", "EARTH", None),
+                TerminalSpec::new("RS232", "RS-232", None),
+                TerminalSpec::new("IEEE-488", "IEEE-488", None),
             ],
             spec_intervals: standard_cal_intervals(),
             protection_envelope: InputProtectionEnvelope {
@@ -889,6 +1156,9 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
                 TerminalSpec::new("CH1_LO", "CH1 LO", Some(120)),
                 TerminalSpec::new("CH2_HI", "CH2 HI", Some(12)),
                 TerminalSpec::new("CH2_LO", "CH2 LO", Some(12)),
+                TerminalSpec::new("EARTH", "EARTH", None),
+                TerminalSpec::new("RS232", "RS-232", None),
+                TerminalSpec::new("IEEE-488", "IEEE-488", None),
             ],
             spec_intervals: standard_cal_intervals(),
             protection_envelope: InputProtectionEnvelope {
@@ -911,6 +1181,8 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             terminals: vec![
                 TerminalSpec::new("HI", "INPUT HI", Some(30)),
                 TerminalSpec::new("LO", "INPUT LO", Some(30)),
+                TerminalSpec::new("IEEE-488", "IEEE-488", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
             ],
             spec_intervals: vec![DriverSpecInterval::new("1y", "1 Year")],
             protection_envelope: InputProtectionEnvelope {
@@ -940,6 +1212,10 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
                 TerminalSpec::new("RS_P1", "Rs P1", Some(50)),
                 TerminalSpec::new("RS_P2", "Rs P2", Some(50)),
                 TerminalSpec::new("RS_C2", "Rs C2", Some(50)),
+                TerminalSpec::new("EARTH", "EARTH", None),
+                TerminalSpec::new("ANALOG_GND", "ANALOG GND", None),
+                TerminalSpec::new("DIGITAL_GND", "DIGITAL GND", None),
+                TerminalSpec::new("IEEE-488", "IEEE-488", None),
             ],
             spec_intervals: vec![DriverSpecInterval::new("1y", "1 Year")],
             protection_envelope: InputProtectionEnvelope::default(),
@@ -1005,6 +1281,24 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             default_gpib_pad: None,
         },
         InstrumentDriverMeta {
+            driver_id: "keithley_262".into(),
+            manufacturer: "Keithley".into(),
+            model: "262 Nanovolt Divider".into(),
+            family: InstrumentFamily::ManualDevice,
+            control_mode: ControlMode::Manual,
+            supported_functions: vec![Ratio, DcVolts],
+            terminals: vec![
+                TerminalSpec::new("IN_HI", "INPUT HI", Some(100)),
+                TerminalSpec::new("IN_LO", "INPUT LO", Some(100)),
+                TerminalSpec::new("OUT_HI", "OUTPUT HI", Some(10)),
+                TerminalSpec::new("OUT_LO", "OUTPUT LO", Some(10)),
+                TerminalSpec::new("GUARD", "GUARD", Some(100)),
+            ],
+            spec_intervals: vec![DriverSpecInterval::new("1y", "1 Year")],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
             driver_id: "generic_thp_sensor".into(),
             manufacturer: "Generic".into(),
             model: "THP Environmental Sensor".into(),
@@ -1026,6 +1320,190 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             terminals: vec![
                 TerminalSpec::new("END_A", "END A", Some(1100)),
                 TerminalSpec::new("END_B", "END B", Some(1100)),
+            ],
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interconnect_dcv_2w".into(),
+            manufacturer: "Interconnect".into(),
+            model: "DC Voltage Leads 2W".into(),
+            family: InstrumentFamily::Interconnect,
+            control_mode: ControlMode::Passive,
+            supported_functions: vec![],
+            terminals: two_end_terminals(&[("HI", "HI"), ("LO", "LO")], Some(1000)),
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interconnect_hv_2w".into(),
+            manufacturer: "Interconnect".into(),
+            model: "High-voltage Leads 2W".into(),
+            family: InstrumentFamily::Interconnect,
+            control_mode: ControlMode::Passive,
+            supported_functions: vec![],
+            terminals: two_end_terminals(&[("HI", "HI"), ("LO", "LO")], Some(2000)),
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interconnect_ptfe_kelvin_4w".into(),
+            manufacturer: "Interconnect".into(),
+            model: "PTFE Kelvin cable 4W".into(),
+            family: InstrumentFamily::Interconnect,
+            control_mode: ControlMode::Passive,
+            supported_functions: vec![],
+            terminals: two_end_terminals(
+                &[
+                    ("HI", "HI"),
+                    ("LO", "LO"),
+                    ("SENSE_HI", "SENSE HI"),
+                    ("SENSE_LO", "SENSE LO"),
+                ],
+                Some(1000),
+            ),
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interconnect_ptfe_penta_5w".into(),
+            manufacturer: "Interconnect".into(),
+            model: "PTFE Penta-cable 5W".into(),
+            family: InstrumentFamily::Interconnect,
+            control_mode: ControlMode::Passive,
+            supported_functions: vec![],
+            terminals: two_end_terminals(
+                &[
+                    ("HI", "HI"),
+                    ("LO", "LO"),
+                    ("SENSE_HI", "SENSE HI"),
+                    ("SENSE_LO", "SENSE LO"),
+                    ("GUARD", "GUARD"),
+                ],
+                Some(1000),
+            ),
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interconnect_ptfe_octo_6w".into(),
+            manufacturer: "Interconnect".into(),
+            model: "PTFE Octo-cable 6W".into(),
+            family: InstrumentFamily::Interconnect,
+            control_mode: ControlMode::Passive,
+            supported_functions: vec![],
+            terminals: two_end_terminals(
+                &[
+                    ("HI", "HI"),
+                    ("LO", "LO"),
+                    ("SENSE_HI", "SENSE HI"),
+                    ("SENSE_LO", "SENSE LO"),
+                    ("GUARD", "GUARD"),
+                    ("EARTH", "EARTH"),
+                ],
+                Some(1000),
+            ),
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interconnect_high_r_2w_guarded".into(),
+            manufacturer: "Interconnect".into(),
+            model: "2W high resistance cable guarded".into(),
+            family: InstrumentFamily::Interconnect,
+            control_mode: ControlMode::Passive,
+            supported_functions: vec![],
+            terminals: two_end_terminals(
+                &[("HI", "HI"), ("LO", "LO"), ("GUARD", "GUARD")],
+                Some(1000),
+            ),
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interconnect_high_i_2w".into(),
+            manufacturer: "Interconnect".into(),
+            model: "High-current cable 2W".into(),
+            family: InstrumentFamily::Interconnect,
+            control_mode: ControlMode::Passive,
+            supported_functions: vec![],
+            terminals: two_end_terminals(&[("HI", "HI"), ("LO", "LO")], Some(250)),
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interconnect_coax_50_bnc".into(),
+            manufacturer: "Interconnect".into(),
+            model: "Coaxial 50 Ohm BNC".into(),
+            family: InstrumentFamily::Interconnect,
+            control_mode: ControlMode::Passive,
+            supported_functions: vec![],
+            terminals: two_end_terminals(&[("CENTER", "CENTER"), ("SHIELD", "SHIELD")], Some(500)),
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interconnect_coax_50_n".into(),
+            manufacturer: "Interconnect".into(),
+            model: "Coaxial 50 Ohm N".into(),
+            family: InstrumentFamily::Interconnect,
+            control_mode: ControlMode::Passive,
+            supported_functions: vec![],
+            terminals: two_end_terminals(&[("CENTER", "CENTER"), ("SHIELD", "SHIELD")], Some(1000)),
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interconnect_coax_50_uhf".into(),
+            manufacturer: "Interconnect".into(),
+            model: "Coaxial 50 Ohm UHF".into(),
+            family: InstrumentFamily::Interconnect,
+            control_mode: ControlMode::Passive,
+            supported_functions: vec![],
+            terminals: two_end_terminals(&[("CENTER", "CENTER"), ("SHIELD", "SHIELD")], Some(500)),
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interconnect_triax_guarded".into(),
+            manufacturer: "Interconnect".into(),
+            model: "Triaxial guarded".into(),
+            family: InstrumentFamily::Interconnect,
+            control_mode: ControlMode::Passive,
+            supported_functions: vec![],
+            terminals: two_end_terminals(
+                &[
+                    ("CENTER", "CENTER"),
+                    ("INNER_GUARD", "INNER GUARD"),
+                    ("OUTER_SHIELD", "OUTER SHIELD"),
+                ],
+                Some(1000),
+            ),
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interconnect_single_wire".into(),
+            manufacturer: "Interconnect".into(),
+            model: "Single wire".into(),
+            family: InstrumentFamily::Interconnect,
+            control_mode: ControlMode::Passive,
+            supported_functions: vec![],
+            terminals: vec![
+                TerminalSpec::new("END_A", "END A", Some(1000)),
+                TerminalSpec::new("END_B", "END B", Some(1000)),
             ],
             spec_intervals: vec![],
             protection_envelope: InputProtectionEnvelope::default(),
@@ -1057,7 +1535,15 @@ mod tests {
         assert!(reg.get("fluke_5720a").is_some());
         assert!(reg.get("fluke_732b").is_some());
         assert!(reg.get("generic_interconnect").is_some());
+        assert!(reg.get("interconnect_generic").is_some());
+        assert!(reg.get("keithley_dmm6500").is_some());
+        assert!(reg.get("keithley_2450").is_some());
+        assert!(reg.get("keithley_6517b").is_some());
+        assert!(reg.get("keithley_262").is_some());
+        assert!(reg.get("interconnect_ptfe_kelvin_4w").is_some());
         assert!(!reg.by_family(InstrumentFamily::Calibrator).is_empty());
+        assert!(!reg.by_family(InstrumentFamily::Smu).is_empty());
+        assert!(!reg.by_family(InstrumentFamily::Electrometer).is_empty());
         assert!(!reg.by_family(InstrumentFamily::Multimeter).is_empty());
         assert!(!reg.by_family(InstrumentFamily::Interconnect).is_empty());
     }

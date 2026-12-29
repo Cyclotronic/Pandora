@@ -3582,7 +3582,7 @@ impl EngineWorker {
                 self.last_calibrator_ep = Some(config.calibrator_endpoint.clone());
                 self.last_config = config.clone();
                 self.parked_5790a_in_run = false;
-                if sweep.ref_meter == LinearityRefMeter::Hp3458A && config.meter_3458a_enabled {
+                if sweep.ref_meter != LinearityRefMeter::Fluke5790A && config.meter_3458a_enabled {
                     if let Ok(mut lease) = self.leased_campaign_meter.lock() {
                         *lease = Some(config.meter_endpoint.clone());
                     }
@@ -3633,7 +3633,7 @@ impl EngineWorker {
                 self.last_calibrator_ep = Some(config.calibrator_endpoint.clone());
                 self.last_config = config.clone();
                 self.parked_5790a_in_run = false;
-                if sweep.ref_meter == LinearityRefMeter::Hp3458A && config.meter_3458a_enabled {
+                if sweep.ref_meter != LinearityRefMeter::Fluke5790A && config.meter_3458a_enabled {
                     if let Ok(mut lease) = self.leased_campaign_meter.lock() {
                         *lease = Some(config.meter_endpoint.clone());
                     }
@@ -5191,16 +5191,18 @@ impl EngineWorker {
             && !config.meter_3458a_enabled
             && config.meter_5790a_endpoint.is_none()
         {
-            return Err(CampaignAbort::Error(
-                "Enable either HP 3458A or Fluke 5790A in 1. Bench Connection before starting calibration."
-                    .to_string(),
-            ));
+            return Err(CampaignAbort::Error(format!(
+                "Enable either {} or Fluke 5790A in 1. Bench Connection before starting calibration.",
+                config.primary_dmm.label()
+            )));
         }
         if !config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some() {
             self.log(
                 LogLevel::Info,
-                "HP 3458A is disabled; Fluke 5790A is active as primary reference meter."
-                    .to_string(),
+                format!(
+                    "{} is disabled; Fluke 5790A is active as primary reference meter.",
+                    config.primary_dmm.label()
+                ),
             );
         }
 
@@ -13159,8 +13161,10 @@ impl EngineWorker {
             if !config.meter_3458a_enabled {
                 return Err((
                     Vec::new(),
-                    "HP 3458A is disabled in 1. Bench Connection; enable HP 3458A or switch Linearity Reference Meter to Fluke 5790A"
-                        .to_string(),
+                    format!(
+                        "{} is disabled in 1. Bench Connection; enable it or switch Linearity Reference Meter to Fluke 5790A",
+                        config.primary_dmm.label()
+                    ),
                 ));
             }
             let dmm_lbl = config.primary_dmm.label();
@@ -13220,6 +13224,35 @@ impl EngineWorker {
                             .run_acal_cancellable(AcalKind::All, || stop_ref.load(Ordering::SeqCst))
                             .map_err(|e| {
                                 (Vec::new(), format!("Primary 3458A ACAL ALL failed: {e}"))
+                            })?;
+                    }
+                }
+                crate::protocol::LinearityPreAcal::Selfcal => {
+                    if matches!(
+                        meter.kind(),
+                        crate::PrimaryReferenceDmm::Datron1281
+                            | crate::PrimaryReferenceDmm::Datron1271
+                            | crate::PrimaryReferenceDmm::Fluke8508a
+                    ) {
+                        self.emit_phase(
+                            None,
+                            &format!(
+                                "{}: Running Pre-Selfcal (*CAL?)...",
+                                meter.kind().short_label()
+                            ),
+                            0.02,
+                            true,
+                        );
+                        meter
+                            .write_raw("*CAL?", Duration::from_secs(180))
+                            .map_err(|e| {
+                                (
+                                    Vec::new(),
+                                    format!(
+                                        "{} Pre-Selfcal (*CAL?) failed: {e}",
+                                        meter.kind().short_label()
+                                    ),
+                                )
                             })?;
                     }
                 }
@@ -13316,6 +13349,32 @@ impl EngineWorker {
                                 (
                                     Vec::new(),
                                     format!("Aux meter `{}` ACAL ALL failed: {e}", aux_cfg.label),
+                                )
+                            })?;
+                    }
+                }
+                crate::protocol::LinearityPreAcal::Selfcal => {
+                    if matches!(
+                        aux_dmm.kind(),
+                        crate::PrimaryReferenceDmm::Datron1281
+                            | crate::PrimaryReferenceDmm::Datron1271
+                            | crate::PrimaryReferenceDmm::Fluke8508a
+                    ) {
+                        self.emit_phase(
+                            None,
+                            &format!("{}: Running Pre-Selfcal (*CAL?)...", aux_cfg.label),
+                            0.04,
+                            true,
+                        );
+                        aux_dmm
+                            .write_raw("*CAL?", Duration::from_secs(180))
+                            .map_err(|e| {
+                                (
+                                    Vec::new(),
+                                    format!(
+                                        "Aux meter `{}` Pre-Selfcal (*CAL?) failed: {e}",
+                                        aux_cfg.label
+                                    ),
                                 )
                             })?;
                     }
@@ -14490,8 +14549,10 @@ impl EngineWorker {
             if !config.meter_3458a_enabled {
                 return Err((
                     Vec::new(),
-                    "HP 3458A is disabled in 1. Bench Connection; enable HP 3458A or select Fluke 5790A"
-                        .to_string(),
+                    format!(
+                        "{} is disabled in 1. Bench Connection; enable it or select Fluke 5790A",
+                        config.primary_dmm.label()
+                    ),
                 ));
             }
             let dmm_lbl = config.primary_dmm.label();

@@ -4,6 +4,35 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.6] - 2026-12-29
+
+### Added
+- **Expanded IAL Driver Registry, Families, Fixed Terminals & Library Audit (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added dedicated `Smu` and `Electrometer` families to `InstrumentFamily` alongside existing families, and registered `keithley_dmm6500`, `keithley_2450`, `keithley_237`, `keithley_2510`, `keithley_6517b`, `arroyo_5300`, `fluke_1529`, `keithley_262` (Nanovolt Divider), and all 12 selectable passive interconnect types (`DC Voltage Leads 2W`, `High-voltage Leads 2W`, `PTFE Kelvin cable 4W`, `PTFE Penta-cable 5W`, `PTFE Octo-cable 6W`, `2W high resistance cable guarded`, `High-current cable 2W`, `Coaxial 50 Ohm BNC`, `Coaxial 50 Ohm N`, `Coaxial 50 Ohm UHF`, `Triaxial guarded`, `Single wire`).
+  - Updated all remote instrument driver entries with explicit remote interface and ground terminals (`IEEE-488`, `RS232`, `LAN`, `USB`, `EARTH`) plus multi-input terminal sets for Datron 1271, Datron 1281, Fluke 8508A, and Fluke 5790A.
+  - Added **Regenerate System** and **IAL Library Audit** controls on the **Block Diagram** toolbar to rebuild default system wiring from **Bench Connection** / **Calibration Parameters** and inspect every registered IAL driver, family, control mode, default PAD, and fixed terminal set in-app.
+- **Linearity Sweep `Pre-Selfcal (*CAL?)` for Datron 1281 / 1271 & Fluke 8508A (`pandora-core`, `pandora-gui`)**:
+  - Added `LinearityPreAcal::Selfcal` (`*CAL?`) support for primary and auxiliary Datron 1281, Datron 1271, and Fluke 8508A reference multimeters in **Linearity Sweep**.
+
+### Changed
+- **Unified Dynamic Reference DMM Bezel (`pandora-gui`)**:
+  - Unified HP 3458A into the dynamic Reference DMM VFD bezel in the status header alongside all other supported multimeters while preserving temperature/ACAL status and `VFD BLANKED` indicators.
+- **Test Points Editor Context Menu & Layout (`pandora-gui`)**:
+  - Widened the Test Points Editor right-click popup menu so action labels fit on a single line, added **Add Point above**, **Add Gate above**, **Add Point below**, and **Add Gate below** actions, and removed the redundant header `+ Add Point` / `+ Add Gate` buttons.
+- **Results & Plots Live Calibration Specifications (`pandora-gui`)**:
+  - Moved the dynamic **Calibration Specifications & Live Recalculation** selector into a collapsible block directly under **Calibration Results** on **Results & Plots** so specification limits can be changed and recalculated live on captured data without switching pages.
+- **Linearity Sweep Fleet Controls Row (`pandora-gui`)**:
+  - Moved the **Instruments (N active) v** multi-meter fleet toggle onto the **Start Linearity Sweep** action row.
+
+### Fixed
+- **MIL 6010B Bridge & Interconnect IAL Registration Blocker (`pandora-instruments`, `pandora-gui`)**:
+  - Fixed custom interconnect footprints referencing unregistered `"interconnect_generic"` instead of `"generic_interconnect"` (blocking bridge and campaign starts) and added automatic legacy ID normalization in `DriverRegistry::get()` for existing saved setups.
+- **GPIB Bus Scanner Legacy Listener & Datron 4708/4808 Discovery (`pandora-instruments`, `pandora-gui`)**:
+  - Updated `scan_gpib_bus()` so any active GPIB listener confirmed via IEEE-488.1 Serial Poll (`read_stb()`) is queried with the non-invasive `ID?` / `*IDN?` / `V3=` sequence only (identifying Datron 4708/4808 units via `V3=`); listeners that do not reply to those three queries are reported as `Unidentified` with their Serial Poll `STB` byte without sending additional commands.
+  - Removed green badges and green highlight fills from the GPIB Bus Scanner table, and updated GPIB Query Console quick presets to show generic presets plus recognized instrument presets for the active target.
+- **Non-3458A Reference DMM Guards Across Linearity, AC Flatness & Bench Connection (`pandora-core`, `pandora-gui`)**:
+  - Enabled NPLC controls with per-driver bounds for all NPLC-based Reference DMMs (and displayed resolution info for resolution-based DMMs), preserved the active Primary DMM when selecting `OHM`/`DCI` linearity functions, extended campaign bus lease locking to all non-5790A Reference DMMs during Linearity and AC Flatness sweeps, exported active DMM published uncertainty to Suncal YAML, matched the Bench Connection inline simulator card and Aux Meter Drawer labels/controls to the selected DMM, and replaced hardcoded HP 3458A disabled-meter error strings with the active Primary DMM name.
+
 ## [0.8.5] - 2026-12-29
 
 ### Added
