@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.152] - 2026-12-29
+
+### Fixed
+- **`Pandora-PPA` Missing-Source Guard for `External DMM` Sweep Configuration (`pandora-core`, `pandora-gui`)**:
+  - Updated `ViTracerConfig::validate()` to emit a blocking validation error (`"At least one source is required to run."`) whenever SMU Sweep is active without an enabled SMU source (such as when `External DMM` is selected as the instrument family in Sweep mode), while preserving zero-error validation for zero-SMU Datalogger configurations (`smu_sweep_active = false`).
+  - Updated `execute_sweep()` (`pandora-core`) and `PpaRuntime::start_sweep()` (`pandora-gui`) to explicitly refuse launching a sweep when no SMU source is available, reporting `"At least one source is required to run."` with zero bus traffic.
+  - Updated the desktop PPA toolbar Run button gating so active-subsystem validation errors disable Run and display the blocking reason in the Run tooltip alongside the `BLOCKED:` banner in the VI-Tracer workspace.
+  - Added unit tests `vi_tracer::tests::external_dmm_with_active_sweep_blocks_with_missing_source_error`, `vi_tracer::tests::execute_sweep_refuses_external_dmm_without_source`, and `characterization::ppa_web::tests::ppa_runtime_start_sweep_refuses_external_dmm_without_source`.
+
 ## [0.6.151] - 2026-12-29
 
 ### Fixed

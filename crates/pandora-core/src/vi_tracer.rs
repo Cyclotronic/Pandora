@@ -1951,6 +1951,12 @@ impl ViTracerConfig {
         for conflict in self.duplicate_endpoint_conflicts() {
             issues.push(ViValidationIssue::error(conflict.message));
         }
+        if self.smu_sweep_active && (!self.family.is_smu() || !self.has_any_smu()) {
+            issues.push(ViValidationIssue::error(
+                "At least one source is required to run.",
+            ));
+            return issues;
+        }
         if !self.family.is_smu() || self.operating_mode == PpaOperatingMode::Datalogger {
             if self.instruments.iter().all(|i| !i.enabled) {
                 issues.push(ViValidationIssue::error(
@@ -3317,6 +3323,12 @@ fn execute_sweep(
     stop: &AtomicBool,
     bus_seq: &mut u64,
 ) {
+    if !cfg.family.is_smu() || !cfg.has_any_smu() {
+        let _ = ev_tx.send(ViTracerEvent::Error(
+            "At least one source is required to run.".to_string(),
+        ));
+        return;
+    }
     let issues = cfg.validate();
     if let Some(err) = issues.iter().find(|i| i.is_error) {
         let _ = ev_tx.send(ViTracerEvent::Error(format!(
@@ -4614,6 +4626,66 @@ mod tests {
             PpaHardwareParamConfig::dmm_ranges_for_function(DeltaDetectorKind::Hp3458A, F::Ohms4W)
                 .len(),
             9
+        );
+    }
+
+    #[test]
+    fn external_dmm_with_active_sweep_blocks_with_missing_source_error() {
+        // Start from a default Sweep config and switch family to ExternalDmm (as in PPA Hardware Setup).
+        let mut cfg = ViTracerConfig::preset_for(
+            SmuFamily::Keithley2400,
+            ViTestTopology::TwoTerminalResistor,
+        );
+        cfg.family = SmuFamily::ExternalDmm;
+        if let Some(inst) = cfg.instruments.first_mut() {
+            inst.family = SmuFamily::ExternalDmm;
+        }
+        cfg.primary.stop = 150.0;
+
+        for allow_hv in [false, true] {
+            cfg.allow_hv_above_100v = allow_hv;
+            let issues = cfg.validate();
+            assert!(
+                issues.iter().any(|i| i.is_error
+                    && i.message
+                        .to_ascii_lowercase()
+                        .contains("at least one source is required to run")),
+                "expected missing-source blocking error with allow_hv={allow_hv}, got: {issues:?}"
+            );
+        }
+
+        // Zero-SMU Datalogger preset (smu_sweep_active = false) remains valid without errors.
+        let dl_cfg = ViTracerConfig::zero_smu_dmm_preset(DeltaDetectorKind::Hp3458A);
+        let dl_errs: Vec<_> = dl_cfg
+            .validate()
+            .into_iter()
+            .filter(|i| i.is_error)
+            .collect();
+        assert!(
+            dl_errs.is_empty(),
+            "zero-SMU datalogger preset should not error: {dl_errs:?}"
+        );
+    }
+
+    #[test]
+    fn execute_sweep_refuses_external_dmm_without_source() {
+        let mut cfg = ViTracerConfig::zero_smu_dmm_preset(DeltaDetectorKind::Hp3458A);
+        cfg.primary.stop = 150.0;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let stop = AtomicBool::new(false);
+        let mut bus_seq = 0;
+
+        execute_sweep(1, cfg, &tx, &stop, &mut bus_seq);
+
+        let events: Vec<_> = rx.try_iter().collect();
+        assert_eq!(bus_seq, 0, "no bus traffic may be emitted without a source");
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                ViTracerEvent::Error(msg)
+                    if msg.to_ascii_lowercase().contains("at least one source is required to run")
+            )),
+            "expected missing-source error event, got: {events:?}"
         );
     }
 }

@@ -899,7 +899,17 @@ impl CharacterizationApp {
 
                     let issues = self.config.validate();
                     let smu_will_run = self.config.smu_sweep_active && self.config.has_any_smu();
-                    let has_errors = smu_will_run && issues.iter().any(|i| i.is_error);
+                    let blocking_error = if self.config.smu_sweep_active
+                        || self.config.datalogger_active
+                    {
+                        issues
+                            .iter()
+                            .find(|i| i.is_error)
+                            .map(|i| i.message.as_str())
+                    } else {
+                        None
+                    };
+                    let has_errors = blocking_error.is_some();
                     let any_running = self.running
                         || self.datalogger_ui.running
                         || self.thermal_control_a.running
@@ -923,11 +933,14 @@ impl CharacterizationApp {
                     } else {
                         Color32::from_rgb(16, 128, 96)
                     });
+                    let run_hover = if let Some(err) = blocking_error {
+                        format!("BLOCKED: {err}")
+                    } else {
+                        "Unified Run: starts all activated subsystems (VI-Tracer SMU Sweep, Datalogger, Thermal Control A/B) together.".to_string()
+                    };
                     if ui
                         .add_enabled(!any_running && !has_errors && any_active, run_btn)
-                        .on_hover_text(
-                            "Unified Run: starts all activated subsystems (VI-Tracer SMU Sweep, Datalogger, Thermal Control A/B) together.",
-                        )
+                        .on_hover_text(run_hover)
                         .clicked()
                     {
                         self.save_local_config();

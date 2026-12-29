@@ -479,6 +479,13 @@ impl PpaRuntime {
             }
             g.config.clone()
         };
+        if !cfg.family.is_smu() || !cfg.has_any_smu() {
+            let msg = "At least one source is required to run.".to_string();
+            let mut g = self.shared.write().unwrap_or_else(|e| e.into_inner());
+            g.last_error = Some(msg.clone());
+            g.status_banner = format!("BLOCKED: {msg}");
+            return Err(msg);
+        }
         let issues = cfg.validate();
         let errors: Vec<String> = issues
             .into_iter()
@@ -1946,6 +1953,33 @@ mod tests {
         }
 
         srv.stop();
+        let _ = std::fs::remove_file(&tmp_cfg);
+    }
+
+    #[test]
+    fn ppa_runtime_start_sweep_refuses_external_dmm_without_source() {
+        let mut cfg = ViTracerConfig::preset_for(
+            SmuFamily::Keithley2400,
+            ViTestTopology::TwoTerminalResistor,
+        );
+        cfg.family = SmuFamily::ExternalDmm;
+        if let Some(inst) = cfg.instruments.first_mut() {
+            inst.family = SmuFamily::ExternalDmm;
+        }
+        cfg.primary.stop = 150.0;
+        let tmp_cfg = std::env::temp_dir().join(format!(
+            "pandora_ppa_no_source_test_{}.json",
+            std::process::id()
+        ));
+        let rt = PpaRuntime::spawn(cfg, tmp_cfg.clone());
+        let err = rt
+            .start_sweep()
+            .expect_err("ExternalDmm without an SMU source must be rejected");
+        assert!(
+            err.to_ascii_lowercase()
+                .contains("at least one source is required to run"),
+            "unexpected error: {err}"
+        );
         let _ = std::fs::remove_file(&tmp_cfg);
     }
 }
