@@ -14443,11 +14443,11 @@ impl Cal72MonitorWorker {
     }
 
     /// Bounds in-memory 3458A sample history to `max_len` samples using time-span-preserving
-    /// two-tier compaction, and compacts older samples' 253-constant maps while preserving
-    /// baseline index `0`, an evenly spaced historical overview across the full session span,
-    /// the newest full-resolution tail, and full `extra_constants` on index `0` and the newest
-    /// `KEEP_FULL_253_IN_RAM` cycles. Full lossless history always remains on disk in the
-    /// per-slot CSV and `.dsv` logs.
+    /// two-tier compaction while preserving baseline index `0`, an evenly spaced historical
+    /// overview across the full session span, the newest full-resolution tail, and full
+    /// `extra_constants` (`CAL? 1..253`) on every retained in-memory sample so all 253
+    /// constants remain fully plottable and analyzable across the entire session. Full lossless
+    /// history always remains on disk in the per-slot CSV and `.dsv` logs.
     fn compact_cal72_history_to(hist: &mut Vec<Cal72Sample>, max_len: usize) {
         const KEEP_RECENT_FULL_RES: usize = 64;
         let max_len = max_len.max(2);
@@ -14477,15 +14477,6 @@ impl Cal72MonitorWorker {
             }
             let remove_idx = best_plain.or(best_any).map(|(i, _)| i).unwrap_or(1);
             hist.remove(remove_idx);
-        }
-        const KEEP_FULL_253_IN_RAM: usize = 4;
-        if hist.len() > KEEP_FULL_253_IN_RAM + 1 {
-            let compact_end = hist.len() - KEEP_FULL_253_IN_RAM;
-            for item in &mut hist[1..compact_end] {
-                if !item.extra_constants.is_empty() {
-                    item.extra_constants = std::collections::BTreeMap::new();
-                }
-            }
         }
         if hist.capacity() > MAX_IN_MEMORY_CAL72_SAMPLES {
             hist.shrink_to(MAX_IN_MEMORY_CAL72_SAMPLES);
@@ -22371,12 +22362,13 @@ mod tests {
             mid_h > 100.0 && mid_h < 850.0,
             "expected evenly spread historical overview, got mid={mid_h}"
         );
-        // Older interior extra_constants cleared; newest 4 retained
-        for item in &hist[1..hist.len() - 4] {
-            assert!(item.extra_constants.is_empty());
-        }
-        for item in &hist[hist.len() - 4..] {
-            assert!(!item.extra_constants.is_empty());
+        // All retained in-memory samples (up to MAX_IN_MEMORY_CAL72_SAMPLES = 128) keep their
+        // extra_constants maps so every CAL? 1..253 trace remains complete across the session span.
+        for item in &hist {
+            assert!(
+                item.extra_constants.contains_key("CAL78_R10k"),
+                "every retained in-memory sample must preserve extra_constants"
+            );
         }
 
         // End-to-end 150-poll simulated worker check: RAM stays flat at 128 while total_count & CSV reach 150

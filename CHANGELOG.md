@@ -4,6 +4,16 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.149] - 2026-12-28
+
+### Fixed
+- **`Pandora-3458A` Stability Chart Circle Markers Above 120 Points (`pandora-gui`)**:
+  - Replaced hard sample-count cutoffs (`pts.len() <= 120` / `<= 100` / `<= 140` / `<= 200`) across the 3458A Stability Monitor stacked charts (`CAL? 72` / selected constant, `TEMP?`, Lab Ambient THP, and per-meter comparison grid) and Deep Stability Analyzer plots with `sample_marker_points(..., 200)` so circle markers remain visible on long-running logs (preserving every point up to 200 samples and stride-sampling with preserved endpoints on larger datasets).
+  - Added unit test `panels::cal72_monitor::tests::cal72_sample_marker_points_preserves_markers_above_120_points`.
+- **`Pandora-3458A` Full 253 `CAL?` Constants Retained Across All In-Memory Stability Samples (`pandora-core`)**:
+  - Removed the aggressive `KEEP_FULL_253_IN_RAM = 4` interior-stripping loop in `Cal72MonitorWorker::compact_cal72_history_to` that previously cleared `extra_constants` on `hist[1..hist.len()-4]` (leaving only 5 sets — baseline index `0` plus the newest 4 cycles — available in memory even though all cycles were saved on disk in `<slot>_cal_constants_history.dsv` and `<slot>_cal72.csv`). Because in-memory history is already bounded to `MAX_IN_MEMORY_CAL72_SAMPLES` (128 samples per slot), every retained in-memory sample now preserves all 253 `CAL? 1..253` constants for full-span charting and deep analysis while keeping RAM flat and bounded.
+  - Updated `engine::tests::cal72_history_compaction_caps_memory_flat_and_preserves_full_span_and_lossless_disk_count` to assert that all 128 retained in-memory samples preserve their `extra_constants`.
+
 ## [0.6.148] - 2026-12-28
 
 ### Fixed

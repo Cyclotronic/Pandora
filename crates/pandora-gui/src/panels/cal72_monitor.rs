@@ -2731,9 +2731,9 @@ impl Cal72MonitorPanel {
                                             .radius(5.8_f32)
                                             .shape(MarkerShape::Diamond),
                                     );
-                                } else if pts.len() <= 120 {
+                                } else {
                                     plot_ui.points(
-                                        Points::new(pts.clone())
+                                        Points::new(sample_marker_points(pts, 200))
                                             .color(*col)
                                             .radius(3.1_f32)
                                             .shape(MarkerShape::Circle),
@@ -2957,9 +2957,9 @@ impl Cal72MonitorPanel {
                                     .radius(5.8_f32)
                                     .shape(MarkerShape::Diamond),
                             );
-                        } else if t_pts.len() <= 120 {
+                        } else {
                             plot_ui.points(
-                                Points::new(t_pts.clone())
+                                Points::new(sample_marker_points(t_pts, 200))
                                     .color(*col)
                                     .radius(2.8_f32)
                                     .shape(MarkerShape::Circle),
@@ -3167,14 +3167,12 @@ impl Cal72MonitorPanel {
                                     .color(*col)
                                     .width(1.8_f32),
                             );
-                            if pts.len() <= 120 {
-                                plot_ui.points(
-                                    Points::new(pts.clone())
-                                        .color(*col)
-                                        .radius(2.6_f32)
-                                        .shape(MarkerShape::Circle),
-                                );
-                            }
+                            plot_ui.points(
+                                Points::new(sample_marker_points(pts, 200))
+                                    .color(*col)
+                                    .radius(2.6_f32)
+                                    .shape(MarkerShape::Circle),
+                            );
                         }
                         let snap_refs: Vec<SnapSeries<'_>> = thp_traces
                             .iter()
@@ -4258,11 +4256,12 @@ impl Cal72MonitorPanel {
                                             .color(col.gamma_multiply(0.65))
                                             .width(1.6_f32),
                                     );
-                                    if raw_pts.len() <= 100 {
-                                        plot_ui.points(
-                                            Points::new(raw_pts.clone()).color(col).radius(2.8_f32),
-                                        );
-                                    }
+                                    plot_ui.points(
+                                        Points::new(sample_marker_points(&raw_pts, 200))
+                                            .color(col)
+                                            .radius(2.8_f32)
+                                            .shape(MarkerShape::Circle),
+                                    );
                                 }
                                 if !comp_pts.is_empty() {
                                     plot_ui.line(
@@ -5657,6 +5656,24 @@ pub(crate) fn build_summary_matrix_cell(label: &str, a: &Cal72SlotAnalysis, c: u
     }
 }
 
+/// Returns marker coordinates for stability/analyzer plots so circle markers remain visible
+/// regardless of series length. When `pts.len() <= max_markers`, every sample gets a marker;
+/// for longer series, markers are stride-sampled while always preserving the first and last point.
+pub(crate) fn sample_marker_points(pts: &[[f64; 2]], max_markers: usize) -> Vec<[f64; 2]> {
+    let cap = max_markers.max(2);
+    if pts.len() <= cap {
+        return pts.to_vec();
+    }
+    let stride = (pts.len() / cap).max(1);
+    let mut out: Vec<[f64; 2]> = pts.iter().step_by(stride).copied().collect();
+    if let Some(&last) = pts.last() {
+        if out.last().copied() != Some(last) {
+            out.push(last);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5861,5 +5878,22 @@ mod tests {
         // SN18A cone anchors to the single custom-epoch slot (slot2) in Timestamp mode
         let cone_orig = resolve_sn18a_cone_origin_unix(&slots, 0, global_orig);
         assert!((cone_orig - expected_valid2_unix).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cal72_sample_marker_points_preserves_markers_above_120_points() {
+        // 125-point series (above the former 120-point cutoff) keeps all 125 circle markers
+        let pts_125: Vec<[f64; 2]> = (0..125).map(|i| [i as f64, (i as f64) * 0.1]).collect();
+        let m_125 = sample_marker_points(&pts_125, 200);
+        assert_eq!(m_125.len(), 125);
+        assert_eq!(m_125.first(), pts_125.first());
+        assert_eq!(m_125.last(), pts_125.last());
+
+        // Large 1000-point series still draws stride-sampled markers including both endpoints
+        let pts_1000: Vec<[f64; 2]> = (0..1000).map(|i| [i as f64, (i as f64) * 0.01]).collect();
+        let m_1000 = sample_marker_points(&pts_1000, 200);
+        assert!(!m_1000.is_empty() && m_1000.len() <= 201);
+        assert_eq!(m_1000.first(), pts_1000.first());
+        assert_eq!(m_1000.last(), pts_1000.last());
     }
 }

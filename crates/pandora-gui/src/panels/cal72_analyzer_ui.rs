@@ -1531,14 +1531,16 @@ impl Cal72AnalyzerPanel {
                                 }
                             }
 
-                            if !iso_pts.is_empty() && iso_pts.len() <= 200 {
+                            if !iso_pts.is_empty() {
                                 plot_ui.points(
-                                    Points::new(iso_pts.clone())
-                                        .name("Same-TEMP? Match")
-                                        .color(gold_iso)
-                                        .filled(false)
-                                        .radius(5.4_f32)
-                                        .shape(MarkerShape::Circle),
+                                    Points::new(super::cal72_monitor::sample_marker_points(
+                                        &iso_pts, 200,
+                                    ))
+                                    .name("Same-TEMP? Match")
+                                    .color(gold_iso)
+                                    .filled(false)
+                                    .radius(5.4_f32)
+                                    .shape(MarkerShape::Circle),
                                 );
                             }
 
@@ -2285,13 +2287,16 @@ impl Cal72AnalyzerPanel {
                                                     .color(unit_col.gamma_multiply(0.78))
                                                     .width(1.4_f32),
                                             );
-                                            if res_pts.len() <= 140 {
-                                                plot_ui.points(
-                                                    Points::new(res_pts.clone())
-                                                        .color(unit_col)
-                                                        .radius(2.8_f32),
-                                                );
-                                            }
+                                            plot_ui.points(
+                                                Points::new(
+                                                    super::cal72_monitor::sample_marker_points(
+                                                        &res_pts, 200,
+                                                    ),
+                                                )
+                                                .color(unit_col)
+                                                .radius(2.8_f32)
+                                                .shape(MarkerShape::Circle),
+                                            );
                                         }
 
                                         snap_plot_cursor(
@@ -3815,10 +3820,12 @@ impl Cal72AnalyzerPanel {
                                 .color(col)
                                 .width(1.5_f32),
                         );
-                        if step_pts.len() <= 140 {
-                            plot_ui
-                                .points(Points::new(step_pts.clone()).color(col).radius(3.0_f32));
-                        }
+                        plot_ui.points(
+                            Points::new(super::cal72_monitor::sample_marker_points(&step_pts, 200))
+                                .color(col)
+                                .radius(3.0_f32)
+                                .shape(MarkerShape::Circle),
+                        );
                     }
                     if !flagged_pts.is_empty() {
                         plot_ui.points(
