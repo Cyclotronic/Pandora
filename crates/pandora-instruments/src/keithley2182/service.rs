@@ -36,9 +36,13 @@ pub struct Keithley2182AdjustmentStatus {
 }
 
 impl Keithley2182Driver {
-    /// Runs the internal hardware self-test (`*TST?`) and drains `:SYST:ERR?`.
+    /// Runs the internal hardware self-test (`*TST?`) with `*CLS` pre-clear and 60s timeout,
+    /// then drains `:SYST:ERR?`.
     pub fn self_test(&mut self) -> Result<Keithley2182SelfTestResult, Keithley2182Error> {
-        let raw = self.query_str("*TST?")?;
+        let _ = self.link.write("*CLS", self.io_timeout);
+        let _ = self.drain_errors();
+        let tmo = self.io_timeout.max(std::time::Duration::from_secs(60));
+        let raw = self.link.query("*TST?", tmo)?;
         let code = raw.trim().parse::<i32>().map_err(|e| {
             Keithley2182Error::Parse(format!("Unreadable *TST? reply ({raw:?}): {e}"))
         })?;

@@ -5605,7 +5605,7 @@ impl SimKeithley2182State {
                 self.tx_queue.push_back(SimReply::Message(
                     "KEITHLEY INSTRUMENTS INC.,MODEL 2182A,0000001,C05 /A02".to_string(),
                 ));
-            } else if up == "*TST?" {
+            } else if up == "*TST?" || up == "CNFTST?" {
                 self.tx_queue.push_back(SimReply::Message("0".to_string()));
             } else if up == "*OPC?" {
                 self.tx_queue.push_back(SimReply::Message("1".to_string()));
@@ -5935,7 +5935,7 @@ impl SimSiglentSdm3065xState {
                 self.tx_queue.push_back(SimReply::Message(
                     "Siglent Technologies,SDM3065X,SDM36SIM000001,3.01.01.12R1".to_string(),
                 ));
-            } else if up == "*TST?" {
+            } else if up == "*TST?" || up == "CNFTST?" {
                 self.tx_queue.push_back(SimReply::Message("0".to_string()));
             } else if up == "*OPC?" {
                 self.tx_queue.push_back(SimReply::Message("1".to_string()));
@@ -6065,7 +6065,7 @@ impl SimKeithley2001State {
             } else if up == "*OPT?" {
                 self.tx_queue
                     .push_back(SimReply::Message(self.opt_string.clone()));
-            } else if up == "*TST?" {
+            } else if up == "*TST?" || up == "CNFTST?" {
                 self.tx_queue.push_back(SimReply::Message("0".to_string()));
             } else if up == "*OPC?" {
                 self.tx_queue.push_back(SimReply::Message("1".to_string()));
@@ -6200,7 +6200,7 @@ impl SimFluke8508aState {
                     .push_back(SimReply::Message("FLUKE,8508A,SIM008508,2.04".to_string()));
             } else if up == "*OPT?" {
                 self.tx_queue.push_back(SimReply::Message("01".to_string()));
-            } else if up == "*TST?" {
+            } else if up == "*TST?" || up == "CNFTST?" {
                 self.tx_queue.push_back(SimReply::Message("0".to_string()));
             } else if up == "*OPC?" {
                 self.tx_queue.push_back(SimReply::Message("1".to_string()));
@@ -6342,7 +6342,7 @@ impl SimDatron4950State {
             } else if up == "*OPT?" {
                 self.tx_queue
                     .push_back(SimReply::Message("10,20,30,40".to_string()));
-            } else if up == "*TST?" {
+            } else if up == "*TST?" || up == "CNFTST?" {
                 self.tx_queue.push_back(SimReply::Message("0".to_string()));
             } else if up == "*OPC?" {
                 self.tx_queue.push_back(SimReply::Message("1".to_string()));
@@ -6491,7 +6491,7 @@ impl SimDatron1271State {
             } else if up == "*OPT?" {
                 self.tx_queue
                     .push_back(SimReply::Message("1,1,1,1,0,0,0".to_string()));
-            } else if up == "*TST?" {
+            } else if up == "*TST?" || up == "CNFTST?" {
                 self.tx_queue.push_back(SimReply::Message("0".to_string()));
             } else if up == "*OPC?" {
                 self.tx_queue.push_back(SimReply::Message("1".to_string()));
@@ -6689,7 +6689,7 @@ impl SimKeithley2002State {
             } else if up == "*OPT?" {
                 self.tx_queue
                     .push_back(SimReply::Message(self.opt_string.clone()));
-            } else if up == "*TST?" {
+            } else if up == "*TST?" || up == "CNFTST?" {
                 self.tx_queue.push_back(SimReply::Message("0".to_string()));
             } else if up == "*OPC?" {
                 self.tx_queue.push_back(SimReply::Message("1".to_string()));
@@ -6821,7 +6821,7 @@ impl SimDatron1281State {
             } else if up == "*OPT?" {
                 self.tx_queue
                     .push_back(SimReply::Message("1,1,1,1,0,0,0".to_string()));
-            } else if up == "*TST?" {
+            } else if up == "*TST?" || up == "CNFTST?" {
                 self.tx_queue.push_back(SimReply::Message("0".to_string()));
             } else if up == "*OPC?" {
                 self.tx_queue.push_back(SimReply::Message("1".to_string()));

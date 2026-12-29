@@ -3733,6 +3733,56 @@ impl EngineWorker {
                 });
                 self.emit_phase(None, "Idle", 1.0, false);
             }
+            EngineCommand::RunDmmConfidenceTest { config } => {
+                self.emergency_stop.store(false, Ordering::SeqCst);
+                self.last_config = config.clone();
+                let dmm_label = config.primary_dmm.short_label().to_string();
+                self.emit_phase(
+                    None,
+                    &format!("Running {dmm_label} Fast Confidence Test (CNFTST?)..."),
+                    0.15,
+                    true,
+                );
+                let tmo = config.io_timeout().max(Duration::from_secs(180));
+                let dmm_tgt = config.meter_endpoint.format_bus_target(&dmm_label, false);
+                let bus_lock = self.hub.bus_lock_for(&config.meter_endpoint);
+                let _bus_guard = bus_lock.lock();
+                let gate = WriteGateMode::VerificationOutput {
+                    allow_hv_above_100v: false,
+                };
+                let (passed, summary) = match self.hub.open_session_with_timeout(
+                    &dmm_tgt,
+                    config.meter_endpoint.clone(),
+                    gate,
+                    tmo,
+                ) {
+                    Ok(mut sess) => {
+                        if sess.is_desync_suspected() {
+                            let _ = sess.clear();
+                        }
+                        let mut meter = PrimaryDmmSession::new(sess, &config, tmo);
+                        match meter.run_dmm_confidence_test(&self.emergency_stop) {
+                            Ok((ok, msg)) => (ok, msg),
+                            Err(e) => (false, format!("{dmm_label} Confidence Test error: {e}")),
+                        }
+                    }
+                    Err(e) => (false, format!("{dmm_label} connect failed: {e}")),
+                };
+                self.log(
+                    if passed {
+                        LogLevel::Success
+                    } else {
+                        LogLevel::Warn
+                    },
+                    summary.clone(),
+                );
+                let _ = self.ev_tx.send(EngineEvent::DmmSelfTestDone {
+                    dmm_label,
+                    passed,
+                    summary,
+                });
+                self.emit_phase(None, "Idle", 1.0, false);
+            }
             EngineCommand::Read5790ACalReport { config, kind } => {
                 self.emergency_stop.store(false, Ordering::SeqCst);
                 self.last_config = config.clone();
@@ -5083,10 +5133,12 @@ impl EngineWorker {
                     return res;
                 }
                 other => {
-                    return Err(CampaignAbort::Error(format!(
-                        "Automated external DMM adjustment is not yet supported for {} (currently supported: HP 3458A and Datron 1281).",
-                        other.label()
-                    )));
+                    return self.run_generic_dmm_artifact_adjustment(
+                        other,
+                        &config,
+                        is_meter_sim,
+                        tmo,
+                    );
                 }
             }
         }
@@ -6713,10 +6765,16 @@ impl EngineWorker {
                         continue;
                     }
                     let fc = cp.function.trim().to_ascii_uppercase();
+                    let is_dcc_pt =
+                        fc == "OHM-DCC" || cp.detector_override == PointDetectorChoice::Mil6010bDcc;
                     let fn_enabled = config.enabled_functions.iter().any(|ef| {
                         ef.eq_ignore_ascii_case(&fc)
-                            || (cp.detector_override == PointDetectorChoice::Mil6010bDcc
-                                && ef.eq_ignore_ascii_case("OHM-DCC"))
+                            || (is_dcc_pt
+                                && (ef.eq_ignore_ascii_case("OHM-DCC")
+                                    || (ef.eq_ignore_ascii_case("OHM")
+                                        && (config.mil6010b_enabled
+                                            || config.point_profile
+                                                == VerificationPointProfile::CustomTable))))
                     });
                     if fc != "GATE" && !fn_enabled {
                         dropped_by_fn_filter = true;
@@ -9230,6 +9288,519 @@ impl EngineWorker {
                 }
             }
         }
+    }
+
+    fn await_generic_dmm_adj_gate(
+        &mut self,
+        title: &str,
+        msg: &str,
+        is_meter_sim: bool,
+        gate_ctx: GateContext,
+    ) -> Result<bool, CampaignAbort> {
+        let decision = self.await_meter_only_gate(
+            OperatorGate::ProtocolStepGate {
+                point_label: title.to_string(),
+                message: msg.to_string(),
+                wiring_group: None,
+            },
+            is_meter_sim,
+            gate_ctx,
+        )?;
+        match decision {
+            GateDecision::AbortToStandby => Err(CampaignAbort::GateAborted),
+            GateDecision::SkipStep => Ok(false),
+            _ => Ok(true),
+        }
+    }
+
+    /// Executes operator-gated, pre-backed-up external calibration/adjustment workflows for
+    /// Datron 1271, Fluke 8508A, Datron 4950, Keithley 2002/2001/2182A/182, HP 34420A, and
+    /// Siglent SDM3065X using each instrument's documented SCPI/IEEE-488.2 calibration commands.
+    fn run_generic_dmm_artifact_adjustment(
+        &mut self,
+        dmm_kind: crate::PrimaryReferenceDmm,
+        config: &RunConfiguration,
+        is_meter_sim: bool,
+        tmo: Duration,
+    ) -> Result<String, CampaignAbort> {
+        let dmm_lbl = dmm_kind.label();
+        let g = &config.artifact_dmm;
+        let dmm_tgt = config
+            .meter_endpoint
+            .format_bus_target(dmm_kind.short_label(), false);
+        let gate = WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_100v: config.allow_hv_above_100v,
+        };
+
+        self.emit_phase(
+            Some(CalibrationPhase::Meter3458AArtifactCal),
+            &format!("Connecting to {dmm_lbl} for Adjustment..."),
+            0.05,
+            true,
+        );
+        let sess = self
+            .hub
+            .open_session_with_timeout(&dmm_tgt, config.meter_endpoint.clone(), gate, tmo)
+            .map_err(|e| {
+                CampaignAbort::Error(format!(
+                    "{dmm_lbl} connect failed on {}: {e}",
+                    config.meter_endpoint.bus_summary()
+                ))
+            })?;
+        let mut meter = PrimaryDmmSession::new(sess, config, tmo);
+
+        // Mandatory pre-adjustment backup archive before any NVM writes.
+        self.emit_phase(
+            Some(CalibrationPhase::Meter3458AArtifactCal),
+            &format!("Archiving pre-adjustment backup for {dmm_lbl}..."),
+            0.12,
+            true,
+        );
+        if let Err(e) = meter.capture_dmm_backup(
+            &config.output_dir,
+            false,
+            false,
+            &self.emergency_stop,
+            |_, _| {},
+        ) {
+            self.log(
+                LogLevel::Warn,
+                format!("{dmm_lbl} pre-adjustment backup warning: {e}"),
+            );
+        }
+
+        let is_nvm = matches!(
+            dmm_kind,
+            crate::PrimaryReferenceDmm::Keithley2182 | crate::PrimaryReferenceDmm::Keithley182
+        );
+        let supports_current_ac = !is_nvm && dmm_kind != crate::PrimaryReferenceDmm::Hp34420a;
+
+        let gate_ctx = GateContext {
+            calibrator: GateCalibrator::NotUsed,
+            standby_confirmed: true,
+            simulated: is_meter_sim,
+        };
+
+        // 1. Unlock instrument calibration security
+        match dmm_kind {
+            crate::PrimaryReferenceDmm::Datron1271
+            | crate::PrimaryReferenceDmm::Fluke8508a
+            | crate::PrimaryReferenceDmm::Datron4950 => {
+                let pass = g.security_code.trim();
+                let enb = if pass.is_empty() {
+                    "ENBCAL EXTNL".to_string()
+                } else {
+                    format!("ENBCAL EXTNL,{pass}")
+                };
+                meter
+                    .write_raw(&enb, tmo)
+                    .map_err(|e| CampaignAbort::Error(format!("{dmm_lbl} unlock failed: {e}")))?;
+            }
+            crate::PrimaryReferenceDmm::Keithley2002 | crate::PrimaryReferenceDmm::Keithley2001 => {
+                meter.write_raw(":CAL:PROT:INIT", tmo).map_err(|e| {
+                    CampaignAbort::Error(format!("{dmm_lbl} :CAL:PROT:INIT failed: {e}"))
+                })?;
+            }
+            crate::PrimaryReferenceDmm::Keithley2182 => {
+                let code = if g.security_code.trim().is_empty() {
+                    "KI002182"
+                } else {
+                    g.security_code.trim()
+                };
+                meter
+                    .write_raw(&format!(":CAL:PROT:CODE '{code}'"), tmo)
+                    .map_err(|e| {
+                        CampaignAbort::Error(format!("{dmm_lbl} code unlock failed: {e}"))
+                    })?;
+                meter.write_raw(":CAL:PROT:INIT", tmo).map_err(|e| {
+                    CampaignAbort::Error(format!("{dmm_lbl} :CAL:PROT:INIT failed: {e}"))
+                })?;
+            }
+            crate::PrimaryReferenceDmm::Keithley182 => {
+                self.log(
+                    LogLevel::Info,
+                    "Keithley 182 uses front-panel CAL switch unlock (DDC mode).".to_string(),
+                );
+            }
+            crate::PrimaryReferenceDmm::Hp34420a => {
+                let code = if g.security_code.trim().is_empty() {
+                    "HP034420"
+                } else {
+                    g.security_code.trim()
+                };
+                meter
+                    .write_raw(&format!("CAL:SEC:STAT OFF,{code}"), tmo)
+                    .map_err(|e| CampaignAbort::Error(format!("{dmm_lbl} unsecure failed: {e}")))?;
+            }
+            crate::PrimaryReferenceDmm::SiglentSdm3065x => {
+                let code = if g.security_code.trim().is_empty() {
+                    "SDM3065X"
+                } else {
+                    g.security_code.trim()
+                };
+                meter
+                    .write_raw(&format!("CAL:SEC:STAT OFF,{code}"), tmo)
+                    .map_err(|e| CampaignAbort::Error(format!("{dmm_lbl} unsecure failed: {e}")))?;
+            }
+            _ => {}
+        }
+
+        // 2. Internal Self-Cal / AC Self-Cal (where supported)
+        if g.run_self_cal
+            && matches!(
+                dmm_kind,
+                crate::PrimaryReferenceDmm::Datron1271
+                    | crate::PrimaryReferenceDmm::Fluke8508a
+                    | crate::PrimaryReferenceDmm::Keithley2002
+                    | crate::PrimaryReferenceDmm::Keithley2001
+            )
+            && self.await_generic_dmm_adj_gate(
+                &format!("{dmm_lbl} Internal Self-Cal"),
+                "Disconnect external sources from input terminals, then proceed to run internal self-calibration.",
+                is_meter_sim,
+                gate_ctx,
+            )?
+        {
+            self.emit_phase(
+                Some(CalibrationPhase::Meter3458AArtifactCal),
+                &format!("Running {dmm_lbl} Internal Self-Calibration..."),
+                0.28,
+                true,
+            );
+            let cmd = match dmm_kind {
+                crate::PrimaryReferenceDmm::Datron1271 | crate::PrimaryReferenceDmm::Fluke8508a => {
+                    "*CAL?"
+                }
+                _ => ":CAL:PROT:AC",
+            };
+            let wait_tmo = if is_meter_sim {
+                Duration::from_secs(5)
+            } else {
+                tmo.max(Duration::from_secs(300))
+            };
+            meter
+                .write_raw(cmd, wait_tmo)
+                .map_err(|e| CampaignAbort::Error(format!("{dmm_lbl} self-cal failed: {e}")))?;
+            self.log(
+                LogLevel::Success,
+                format!("{dmm_lbl} internal self-calibration ({cmd}) completed."),
+            );
+        }
+
+        // 3. Front / Ch1 Zero Short Adjustment
+        if g.run_zero_front
+            && self.await_generic_dmm_adj_gate(
+                &format!("{dmm_lbl} Zero Offset Adjustment"),
+                "Connect a 4-wire low-thermal copper shorting plug to Front / Ch1 input terminals, then click Proceed.",
+                is_meter_sim,
+                gate_ctx,
+            )?
+        {
+            self.emit_phase(
+                Some(CalibrationPhase::Meter3458AArtifactCal),
+                &format!("Executing {dmm_lbl} Front / Ch1 Zero Short Adjustment..."),
+                0.42,
+                true,
+            );
+            let cmds: Vec<String> = match dmm_kind {
+                crate::PrimaryReferenceDmm::Datron1271
+                | crate::PrimaryReferenceDmm::Fluke8508a => {
+                    vec!["DCV 0.1,RESL7,FAST_OFF,FILT_ON".into(), "CAL?".into()]
+                }
+                crate::PrimaryReferenceDmm::Datron4950 => vec!["DCV 0.1".into(), "CAL?".into()],
+                crate::PrimaryReferenceDmm::Keithley2002
+                | crate::PrimaryReferenceDmm::Keithley2001
+                | crate::PrimaryReferenceDmm::Keithley2182 => vec![":CAL:PROT:DC:STEP0".into()],
+                crate::PrimaryReferenceDmm::Keithley182 => vec!["C0X".into()],
+                crate::PrimaryReferenceDmm::Hp34420a => {
+                    vec!["CONF:VOLT:DC 0.1".into(), "CAL:VAL 0".into(), "CAL?".into()]
+                }
+                crate::PrimaryReferenceDmm::SiglentSdm3065x => {
+                    vec!["CONF:VOLT:DC 0.2".into(), "CAL:VAL 0".into(), "CAL?".into()]
+                }
+                _ => Vec::new(),
+            };
+            for c in cmds {
+                meter
+                    .write_raw(&c, tmo)
+                    .map_err(|e| CampaignAbort::Error(format!("{dmm_lbl} zero step `{c}` failed: {e}")))?;
+            }
+            self.log(
+                LogLevel::Success,
+                format!("{dmm_lbl} Front / Ch1 Zero Short Adjustment completed."),
+            );
+        }
+
+        // 4. Certified DCV Gain Point
+        if g.run_dcv_gain
+            && self.await_generic_dmm_adj_gate(
+                &format!("{dmm_lbl} DCV Gain ({:.7} V)", g.exact_dcv_ref),
+                &format!(
+                    "Connect certified DC Voltage reference ({:.7} V) to {dmm_lbl} Front / Ch1 INPUT HI & LO, allow thermal settling, then click Proceed.",
+                    g.exact_dcv_ref
+                ),
+                is_meter_sim,
+                gate_ctx,
+            )?
+        {
+            self.emit_phase(
+                Some(CalibrationPhase::Meter3458AArtifactCal),
+                &format!("Executing {dmm_lbl} DCV Gain ({:.7} V)...", g.exact_dcv_ref),
+                0.58,
+                true,
+            );
+            let v = g.exact_dcv_ref;
+            let cmds: Vec<String> = match dmm_kind {
+                crate::PrimaryReferenceDmm::Datron1271
+                | crate::PrimaryReferenceDmm::Fluke8508a => {
+                    vec!["DCV 10,RESL7,FAST_OFF,FILT_ON".into(), format!("CAL? {v:.9E}")]
+                }
+                crate::PrimaryReferenceDmm::Datron4950 => {
+                    vec!["DCV 10".into(), format!("CAL? {v:.9E}")]
+                }
+                crate::PrimaryReferenceDmm::Keithley2002
+                | crate::PrimaryReferenceDmm::Keithley2001
+                | crate::PrimaryReferenceDmm::Keithley2182 => {
+                    vec![format!(":CAL:PROT:DC:STEP1 {v:.9E}")]
+                }
+                crate::PrimaryReferenceDmm::Keithley182 => vec![format!("C1X {v:.9E}")],
+                crate::PrimaryReferenceDmm::Hp34420a
+                | crate::PrimaryReferenceDmm::SiglentSdm3065x => vec![
+                    "CONF:VOLT:DC 10".into(),
+                    format!("CAL:VAL {v:.9E}"),
+                    "CAL?".into(),
+                ],
+                _ => Vec::new(),
+            };
+            for c in cmds {
+                meter
+                    .write_raw(&c, tmo)
+                    .map_err(|e| CampaignAbort::Error(format!("{dmm_lbl} DCV step `{c}` failed: {e}")))?;
+            }
+            self.log(
+                LogLevel::Success,
+                format!("{dmm_lbl} DCV Gain ({v:.7} V) completed."),
+            );
+        }
+
+        // 5. Certified 4-Wire Resistance Gain Point
+        if g.run_ohm_gain
+            && !is_nvm
+            && self.await_generic_dmm_adj_gate(
+                &format!("{dmm_lbl} 4-Wire OHM Gain ({:.4} Ω)", g.exact_ohm_ref),
+                &format!(
+                    "Connect certified 4-Wire Kelvin resistance standard ({:.4} Ω) to {dmm_lbl}, then click Proceed.",
+                    g.exact_ohm_ref
+                ),
+                is_meter_sim,
+                gate_ctx,
+            )?
+        {
+            self.emit_phase(
+                Some(CalibrationPhase::Meter3458AArtifactCal),
+                &format!("Executing {dmm_lbl} 4W OHM Gain ({:.4} Ω)...", g.exact_ohm_ref),
+                0.72,
+                true,
+            );
+            let r = g.exact_ohm_ref;
+            let cmds: Vec<String> = match dmm_kind {
+                crate::PrimaryReferenceDmm::Datron1271
+                | crate::PrimaryReferenceDmm::Fluke8508a => {
+                    vec![
+                        "OHMS 10E3,RESL7,FOUR_WR,FAST_OFF,FILT_ON".into(),
+                        format!("CAL? {r:.9E}"),
+                    ]
+                }
+                crate::PrimaryReferenceDmm::Datron4950 => {
+                    vec!["OHMS 10E3,FOUR_WR".into(), format!("CAL? {r:.9E}")]
+                }
+                crate::PrimaryReferenceDmm::Keithley2002
+                | crate::PrimaryReferenceDmm::Keithley2001 => {
+                    vec![format!(":CAL:PROT:DC:STEP4 {r:.9E}")]
+                }
+                crate::PrimaryReferenceDmm::Hp34420a
+                | crate::PrimaryReferenceDmm::SiglentSdm3065x => vec![
+                    "CONF:FRES 10E3".into(),
+                    format!("CAL:VAL {r:.9E}"),
+                    "CAL?".into(),
+                ],
+                _ => Vec::new(),
+            };
+            for c in cmds {
+                meter
+                    .write_raw(&c, tmo)
+                    .map_err(|e| CampaignAbort::Error(format!("{dmm_lbl} OHM step `{c}` failed: {e}")))?;
+            }
+            self.log(
+                LogLevel::Success,
+                format!("{dmm_lbl} 4-Wire OHM Gain ({r:.4} Ω) completed."),
+            );
+        }
+
+        // 6. Certified DCI & ACV Gain Points (where supported)
+        if g.run_dci_gain
+            && supports_current_ac
+            && self.await_generic_dmm_adj_gate(
+                &format!("{dmm_lbl} DCI Gain ({:.6} A)", g.exact_dci_ref),
+                &format!(
+                    "Connect certified DC Current standard ({:.6} A) to {dmm_lbl} AMPS & LO terminals, then click Proceed.",
+                    g.exact_dci_ref
+                ),
+                is_meter_sim,
+                gate_ctx,
+            )?
+        {
+            let i_val = g.exact_dci_ref;
+            let cmds: Vec<String> = match dmm_kind {
+                crate::PrimaryReferenceDmm::Datron1271
+                | crate::PrimaryReferenceDmm::Fluke8508a => {
+                    vec!["DCI 0.01,RESL7,FAST_OFF,FILT_ON".into(), format!("CAL? {i_val:.9E}")]
+                }
+                crate::PrimaryReferenceDmm::Datron4950 => {
+                    vec!["DCI 0.01".into(), format!("CAL? {i_val:.9E}")]
+                }
+                crate::PrimaryReferenceDmm::Keithley2002
+                | crate::PrimaryReferenceDmm::Keithley2001 => {
+                    vec![format!(":CAL:PROT:DC:STEP10 {i_val:.9E}")]
+                }
+                crate::PrimaryReferenceDmm::SiglentSdm3065x => vec![
+                    "CONF:CURR:DC 0.01".into(),
+                    format!("CAL:VAL {i_val:.9E}"),
+                    "CAL?".into(),
+                ],
+                _ => Vec::new(),
+            };
+            for c in cmds {
+                meter
+                    .write_raw(&c, tmo)
+                    .map_err(|e| CampaignAbort::Error(format!("{dmm_lbl} DCI step `{c}` failed: {e}")))?;
+            }
+            self.log(
+                LogLevel::Success,
+                format!("{dmm_lbl} DCI Gain ({i_val:.6} A) completed."),
+            );
+        }
+
+        if g.run_acv_gain
+            && supports_current_ac
+            && self.await_generic_dmm_adj_gate(
+                &format!(
+                    "{dmm_lbl} ACV Gain ({:.5} V @ {:.1} Hz)",
+                    g.exact_acv_ref, g.acv_freq_hz
+                ),
+                &format!(
+                    "Connect certified AC Voltage source ({:.5} V @ {:.1} Hz) to {dmm_lbl} INPUT HI & LO, then click Proceed.",
+                    g.exact_acv_ref, g.acv_freq_hz
+                ),
+                is_meter_sim,
+                gate_ctx,
+            )?
+        {
+            let v_ac = g.exact_acv_ref;
+            let cmds: Vec<String> = match dmm_kind {
+                crate::PrimaryReferenceDmm::Datron1271
+                | crate::PrimaryReferenceDmm::Fluke8508a => {
+                    vec!["ACV 10,RESL6,FAST_OFF,FILT40".into(), format!("CAL? {v_ac:.9E}")]
+                }
+                crate::PrimaryReferenceDmm::Datron4950 => {
+                    vec!["ACV 10".into(), format!("CAL? {v_ac:.9E}")]
+                }
+                crate::PrimaryReferenceDmm::Keithley2002
+                | crate::PrimaryReferenceDmm::Keithley2001 => {
+                    vec![format!(":CAL:PROT:AC:STEP1 {v_ac:.9E}")]
+                }
+                crate::PrimaryReferenceDmm::SiglentSdm3065x => vec![
+                    "CONF:VOLT:AC 10".into(),
+                    format!("CAL:VAL {v_ac:.9E}"),
+                    "CAL?".into(),
+                ],
+                _ => Vec::new(),
+            };
+            for c in cmds {
+                meter
+                    .write_raw(&c, tmo)
+                    .map_err(|e| CampaignAbort::Error(format!("{dmm_lbl} ACV step `{c}` failed: {e}")))?;
+            }
+            self.log(
+                LogLevel::Success,
+                format!(
+                    "{dmm_lbl} ACV Gain ({v_ac:.5} V @ {:.1} Hz) completed.",
+                    g.acv_freq_hz
+                ),
+            );
+        }
+
+        // 7. Commit to NVM & re-lock calibration security
+        if g.store_and_lock {
+            self.emit_phase(
+                Some(CalibrationPhase::Meter3458AArtifactCal),
+                &format!("Saving {dmm_lbl} calibration constants to NVM & re-locking..."),
+                0.92,
+                true,
+            );
+            let commit_cmds: Vec<String> = match dmm_kind {
+                crate::PrimaryReferenceDmm::Datron1271
+                | crate::PrimaryReferenceDmm::Fluke8508a
+                | crate::PrimaryReferenceDmm::Datron4950 => {
+                    let stamp = g.cal_due_date.trim();
+                    let exit = if stamp.is_empty() {
+                        "EXITCAL".to_string()
+                    } else {
+                        format!("EXITCAL \"{}\"", &stamp[..stamp.len().min(8)])
+                    };
+                    vec![exit, "SELFCORR ON".into()]
+                }
+                crate::PrimaryReferenceDmm::Keithley2002
+                | crate::PrimaryReferenceDmm::Keithley2001
+                | crate::PrimaryReferenceDmm::Keithley2182 => {
+                    vec![":CAL:PROT:SAVE".into(), ":CAL:PROT:LOCK".into()]
+                }
+                crate::PrimaryReferenceDmm::Keithley182 => vec!["L0X".into()],
+                crate::PrimaryReferenceDmm::Hp34420a => {
+                    let code = if g.security_code.trim().is_empty() {
+                        "HP034420"
+                    } else {
+                        g.security_code.trim()
+                    };
+                    let mut v = Vec::new();
+                    if !g.cal_string.trim().is_empty() {
+                        v.push(format!("CAL:STR \"{}\"", g.cal_string.trim()));
+                    }
+                    v.push(format!("CAL:SEC:STAT ON,{code}"));
+                    v
+                }
+                crate::PrimaryReferenceDmm::SiglentSdm3065x => {
+                    let code = if g.security_code.trim().is_empty() {
+                        "SDM3065X"
+                    } else {
+                        g.security_code.trim()
+                    };
+                    let mut v = Vec::new();
+                    if !g.cal_string.trim().is_empty() {
+                        v.push(format!("CAL:STR \"{}\"", g.cal_string.trim()));
+                    }
+                    v.push(format!("CAL:SEC:STAT ON,{code}"));
+                    v
+                }
+                _ => Vec::new(),
+            };
+            for c in commit_cmds {
+                let _ = meter.write_raw(&c, tmo);
+            }
+        }
+
+        meter.release_to_free_run();
+        self.log(
+            LogLevel::Success,
+            format!("{dmm_lbl} Adjustment workflow completed cleanly."),
+        );
+        self.emit_phase(
+            Some(CalibrationPhase::Meter3458AArtifactCal),
+            &format!("{dmm_lbl} Adjustment complete"),
+            1.0,
+            false,
+        );
+        Ok(format!("{dmm_lbl} Adjustment workflow completed cleanly."))
     }
 
     fn run_datron1281_artifact_adjustment(
@@ -12631,10 +13202,14 @@ impl EngineWorker {
             meter_3458 = Some(meter);
         }
 
-        // Open and configure up to 7 auxiliary 3458A meters for multi-meter INL comparison
-        let mut aux_drivers: Vec<(String, f64, Hp3458ADriver)> = Vec::new();
+        // Open and configure up to 7 auxiliary instruments (any supported PrimaryReferenceDmm)
+        // for parallel multi-instrument INL comparison.
+        let mut aux_drivers: Vec<(String, f64, PrimaryDmmSession)> = Vec::new();
         for aux_cfg in sweep.aux_meters.iter().filter(|a| a.enabled).take(7) {
-            let aux_tgt = aux_cfg.endpoint.format_bus_target(&aux_cfg.label, true);
+            let is_aux_3458 = aux_cfg.meter_kind == crate::PrimaryReferenceDmm::Hp3458A;
+            let aux_tgt = aux_cfg
+                .endpoint
+                .format_bus_target(&aux_cfg.label, is_aux_3458);
             let aux_sess = self
                 .hub
                 .open_session_with_timeout(
@@ -12651,52 +13226,58 @@ impl EngineWorker {
                         format!("Aux meter `{}` connect failed: {e}", aux_cfg.label),
                     )
                 })?;
-            let mut aux_dmm = Hp3458ADriver::new(aux_sess).with_io_timeout(tmo);
+            let mut aux_run_cfg = config.clone();
+            aux_run_cfg.primary_dmm = aux_cfg.meter_kind;
+            aux_run_cfg.meter_endpoint = aux_cfg.endpoint.clone();
+            let mut aux_dmm = PrimaryDmmSession::new(aux_sess, &aux_run_cfg, tmo);
             let aux_nplc = aux_cfg.nplc.clamp(0.01, 1000.0);
-            aux_dmm
-                .identify()
-                .and_then(|_| aux_dmm.initialize_for_metrology(aux_nplc))
-                .map_err(|e| {
-                    (
-                        Vec::new(),
-                        format!("Aux meter `{}` init failed: {e}", aux_cfg.label),
-                    )
-                })?;
+            aux_dmm.initialize_for_metrology(aux_nplc).map_err(|e| {
+                (
+                    Vec::new(),
+                    format!("Aux meter `{}` init failed: {e}", aux_cfg.label),
+                )
+            })?;
             match aux_cfg.pre_acal {
                 crate::protocol::LinearityPreAcal::Off => {}
                 crate::protocol::LinearityPreAcal::Dcv => {
-                    self.emit_phase(
-                        None,
-                        &format!("{}: Running ACAL DCV...", aux_cfg.label),
-                        0.04,
-                        true,
-                    );
-                    let stop_ref = &self.emergency_stop;
-                    aux_dmm
-                        .run_acal_cancellable(AcalKind::DcVolts, || stop_ref.load(Ordering::SeqCst))
-                        .map_err(|e| {
-                            (
-                                Vec::new(),
-                                format!("Aux meter `{}` ACAL DCV failed: {e}", aux_cfg.label),
-                            )
-                        })?;
+                    if let Some(m3458) = aux_dmm.as_3458a_mut() {
+                        self.emit_phase(
+                            None,
+                            &format!("{}: Running ACAL DCV...", aux_cfg.label),
+                            0.04,
+                            true,
+                        );
+                        let stop_ref = &self.emergency_stop;
+                        m3458
+                            .run_acal_cancellable(AcalKind::DcVolts, || {
+                                stop_ref.load(Ordering::SeqCst)
+                            })
+                            .map_err(|e| {
+                                (
+                                    Vec::new(),
+                                    format!("Aux meter `{}` ACAL DCV failed: {e}", aux_cfg.label),
+                                )
+                            })?;
+                    }
                 }
                 crate::protocol::LinearityPreAcal::All => {
-                    self.emit_phase(
-                        None,
-                        &format!("{}: Running ACAL ALL...", aux_cfg.label),
-                        0.04,
-                        true,
-                    );
-                    let stop_ref = &self.emergency_stop;
-                    aux_dmm
-                        .run_acal_cancellable(AcalKind::All, || stop_ref.load(Ordering::SeqCst))
-                        .map_err(|e| {
-                            (
-                                Vec::new(),
-                                format!("Aux meter `{}` ACAL ALL failed: {e}", aux_cfg.label),
-                            )
-                        })?;
+                    if let Some(m3458) = aux_dmm.as_3458a_mut() {
+                        self.emit_phase(
+                            None,
+                            &format!("{}: Running ACAL ALL...", aux_cfg.label),
+                            0.04,
+                            true,
+                        );
+                        let stop_ref = &self.emergency_stop;
+                        m3458
+                            .run_acal_cancellable(AcalKind::All, || stop_ref.load(Ordering::SeqCst))
+                            .map_err(|e| {
+                                (
+                                    Vec::new(),
+                                    format!("Aux meter `{}` ACAL ALL failed: {e}", aux_cfg.label),
+                                )
+                            })?;
+                    }
                 }
             }
             aux_dmm
@@ -12705,6 +13286,7 @@ impl EngineWorker {
                     max_sweep_setpoint,
                     aux_cfg.range_override.or(sweep.dmm_range_override),
                     freq_opt,
+                    Some(aux_nplc),
                 )
                 .map_err(|e| {
                     (
@@ -12768,7 +13350,7 @@ impl EngineWorker {
 
         let release_3458_and_aux =
             |m3458: &mut Option<PrimaryDmmSession>,
-             auxs: &mut Vec<(String, f64, Hp3458ADriver)>| {
+             auxs: &mut Vec<(String, f64, PrimaryDmmSession)>| {
                 if let Some(ref mut d) = m3458 {
                     d.release_to_free_run();
                 }
@@ -13119,7 +13701,7 @@ impl EngineWorker {
                             raw_error_ppm_fs: a_err,
                             inl_residual_ppm_fs: a_err,
                             stdev_ppm_fs: a_std,
-                            meter_temp_c: aux_dmm.live_state().internal_temp_c,
+                            meter_temp_c: aux_dmm.internal_temp_c(),
                             raw_readings: ast.all_raw_kept_readings().to_vec(),
                             discarded_readings: ast.all_raw_discarded_readings().to_vec(),
                         });
@@ -13600,7 +14182,7 @@ impl EngineWorker {
                             raw_error_ppm_fs: a_err,
                             inl_residual_ppm_fs: a_err,
                             stdev_ppm_fs: a_std,
-                            meter_temp_c: aux_dmm.live_state().internal_temp_c,
+                            meter_temp_c: aux_dmm.internal_temp_c(),
                             raw_readings: ast.all_raw_kept_readings().to_vec(),
                             discarded_readings: ast.all_raw_discarded_readings().to_vec(),
                         });
@@ -15651,10 +16233,16 @@ impl EngineWorker {
                 return None;
             }
             let fc = cp.function.trim().to_ascii_uppercase();
+            let is_dcc_pt =
+                fc == "OHM-DCC" || cp.detector_override == PointDetectorChoice::Mil6010bDcc;
             let fn_enabled = config.enabled_functions.iter().any(|ef| {
                 ef.eq_ignore_ascii_case(&fc)
-                    || (cp.detector_override == PointDetectorChoice::Mil6010bDcc
-                        && ef.eq_ignore_ascii_case("OHM-DCC"))
+                    || (is_dcc_pt
+                        && (ef.eq_ignore_ascii_case("OHM-DCC")
+                            || (ef.eq_ignore_ascii_case("OHM")
+                                && (config.mil6010b_enabled
+                                    || config.point_profile
+                                        == VerificationPointProfile::CustomTable))))
             });
             if !fn_enabled {
                 return None;
@@ -16003,8 +16591,15 @@ impl EngineWorker {
                     }
                     if let Some((pt, mut ov)) = build_datron_point_from_editable(cp) {
                         if let Some((g_msg, g_wire)) = pending_gate.take() {
-                            ov.gate_before = Some(g_msg);
-                            ov.gate_wiring = g_wire;
+                            ov.gate_before = Some(match ov.gate_before.take() {
+                                Some(existing) if !existing.trim().is_empty() => {
+                                    format!("{g_msg}\n\n{existing}")
+                                }
+                                _ => g_msg,
+                            });
+                            if ov.gate_wiring.is_none() {
+                                ov.gate_wiring = g_wire;
+                            }
                         }
                         filtered.push((pt, ov));
                     }

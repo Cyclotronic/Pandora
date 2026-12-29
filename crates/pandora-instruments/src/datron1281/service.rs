@@ -3,7 +3,8 @@
 use super::{Datron1281Driver, Datron1281Error, Datron1281InputTerminal};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// Calibration unlock scope for the Datron 1281 `ENBCAL` command.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -48,14 +49,50 @@ pub struct Datron1281CalStepResult {
 }
 
 impl Datron1281Driver {
-    /// Executes IEEE-488.2 self-test (`*TST?`) and drains any queued errors.
-    pub fn run_self_test(&mut self) -> Result<Datron1281SelfTestResult, Datron1281Error> {
-        let tmo = if self.is_simulated_endpoint() {
-            Duration::from_secs(5)
+    fn run_test_command_polled(
+        &mut self,
+        cmd: &str,
+        max_wait: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<Datron1281SelfTestResult, Datron1281Error> {
+        let _ = self.link.write("*CLS", self.io_timeout);
+        let _ = self.drain_errors();
+
+        let raw = if self.is_simulated_endpoint() {
+            self.link.query(cmd, Duration::from_secs(5))?
         } else {
-            self.io_timeout.max(Duration::from_secs(60))
+            self.link.write(cmd, self.io_timeout)?;
+            let start = Instant::now();
+            loop {
+                if cancel.load(Ordering::SeqCst) {
+                    let _ = self.link.clear();
+                    return Err(Datron1281Error::Parse(format!(
+                        "Datron 1281 `{cmd}` cancelled by operator"
+                    )));
+                }
+                if start.elapsed() >= max_wait {
+                    return Err(Datron1281Error::Parse(format!(
+                        "Datron 1281 `{cmd}` timed out after {}s",
+                        max_wait.as_secs()
+                    )));
+                }
+                match self.link.read_stb() {
+                    Ok(stb) => {
+                        // IEEE-488.2 MAV bit (bit 4, 0x10) indicates response ready in output queue
+                        if (stb & 0x10) != 0 {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                    Err(_) => break,
+                }
+            }
+            let remaining = max_wait
+                .saturating_sub(start.elapsed())
+                .max(Duration::from_secs(15));
+            self.link.read_to_eoi(remaining)?
         };
-        let raw = self.link.query("*TST?", tmo)?;
+
         let code = raw.trim().parse::<i32>().unwrap_or(-1);
         let errors = self.drain_errors().unwrap_or_default();
         Ok(Datron1281SelfTestResult {
@@ -65,6 +102,29 @@ impl Datron1281Driver {
             errors,
             timestamp: Utc::now(),
         })
+    }
+
+    /// Executes Datron 1281 Full Selftest (`*TST?`, up to 15 min) with non-blocking MAV polling
+    /// and drains both Execution (`EXQ?`) and Device-Dependent (`DDQ?`) error queues.
+    pub fn run_self_test_cancellable(
+        &mut self,
+        cancel: &AtomicBool,
+    ) -> Result<Datron1281SelfTestResult, Datron1281Error> {
+        self.run_test_command_polled("*TST?", Duration::from_secs(900), cancel)
+    }
+
+    /// Executes Datron 1281 Fast Confidence Test (`CNFTST?`, ~1 min) with non-blocking MAV polling
+    /// and drains both Execution (`EXQ?`) and Device-Dependent (`DDQ?`) error queues.
+    pub fn run_confidence_test(
+        &mut self,
+        cancel: &AtomicBool,
+    ) -> Result<Datron1281SelfTestResult, Datron1281Error> {
+        self.run_test_command_polled("CNFTST?", Duration::from_secs(180), cancel)
+    }
+
+    /// Executes IEEE-488.2 Full Selftest (`*TST?`) and drains `EXQ?` + `DDQ?` error queues.
+    pub fn run_self_test(&mut self) -> Result<Datron1281SelfTestResult, Datron1281Error> {
+        self.run_self_test_cancellable(&AtomicBool::new(false))
     }
 
     /// Enables or disables internal Selfcal corrections (`SELFCORR ON` / `SELFCORR OFF`).

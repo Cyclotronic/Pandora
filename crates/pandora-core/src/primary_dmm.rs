@@ -133,6 +133,23 @@ pub struct PrimaryDmmSession {
     last_configured_func: CalFunction,
 }
 
+fn format_dmm_error_list(errors: &[(i32, String)]) -> String {
+    if errors.is_empty() {
+        return " (0 errors)".to_string();
+    }
+    let items: Vec<String> = errors
+        .iter()
+        .take(5)
+        .map(|(code, msg)| format!("{code}: {msg}"))
+        .collect();
+    let suffix = if errors.len() > 5 {
+        format!(" (+{} more)", errors.len() - 5)
+    } else {
+        String::new()
+    };
+    format!(" ({} error(s): {}{suffix})", errors.len(), items.join("; "))
+}
+
 impl PrimaryDmmSession {
     /// Wraps an already-opened [`GpibSession`] in the concrete driver matching `config.primary_dmm`.
     pub fn new(sess: Box<dyn GpibSession>, config: &RunConfiguration, tmo: Duration) -> Self {
@@ -1345,38 +1362,50 @@ impl PrimaryDmmSession {
                 Ok((r.passed, summary))
             }
             PrimaryDmmDriver::Fluke8508a(d) => {
-                let r = d.run_self_test().map_err(|e| e.to_string())?;
+                let r = d
+                    .run_self_test_cancellable(cancel)
+                    .map_err(|e| e.to_string())?;
+                let detail = format_dmm_error_list(&r.errors);
                 let summary = format!(
-                    "Fluke 8508A Self-Test (*TST?): {} ({} error(s))",
+                    "Fluke 8508A Full Self-Test (*TST?={}): {}{detail}",
+                    r.code,
                     if r.passed { "PASSED" } else { "FAILED" },
-                    r.errors.len()
                 );
                 Ok((r.passed, summary))
             }
             PrimaryDmmDriver::Datron1281(d) => {
-                let r = d.run_self_test().map_err(|e| e.to_string())?;
+                let r = d
+                    .run_self_test_cancellable(cancel)
+                    .map_err(|e| e.to_string())?;
+                let detail = format_dmm_error_list(&r.errors);
                 let summary = format!(
-                    "Datron 1281 Self-Test (*TST?): {} ({} error(s))",
+                    "Datron 1281 Full Self-Test (*TST?={}): {}{detail}",
+                    r.code,
                     if r.passed { "PASSED" } else { "FAILED" },
-                    r.errors.len()
                 );
                 Ok((r.passed, summary))
             }
             PrimaryDmmDriver::Datron1271(d) => {
-                let r = d.run_self_test().map_err(|e| e.to_string())?;
+                let r = d
+                    .run_self_test_cancellable(cancel)
+                    .map_err(|e| e.to_string())?;
+                let detail = format_dmm_error_list(&r.errors);
                 let summary = format!(
-                    "Datron 1271 Self-Test (*TST?): {} ({} error(s))",
+                    "Datron 1271 Full Self-Test (*TST?={}): {}{detail}",
+                    r.code,
                     if r.passed { "PASSED" } else { "FAILED" },
-                    r.errors.len()
                 );
                 Ok((r.passed, summary))
             }
             PrimaryDmmDriver::Datron4950(d) => {
-                let r = d.run_self_test().map_err(|e| e.to_string())?;
+                let r = d
+                    .run_self_test_cancellable(cancel)
+                    .map_err(|e| e.to_string())?;
+                let detail = format_dmm_error_list(&r.errors);
                 let summary = format!(
-                    "Datron 4950 Self-Test (*TST?): {} ({} error(s))",
+                    "Datron 4950 Full Self-Test (*TST?={}): {}{detail}",
+                    r.code,
                     if r.passed { "PASSED" } else { "FAILED" },
-                    r.errors.len()
                 );
                 Ok((r.passed, summary))
             }
@@ -1408,14 +1437,55 @@ impl PrimaryDmmSession {
             }
             PrimaryDmmDriver::SiglentSdm3065x(d) => {
                 let r = d.run_self_test().map_err(|e| e.to_string())?;
+                let detail = format_dmm_error_list(&r.errors);
                 let summary = format!(
-                    "Siglent SDM3065X Self-Test (*TST?={}): {} ({} error(s))",
+                    "Siglent SDM3065X Self-Test (*TST?={}): {}{detail}",
                     r.code,
                     if r.passed { "PASSED" } else { "FAILED" },
-                    r.errors.len()
                 );
                 Ok((r.passed, summary))
             }
+        }
+    }
+
+    /// Executes the Fast Confidence Test (`CNFTST?`, ~1 min) on Datron 1281 / 1271 / Fluke 8508A,
+    /// falling back to standard self-test on other DMMs.
+    pub fn run_dmm_confidence_test(
+        &mut self,
+        cancel: &AtomicBool,
+    ) -> Result<(bool, String), String> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Datron1281(d) => {
+                let r = d.run_confidence_test(cancel).map_err(|e| e.to_string())?;
+                let detail = format_dmm_error_list(&r.errors);
+                let summary = format!(
+                    "Datron 1281 Fast Confidence Test (CNFTST?={}): {}{detail}",
+                    r.code,
+                    if r.passed { "PASSED" } else { "FAILED" },
+                );
+                Ok((r.passed, summary))
+            }
+            PrimaryDmmDriver::Datron1271(d) => {
+                let r = d.run_confidence_test(cancel).map_err(|e| e.to_string())?;
+                let detail = format_dmm_error_list(&r.errors);
+                let summary = format!(
+                    "Datron 1271 Fast Confidence Test (CNFTST?={}): {}{detail}",
+                    r.code,
+                    if r.passed { "PASSED" } else { "FAILED" },
+                );
+                Ok((r.passed, summary))
+            }
+            PrimaryDmmDriver::Fluke8508a(d) => {
+                let r = d.run_confidence_test(cancel).map_err(|e| e.to_string())?;
+                let detail = format_dmm_error_list(&r.errors);
+                let summary = format!(
+                    "Fluke 8508A Fast Confidence Test (CNFTST?={}): {}{detail}",
+                    r.code,
+                    if r.passed { "PASSED" } else { "FAILED" },
+                );
+                Ok((r.passed, summary))
+            }
+            _ => self.run_dmm_self_test(cancel),
         }
     }
 

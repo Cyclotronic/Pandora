@@ -100,6 +100,22 @@ impl ReferenceInstrumentKind {
         Self::SiglentSdm3065x,
     ];
 
+    pub const fn from_primary_dmm(dmm: crate::PrimaryReferenceDmm) -> Self {
+        match dmm {
+            crate::PrimaryReferenceDmm::Hp3458A => Self::Hp3458A,
+            crate::PrimaryReferenceDmm::Keithley2001 => Self::Keithley2001,
+            crate::PrimaryReferenceDmm::Keithley2002 => Self::Keithley2002,
+            crate::PrimaryReferenceDmm::Datron1271 => Self::Datron1271,
+            crate::PrimaryReferenceDmm::Datron1281 => Self::Datron1281,
+            crate::PrimaryReferenceDmm::Datron4950 => Self::Datron4950,
+            crate::PrimaryReferenceDmm::Fluke8508a => Self::Fluke8508a,
+            crate::PrimaryReferenceDmm::Hp34420a => Self::Hp34420a,
+            crate::PrimaryReferenceDmm::Keithley182 => Self::Keithley182,
+            crate::PrimaryReferenceDmm::Keithley2182 => Self::Keithley2182A,
+            crate::PrimaryReferenceDmm::SiglentSdm3065x => Self::SiglentSdm3065x,
+        }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Hp3458A => "HP 3458A",
@@ -514,7 +530,7 @@ pub fn evaluate_point_uncertainty(
         source_floor_si,
         source_printed_ppm,
         source_cal_std_ppm,
-        source_range_si,
+        _source_range_si,
         source_basis_label,
     ) = match cfg.calibrator_family {
         CalibratorFamily::Fluke5450A => {
@@ -571,8 +587,6 @@ pub fn evaluate_point_uncertainty(
                     let is_short = interval == CalInterval::Hours24;
                     let cal_std = if is_short {
                         None
-                    } else if let Some(user_std) = budget.source_cal_std_uncert_ppm {
-                        Some(user_std)
                     } else if budget.include_datron_factory_cal_uncert {
                         lookup_datron_cal_uncertainty(model, cal_fn, pt.value, freq_opt).map(
                             |(p, fl)| {
@@ -645,7 +659,7 @@ pub fn evaluate_point_uncertainty(
                     Some(res.gain_ppm),
                     Some(res.floor_si),
                     Some(res.total_ppm),
-                    budget.source_cal_std_uncert_ppm,
+                    None,
                     res.range_si,
                     basis,
                 )
@@ -679,16 +693,14 @@ pub fn evaluate_point_uncertainty(
         })
     };
 
-    // 2. Reference Instrument Specification Lookup
-    let use_5790a = matches!(
-        budget.reference_instrument,
-        ReferenceInstrumentKind::Fluke5790A
-    ) || matches!(pt.detector_override, PointDetectorChoice::Fluke5790A)
+    // 2. Reference Instrument Specification Lookup (always derived from active primary DMM)
+    let active_ref_inst = ReferenceInstrumentKind::from_primary_dmm(cfg.primary_dmm);
+    let use_5790a = matches!(pt.detector_override, PointDetectorChoice::Fluke5790A)
         || (fc == "ACV" && cfg.use_5790a_for_acv)
         || (fc == "ACI" && cfg.use_5790a_for_aci);
 
     let (ref_instrument_label, ref_printed_ppm) =
-        if budget.reference_instrument == ReferenceInstrumentKind::Datron1271 {
+        if active_ref_inst == ReferenceInstrumentKind::Datron1271 {
             let lbl = "Datron 1271".to_string();
             let ppm = map_datron1271_function(&fc, cfg.datron1271_true_ohms).and_then(|dfn| {
                 let freq_opt = if matches!(fc.as_str(), "ACV" | "ACI" | "WBV" | "WB") {
@@ -706,7 +718,7 @@ pub fn evaluate_point_uncertainty(
                 .and_then(|u| u.ppm_uncertainty)
             });
             (lbl, ppm)
-        } else if budget.reference_instrument == ReferenceInstrumentKind::Datron1281 {
+        } else if active_ref_inst == ReferenceInstrumentKind::Datron1281 {
             let lbl = "Datron 1281".to_string();
             let ppm = map_datron1281_function(&fc, cfg.datron1281_true_ohms).and_then(|dfn| {
                 let freq_opt = if matches!(fc.as_str(), "ACV" | "ACI" | "WBV" | "WB") {
@@ -724,7 +736,7 @@ pub fn evaluate_point_uncertainty(
                 .and_then(|u| u.ppm_uncertainty)
             });
             (lbl, ppm)
-        } else if budget.reference_instrument == ReferenceInstrumentKind::Datron4950 {
+        } else if active_ref_inst == ReferenceInstrumentKind::Datron4950 {
             let lbl = "Datron 4950".to_string();
             let ppm = map_datron4950_function(&fc, cfg.datron4950_true_ohms).and_then(|dfn| {
                 let freq_opt = if matches!(fc.as_str(), "ACV" | "ACI" | "WBV" | "WB") {
@@ -742,7 +754,7 @@ pub fn evaluate_point_uncertainty(
                 .and_then(|u| u.ppm_uncertainty)
             });
             (lbl, ppm)
-        } else if budget.reference_instrument == ReferenceInstrumentKind::Fluke8508a {
+        } else if active_ref_inst == ReferenceInstrumentKind::Fluke8508a {
             let lbl = "Fluke 8508A".to_string();
             let ppm = map_fluke8508a_function(&fc, cfg.fluke8508a_true_ohms).and_then(|ffn| {
                 let freq_opt = if matches!(fc.as_str(), "ACV" | "ACI" | "WBV" | "WB") {
@@ -760,7 +772,7 @@ pub fn evaluate_point_uncertainty(
                 .and_then(|u| u.ppm_uncertainty)
             });
             (lbl, ppm)
-        } else if budget.reference_instrument == ReferenceInstrumentKind::Keithley2001 {
+        } else if active_ref_inst == ReferenceInstrumentKind::Keithley2001 {
             let use_1801 = cfg.keithley2001_preamp_1801;
             let lbl = if use_1801 {
                 "Keithley 2001 + 1801".to_string()
@@ -784,7 +796,7 @@ pub fn evaluate_point_uncertainty(
                 .and_then(|u| u.ppm_uncertainty)
             });
             (lbl, ppm)
-        } else if budget.reference_instrument == ReferenceInstrumentKind::SiglentSdm3065x {
+        } else if active_ref_inst == ReferenceInstrumentKind::SiglentSdm3065x {
             let lbl = "Siglent SDM3065X".to_string();
             let ppm = map_sdm3065x_function(&fc).and_then(|sfn| {
                 let freq_opt = if matches!(fc.as_str(), "ACV" | "ACI" | "WBV" | "WB") {
@@ -803,14 +815,14 @@ pub fn evaluate_point_uncertainty(
                 .and_then(|u| u.uncertainty_ppm)
             });
             (lbl, ppm)
-        } else if budget.reference_instrument == ReferenceInstrumentKind::Hp34420a {
+        } else if active_ref_inst == ReferenceInstrumentKind::Hp34420a {
             let lbl = "HP 34420A".to_string();
             let ppm = map_hp34420a_function(&fc).and_then(|hfn| {
                 hp34420a_uncertainty_for_value(hfn, pt.value, map_hp34420a_window(interval))
                     .map(|u| u.total_ppm)
             });
             (lbl, ppm)
-        } else if budget.reference_instrument == ReferenceInstrumentKind::Keithley182 {
+        } else if active_ref_inst == ReferenceInstrumentKind::Keithley182 {
             let lbl = "Keithley 182".to_string();
             let ppm = if fc == "DCV" {
                 let win = match interval {
@@ -826,10 +838,10 @@ pub fn evaluate_point_uncertainty(
             };
             (lbl, ppm)
         } else if matches!(
-            budget.reference_instrument,
+            active_ref_inst,
             ReferenceInstrumentKind::Keithley2182 | ReferenceInstrumentKind::Keithley2182A
         ) {
-            let variant = if budget.reference_instrument == ReferenceInstrumentKind::Keithley2182A {
+            let variant = if active_ref_inst == ReferenceInstrumentKind::Keithley2182A {
                 Keithley2182Variant::Model2182A
             } else {
                 Keithley2182Variant::Model2182
@@ -854,7 +866,7 @@ pub fn evaluate_point_uncertainty(
                 None
             };
             (lbl, ppm)
-        } else if budget.reference_instrument == ReferenceInstrumentKind::Keithley2002 {
+        } else if active_ref_inst == ReferenceInstrumentKind::Keithley2002 {
             let lbl = "Keithley 2002".to_string();
             let ppm = map_k2002_function(&fc).and_then(|kfn| {
                 let freq_opt = if matches!(fc.as_str(), "ACV" | "ACI" | "WBV" | "WB") {
@@ -896,36 +908,8 @@ pub fn evaluate_point_uncertainty(
 
     let base_ref_ppm = ref_override_ppm.or(ref_printed_ppm);
 
-    // 3. Additional Uncertainty Contributors (RSS combined with reference instrument)
+    // 3. Per-Point Additional Uncertainty Contributors (RSS combined with reference instrument)
     let mut extra_contributors: Vec<(String, f64)> = Vec::new();
-    if let Some(u) = budget.ref_meter_extra_uncert_ppm {
-        if u > 0.0 {
-            extra_contributors.push(("Ref Meter Extra".to_string(), u));
-        }
-    }
-    if matches!(fc.as_str(), "DCI" | "ACI") {
-        if let Some(u) = budget.shunt_uncert_ppm {
-            if u > 0.0 {
-                extra_contributors.push(("External Shunt".to_string(), u));
-            }
-        }
-    }
-    if matches!(fc.as_str(), "DCV" | "ACV" | "WBV" | "WB") {
-        if let Some(u) = budget.divider_uncert_ppm {
-            if u > 0.0 {
-                extra_contributors.push(("External Divider".to_string(), u));
-            }
-        }
-    }
-    let range_for_extra = pt.dmm_range_override.unwrap_or(source_range_si);
-    for contrib in &budget.extra_contributors {
-        if contrib.applies_to(&fc) {
-            let u = contrib.evaluate_ppm(pt.value, range_for_extra);
-            if u > 0.0 {
-                extra_contributors.push((contrib.name.clone(), u));
-            }
-        }
-    }
     if let Some(u) = budget.per_point_extra_overrides.get(&key).copied() {
         if u > 0.0 {
             extra_contributors.push(("Point Extra".to_string(), u));
@@ -1138,7 +1122,7 @@ pub fn write_uncertainty_budget_pdf_report(
                 format!(
                     "Source Calibrator: {}  |  Reference: {}  |  Interval: {}  |  Confidence: {}  |  {}",
                     cfg.calibrator_family.label(),
-                    budget.reference_instrument.label(),
+                    ReferenceInstrumentKind::from_primary_dmm(cfg.primary_dmm).label(),
                     cfg.ref_spec_interval.as_str(),
                     budget.spec_confidence.label(),
                     basis_note
@@ -1152,12 +1136,7 @@ pub fn write_uncertainty_budget_pdf_report(
 
             layer.use_text(
                 format!(
-                    "Global Contributors: CalStd={} ppm | RefExtra={} ppm | Shunt={} ppm | Divider={} ppm | Custom={} | Point Overrides: Src={} Ref={} Ext={}",
-                    fmt_opt_ppm(budget.source_cal_std_uncert_ppm),
-                    fmt_opt_ppm(budget.ref_meter_extra_uncert_ppm),
-                    fmt_opt_ppm(budget.shunt_uncert_ppm),
-                    fmt_opt_ppm(budget.divider_uncert_ppm),
-                    budget.extra_contributors.iter().filter(|c| c.enabled).count(),
+                    "Per-Point Overrides: Src={} | Ref={} | Extra={}",
                     budget.per_point_source_overrides.len(),
                     budget.per_point_ref_overrides.len(),
                     budget.per_point_extra_overrides.len(),
@@ -1170,45 +1149,13 @@ pub fn write_uncertainty_budget_pdf_report(
             y -= 4.5;
 
             layer.use_text(
-                "Formulas: U_src(ppm) = ppm_output + (floor_SI / |V|)*1e6 [RSS w/ CalStd if applicable]; U_ref_comb = sqrt(U_ref^2 + sum(U_extra_i^2)); TUR = U_src / U_ref_comb",
+                "Formulas: U_src(ppm) = ppm_output + (floor_SI / |V|)*1e6 [RSS w/ CalStd if applicable]; U_ref_comb = sqrt(U_ref^2 + U_point_extra^2); TUR = U_src / U_ref_comb",
                 6.8,
                 Mm(10.0),
                 Mm(y),
                 &font,
             );
             y -= 5.0;
-
-            let active_extras: Vec<&UncertaintyContributor> = budget
-                .extra_contributors
-                .iter()
-                .filter(|c| c.enabled)
-                .take(4)
-                .collect();
-            if !active_extras.is_empty() {
-                let desc = active_extras
-                    .iter()
-                    .map(|c| {
-                        format!(
-                            "{}[{}]: {:.2}ppmV+{:.2}ppmR+{:.2e}SI/{:.2}",
-                            truncate_chars(&c.name, 14),
-                            c.function_filter,
-                            c.ppm_of_value,
-                            c.ppm_of_range,
-                            c.floor_abs_si,
-                            c.divisor
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ; ");
-                layer.use_text(
-                    format!("Active Extra Contributors: {}", truncate_chars(&desc, 148)),
-                    6.5,
-                    Mm(10.0),
-                    Mm(y),
-                    &font,
-                );
-                y -= 4.5;
-            }
             y -= 2.0;
         }
 
@@ -1312,18 +1259,14 @@ mod tests {
             ..Default::default()
         };
         cfg.uncertainty_budget.spec_confidence = SpecConfidence::Conf95;
-        cfg.uncertainty_budget.shunt_uncert_ppm = Some(15.0);
+        let key_dcv = point_uncertainty_key("DCV", 10.0, 0.0);
+        let key_dci = point_uncertainty_key("DCI", 0.1, 0.0);
         cfg.uncertainty_budget
-            .extra_contributors
-            .push(UncertaintyContributor {
-                name: "Thermal EMF".to_string(),
-                function_filter: "DCV".to_string(),
-                ppm_of_value: 0.0,
-                ppm_of_range: 0.0,
-                floor_abs_si: 0.5e-6,
-                divisor: 1.0,
-                enabled: true,
-            });
+            .per_point_extra_overrides
+            .insert(key_dcv.clone(), 0.05);
+        cfg.uncertainty_budget
+            .per_point_extra_overrides
+            .insert(key_dci, 15.0);
 
         let pt_dcv = sample_pt("DCV", 10.0, "V", 0.0);
         let b_dcv = evaluate_point_uncertainty(&cfg, &pt_dcv);
@@ -1336,10 +1279,9 @@ mod tests {
         assert!((b_dci.extra_rss_ppm - 15.0).abs() < 1e-9);
 
         // Per-point source override replaces printed spec
-        let key = point_uncertainty_key("DCV", 10.0, 0.0);
         cfg.uncertainty_budget
             .per_point_source_overrides
-            .insert(key, 12.5);
+            .insert(key_dcv, 12.5);
         let b_ov = evaluate_point_uncertainty(&cfg, &pt_dcv);
         assert!((b_ov.effective_source_ppm.unwrap() - 12.5).abs() < 1e-9);
     }
@@ -1349,9 +1291,9 @@ mod tests {
         let mut cfg = RunConfiguration {
             calibrator_family: CalibratorFamily::Datron4708,
             ref_spec_interval: CalInterval::Days90,
+            primary_dmm: crate::PrimaryReferenceDmm::Keithley2002,
             ..Default::default()
         };
-        cfg.uncertainty_budget.reference_instrument = ReferenceInstrumentKind::Keithley2002;
         cfg.uncertainty_budget.include_datron_factory_cal_uncert = false;
 
         let pts = vec![

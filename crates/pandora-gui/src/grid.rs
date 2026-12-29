@@ -225,6 +225,49 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
         self.newly_activated = Some(r);
     }
     pub fn cell(&mut self, resp: &Response, r: usize, c: usize) {
+        self.cell_inner(resp, r, c, true);
+    }
+
+    /// Same as [`Self::cell`], but skips attaching the default `resp.context_menu` so a caller
+    /// can render a single unified context menu (avoiding conflicting double `context_menu` areas).
+    pub fn cell_without_context_menu(&mut self, resp: &Response, r: usize, c: usize) {
+        self.cell_inner(resp, r, c, false);
+    }
+
+    /// Selects row `r` / cell `(r, c)` when opening a custom context menu on an unselected row.
+    pub fn select_row_for_context_menu(&mut self, r: usize, c: usize, ctx: &egui::Context) {
+        let is_cell_selected = self.is_cell_selected(r, c);
+        let is_row_selected = self
+            .state
+            .selected_row_col_slices(self.ids.len(), self.headers.len())
+            .0
+            .contains(&r);
+        if !is_cell_selected && !is_row_selected {
+            self.acquire(ctx);
+            self.press(r, c, Modifiers::NONE);
+        }
+    }
+
+    /// Renders the standard grid copy actions (`Copy as text` / `Copy as CSV`) inside a custom
+    /// context menu popup. Returns `true` if either item was clicked.
+    pub fn render_default_copy_menu_items(&self, ui: &mut Ui) -> bool {
+        let mut clicked = false;
+        if ui.button("Copy as text").clicked() {
+            let (rows, cols) = self.get_selected_row_col_slices();
+            let include_headers = rows.len() > 1 || cols.len() > 1;
+            self.copy_to_clipboard(ui, include_headers, false);
+            clicked = true;
+        }
+        if ui.button("Copy as CSV").clicked() {
+            let (rows, cols) = self.get_selected_row_col_slices();
+            let include_headers = rows.len() > 1 || cols.len() > 1;
+            self.copy_csv_to_clipboard(ui, include_headers);
+            clicked = true;
+        }
+        clicked
+    }
+
+    fn cell_inner(&mut self, resp: &Response, r: usize, c: usize, show_default_menu: bool) {
         self.rendered_cells.insert((r, c), resp.rect);
         self.visible_min_row = self.visible_min_row.min(r);
         self.visible_max_row = self.visible_max_row.max(r);
@@ -260,29 +303,22 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
             self.press(r, c, mods);
             self.state.dragging = !mods.command;
         }
-        let is_row_selected = self
-            .state
-            .selected_row_col_slices(self.ids.len(), self.headers.len())
-            .0
-            .contains(&r);
-        if resp.secondary_clicked() && !is_cell_selected && !is_row_selected {
-            self.acquire(&resp.ctx);
-            self.press(r, c, Modifiers::NONE);
+        if show_default_menu {
+            let is_row_selected = self
+                .state
+                .selected_row_col_slices(self.ids.len(), self.headers.len())
+                .0
+                .contains(&r);
+            if resp.secondary_clicked() && !is_cell_selected && !is_row_selected {
+                self.acquire(&resp.ctx);
+                self.press(r, c, Modifiers::NONE);
+            }
+            resp.context_menu(|ui| {
+                if self.render_default_copy_menu_items(ui) {
+                    ui.close_menu();
+                }
+            });
         }
-        resp.context_menu(|ui| {
-            if ui.button("Copy as text").clicked() {
-                let (rows, cols) = self.get_selected_row_col_slices();
-                let include_headers = rows.len() > 1 || cols.len() > 1;
-                self.copy_to_clipboard(ui, include_headers, false);
-                ui.close_menu();
-            }
-            if ui.button("Copy as CSV").clicked() {
-                let (rows, cols) = self.get_selected_row_col_slices();
-                let include_headers = rows.len() > 1 || cols.len() > 1;
-                self.copy_csv_to_clipboard(ui, include_headers);
-                ui.close_menu();
-            }
-        });
         if resp.double_clicked() {
             self.newly_activated = Some(r);
             self.state.editing_cell = Some((r, c));

@@ -122,97 +122,97 @@ fn apply_test_point_context_action(
     }
 }
 
-fn show_test_point_row_context_menu(
-    resp: &egui::Response,
+fn show_test_point_row_context_menu_contents(
+    ui: &mut egui::Ui,
     row_idx: usize,
     selected_rows: &[usize],
     clipboard_len: usize,
     pal: &Palette,
     pending_action: &mut Option<TestPointContextAction>,
-) {
-    resp.context_menu(|ui| {
-        let targets: Vec<usize> = if selected_rows.contains(&row_idx) && !selected_rows.is_empty() {
-            selected_rows.to_vec()
-        } else {
-            vec![row_idx]
-        };
-        let n = targets.len();
-        let paste_anchor = targets.last().copied().unwrap_or(row_idx);
+) -> bool {
+    let mut acted = false;
+    let targets: Vec<usize> = if selected_rows.contains(&row_idx) && !selected_rows.is_empty() {
+        selected_rows.to_vec()
+    } else {
+        vec![row_idx]
+    };
+    let n = targets.len();
+    let paste_anchor = targets.last().copied().unwrap_or(row_idx);
 
-        ui.label(
-            RichText::new(if n == 1 {
-                "1 point selected".to_string()
-            } else {
-                format!("{n} points selected")
-            })
-            .small()
-            .color(pal.text_secondary),
-        );
-        ui.separator();
+    ui.label(
+        RichText::new(if n == 1 {
+            "1 point selected".to_string()
+        } else {
+            format!("{n} points selected")
+        })
+        .small()
+        .color(pal.text_secondary),
+    );
+    ui.separator();
 
-        let disable_lbl = if n > 1 {
-            format!("Disable points ({n})")
-        } else {
-            "Disable points".to_string()
-        };
-        if ui.button(disable_lbl).clicked() {
-            *pending_action = Some(TestPointContextAction::Disable(targets.clone()));
-            ui.close_menu();
-        }
-        let enable_lbl = if n > 1 {
-            format!("Enable points ({n})")
-        } else {
-            "Enable points".to_string()
-        };
-        if ui.button(enable_lbl).clicked() {
-            *pending_action = Some(TestPointContextAction::Enable(targets.clone()));
-            ui.close_menu();
-        }
+    let disable_lbl = if n > 1 {
+        format!("Disable points ({n})")
+    } else {
+        "Disable points".to_string()
+    };
+    if ui.button(disable_lbl).clicked() {
+        *pending_action = Some(TestPointContextAction::Disable(targets.clone()));
+        acted = true;
+    }
+    let enable_lbl = if n > 1 {
+        format!("Enable points ({n})")
+    } else {
+        "Enable points".to_string()
+    };
+    if ui.button(enable_lbl).clicked() {
+        *pending_action = Some(TestPointContextAction::Enable(targets.clone()));
+        acted = true;
+    }
 
-        ui.separator();
-        let cut_lbl = if n > 1 {
-            format!("Cut ({n})")
-        } else {
-            "Cut".to_string()
-        };
-        if ui.button(cut_lbl).clicked() {
-            *pending_action = Some(TestPointContextAction::Cut(targets.clone()));
-            ui.close_menu();
-        }
-        let copy_lbl = if n > 1 {
-            format!("Copy ({n})")
-        } else {
-            "Copy".to_string()
-        };
-        if ui.button(copy_lbl).clicked() {
-            *pending_action = Some(TestPointContextAction::Copy(targets.clone()));
-            ui.close_menu();
-        }
-        let paste_lbl = if clipboard_len > 0 {
-            format!("Paste ({clipboard_len})")
-        } else {
-            "Paste".to_string()
-        };
-        if ui
-            .add_enabled(clipboard_len > 0, egui::Button::new(paste_lbl))
-            .on_disabled_hover_text("Copy or Cut one or more test points first")
-            .clicked()
-        {
-            *pending_action = Some(TestPointContextAction::PasteAfter(paste_anchor));
-            ui.close_menu();
-        }
+    ui.separator();
+    let cut_lbl = if n > 1 {
+        format!("Cut ({n})")
+    } else {
+        "Cut".to_string()
+    };
+    if ui.button(cut_lbl).clicked() {
+        *pending_action = Some(TestPointContextAction::Cut(targets.clone()));
+        acted = true;
+    }
+    let copy_lbl = if n > 1 {
+        format!("Copy ({n})")
+    } else {
+        "Copy".to_string()
+    };
+    if ui.button(copy_lbl).clicked() {
+        *pending_action = Some(TestPointContextAction::Copy(targets.clone()));
+        acted = true;
+    }
+    let paste_lbl = if clipboard_len > 0 {
+        format!("Paste ({clipboard_len})")
+    } else {
+        "Paste".to_string()
+    };
+    if ui
+        .add_enabled(clipboard_len > 0, egui::Button::new(paste_lbl))
+        .on_disabled_hover_text("Copy or Cut one or more test points first")
+        .clicked()
+    {
+        *pending_action = Some(TestPointContextAction::PasteAfter(paste_anchor));
+        acted = true;
+    }
 
-        ui.separator();
-        let del_lbl = if n > 1 {
-            format!("Delete ({n})")
-        } else {
-            "Delete".to_string()
-        };
-        if ui.button(RichText::new(del_lbl).color(pal.fail)).clicked() {
-            *pending_action = Some(TestPointContextAction::Delete(targets));
-            ui.close_menu();
-        }
-    });
+    ui.separator();
+    let del_lbl = if n > 1 {
+        format!("Delete ({n})")
+    } else {
+        "Delete".to_string()
+    };
+    if ui.button(RichText::new(del_lbl).color(pal.fail)).clicked() {
+        *pending_action = Some(TestPointContextAction::Delete(targets));
+        acted = true;
+    }
+    acted
 }
 
 fn custom_range_choices_for(
@@ -413,7 +413,7 @@ impl SequencerPanel {
                     "Datron 1281 Service Manual adjustment: captures pre-adjustment snapshot, verifies rear CAL ENABLE key & ENBCAL passnumber, runs guided 4-wire ZERO?, 10 V DC, 10 kΩ (plus optional decade Ohms / ACV / DCI / ACI) external standards, internal Selfcal (*CAL?), SELFCORR ON, and re-locks ENBCAL OFF."
                 }
                 _ => {
-                    "Automated external DMM adjustment is currently supported for HP 3458A and Datron 1281. Select either meter in 1. Bench Connection."
+                    "Guided external DMM adjustment: captures mandatory pre-adjustment backup, unlocks calibration NVM, runs operator-gated internal self-cal / zero / certified standard points, and commits & re-locks NVM."
                 }
             };
         }
@@ -687,16 +687,9 @@ impl SequencerPanel {
                         }
                     }
                 };
-                let dmm_adj_supported = app.config.operation_mode
-                    != OperationMode::ArtifactAdjustment3458A
-                    || matches!(
-                        app.config.primary_dmm,
-                        pandora_core::PrimaryReferenceDmm::Hp3458A
-                            | pandora_core::PrimaryReferenceDmm::Datron1281
-                    );
                 let can_start = !is_running
                     && app.service_op_progress.is_none()
-                    && (!for_adjustments || (app.config.adjustments_unlocked && dmm_adj_supported));
+                    && (!for_adjustments || app.config.adjustments_unlocked);
                 let start_fill = if for_adjustments {
                     Color32::from_rgb(217, 119, 6)
                 } else {
@@ -714,8 +707,6 @@ impl SequencerPanel {
                 let start_resp = ui.add_enabled(can_start, start_btn).on_disabled_hover_text(
                     if for_adjustments && !app.config.adjustments_unlocked {
                         "Locked: enter the Adjustment Unlock Password above to enable NVM adjustment runs"
-                    } else if for_adjustments && !dmm_adj_supported {
-                        "Automated external DMM adjustment is currently supported for HP 3458A and Datron 1281"
                     } else {
                         "Wait for the active run or service operation to finish"
                     },
@@ -4492,7 +4483,6 @@ impl SequencerPanel {
                             "Sense",
                             "NPLC / APER(s)",
                             "Soak (s)",
-                            "Ref Unc (ppm)",
                             "DMM Range",
                             "Samples",
                             "Reject",
@@ -4583,37 +4573,36 @@ impl SequencerPanel {
                                     let soak = pt.soak_delay_secs.unwrap_or(def_soak);
                                     crate::grid::Cell::number(format!("{soak:.1} s"), soak, "s")
                                 }
-                                10 => crate::grid::Cell::empty("Auto"),
-                                11 => {
+                                10 => {
                                     if let Some(r) = pt.dmm_range_override {
                                         crate::grid::Cell::number(r.to_string(), r, "")
                                     } else {
                                         crate::grid::Cell::empty("default")
                                     }
                                 }
-                                12 => {
+                                11 => {
                                     if let Some(s) = pt.samples_override {
                                         crate::grid::Cell::number(s.to_string(), s as f64, "")
                                     } else {
                                         crate::grid::Cell::empty("default")
                                     }
                                 }
-                                13 => {
+                                12 => {
                                     if let Some(rej) = pt.reject_override {
                                         crate::grid::Cell::number(rej.to_string(), rej as f64, "")
                                     } else {
                                         crate::grid::Cell::empty("default")
                                     }
                                 }
-                                14 => crate::grid::Cell::number(
+                                13 => crate::grid::Cell::number(
                                     pt.max_retries.to_string(),
                                     pt.max_retries as f64,
                                     "",
                                 ),
-                                15 => crate::grid::Cell::text(
+                                14 => crate::grid::Cell::text(
                                     pt.gate_before.as_deref().unwrap_or(""),
                                 ),
-                                16 => crate::grid::Cell::text("Delete"),
+                                15 => crate::grid::Cell::text("Delete"),
                                 _ => crate::grid::Cell::empty(""),
                             }
                         };
@@ -4629,19 +4618,25 @@ impl SequencerPanel {
                         let drag_src_id = egui::Id::new("proto_custom_drag_src_row");
                         let sel_row_id = egui::Id::new("proto_custom_last_selected_row");
                         let clipboard_id = egui::Id::new("proto_custom_points_clipboard");
+                        let ctx_menu_id = egui::Id::new("proto_custom_ctx_menu_state");
                         let mut drag_src: Option<usize> =
                             ui.ctx().data(|d| d.get_temp(drag_src_id));
                         let mut drop_target: Option<usize> = None;
                         let mut last_sel_row: Option<usize> = None;
                         let mut pending_ctx_action: Option<TestPointContextAction> = None;
+                        let mut ctx_menu_open: Option<(egui::Pos2, usize)> =
+                            ui.ctx().data(|d| d.get_temp(ctx_menu_id));
+                        let secondary_click_pos: Option<egui::Pos2> = ui.input(|inp| {
+                            if inp.pointer.secondary_clicked() {
+                                inp.pointer.interact_pos()
+                            } else {
+                                None
+                            }
+                        });
                         let clipboard_len: usize = ui.ctx().data(|d| {
                             d.get_temp::<Vec<EditableTestPoint>>(clipboard_id)
                                 .map_or(0, |v| v.len())
                         });
-                        let selected_rows_for_ctx: Vec<usize> = grid
-                            .state
-                            .selected_row_col_slices(points_snapshot.len(), CUSTOM_HEADERS.len())
-                            .0;
 
                         let active_primary_dmm = app.config.primary_dmm;
                         let scroll_out = crate::theme::show_bidirectional_table(
@@ -4671,8 +4666,7 @@ impl SequencerPanel {
                                     .column(Column::initial(64.0))
                                     .column(Column::initial(92.0))
                                     .column(Column::initial(96.0))
-                                    .column(Column::initial(108.0))
-                                    .column(Column::initial(76.0))
+                                    .column(Column::initial(86.0))
                                     .column(Column::initial(72.0))
                                     .column(Column::initial(68.0))
                                     .column(Column::initial(200.0))
@@ -4687,7 +4681,7 @@ impl SequencerPanel {
                                     .config
                                     .custom_points
                                     .iter()
-                                    .map(|p| if p.is_gate_row() { 44.0 } else { 26.0 })
+                                    .map(|p| if p.is_gate_row() { 48.0 } else { 30.0 })
                                     .collect();
                                 builder
                             .header(24.0, |mut h| {
@@ -4705,20 +4699,18 @@ impl SequencerPanel {
                                     if is_sel {
                                         last_sel_row = Some(i);
                                     }
-                                    row.set_selected(is_sel);
                                     let pt = &mut app.config.custom_points[i];
+                                    let mut gate_ctx_hit: Option<egui::Pos2> = None;
                                     let mut attach_cell = |g: &mut crate::grid::Grid<_>,
                                                            resp: &egui::Response,
                                                            col: usize| {
-                                        g.cell(resp, i, col);
-                                        show_test_point_row_context_menu(
-                                            resp,
-                                            i,
-                                            &selected_rows_for_ctx,
-                                            clipboard_len,
-                                            pal,
-                                            &mut pending_ctx_action,
-                                        );
+                                        g.cell_without_context_menu(resp, i, col);
+                                        if let Some(pos) = secondary_click_pos {
+                                            if resp.rect.contains(pos) {
+                                                g.select_row_for_context_menu(i, col, &resp.ctx);
+                                                ctx_menu_open = Some((pos, i));
+                                            }
+                                        }
                                     };
                                     let resp = grid.column(&mut row, false, |ui| {
                                         ui.checkbox(&mut pt.enabled, "");
@@ -4784,33 +4776,48 @@ impl SequencerPanel {
                                                 .to_string()
                                         });
                                         // Span the Gate prompt seamlessly from column 2 (Range) through
-                                        // column 15 (Gate), leaving zero empty columns or click-stealing
+                                        // column 14 (Gate), leaving zero empty columns or click-stealing
                                         // cell overlays between Range and Gate.
                                         let col2_resp = grid.column(&mut row, false, |_ui| {});
                                         let span_min = col2_resp.rect.min;
                                         attach_cell(&mut grid, &col2_resp, 2);
-                                        for _ in 3..=14 {
+                                        for _ in 3..=13 {
                                             row.col(|_ui| {});
                                         }
                                         let mut gate_edit_resp: Option<egui::Response> = None;
+                                        let mut gate_full_span: Option<egui::Rect> = None;
                                         row.col(|ui| {
                                             let span_max = ui.max_rect().max;
                                             let full_span = egui::Rect::from_min_max(span_min, span_max);
+                                            gate_full_span = Some(full_span);
                                             let span_rect = egui::Rect::from_min_max(
                                                 egui::pos2(full_span.left() + 2.0, full_span.top() + 2.0),
                                                 egui::pos2(full_span.right() - 2.0, full_span.bottom() - 2.0),
                                             );
                                             let span_clip = table_viewport_clip.intersect(full_span);
                                             let backdrop = if is_sel {
-                                                ui.visuals().selection.bg_fill.gamma_multiply(0.35)
+                                                Color32::from_rgba_unmultiplied(65, 130, 225, 40)
                                             } else if i % 2 == 1 {
                                                 ui.visuals().faint_bg_color
                                             } else {
                                                 pal.card_bg
                                             };
-                                            ui.painter()
-                                                .with_clip_rect(span_clip)
-                                                .rect_filled(full_span, 0.0, backdrop);
+                                            let p = ui.painter().with_clip_rect(span_clip);
+                                            p.rect_filled(full_span, 0.0, backdrop);
+                                            if is_sel {
+                                                let border = Stroke::new(
+                                                    1.5_f32,
+                                                    Color32::from_rgb(30, 144, 255),
+                                                );
+                                                p.line_segment(
+                                                    [full_span.left_top(), full_span.right_top()],
+                                                    border,
+                                                );
+                                                p.line_segment(
+                                                    [full_span.left_bottom(), full_span.right_bottom()],
+                                                    border,
+                                                );
+                                            }
                                             let mut child = ui.new_child(
                                                 egui::UiBuilder::new()
                                                     .max_rect(span_rect)
@@ -4852,7 +4859,12 @@ impl SequencerPanel {
                                             gate_edit_resp = Some(edit_resp);
                                         });
                                         if let Some(ref edit_resp) = gate_edit_resp {
-                                            attach_cell(&mut grid, edit_resp, 15);
+                                            attach_cell(&mut grid, edit_resp, 14);
+                                        }
+                                        if let (Some(pos), Some(span)) = (secondary_click_pos, gate_full_span) {
+                                            if span.contains(pos) {
+                                                gate_ctx_hit = Some(pos);
+                                            }
                                         }
                                     } else {
                                     let resp = grid.column(&mut row, false, |ui| {
@@ -5211,12 +5223,6 @@ impl SequencerPanel {
                                     attach_cell(&mut grid, &resp, 9);
 
                                     let resp = grid.column(&mut row, false, |ui| {
-                                        pt.custom_ref_uncert_ppm = None;
-                                        ui.weak("Auto");
-                                    });
-                                    attach_cell(&mut grid, &resp, 10);
-
-                                    let resp = grid.column(&mut row, false, |ui| {
                                         let fn_up = pt.function.trim().to_ascii_uppercase();
                                         let cal_fn = match fn_up.as_str() {
                                             "ACV" => pandora_instruments::CalFunction::AcVolts,
@@ -5267,7 +5273,7 @@ impl SequencerPanel {
                                                 }
                                             });
                                     });
-                                    attach_cell(&mut grid, &resp, 11);
+                                    attach_cell(&mut grid, &resp, 10);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         let mut has_s = pt.samples_override.is_some();
@@ -5283,7 +5289,7 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    attach_cell(&mut grid, &resp, 12);
+                                    attach_cell(&mut grid, &resp, 11);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         let mut has_r = pt.reject_override.is_some();
@@ -5299,7 +5305,7 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    attach_cell(&mut grid, &resp, 13);
+                                    attach_cell(&mut grid, &resp, 12);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         ui.add(
@@ -5310,7 +5316,7 @@ impl SequencerPanel {
                                             "Retries (attempts = retries + 1): extra tries after a failed measurement before the point is given up. The default of 2 retries means up to 3 attempts per point. Every failed attempt is recorded on the result row.",
                                         );
                                     });
-                                    attach_cell(&mut grid, &resp, 14);
+                                    attach_cell(&mut grid, &resp, 13);
 
                                     let resp = grid.column(&mut row, false, |ui| {
                                         let mut has_gate = pt.gate_before.is_some();
@@ -5339,7 +5345,7 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    attach_cell(&mut grid, &resp, 15);
+                                    attach_cell(&mut grid, &resp, 14);
                                     }
 
                                     let resp = grid.column(&mut row, false, |ui| {
@@ -5385,7 +5391,11 @@ impl SequencerPanel {
                                             }
                                         });
                                     });
-                                    attach_cell(&mut grid, &resp, 16);
+                                    attach_cell(&mut grid, &resp, 15);
+                                    if let Some(pos) = gate_ctx_hit {
+                                        grid.select_row_for_context_menu(i, 14, &resp.ctx);
+                                        ctx_menu_open = Some((pos, i));
+                                    }
                                 });
                             })
                             },
@@ -5394,6 +5404,60 @@ impl SequencerPanel {
                         if let Some(sel) = last_sel_row {
                             ui.ctx().data_mut(|d| d.insert_temp(sel_row_id, sel));
                         }
+                        if let Some((menu_pos, menu_row)) = ctx_menu_open {
+                            if menu_row >= app.config.custom_points.len() {
+                                ctx_menu_open = None;
+                            } else {
+                                let selected_rows_now: Vec<usize> = grid
+                                    .state
+                                    .selected_row_col_slices(
+                                        points_snapshot.len(),
+                                        CUSTOM_HEADERS.len(),
+                                    )
+                                    .0;
+                                let mut close_menu = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
+                                let area_resp = egui::Area::new(egui::Id::new("proto_custom_ctx_menu_area"))
+                                    .order(egui::Order::Foreground)
+                                    .fixed_pos(menu_pos)
+                                    .constrain(true)
+                                    .show(ui.ctx(), |ui| {
+                                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                            ui.set_min_width(168.0);
+                                            if show_test_point_row_context_menu_contents(
+                                                ui,
+                                                menu_row,
+                                                &selected_rows_now,
+                                                clipboard_len,
+                                                pal,
+                                                &mut pending_ctx_action,
+                                            ) {
+                                                close_menu = true;
+                                            }
+                                            ui.separator();
+                                            if grid.render_default_copy_menu_items(ui) {
+                                                close_menu = true;
+                                            }
+                                        });
+                                    });
+                                let clicked_outside = secondary_click_pos.is_none()
+                                    && ui.input(|inp| {
+                                        inp.pointer.any_pressed()
+                                            && inp.pointer.interact_pos().is_some_and(|p| {
+                                                !area_resp.response.rect.contains(p)
+                                            })
+                                    });
+                                if close_menu || clicked_outside {
+                                    ctx_menu_open = None;
+                                }
+                            }
+                        }
+                        ui.ctx().data_mut(|d| {
+                            if let Some(st) = ctx_menu_open {
+                                d.insert_temp(ctx_menu_id, st);
+                            } else {
+                                d.remove::<(egui::Pos2, usize)>(ctx_menu_id);
+                            }
+                        });
                         if let Some(ctx_action) = pending_ctx_action {
                             let mut clip: Vec<EditableTestPoint> = ui
                                 .ctx()
@@ -6778,22 +6842,176 @@ impl SequencerPanel {
                                         });
                                 }
                                 other => {
+                                    let is_nvm = matches!(
+                                        other,
+                                        pandora_core::PrimaryReferenceDmm::Keithley2182
+                                            | pandora_core::PrimaryReferenceDmm::Keithley182
+                                    );
+                                    let supports_self_cal = matches!(
+                                        other,
+                                        pandora_core::PrimaryReferenceDmm::Datron1271
+                                            | pandora_core::PrimaryReferenceDmm::Fluke8508a
+                                            | pandora_core::PrimaryReferenceDmm::Keithley2002
+                                            | pandora_core::PrimaryReferenceDmm::Keithley2001
+                                    );
+                                    let supports_current_ac = !is_nvm
+                                        && other != pandora_core::PrimaryReferenceDmm::Hp34420a;
+
+                                    let (proto_note, sec_hint) = match other {
+                                        pandora_core::PrimaryReferenceDmm::Datron1271
+                                        | pandora_core::PrimaryReferenceDmm::Fluke8508a
+                                        | pandora_core::PrimaryReferenceDmm::Datron4950 => (
+                                            "IEEE-488.2 ENBCAL / *CAL? / CAL? / EXITCAL workflow (requires rear-panel CAL ENABLE switch = ENABLE).",
+                                            "Optional ENBCAL passnumber (0..999999)",
+                                        ),
+                                        pandora_core::PrimaryReferenceDmm::Keithley2002
+                                        | pandora_core::PrimaryReferenceDmm::Keithley2001 => (
+                                            "SCPI :CAL:PROT:INIT / :CAL:PROT:AC / :CAL:PROT:DC:STEPn / :CAL:PROT:SAVE / :CAL:PROT:LOCK (requires front-panel CAL switch unlocked).",
+                                            "Not required (hardware CAL switch)",
+                                        ),
+                                        pandora_core::PrimaryReferenceDmm::Keithley2182 => (
+                                            "SCPI :CAL:PROT:CODE / :CAL:PROT:INIT / :CAL:PROT:DC:STEPn / :CAL:PROT:SAVE / :CAL:PROT:LOCK.",
+                                            "Default: KI002182",
+                                        ),
+                                        pandora_core::PrimaryReferenceDmm::Keithley182 => (
+                                            "DDC C0X (Zero) / C1X (Gain) / L0X (Store NVM) workflow (requires front-panel CAL switch unlocked).",
+                                            "Not required (hardware CAL switch)",
+                                        ),
+                                        pandora_core::PrimaryReferenceDmm::Hp34420a => (
+                                            "SCPI CAL:SEC:STAT OFF / CAL:VAL / CAL? / CAL:STR / CAL:SEC:STAT ON.",
+                                            "Default: HP034420",
+                                        ),
+                                        pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => (
+                                            "SCPI CAL:SEC:STAT OFF / CAL:VAL / CAL? / CAL:STR / CAL:SEC:STAT ON.",
+                                            "Default: SDM3065X",
+                                        ),
+                                        _ => ("", ""),
+                                    };
+
                                     ui.label(
-                                        RichText::new(format!(
-                                            "{} Adjustment Setup",
-                                            other.label()
-                                        ))
-                                        .size(16.0)
-                                        .strong(),
+                                        RichText::new(format!("{} Adjustment Setup", other.label()))
+                                            .size(16.0)
+                                            .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(proto_note)
+                                            .size(12.2)
+                                            .color(pal.text_muted),
                                     );
                                     ui.add_space(6.0);
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Automated external DMM adjustment is currently implemented for HP 3458A and Datron 1281. {} can be used as a reference DMM for calibrator verification and adjustment, while its own external adjustment remains manual.",
-                                            other.label()
-                                        ))
-                                        .size(12.5)
-                                        .color(pal.text_secondary),
+
+                                    let g = &mut app.config.artifact_dmm;
+                                    egui::Grid::new("adj_generic_dmm_sec_grid")
+                                        .num_columns(2)
+                                        .spacing([10.0, 6.0])
+                                        .show(ui, |ui| {
+                                            ui.label("Security Code / Passnumber:");
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut g.security_code)
+                                                    .hint_text(sec_hint)
+                                                    .desired_width(210.0),
+                                            );
+                                            ui.end_row();
+                                            ui.label("Calibration Audit String:");
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut g.cal_string)
+                                                    .hint_text("e.g. 2026-12-29 Lab Ref Std")
+                                                    .desired_width(210.0),
+                                            );
+                                            ui.end_row();
+                                            ui.label("Cal Due / EXITCAL Date:");
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut g.cal_due_date)
+                                                    .hint_text("e.g. 122927 (optional)")
+                                                    .desired_width(140.0),
+                                            );
+                                            ui.end_row();
+                                        });
+
+                                    ui.add_space(6.0);
+                                    if supports_self_cal {
+                                        let self_lbl = match other {
+                                            pandora_core::PrimaryReferenceDmm::Keithley2002
+                                            | pandora_core::PrimaryReferenceDmm::Keithley2001 => {
+                                                "Run Internal AC Self-Calibration (:CAL:PROT:AC)"
+                                            }
+                                            _ => "Run Internal Selfcal (*CAL?) before external steps",
+                                        };
+                                        ui.checkbox(&mut g.run_self_cal, self_lbl);
+                                    }
+                                    ui.checkbox(
+                                        &mut g.run_zero_front,
+                                        "Front / Ch1 4-Wire Low-Thermal Short Zero Adjustment",
+                                    );
+
+                                    ui.add_space(6.0);
+                                    egui::Grid::new("adj_generic_dmm_pts_grid")
+                                        .num_columns(3)
+                                        .spacing([10.0, 6.0])
+                                        .show(ui, |ui| {
+                                            ui.checkbox(&mut g.run_dcv_gain, "DCV Reference:");
+                                            ui.add_enabled(
+                                                g.run_dcv_gain,
+                                                egui::DragValue::new(&mut g.exact_dcv_ref)
+                                                    .speed(1e-6)
+                                                    .range(0.001..=1000.0)
+                                                    .fixed_decimals(7)
+                                                    .suffix(" V"),
+                                            );
+                                            ui.label("Certified DCV standard");
+                                            ui.end_row();
+
+                                            if !is_nvm {
+                                                ui.checkbox(&mut g.run_ohm_gain, "4W OHM Reference:");
+                                                ui.add_enabled(
+                                                    g.run_ohm_gain,
+                                                    egui::DragValue::new(&mut g.exact_ohm_ref)
+                                                        .speed(1e-3)
+                                                        .range(1.0..=1e8)
+                                                        .fixed_decimals(4)
+                                                        .suffix(" Ω"),
+                                                );
+                                                ui.label("Certified 4-wire resistor");
+                                                ui.end_row();
+                                            }
+
+                                            if supports_current_ac {
+                                                ui.checkbox(&mut g.run_dci_gain, "DCI Reference:");
+                                                ui.add_enabled(
+                                                    g.run_dci_gain,
+                                                    egui::DragValue::new(&mut g.exact_dci_ref)
+                                                        .speed(1e-6)
+                                                        .range(1e-5..=2.0)
+                                                        .fixed_decimals(6)
+                                                        .suffix(" A"),
+                                                );
+                                                ui.label("Certified DC current");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut g.run_acv_gain, "ACV Reference:");
+                                                ui.add_enabled(
+                                                    g.run_acv_gain,
+                                                    egui::DragValue::new(&mut g.exact_acv_ref)
+                                                        .speed(1e-4)
+                                                        .range(0.01..=1000.0)
+                                                        .fixed_decimals(5)
+                                                        .suffix(" V"),
+                                                );
+                                                ui.add_enabled(
+                                                    g.run_acv_gain,
+                                                    egui::DragValue::new(&mut g.acv_freq_hz)
+                                                        .speed(10.0)
+                                                        .range(10.0..=100_000.0)
+                                                        .suffix(" Hz"),
+                                                );
+                                                ui.end_row();
+                                            }
+                                        });
+
+                                    ui.add_space(6.0);
+                                    ui.checkbox(
+                                        &mut g.store_and_lock,
+                                        "Commit adjustment constants to NVM & re-lock security on completion",
                                     );
                                 }
                             }
@@ -7475,15 +7693,18 @@ impl SequencerPanel {
     ) {
         use pandora_core::fluke57xx_specs::SpecConfidence;
         use pandora_core::uncertainty_budget::{
-            evaluate_plan_uncertainty, write_uncertainty_budget_pdf_report,
-            ReferenceInstrumentKind, UncertaintyContributor,
+            evaluate_plan_uncertainty, write_uncertainty_budget_pdf_report, ReferenceInstrumentKind,
         };
+
+        // Keep Specification Basis reference instrument synchronized with the active meter.
+        app.config.uncertainty_budget.reference_instrument =
+            ReferenceInstrumentKind::from_primary_dmm(app.config.primary_dmm);
 
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new("Specification Basis & Reference Instrument")
+                    RichText::new("Specification Basis")
                         .size(15.0)
                         .strong(),
                 );
@@ -7495,7 +7716,7 @@ impl SequencerPanel {
                                 .color(pal.accent_fg()),
                         )
                         .on_hover_text(
-                            "Generate and open a detailed multi-page Vector PDF listing all printed spec components, overrides, additional contributors, RSS combination, and TUR for manual review.",
+                            "Generate and open a detailed multi-page Vector PDF listing all printed spec components, per-point overrides, RSS combination, and TUR for manual review.",
                         )
                         .clicked()
                     {
@@ -7557,19 +7778,13 @@ impl SequencerPanel {
                     ui.selectable_value(&mut app.config.ref_spec_interval, intv, lbl);
                 }
                 ui.separator();
-                ui.label("Reference:");
-                crate::theme::combo_box("unc_editor_ref_inst")
-                    .selected_text(app.config.uncertainty_budget.reference_instrument.label())
-                    .width(210.0)
-                    .show_ui(ui, |ui| {
-                        for rk in ReferenceInstrumentKind::ALL {
-                            ui.selectable_value(
-                                &mut app.config.uncertainty_budget.reference_instrument,
-                                rk,
-                                rk.label(),
-                            );
-                        }
-                    });
+                ui.label("Active Reference Meter:");
+                draw_pill(
+                    ui,
+                    app.config.primary_dmm.label(),
+                    Color32::WHITE,
+                    pal.accent,
+                );
             });
 
             if is_datron {
@@ -7580,134 +7795,6 @@ impl SequencerPanel {
                         .include_datron_factory_cal_uncert,
                     "Include printed Datron Section 6 Calibration Uncertainty in 90d/1y absolute source limits (RSS)",
                 );
-            }
-
-            ui.add_space(6.0);
-            ui.separator();
-            ui.label(
-                RichText::new("Global Uncertainty Contributors (ppm, RSS-combined)")
-                    .size(13.5)
-                    .strong(),
-            );
-            ui.horizontal_wrapped(|ui| {
-                let opt_ppm = |ui: &mut egui::Ui, label: &str, slot: &mut Option<f64>| {
-                    let mut active = slot.is_some();
-                    if ui.checkbox(&mut active, label).changed() {
-                        *slot = if active { Some(0.0) } else { None };
-                    }
-                    if let Some(ref mut v) = slot {
-                        ui.add(
-                            egui::DragValue::new(v)
-                                .range(0.0..=100_000.0)
-                                .speed(0.1)
-                                .suffix(" ppm"),
-                        );
-                    }
-                };
-                opt_ppm(
-                    ui,
-                    "Source Cal Std:",
-                    &mut app.config.uncertainty_budget.source_cal_std_uncert_ppm,
-                );
-                opt_ppm(
-                    ui,
-                    "Ref Meter Extra:",
-                    &mut app.config.uncertainty_budget.ref_meter_extra_uncert_ppm,
-                );
-                opt_ppm(
-                    ui,
-                    "External Shunt (DCI/ACI):",
-                    &mut app.config.uncertainty_budget.shunt_uncert_ppm,
-                );
-                opt_ppm(
-                    ui,
-                    "External Divider (DCV/ACV):",
-                    &mut app.config.uncertainty_budget.divider_uncert_ppm,
-                );
-            });
-
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("Additional Named Contributors (ppm of value + ppm of range + floor SI)")
-                        .size(13.0)
-                        .strong(),
-                );
-                if ui.button("+ Add Contributor").clicked() {
-                    app.config
-                        .uncertainty_budget
-                        .extra_contributors
-                        .push(UncertaintyContributor::default());
-                }
-            });
-
-            let mut remove_idx: Option<usize> = None;
-            for (idx, contrib) in app
-                .config
-                .uncertainty_budget
-                .extra_contributors
-                .iter_mut()
-                .enumerate()
-            {
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut contrib.enabled, "");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut contrib.name)
-                            .desired_width(130.0)
-                            .hint_text("Name"),
-                    );
-                    crate::theme::combo_box(format!("unc_contrib_fn_{idx}"))
-                        .selected_text(&contrib.function_filter)
-                        .width(64.0)
-                        .show_ui(ui, |ui| {
-                            for f in [
-                                "ALL", "DCV", "ACV", "DCI", "ACI", "OHM", "OHM2W", "OHM-DCC",
-                            ] {
-                                ui.selectable_value(
-                                    &mut contrib.function_filter,
-                                    f.to_string(),
-                                    f,
-                                );
-                            }
-                        });
-                    ui.label("Val:");
-                    ui.add(
-                        egui::DragValue::new(&mut contrib.ppm_of_value)
-                            .range(0.0..=100_000.0)
-                            .speed(0.1)
-                            .suffix(" ppm"),
-                    );
-                    ui.label("Rng:");
-                    ui.add(
-                        egui::DragValue::new(&mut contrib.ppm_of_range)
-                            .range(0.0..=100_000.0)
-                            .speed(0.1)
-                            .suffix(" ppm"),
-                    );
-                    ui.label("Floor:");
-                    ui.add(
-                        egui::DragValue::new(&mut contrib.floor_abs_si)
-                            .range(0.0..=1.0)
-                            .speed(1e-7)
-                            .max_decimals(9)
-                            .suffix(" SI"),
-                    );
-                    ui.label("Div:");
-                    ui.add(
-                        egui::DragValue::new(&mut contrib.divisor)
-                            .range(0.1..=10.0)
-                            .speed(0.05),
-                    );
-                    if ui.button("✕").clicked() {
-                        remove_idx = Some(idx);
-                    }
-                });
-            }
-            if let Some(i) = remove_idx {
-                app.config
-                    .uncertainty_budget
-                    .extra_contributors
-                    .remove(i);
             }
         });
 
