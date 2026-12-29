@@ -720,22 +720,24 @@ impl Mil6010bDriver {
 
     /// Configures `Ix`, `T`, `Rs`, `Rx`, and `M` on the MIL 6010B while in Standby (`RSq`).
     ///
-    /// Uses serial-poll status pulls (`read_stb`) between configuration steps rather than
-    /// spamming `Q` queries, and verifies status once after all configuration commands complete.
+    /// Follows verified MIL 6010B hardware settling timing (2 s after `I` and `T`, 1 s after
+    /// `A`, `B`, and `M` on physical hardware; 5 ms in simulation), serial-polling (`read_stb`)
+    /// and verifying `Q` -> `RSq` after each step so any parameter error is caught immediately.
     pub fn configure(&mut self, cfg: &Mil6010bConfig) -> Result<(), Mil6010bError> {
         let cmds = cfg.build_config_commands()?;
-        let step_delay = if self.is_simulated() {
-            Duration::from_millis(5)
-        } else {
-            Duration::from_millis(500)
-        };
         for cmd in cmds {
             self.link.write(&cmd, self.io_timeout)?;
+            let step_delay = if self.is_simulated() {
+                Duration::from_millis(5)
+            } else if cmd.starts_with('I') || cmd.starts_with('T') {
+                Duration::from_secs(2)
+            } else {
+                Duration::from_secs(1)
+            };
             std::thread::sleep(step_delay);
             let _ = self.link.read_stb();
+            let _ = self.query_status()?;
         }
-        // Single post-configuration status check to surface any configuration error immediately.
-        let _ = self.query_status()?;
         self.live_state.config = cfg.clone();
         self.live_state.updated_at = Utc::now();
         self.samples_ohms.clear();
@@ -757,74 +759,139 @@ impl Mil6010bDriver {
         let step_delay = if self.is_simulated() {
             Duration::from_millis(5)
         } else {
-            Duration::from_millis(500)
+            Duration::from_secs(1)
         };
         std::thread::sleep(step_delay);
-        let _ = self.link.read_stb();
         self.live_state.standby = false;
         self.live_state.measuring = true;
         self.live_state.updated_at = Utc::now();
         Ok(())
     }
 
-    /// Waits for data-ready via IEEE-488 serial poll (`read_stb` != 0) on physical hardware,
-    /// then reads the next completed measurement line from the MIL 6010B and updates rolling stats.
+    /// Polls IEEE-488 serial-poll status (`read_stb`) until the MIL 6010B signals data ready
+    /// (`stb != 0`) or `deadline` expires.
+    fn wait_for_stb(
+        &mut self,
+        poll_interval: Duration,
+        deadline: std::time::Instant,
+    ) -> Option<u8> {
+        if self.is_simulated() {
+            return self.link.read_stb().ok();
+        }
+        loop {
+            match self.link.read_stb() {
+                Ok(stb) if stb != 0 => return Some(stb),
+                Ok(_) => {
+                    if std::time::Instant::now() >= deadline {
+                        return None;
+                    }
+                    std::thread::sleep(poll_interval);
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// Waits for and reads the next completed measurement-cycle ratio sample from the MIL 6010B
+    /// using IEEE-488 serial-poll (`read_stb`) handshaking, then updates rolling statistics.
     ///
-    /// Automatically skips informational report headers (`D<desc>`, `#<index>`) emitted before
-    /// ratio/resistance lines, and surfaces any `E<cmd><num>` bridge error immediately.
+    /// In measurement cycle mode the MIL 6010B emits:
+    /// - Initial startup/balance reports: `D<N> Measurements:` (STB 65), `R<val>` (STB 80),
+    ///   and `S<val>` (STB 81), which are automatically drained before the first cycle sample.
+    /// - Two messages per measurement cycle:
+    ///   1. `#<sample_num>` (STB 67, polled at 50 ms) identifying the bridge sample index.
+    ///   2. `&<ratio>` (STB 68, polled at 100 ms) containing the measured resistance ratio.
+    ///
+    /// Any `E<cmd><num>` bridge error or operator return-to-local (`A`) is surfaced immediately.
     pub fn read_next_sample(&mut self) -> Result<Mil6010bReading, Mil6010bError> {
-        let read_tmo = if self.is_simulated() {
+        let per_msg_tmo = if self.is_simulated() {
             Duration::from_secs(5)
         } else {
-            let rev_tmo = u64::from(self.live_state.config.reversal_time_secs) * 6 + 30;
-            self.io_timeout.max(Duration::from_secs(rev_tmo.max(60)))
+            let rev_tmo = u64::from(self.live_state.config.reversal_time_secs) * 8 + 45;
+            self.io_timeout.max(Duration::from_secs(rev_tmo.max(90)))
         };
-        if !self.is_simulated() {
-            let deadline = std::time::Instant::now() + read_tmo;
-            while std::time::Instant::now() < deadline {
-                match self.link.read_stb() {
-                    Ok(stb) if stb != 0 => break,
-                    Ok(_) => std::thread::sleep(Duration::from_millis(100)),
-                    Err(_) => break,
-                }
-            }
-        } else {
-            let _ = self.link.read_stb();
-        }
+        let mut pending_sample_index: Option<usize> = None;
+        let mut waiting_for_ratio_after_hash = false;
         let mut raw = String::new();
-        for _ in 0..5 {
-            raw = self.link.read_to_eoi(read_tmo)?;
+        let mut parsed_ratio: Option<f64> = None;
+
+        for _ in 0..32 {
+            let poll_interval = if waiting_for_ratio_after_hash {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_millis(50)
+            };
+            let deadline = std::time::Instant::now() + per_msg_tmo;
+            let _stb = self.wait_for_stb(poll_interval, deadline);
+
+            raw = self.link.read_to_eoi(per_msg_tmo)?;
             let trimmed = raw.trim();
-            if trimmed.starts_with('D') || trimmed.starts_with('#') {
+            if trimmed.is_empty() {
                 continue;
             }
-            break;
-        }
-        let raw_value = match parse_measurement_reply(&raw) {
-            Ok(v) => {
-                self.live_state.last_error = None;
-                v
-            }
-            Err(Mil6010bError::BridgeError(err)) => {
+            if let Some(err) = parse_error_reply(trimmed) {
                 self.live_state.last_error = Some(err.to_string());
                 self.live_state.status_summary = format!("Error: {} ({})", err.raw, err.name);
                 self.live_state.measuring = false;
                 self.live_state.standby = true;
                 return Err(Mil6010bError::BridgeError(err));
             }
-            Err(e) => {
-                self.live_state.last_error = Some(e.to_string());
-                return Err(e);
+            if trimmed == "A" {
+                self.live_state.measuring = false;
+                return Err(Mil6010bError::OperatorReturnedToLocal);
             }
-        };
+            // Skip startup header (`D...`, STB 65), status replies (`RSq`/`Rsq`), and initial
+            // auto-balance reports (`R...` STB 80, `S...` STB 81) that precede `&<ratio>` samples.
+            if trimmed.starts_with('D')
+                || trimmed.starts_with('R')
+                || trimmed.starts_with('S')
+                || parse_status_reply(trimmed).is_ok()
+            {
+                continue;
+            }
+            // First value of each measurement cycle (STB 67): `#<sample_number>`.
+            if let Some(rest) = trimmed.strip_prefix('#') {
+                if let Ok(idx) = rest.trim().parse::<usize>() {
+                    pending_sample_index = Some(idx);
+                } else if let Ok(idx_f) = rest.trim().parse::<f64>() {
+                    if idx_f.is_finite() && idx_f >= 1.0 {
+                        pending_sample_index = Some(idx_f.round() as usize);
+                    }
+                }
+                waiting_for_ratio_after_hash = true;
+                continue;
+            }
+            // Second value of each measurement cycle (STB 68): `&<ratio>` (or plain numeric fallback).
+            match parse_measurement_reply(trimmed) {
+                Ok(v) => {
+                    self.live_state.last_error = None;
+                    parsed_ratio = Some(v);
+                    break;
+                }
+                Err(Mil6010bError::BridgeError(err)) => {
+                    self.live_state.last_error = Some(err.to_string());
+                    self.live_state.status_summary = format!("Error: {} ({})", err.raw, err.name);
+                    self.live_state.measuring = false;
+                    self.live_state.standby = true;
+                    return Err(Mil6010bError::BridgeError(err));
+                }
+                Err(e) => {
+                    self.live_state.last_error = Some(e.to_string());
+                    return Err(e);
+                }
+            }
+        }
+
+        let raw_value = parsed_ratio.ok_or(Mil6010bError::StatusTimeout(32))?;
         let (ratio, rx_ohms, deviation_ppm) =
             compute_bridge_values(raw_value, &self.live_state.config);
         let (uncertainty_ppm, uncertainty_ohms) =
             compute_measurand_uncertainty(ratio, rx_ohms, self.live_state.config.rs_uncert_ppm);
         self.samples_ohms.push(rx_ohms);
+        let sample_index = pending_sample_index.unwrap_or(self.samples_ohms.len());
         let reading = Mil6010bReading {
             timestamp: Utc::now(),
-            sample_index: self.samples_ohms.len(),
+            sample_index,
             raw_reply: raw.trim().to_string(),
             raw_value,
             ratio,
@@ -1080,26 +1147,75 @@ mod tests {
         assert!(drv_err.live_state().standby);
         assert_eq!(*writes3.lock().unwrap(), vec!["Q", "Q", "Q"]);
 
-        // Case 4: configure() does not spam Q between I/T/A/B/M (only one Q check at end).
+        // Case 4: configure() verifies Q -> RSq after each I/T/A/B/M command.
         let writes4 = Arc::new(Mutex::new(Vec::new()));
         let mut drv_cfg = Mil6010bDriver::new(Box::new(ScriptedBridgeSession {
             ep: EndpointConfig::default_calibrator_visa(),
             writes: writes4.clone(),
-            replies: VecDeque::from(["RSq".to_string()]),
+            replies: VecDeque::from([
+                "RSq".to_string(),
+                "RSq".to_string(),
+                "RSq".to_string(),
+                "RSq".to_string(),
+                "RSq".to_string(),
+            ]),
         }));
         let cfg = Mil6010bConfig {
             ix_ma: 5.0,
             reversal_time_secs: 8,
             rs_ohms: 10.0,
-            rx_nominal_ohms: 10.0,
-            meas_count: 10,
-            stat_count: 10,
+            rx_nominal_ohms: 100.0,
+            meas_count: 50,
+            stat_count: 50,
             ..Default::default()
         };
         drv_cfg.configure(&cfg).unwrap();
         assert_eq!(
             *writes4.lock().unwrap(),
-            vec!["I5.000", "T8", "A10.000000", "B10.000000", "M10", "Q"]
+            vec![
+                "I5.000",
+                "Q",
+                "T8",
+                "Q",
+                "A10.000000",
+                "Q",
+                "B100.000000",
+                "Q",
+                "M50",
+                "Q"
+            ]
         );
+
+        // Case 5: read_next_sample() drains D/R/S startup reports and pairs `#<n>` (STB 67)
+        // with `&<ratio>` (STB 68) in measurement cycle mode.
+        let writes5 = Arc::new(Mutex::new(Vec::new()));
+        let mut drv_cycle = Mil6010bDriver::new(Box::new(ScriptedBridgeSession {
+            ep: EndpointConfig::default_calibrator_visa(),
+            writes: writes5,
+            replies: VecDeque::from([
+                "RSq".to_string(),
+                "RSq".to_string(),
+                "RSq".to_string(),
+                "RSq".to_string(),
+                "RSq".to_string(),
+                "D50 Measurements:".to_string(),
+                "R9.999392868672e+000".to_string(),
+                "S9.997865894118e-001".to_string(),
+                "#1".to_string(),
+                "&1.000270140862e+001".to_string(),
+                "#39".to_string(),
+                "&1.000269871511e+001".to_string(),
+            ]),
+        }));
+        drv_cycle.configure(&cfg).unwrap();
+        drv_cycle.start_measurement(50).unwrap();
+        let s1 = drv_cycle.read_next_sample().unwrap();
+        assert_eq!(s1.sample_index, 1);
+        assert!((s1.ratio - 10.002_701_408_62).abs() < 1e-10);
+        assert!((s1.rx_ohms - 100.027_014_086_2).abs() < 1e-9);
+        let s2 = drv_cycle.read_next_sample().unwrap();
+        assert_eq!(s2.sample_index, 39);
+        assert!((s2.ratio - 10.002_698_715_11).abs() < 1e-10);
+        assert!((s2.rx_ohms - 100.026_987_151_1).abs() < 1e-9);
     }
 }
