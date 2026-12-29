@@ -5457,11 +5457,7 @@ impl GpibSession for SimSession {
                     0x90
                 }
             } else if self.is_mil6010b() {
-                if b.mil6010b.measuring || !b.mil6010b.tx_queue.is_empty() {
-                    0x40
-                } else {
-                    0x00
-                }
+                b.mil6010b.stb_byte()
             } else if self.is_fluke5450a() {
                 b.fluke5450a.stb_byte()
             } else if self.is_datron() {
@@ -5522,6 +5518,8 @@ impl GpibSession for SimSession {
             } else if self.is_mil6010b() {
                 b.mil6010b.tx_queue.clear();
                 b.mil6010b.measuring = false;
+                b.mil6010b.sample_counter = 0;
+                b.mil6010b.pending_ratio = None;
             } else if self.is_fluke5450a() {
                 b.fluke5450a.clear_io();
             } else if self.is_datron() {
@@ -7412,6 +7410,8 @@ pub struct SimMil6010bState {
     pub rx_ohms: f64,
     pub meas_count: u32,
     pub stat_count: u32,
+    pub sample_counter: usize,
+    pub pending_ratio: Option<f64>,
     pub rng: SimRng,
     pub(crate) tx_queue: VecDeque<SimReply>,
 }
@@ -7427,8 +7427,25 @@ impl SimMil6010bState {
             rx_ohms: 100.0,
             meas_count: 10,
             stat_count: 10,
+            sample_counter: 0,
+            pending_ratio: None,
             rng: SimRng::new(seed),
             tx_queue: VecDeque::new(),
+        }
+    }
+
+    pub fn stb_byte(&self) -> u8 {
+        if !self.tx_queue.is_empty() {
+            return 65; // Header / queued reply ready
+        }
+        if self.measuring {
+            if self.pending_ratio.is_some() {
+                68 // `&<ratio>` ready
+            } else {
+                67 // `#<sample_num>` ready
+            }
+        } else {
+            0
         }
     }
 
@@ -7440,6 +7457,8 @@ impl SimMil6010bState {
         if up == "S" {
             self.standby = true;
             self.measuring = false;
+            self.sample_counter = 0;
+            self.pending_ratio = None;
             self.tx_queue.clear();
         } else if up == "L" {
             self.measuring = false;
@@ -7473,6 +7492,17 @@ impl SimMil6010bState {
             }
             self.standby = false;
             self.measuring = true;
+            self.sample_counter = 0;
+            self.pending_ratio = None;
+            let nominal_ratio = (self.rx_ohms / self.rs_ohms).max(1e-9);
+            self.tx_queue.push_back(SimReply::Message(format!(
+                "D{} Measurements:",
+                self.meas_count
+            )));
+            self.tx_queue
+                .push_back(SimReply::Message(format!("R{nominal_ratio:.12e}")));
+            self.tx_queue
+                .push_back(SimReply::Message("S9.997865894118e-001".to_string()));
         }
     }
 
@@ -7481,10 +7511,15 @@ impl SimMil6010bState {
             return Some(r);
         }
         if self.measuring {
+            if let Some(ratio) = self.pending_ratio.take() {
+                return Some(SimReply::Message(format!("&{ratio:.12e}")));
+            }
+            self.sample_counter += 1;
             let nominal_ratio = (self.rx_ohms / self.rs_ohms).max(1e-9);
             // Simulate realistic ~0.15 ppm bridge repeatability + +1.2 ppm offset
             let ratio = nominal_ratio * (1.0 + 1.2e-6 + self.rng.gauss(0.0, 1.5e-7));
-            return Some(SimReply::Message(format!("R{ratio:.9}")));
+            self.pending_ratio = Some(ratio);
+            return Some(SimReply::Message(format!("#{}", self.sample_counter)));
         }
         None
     }

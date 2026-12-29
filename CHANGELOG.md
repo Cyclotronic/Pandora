@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.8] - 2026-12-29
+
+### Fixed
+- **MIL 6010B DCC Bridge Measurement Cycle Protocol & Startup Timing (`pandora-instruments`, `pandora-transport`)**:
+  - Updated `Mil6010bDriver::read_next_sample` to follow the MIL 6010B two-value IEEE-488 measurement cycle protocol: drains startup header and initial balance reports (`D<N> Measurements:` on STB 65, `R<val>` on STB 80, and `S<val>` on STB 81) without misinterpreting them as measurement samples, captures the `#<sample_num>` index message on STB 67 (polled at 50 ms), then polls STB 68 (at 100 ms) and parses the paired `&<ratio>` measured ratio value.
+  - Updated `Mil6010bDriver::configure` and `start_measurement` settling delays to match verified hardware timing (2 s after `I` and `T`, 1 s after `A`, `B`, `M`, and `J`, with `read_stb` + `Q` verification after each configuration step).
+  - Updated `SimMil6010bState` in `pandora-transport` to emit realistic `D`/`R`/`S` startup reports and paired `#<n>` (STB 67) / `&<ratio>` (STB 68) measurement cycle responses.
+
 ## [0.8.7] - 2026-12-29
 
 ### Fixed
