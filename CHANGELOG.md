@@ -4,6 +4,27 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.9] - 2026-12-29
+
+### Added
+- **Per-Instrument Reference DMM Adjustments (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Reserved **Artifact Adjustment** strictly to the **HP 3458A** across adjustment mode cards, summaries, and setup panels.
+  - Added **Datron 1271 & 1281 Special Internal Calibration** (`ENBCAL SPECIAL` -> optional `CLRMEM SELF` -> optional `SRCE_CAL?` -> `*CAL?` -> `SELFCORR ON` -> `EXITCAL`) with standalone toolbar execution and integrated adjustment workflow support for both models.
+  - Added **Wavetek / Datron 4950 Multifunction Transfer Standard Characterization Adjustment & History Data Storage** (`Datron4950HistoryArchive` persisted at `<output_dir>/datron4950_history/history.json`), with per-range DCV/ACV/OHM/DCI/ACI characterization matrix, ambient temperature/RH logging, and an in-app stored history viewer.
+  - Added **Manual Per-Range Adjustment Matrices** (`DmmManualRangePoint` / `default_manual_range_points_for`) for **Fluke 8508A**, **Keithley 2001** (including optional **Keithley 1801 Nanovolt Preamp** 20 µV–200 mV ranges), **Keithley 2002**, **HP 34420A** (Ch1 & Ch2), **Keithley 2182 / 2182A** (Ch1 & Ch2), **Keithley 182** (DDC per-range), and **Siglent SDM3065X**, with HV interlock enforcement above 100 V and dry-run command previews.
+- **Draw.io-Style Block Diagram Overhaul (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added theme-contrasted signal wire coloring (`signal_role_theme_colors`) for Dark and Light GUI themes: **Force HI** (Red), **Force LO** (White on dark / Black on light), **Sense HI** (Yellow/Ochre), **Sense LO** (Green), **Guard** (Blue), **Earth/Ground** (alternating Orange + Green stripes), and **Interface Bus** (thin golden/blue lines).
+  - Replaced default orthogonal wire routing with **direct straight-line connections** when two endpoints are wired; dragging the middle of any wire creates/moves a **rounded-corner pivot waypoint** (persisted in `.drawio` XML `<Array as="points">` and resettable via wire right-click **Reset to Straight Line**).
+  - Added first-class **`Interface`** (communications transport backend) blocks (`InstrumentFamily::Interface` with VXI-11/LXI, Prologix LAN/USB, NI-VISA/GPIB, RS-232/Serial, and Simulation Bus drivers), auto-instantiated from **Bench Connection** endpoints and connected via thin golden/blue bus lines.
+  - Added a collapsible **draw.io-style Left IAL Library Pane** with search filter and categorized one-click addition of Interfaces, all 12 Interconnect cable types, Calibrators, Sources, Multimeters, Voltmeters, SMUs, Electrometers, Fixed Point Standards, and Manual Devices.
+  - Enforced **fixed, always-visible predefined terminal ports** on every instrument block directly from the IAL `DriverRegistry` (`predefined_terminals_for_footprint`).
+  - Promoted **Interconnects** to first-class dual-end canvas blocks (End A on left, End B on right) with selectable switching among all 12 registered cable types and add/remove controls in the Library, Inspector, and context menu.
+
+### Changed
+- **Generalized Bench Connection Workspace (`pandora-gui`)**:
+  - Replaced fixed instrument cards and removed the **Optional Configurations** collapsible drawer so all bench instruments (**Instrument A**, **Instrument B**, **Instrument C**, **Instrument D**, and any additional IAL instruments **Instrument E, F, ...**) sit on a single flat, footprint-indexed layer.
+  - Added a collapsible **Details** section per instrument (User Tag, Model/Driver selector, Transport Backend & settings, and inline simulator controls) and placed the **Test / Validate** button directly on the right side of every instrument row.
+
 ## [0.8.8] - 2026-12-29
 
 ### Fixed

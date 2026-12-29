@@ -173,6 +173,9 @@ impl BenchCoordinator {
                     interconnect_footprint_ids.push(fp.footprint_id.clone());
                     continue;
                 }
+                if fp.family == InstrumentFamily::Interface {
+                    continue;
+                }
                 match inst.instrument_type {
                     InstrumentType::Dut => {
                         if source_footprint_id.is_none() {

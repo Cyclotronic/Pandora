@@ -103,7 +103,10 @@ impl CalibrationSpecsPanel {
             .into_iter()
             .filter_map(|inst| {
                 let fp = app.block_diagram.inventory.get(&inst.footprint_id)?;
-                if fp.family == InstrumentFamily::Interconnect {
+                if matches!(
+                    fp.family,
+                    InstrumentFamily::Interconnect | InstrumentFamily::Interface
+                ) {
                     return None;
                 }
                 let label = BenchSetup::spec_selector_label(inst, &app.block_diagram.inventory);
@@ -693,7 +696,12 @@ mod tests {
                 app.block_diagram
                     .inventory
                     .get(&i.footprint_id)
-                    .is_some_and(|f| f.family != InstrumentFamily::Interconnect)
+                    .is_some_and(|f| {
+                        !matches!(
+                            f.family,
+                            InstrumentFamily::Interconnect | InstrumentFamily::Interface
+                        )
+                    })
             })
             .collect();
         assert_eq!(non_ic.len(), 1);

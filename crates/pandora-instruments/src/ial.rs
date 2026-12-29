@@ -114,10 +114,12 @@ pub enum InstrumentFamily {
     ManualDevice,
     /// Passive cable, lead set, harness, or adapter connecting terminals on the Block Diagram.
     Interconnect,
+    /// Communications transport backend instance (VXI-11, Prologix LAN/USB, NI-VISA/GPIB, Serial, Sim).
+    Interface,
 }
 
 impl InstrumentFamily {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Calibrator,
         Self::Source,
         Self::Smu,
@@ -127,6 +129,7 @@ impl InstrumentFamily {
         Self::FixedPointStandard,
         Self::ManualDevice,
         Self::Interconnect,
+        Self::Interface,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -140,6 +143,7 @@ impl InstrumentFamily {
             Self::FixedPointStandard => "Fixed Point Standard",
             Self::ManualDevice => "Manual Device",
             Self::Interconnect => "Interconnect",
+            Self::Interface => "Interface",
         }
     }
 
@@ -154,6 +158,7 @@ impl InstrumentFamily {
             Self::FixedPointStandard => "fixed_point_standard",
             Self::ManualDevice => "manual_device",
             Self::Interconnect => "interconnect",
+            Self::Interface => "interface",
         }
     }
 
@@ -168,6 +173,7 @@ impl InstrumentFamily {
             "fixed_point_standard" | "fixed_standard" | "artifact" => Ok(Self::FixedPointStandard),
             "manual_device" | "manual" => Ok(Self::ManualDevice),
             "interconnect" | "cable" | "lead" | "harness" => Ok(Self::Interconnect),
+            "interface" | "transport" | "gateway" | "bus" => Ok(Self::Interface),
             other => Err(format!("Unknown instrument family `{other}`")),
         }
     }
@@ -1504,6 +1510,97 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             terminals: vec![
                 TerminalSpec::new("END_A", "END A", Some(1000)),
                 TerminalSpec::new("END_B", "END B", Some(1000)),
+            ],
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        // Communications Transport Backend Interfaces
+        InstrumentDriverMeta {
+            driver_id: "interface_vxi11".into(),
+            manufacturer: "Interface".into(),
+            model: "VXI-11 / LXI LAN Gateway".into(),
+            family: InstrumentFamily::Interface,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![],
+            terminals: vec![
+                TerminalSpec::new("LAN", "LAN", None),
+                TerminalSpec::new("IEEE-488", "IEEE-488", None),
+            ],
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interface_prologix_lan".into(),
+            manufacturer: "Interface".into(),
+            model: "Prologix GPIB-ETHERNET".into(),
+            family: InstrumentFamily::Interface,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![],
+            terminals: vec![
+                TerminalSpec::new("LAN", "LAN", None),
+                TerminalSpec::new("IEEE-488", "IEEE-488", None),
+            ],
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interface_prologix_usb".into(),
+            manufacturer: "Interface".into(),
+            model: "Prologix GPIB-USB".into(),
+            family: InstrumentFamily::Interface,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![],
+            terminals: vec![
+                TerminalSpec::new("USB", "USB", None),
+                TerminalSpec::new("IEEE-488", "IEEE-488", None),
+            ],
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interface_visa_gpib".into(),
+            manufacturer: "Interface".into(),
+            model: "NI-VISA / GPIB Controller".into(),
+            family: InstrumentFamily::Interface,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![],
+            terminals: vec![
+                TerminalSpec::new("HOST", "HOST", None),
+                TerminalSpec::new("IEEE-488", "IEEE-488", None),
+            ],
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interface_serial".into(),
+            manufacturer: "Interface".into(),
+            model: "RS-232 / USB-Serial".into(),
+            family: InstrumentFamily::Interface,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![],
+            terminals: vec![
+                TerminalSpec::new("USB", "USB", None),
+                TerminalSpec::new("RS232", "RS-232", None),
+            ],
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "interface_simulation".into(),
+            manufacturer: "Interface".into(),
+            model: "Pandora Simulation Bus".into(),
+            family: InstrumentFamily::Interface,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![],
+            terminals: vec![
+                TerminalSpec::new("HOST", "HOST", None),
+                TerminalSpec::new("IEEE-488", "IEEE-488", None),
             ],
             spec_intervals: vec![],
             protection_envelope: InputProtectionEnvelope::default(),

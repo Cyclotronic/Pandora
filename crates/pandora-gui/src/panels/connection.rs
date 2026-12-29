@@ -101,7 +101,7 @@ enum EndpointCardAction {
 }
 
 impl ConnectionPanel {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     fn show_endpoint_card(
         ui: &mut egui::Ui,
         pal: &Palette,
@@ -191,49 +191,72 @@ impl ConnectionPanel {
             let inner = ui.vertical(|ui| {
             let is_enabled = enabled_opt.as_ref().map_or(true, |(flag, _)| **flag);
             let (badge, badge_fg, badge_bg) = if !is_enabled {
-                ("Disabled (5790A Mode)", pal.text_muted, pal.card_alt_bg)
+                ("Disabled", pal.text_muted, pal.card_alt_bg)
             } else {
                 match &connected_badge {
                     Some(lbl) => (lbl.as_str(), Color32::WHITE, pal.good),
                     None => ("Not Polled", pal.text_muted, pal.card_alt_bg),
                 }
             };
-            let width = |text: &str, size: f32| {
-                ui.painter()
-                    .layout_no_wrap(
-                        text.to_string(),
-                        egui::FontId::proportional(size),
-                        pal.text_muted,
-                    )
-                    .size()
-                    .x
-            };
-            let beside = width(title, 16.5) + width(badge, 12.0) + 24.0 <= ui.available_width();
-            if beside {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                    draw_pill(ui, badge, badge_fg, badge_bg);
-                    ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                        ui.label(RichText::new(title).size(16.5).strong());
-                        ui.label(RichText::new(subtitle).size(12.5).color(pal.text_muted));
-                    });
+            // Generalized top instrument row: Title/Subtitle on left, Test / Validate + Status pill on right.
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(title).size(15.5).strong());
+                    ui.label(RichText::new(subtitle).size(12.0).color(pal.text_muted));
                 });
-            } else {
-                draw_pill(ui, badge, badge_fg, badge_bg);
-                ui.label(RichText::new(title).size(16.5).strong());
-                ui.label(RichText::new(subtitle).size(12.5).color(pal.text_muted));
-            }
-
-            header_extra(ui);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if is_enabled {
+                        let test_lbl = if validation_pending {
+                            "Validating..."
+                        } else {
+                            "Test / Validate"
+                        };
+                        if ui
+                            .add_enabled(
+                                !validation_pending,
+                                egui::Button::new(RichText::new(test_lbl).size(12.2).strong()),
+                            )
+                            .on_hover_text(
+                                "Non-disruptive ReadOnly probe: verifies link health, model ID, serial number, and last calibration date without enabling outputs or altering calibration state.",
+                            )
+                            .clicked()
+                        {
+                            *card_action = Some(EndpointCardAction::Validate {
+                                identify_display: false,
+                            });
+                        }
+                    }
+                    draw_pill(ui, badge, badge_fg, badge_bg);
+                });
+            });
 
             if let Some((flag, toggle_lbl)) = enabled_opt {
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 if ui
-                    .checkbox(flag, RichText::new(toggle_lbl).size(13.0).strong())
+                    .checkbox(flag, RichText::new(toggle_lbl).size(12.8).strong())
                     .changed()
                 {
                     meta_changed = true;
                 }
             }
+
+            if !is_enabled {
+                return;
+            }
+
+            ui.add_space(4.0);
+            let backend_summary = BACKEND_CHOICES[form.backend_idx.min(6)].0;
+            let tag_summary = if user_tag.trim().is_empty() {
+                "No Tag".to_string()
+            } else {
+                user_tag.trim().to_string()
+            };
+            let details_hdr = format!("Details  •  {tag_summary}  •  {backend_summary}");
+            egui::CollapsingHeader::new(RichText::new(details_hdr).size(12.5).strong())
+                .id_salt(format!("{id_prefix}_details_collapse"))
+                .default_open(id_prefix == "cal" || id_prefix == "dmm")
+                .show(ui, |ui| {
+            header_extra(ui);
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -247,18 +270,6 @@ impl ConnectionPanel {
                     meta_changed = true;
                 }
             });
-
-            if !is_enabled {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(
-                        "Reference DMM disabled — Fluke 5790A AC/DC Transfer Mode active (DCV >= 600 µV, ACV, ACI; OHM / OHM 2W unavailable).",
-                    )
-                    .size(12.0)
-                    .color(pal.text_muted),
-                );
-                return;
-            }
 
             ui.add_space(8.0);
             ui.label(RichText::new("Transport Backend").strong());
@@ -693,32 +704,12 @@ impl ConnectionPanel {
                 }
             }
 
-            // Non-disruptive Test / Validate Configuration & Front-Panel Display Label controls
-            ui.add_space(10.0);
+            // Front-Panel Display Label controls inside collapsible Details section
+            ui.add_space(8.0);
             ui.separator();
             ui.add_space(6.0);
             let caps = probe_kind.capabilities();
             ui.horizontal_wrapped(|ui| {
-                let test_lbl = if validation_pending {
-                    "Validating..."
-                } else {
-                    "Test / Validate"
-                };
-                if ui
-                    .add_enabled(
-                        !validation_pending,
-                        egui::Button::new(RichText::new(test_lbl).size(12.2).strong()),
-                    )
-                    .on_hover_text(
-                        "Non-disruptive ReadOnly probe: verifies link health, model ID, serial number, and last calibration date without enabling outputs or altering calibration state.",
-                    )
-                    .clicked()
-                {
-                    *card_action = Some(EndpointCardAction::Validate {
-                        identify_display: false,
-                    });
-                }
-
                 if caps.supports_display_text {
                     let has_tag = !user_tag.trim().is_empty();
                     if ui
@@ -809,6 +800,7 @@ impl ConnectionPanel {
             }
 
             footer_extra(ui);
+                }); // end collapsible Details section
             });
             natural_h = inner.response.rect.height();
             if min_content_h > natural_h {
@@ -877,8 +869,8 @@ impl ConnectionPanel {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.label(RichText::new("Connect the Bench").size(28.0).strong());
-                ui.label("Select the required Source Calibrator and Reference Multimeter, then verify their connections.");
-                ui.add_space(12.0);
+                ui.label("Generalized bench instrument list (indexed by Footprint ID). Expand any instrument for User Tag & Transport Backend details, or click Test / Validate on the right.");
+                ui.add_space(10.0);
                 let cal_badge = app.calibrator_state.as_ref().map(|s| {
                     if matches!(
                         s.state_certainty,
@@ -946,79 +938,113 @@ impl ConnectionPanel {
                     .ctx()
                     .data(|d| d.get_temp::<f32>(primary_pair_h_id))
                     .unwrap_or(0.0);
-                let mut left_card_h = 0.0_f32;
                 let mut right_card_h = 0.0_f32;
                 let show_active_cal_picker = app.flavor == AppFlavor::Calibration;
                 let cur_cal_family = app.config.calibrator_family;
 
-                ui.columns(2, |cols| {
-                    let (cal_changed, cal_h) = Self::show_endpoint_card_with_extras(
-                        &mut cols[0],
-                        pal,
-                        "cal",
-                        "Source",
-                        cal_sub,
-                        cal_visa_hint,
-                        cal_badge,
-                        None,
-                        &mut app.config.user_tags.calibrator,
-                        "e.g. Lab Calibrator #1 / Asset ID",
-                        &mut app.config.keep_display_name.calibrator,
-                        cal_probe_kind,
-                        cal_val_res.as_ref(),
-                        cal_val_pending,
-                        &mut cal_action,
-                        &mut app.cal_ep_form,
-                        &app.discovered_visa,
-                        InlineSimSection::Calibrator { is_datron },
-                        &mut app.config.calibrator_family,
-                        &mut app.sim_knobs,
-                        &mut app.config.auto_confirm_gates_in_sim,
-                        &mut sim_knobs_dirty,
-                        prev_pair_h,
-                        |ui| {
-                            if show_active_cal_picker {
-                                ui.add_space(6.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    draw_pill(ui, "ACTIVE CALIBRATOR", Color32::WHITE, pal.accent);
-                                    let mut selected_fam = cur_cal_family;
-                                    crate::theme::combo_box("conn_active_calibrator_sel")
-                                        .selected_text(selected_fam.label())
-                                        .width(230.0)
-                                        .show_ui(ui, |ui| {
-                                            for fam in [
-                                                CalibratorFamily::Fluke5700A,
-                                                CalibratorFamily::Fluke5720A,
-                                                CalibratorFamily::Fluke5730A,
-                                                CalibratorFamily::Fluke5450A,
-                                                CalibratorFamily::Datron4708,
-                                                CalibratorFamily::Datron4808,
-                                            ] {
-                                                ui.selectable_value(
-                                                    &mut selected_fam,
-                                                    fam,
-                                                    fam.label(),
-                                                );
-                                            }
-                                        });
-                                    if selected_fam != cur_cal_family {
-                                        switch_cal_to = Some(selected_fam);
-                                    }
-                                });
-                                ui.label(
-                                    RichText::new(
-                                        "Per-model GPIB endpoints, options, and custom test points are stored independently. Switching disarms write-gates and never probes hardware until you click Connect / Validate.",
-                                    )
-                                    .size(11.4)
-                                    .color(pal.text_muted),
-                                );
-                            }
-                        },
-                        |_| {},
-                    );
-                    meta_changed |= cal_changed;
-                    left_card_h = cal_h;
-                    cols[1].vertical(|ui| {
+                // Generalized Footprint-Indexed Instrument Rows (Instrument A, Instrument B, ...)
+                // All bench instruments live on the same flat layer (no Optional Configurations drawer).
+                let cal_fp_id = match app.config.calibrator_family {
+                    CalibratorFamily::Fluke5700A => "FP_CAL_5700A_A",
+                    CalibratorFamily::Fluke5700Aep => "FP_CAL_5700AEP_A",
+                    CalibratorFamily::Fluke5720A => "FP_CAL_5720A_A",
+                    CalibratorFamily::Fluke5730A => "FP_CAL_5730A_A",
+                    CalibratorFamily::Datron4808 => "FP_CAL_4808_A",
+                    CalibratorFamily::Datron4708 => "FP_CAL_4708_A",
+                    CalibratorFamily::Fluke5450A => "FP_CAL_5450A_A",
+                };
+                let dmm_fp_id = match app.config.primary_dmm {
+                    pandora_core::PrimaryReferenceDmm::Hp3458A => "FP_DMM_3458A_A",
+                    pandora_core::PrimaryReferenceDmm::Datron1281 => "FP_DMM_1281_A",
+                    pandora_core::PrimaryReferenceDmm::Datron1271 => "FP_DMM_1271_A",
+                    pandora_core::PrimaryReferenceDmm::Datron4950 => "FP_DMM_4950_A",
+                    pandora_core::PrimaryReferenceDmm::Fluke8508a => "FP_DMM_8508A_A",
+                    pandora_core::PrimaryReferenceDmm::Keithley2001 => "FP_DMM_2001_A",
+                    pandora_core::PrimaryReferenceDmm::Keithley2002 => "FP_DMM_2002_A",
+                    pandora_core::PrimaryReferenceDmm::Hp34420a => "FP_NVM_34420A_A",
+                    pandora_core::PrimaryReferenceDmm::Keithley182 => "FP_NVM_182_A",
+                    pandora_core::PrimaryReferenceDmm::Keithley2182 => "FP_NVM_2182A_A",
+                    pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => "FP_DMM_SDM3065X_A",
+                };
+                let inst_a_title = format!(
+                    "Instrument A  •  {}  [{}]",
+                    app.config.calibrator_family.label(),
+                    cal_fp_id
+                );
+                let inst_b_title = format!(
+                    "Instrument B  •  {}  [{}]",
+                    app.config.primary_dmm.label(),
+                    dmm_fp_id
+                );
+
+                let (cal_changed, cal_h) = Self::show_endpoint_card_with_extras(
+                    ui,
+                    pal,
+                    "cal",
+                    &inst_a_title,
+                    cal_sub,
+                    cal_visa_hint,
+                    cal_badge,
+                    None,
+                    &mut app.config.user_tags.calibrator,
+                    "e.g. Lab Calibrator #1 / Asset ID",
+                    &mut app.config.keep_display_name.calibrator,
+                    cal_probe_kind,
+                    cal_val_res.as_ref(),
+                    cal_val_pending,
+                    &mut cal_action,
+                    &mut app.cal_ep_form,
+                    &app.discovered_visa,
+                    InlineSimSection::Calibrator { is_datron },
+                    &mut app.config.calibrator_family,
+                    &mut app.sim_knobs,
+                    &mut app.config.auto_confirm_gates_in_sim,
+                    &mut sim_knobs_dirty,
+                    0.0,
+                    |ui| {
+                        if show_active_cal_picker {
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                draw_pill(ui, "ACTIVE CALIBRATOR", Color32::WHITE, pal.accent);
+                                let mut selected_fam = cur_cal_family;
+                                crate::theme::combo_box("conn_active_calibrator_sel")
+                                    .selected_text(selected_fam.label())
+                                    .width(230.0)
+                                    .show_ui(ui, |ui| {
+                                        for fam in [
+                                            CalibratorFamily::Fluke5700A,
+                                            CalibratorFamily::Fluke5720A,
+                                            CalibratorFamily::Fluke5730A,
+                                            CalibratorFamily::Fluke5450A,
+                                            CalibratorFamily::Datron4708,
+                                            CalibratorFamily::Datron4808,
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut selected_fam,
+                                                fam,
+                                                fam.label(),
+                                            );
+                                        }
+                                    });
+                                if selected_fam != cur_cal_family {
+                                    switch_cal_to = Some(selected_fam);
+                                }
+                            });
+                            ui.label(
+                                RichText::new(
+                                    "Per-model GPIB endpoints, options, and custom test points are stored independently. Switching disarms write-gates and never probes hardware until you click Test / Validate.",
+                                )
+                                .size(11.4)
+                                .color(pal.text_muted),
+                            );
+                        }
+                    },
+                    |_| {},
+                );
+                meta_changed |= cal_changed;
+                let left_card_h = cal_h;
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
                         let is_1271 = app.config.primary_dmm
                             == pandora_core::PrimaryReferenceDmm::Datron1271;
                         let is_1281 = app.config.primary_dmm
@@ -1080,7 +1106,7 @@ impl ConnectionPanel {
                             ui,
                             pal,
                             "dmm",
-                            "Multimeter",
+                            &inst_b_title,
                             if is_1271 {
                                 "Datron / Wavetek 1271 (IEEE-488.2 • High-Res ACV & Front/Rear)"
                             } else if is_1281 {
@@ -1176,7 +1202,7 @@ impl ConnectionPanel {
                             &mut app.sim_knobs,
                             &mut app.config.auto_confirm_gates_in_sim,
                             &mut sim_knobs_dirty,
-                            prev_pair_h,
+                            0.0,
                             |ui| {
                                 ui.add_space(6.0);
                                 ui.horizontal_wrapped(|ui| {
@@ -1278,9 +1304,7 @@ impl ConnectionPanel {
                             }
                         }
                     });
-                });
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(primary_pair_h_id, left_card_h.max(right_card_h)));
+                let _ = (prev_pair_h, left_card_h, right_card_h, primary_pair_h_id);
                 if let Some(fam) = switch_cal_to {
                     app.switch_calibrator_family(fam);
                 }
@@ -1401,253 +1425,239 @@ impl ConnectionPanel {
                     });
                 }
 
-                ui.add_space(10.0);
+                ui.add_space(8.0);
 
-                // 2. Chevron Collapsible Optional Configurations
-                let mut active_opt_tags = Vec::new();
-                if app.meter_5790a_enabled
-                    || app.config.use_5790a_for_acv
-                    || app.config.use_5790a_for_aci
-                {
-                    active_opt_tags.push("5790A Enabled");
-                }
-                if app.config.mil6010b_enabled {
-                    active_opt_tags.push("MIL 6010B Enabled");
-                }
-                let opt_header = if active_opt_tags.is_empty() {
-                    "Optional Configurations".to_string()
-                } else {
-                    format!(
-                        "Optional Configurations  [{}]",
-                        active_opt_tags.join(" • ")
-                    )
-                };
-
-                egui::CollapsingHeader::new(RichText::new(opt_header).size(14.5).strong())
-                    .id_salt("conn_optional_configs_drawer")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        ui.add_space(6.0);
-                        card_frame(pal).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .checkbox(
-                                        &mut app.meter_5790a_enabled,
-                                        RichText::new(
-                                            "Fluke 5790A / 5790B AC Measurement Standard (Optional / Alternate ACV & ACI)",
-                                        )
-                                        .size(15.0)
-                                        .strong(),
-                                    )
-                                    .changed()
-                                {
-                                    meta_changed = true;
-                                    if !app.meter_5790a_enabled {
-                                        app.config.use_5790a_for_acv = false;
-                                        app.config.use_5790a_for_aci = false;
-                                        app.active_meter_bezel_5790a = false;
-                                    }
-                                }
-                                if app.meter_5790a_enabled
-                                    || app.config.use_5790a_for_acv
-                                    || app.config.use_5790a_for_aci
-                                {
-                                    ui.add_space(8.0);
-                                    ui.label(RichText::new("Model:").strong());
-                                    crate::theme::combo_box("conn_5790_model_sel")
-                                        .selected_text(app.config.fluke_5790_model.display_name())
-                                        .width(120.0)
-                                        .show_ui(ui, |ui| {
-                                            for m in pandora_instruments::Fluke5790Model::ALL {
-                                                if ui
-                                                    .selectable_value(
-                                                        &mut app.config.fluke_5790_model,
-                                                        m,
-                                                        m.display_name(),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    meta_changed = true;
-                                                }
-                                            }
-                                        });
-                                }
-                            });
-                            ui.label(
-                                RichText::new(
-                                    "Enable when a physical or simulated Fluke 5790A or 5790B is attached on the bus (auto-detected from *IDN? on connect). Left unchecked, Pandora skips connecting to 5790A.",
-                                )
-                                .size(12.2)
-                                .color(pal.text_muted),
-                            );
-                        });
-                        if app.meter_5790a_enabled
-                            || app.config.use_5790a_for_acv
-                            || app.config.use_5790a_for_aci
-                        {
-                            ui.add_space(6.0);
-                            let m5790a_badge = app.meter_5790a_state.as_ref().map(|s| {
-                                if matches!(
-                                    s.state_certainty,
-                                    pandora_instruments::HardwareStateCertainty::Unknown { .. }
-                                ) {
-                                    "State Unknown".to_string()
-                                } else {
-                                    format!("Connected • SN {}", s.serial)
-                                }
-                            });
-                            let mut dummy_sim_dirty = false;
-                            let mut m5790_action: Option<EndpointCardAction> = None;
-                            let m5790_val_res = app.validation_results.get("dmm_5790a").cloned();
-                            let m5790_val_pending = app.validation_pending.contains("dmm_5790a");
-                            meta_changed |= Self::show_endpoint_card(
-                                ui,
-                                pal,
-                                "dmm_5790a",
-                                "Fluke 5790A / 5790B AC Measurement Standard",
-                                "Fluke 5790A / 5790B AC/DC Transfer Standard (Alternate ACV, ACI, & DCV >= 600 µV)",
-                                "e.g. GPIB0::6::INSTR",
-                                m5790a_badge,
-                                None,
-                                &mut app.config.user_tags.meter_5790a,
-                                "e.g. Lab 5790A AC Standard",
-                                &mut app.config.keep_display_name.meter_5790a,
-                                pandora_instruments::InstrumentProbeKind::Fluke5790A,
-                                m5790_val_res.as_ref(),
-                                m5790_val_pending,
-                                &mut m5790_action,
-                                &mut app.meter_5790a_form,
-                                &app.discovered_visa,
-                                InlineSimSection::Meter5790A,
-                                &mut app.config.calibrator_family,
-                                &mut app.sim_knobs,
-                                &mut app.config.auto_confirm_gates_in_sim,
-                                &mut dummy_sim_dirty,
-                            );
-                            if let Some(act) = m5790_action {
-                                app.validation_pending.insert("dmm_5790a".to_string());
-                                let ep = app.meter_5790a_form.to_endpoint();
-                                let tmo = app.config.io_timeout_secs.clamp(2, 30);
-                                match act {
-                                    EndpointCardAction::Validate { identify_display } => {
-                                        let lbl = identify_display
-                                            .then(|| app.config.user_tags.meter_5790a.clone())
-                                            .filter(|s| !s.trim().is_empty());
-                                        let _ = app.channels.cmd_tx.send(
-                                            EngineCommand::ValidateInstrument {
-                                                target_key: "dmm_5790a".to_string(),
-                                                kind: pandora_instruments::InstrumentProbeKind::Fluke5790A,
-                                                endpoint: ep,
-                                                display_label: lbl,
-                                                timeout_secs: tmo,
-                                            },
-                                        );
-                                    }
-                                    EndpointCardAction::RestoreDisplay => {
-                                        let _ = app.channels.cmd_tx.send(
-                                            EngineCommand::RestoreInstrumentDisplay {
-                                                target_key: "dmm_5790a".to_string(),
-                                                kind: pandora_instruments::InstrumentProbeKind::Fluke5790A,
-                                                endpoint: ep,
-                                                timeout_secs: tmo,
-                                            },
-                                        );
-                                    }
-                                }
-                            }
-                        }
-
-                        ui.add_space(8.0);
-                        card_frame(pal).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .checkbox(
-                                        &mut app.config.mil6010b_enabled,
-                                        RichText::new(
-                                            "MIL 6010B Direct Current Comparator (DCC) Resistance Bridge (Optional / Alternate 4W Resistance OHM-DCC)",
-                                        )
-                                        .size(15.0)
-                                        .strong(),
-                                    )
-                                    .changed()
-                                {
-                                    meta_changed = true;
-                                    if app.config.mil6010b_enabled {
-                                        pandora_core::protocol::backfill_ohm_dcc_points(
-                                            &mut app.config.custom_points,
-                                            is_datron,
-                                        );
-                                    } else {
-                                        app.fn_ohm_dcc = false;
-                                        app.config.use_mil6010b_for_ohms = false;
-                                        app.active_meter_bezel_mil6010b = false;
-                                    }
-                                }
-                            });
-                            ui.label(
-                                RichText::new(
-                                    "Enable when a physical or simulated Measurements International Model 6010B DCC bridge is attached on the bus (default GPIB PAD 15). Bridge parameters appear in Setup and settings -> Reference Measurement & Bus Timing, and OHM-DCC test points (1 Ω – 19 kΩ, no short) are exposed in the Test Points table.",
-                                )
-                                .size(12.2)
-                                .color(pal.text_muted),
-                            );
-                        });
-                        if app.config.mil6010b_enabled {
-                            ui.add_space(6.0);
-                            card_frame(pal).show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new("MIL 6010B DCC Bridge Connection (Default GPIB PAD 15)")
-                                            .size(14.5)
-                                            .strong(),
-                                    );
-                                    if app.mil6010b_state.connected {
-                                        draw_pill(ui, "CONNECTED", Color32::WHITE, pal.good);
+                // Instrument C — Fluke 5790A / 5790B AC Measurement Standard (flat same-layer row)
+                let m5790a_badge = app.meter_5790a_state.as_ref().map(|s| {
+                    if matches!(
+                        s.state_certainty,
+                        pandora_instruments::HardwareStateCertainty::Unknown { .. }
+                    ) {
+                        "State Unknown".to_string()
+                    } else {
+                        format!("Connected • SN {}", s.serial)
+                    }
+                });
+                let mut dummy_sim_dirty = false;
+                let mut m5790_action: Option<EndpointCardAction> = None;
+                let m5790_val_res = app.validation_results.get("dmm_5790a").cloned();
+                let m5790_val_pending = app.validation_pending.contains("dmm_5790a");
+                let inst_c_title = format!(
+                    "Instrument C  •  {}  [FP_DMM_5790A_A]",
+                    app.config.fluke_5790_model.display_name()
+                );
+                let prev_5790_en = app.meter_5790a_enabled;
+                let (m5790_changed, _) = Self::show_endpoint_card_with_extras(
+                    ui,
+                    pal,
+                    "dmm_5790a",
+                    &inst_c_title,
+                    "Fluke 5790A / 5790B AC/DC Transfer Standard (Alternate ACV, ACI, & DCV >= 600 µV)",
+                    "e.g. GPIB0::6::INSTR",
+                    m5790a_badge,
+                    Some((
+                        &mut app.meter_5790a_enabled,
+                        "Enable Fluke 5790A / 5790B AC Measurement Standard",
+                    )),
+                    &mut app.config.user_tags.meter_5790a,
+                    "e.g. Lab 5790A AC Standard",
+                    &mut app.config.keep_display_name.meter_5790a,
+                    pandora_instruments::InstrumentProbeKind::Fluke5790A,
+                    m5790_val_res.as_ref(),
+                    m5790_val_pending,
+                    &mut m5790_action,
+                    &mut app.meter_5790a_form,
+                    &app.discovered_visa,
+                    InlineSimSection::Meter5790A,
+                    &mut app.config.calibrator_family,
+                    &mut app.sim_knobs,
+                    &mut app.config.auto_confirm_gates_in_sim,
+                    &mut dummy_sim_dirty,
+                    0.0,
+                    |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("5790 Model:").strong().size(12.2));
+                            crate::theme::combo_box("conn_5790_model_sel")
+                                .selected_text(app.config.fluke_5790_model.display_name())
+                                .width(120.0)
+                                .show_ui(ui, |ui| {
+                                    for m in pandora_instruments::Fluke5790Model::ALL {
+                                        if ui
+                                            .selectable_value(
+                                                &mut app.config.fluke_5790_model,
+                                                m,
+                                                m.display_name(),
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
                                     }
                                 });
-                                ui.add_space(6.0);
+                        });
+                    },
+                    |_| {},
+                );
+                meta_changed |= m5790_changed;
+                if prev_5790_en && !app.meter_5790a_enabled {
+                    app.config.use_5790a_for_acv = false;
+                    app.config.use_5790a_for_aci = false;
+                    app.active_meter_bezel_5790a = false;
+                }
+                if let Some(act) = m5790_action {
+                    app.validation_pending.insert("dmm_5790a".to_string());
+                    let ep = app.meter_5790a_form.to_endpoint();
+                    let tmo = app.config.io_timeout_secs.clamp(2, 30);
+                    match act {
+                        EndpointCardAction::Validate { identify_display } => {
+                            let lbl = identify_display
+                                .then(|| app.config.user_tags.meter_5790a.clone())
+                                .filter(|s| !s.trim().is_empty());
+                            let _ = app.channels.cmd_tx.send(EngineCommand::ValidateInstrument {
+                                target_key: "dmm_5790a".to_string(),
+                                kind: pandora_instruments::InstrumentProbeKind::Fluke5790A,
+                                endpoint: ep,
+                                display_label: lbl,
+                                timeout_secs: tmo,
+                            });
+                        }
+                        EndpointCardAction::RestoreDisplay => {
+                            let _ = app.channels.cmd_tx.send(
+                                EngineCommand::RestoreInstrumentDisplay {
+                                    target_key: "dmm_5790a".to_string(),
+                                    kind: pandora_instruments::InstrumentProbeKind::Fluke5790A,
+                                    endpoint: ep,
+                                    timeout_secs: tmo,
+                                },
+                            );
+                        }
+                    }
+                }
 
-                                let backends = [
-                                    "VISA (NI/Keysight)",
-                                    "Prologix Ethernet",
-                                    "Prologix USB",
-                                    "VXI-11 LAN (E5810A)",
-                                    "Simulated (MIL 6010B)",
-                                    "LXI Raw TCP",
-                                    "LXI VXI-11",
-                                ];
-                                let idx = app.mil6010b_ep_form.backend_idx.min(backends.len() - 1);
-                                egui::ComboBox::from_id_salt("conn_mil6010b_backend_combo")
-                                    .selected_text(backends[idx])
-                                    .width(220.0)
-                                    .show_ui(ui, |ui| {
-                                        for (i, label) in backends.iter().enumerate() {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut app.mil6010b_ep_form.backend_idx,
-                                                    i,
-                                                    *label,
-                                                )
-                                                .changed()
-                                            {
-                                                meta_changed = true;
-                                                if i == 4 {
-                                                    app.mil6010b_ep_form.sim_profile =
-                                                        "mil6010b".to_string();
-                                                    app.mil6010b_ep_form.sim_pad =
-                                                        pandora_instruments::MIL6010B_DEFAULT_GPIB_PAD;
-                                                }
+                ui.add_space(8.0);
+
+                // Instrument D — MIL 6010B DCC Resistance Bridge (flat same-layer row with right-side Test/Validate & collapsible Details)
+                card_frame(pal).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(
+                                    "Instrument D  •  MIL 6010B DCC Bridge  [FP_BRG_6010B_A]",
+                                )
+                                .size(15.5)
+                                .strong(),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Measurements International Model 6010B Direct Current Comparator Resistance Bridge (OHM-DCC, default PAD 15)",
+                                )
+                                .size(12.0)
+                                .color(pal.text_muted),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if app.config.mil6010b_enabled
+                                && ui
+                                    .add_enabled(
+                                        !app.mil6010b_running,
+                                        egui::Button::new(
+                                            RichText::new("Test / Validate").size(12.2).strong(),
+                                        ),
+                                    )
+                                    .on_hover_text("Query MIL 6010B bridge status (Q)")
+                                    .clicked()
+                            {
+                                let ep = app.mil6010b_ep_form.to_endpoint();
+                                app.config.mil6010b_endpoint = Some(ep.clone());
+                                let _ = app.channels.cmd_tx.send(
+                                    EngineCommand::QueryMil6010bStatus { endpoint: ep },
+                                );
+                            }
+                            if !app.config.mil6010b_enabled {
+                                draw_pill(ui, "Disabled", pal.text_muted, pal.card_alt_bg);
+                            } else if app.mil6010b_state.connected {
+                                draw_pill(ui, "Connected", Color32::WHITE, pal.good);
+                            } else {
+                                draw_pill(ui, "Not Polled", pal.text_muted, pal.card_alt_bg);
+                            }
+                        });
+                    });
+
+                    ui.add_space(4.0);
+                    if ui
+                        .checkbox(
+                            &mut app.config.mil6010b_enabled,
+                            RichText::new("Enable MIL 6010B DCC Resistance Bridge")
+                                .size(12.8)
+                                .strong(),
+                        )
+                        .changed()
+                    {
+                        meta_changed = true;
+                        if app.config.mil6010b_enabled {
+                            pandora_core::protocol::backfill_ohm_dcc_points(
+                                &mut app.config.custom_points,
+                                is_datron,
+                            );
+                        } else {
+                            app.fn_ohm_dcc = false;
+                            app.config.use_mil6010b_for_ohms = false;
+                            app.active_meter_bezel_mil6010b = false;
+                        }
+                    }
+
+                    if app.config.mil6010b_enabled {
+                        ui.add_space(4.0);
+                        let backends = [
+                            "VISA (NI/Keysight)",
+                            "Prologix Ethernet",
+                            "Prologix USB",
+                            "VXI-11 LAN (E5810A)",
+                            "Simulated (MIL 6010B)",
+                            "LXI Raw TCP",
+                            "LXI VXI-11",
+                        ];
+                        let idx = app.mil6010b_ep_form.backend_idx.min(backends.len() - 1);
+                        egui::CollapsingHeader::new(
+                            RichText::new(format!(
+                                "Details  •  MIL 6010B  •  {}",
+                                backends[idx]
+                            ))
+                            .size(12.5)
+                            .strong(),
+                        )
+                        .id_salt("conn_mil6010b_details_collapse")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            egui::ComboBox::from_id_salt("conn_mil6010b_backend_combo")
+                                .selected_text(backends[idx])
+                                .width(220.0)
+                                .show_ui(ui, |ui| {
+                                    for (i, label) in backends.iter().enumerate() {
+                                        if ui
+                                            .selectable_value(
+                                                &mut app.mil6010b_ep_form.backend_idx,
+                                                i,
+                                                *label,
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                            if i == 4 {
+                                                app.mil6010b_ep_form.sim_profile =
+                                                    "mil6010b".to_string();
+                                                app.mil6010b_ep_form.sim_pad =
+                                                    pandora_instruments::MIL6010B_DEFAULT_GPIB_PAD;
                                             }
                                         }
-                                    });
-                                ui.add_space(6.0);
+                                    }
+                                });
+                            ui.add_space(6.0);
 
-                                egui::Grid::new("conn_mil6010b_ep_grid")
-                                    .num_columns(2)
-                                    .spacing([10.0, 6.0])
+                            egui::Grid::new("conn_mil6010b_ep_grid")
+                                .num_columns(2)
+                                .spacing([10.0, 6.0])
                                     .show(ui, |ui| match app.mil6010b_ep_form.backend_idx {
                                         0 => {
                                             ui.label("VISA Resource:");
@@ -1872,10 +1882,104 @@ impl ConnectionPanel {
                                         RichText::new(msg).size(11.8).color(pal.text_muted),
                                     );
                                 }
-                            });
+                        }); // end MIL 6010B collapsible Details
+                    }
+                });
+
+                // Additional IAL Instruments (Instrument E, F, ...) added via Block Diagram Library
+                let extra_fps: Vec<(pandora_instruments::FootprintId, pandora_instruments::InstrumentFootprint, pandora_instruments::InstrumentType, bool)> = app
+                    .block_diagram
+                    .bench_setup
+                    .instances
+                    .iter()
+                    .filter(|inst| {
+                        let id = inst.footprint_id.as_str();
+                        id != cal_fp_id
+                            && id != dmm_fp_id
+                            && id != "FP_DMM_5790A_A"
+                            && id != "FP_BRG_6010B_A"
+                    })
+                    .filter_map(|inst| {
+                        let fp = app.block_diagram.inventory.get(&inst.footprint_id)?;
+                        if matches!(
+                            fp.family,
+                            pandora_instruments::InstrumentFamily::Interconnect
+                                | pandora_instruments::InstrumentFamily::Interface
+                        ) {
+                            return None;
                         }
-                        let _ = is_datron;
+                        Some((
+                            inst.footprint_id.clone(),
+                            fp.clone(),
+                            inst.instrument_type,
+                            inst.enabled,
+                        ))
+                    })
+                    .collect();
+
+                for (extra_idx, (fp_id, fp, role, enabled)) in extra_fps.into_iter().enumerate() {
+                    let letter = (b'E' + (extra_idx as u8).min(21)) as char;
+                    ui.add_space(8.0);
+                    card_frame(pal).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Instrument {letter}  •  {}  [{}]",
+                                        fp.display_tag, fp_id
+                                    ))
+                                    .size(15.5)
+                                    .strong(),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} • {} • Driver: {}",
+                                        role.label(),
+                                        fp.family.label(),
+                                        fp.driver_id
+                                    ))
+                                    .size(12.0)
+                                    .color(pal.text_muted),
+                                );
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                draw_pill(
+                                    ui,
+                                    if enabled { "Active (IAL)" } else { "Disabled" },
+                                    if enabled { Color32::WHITE } else { pal.text_muted },
+                                    if enabled { pal.accent } else { pal.card_alt_bg },
+                                );
+                            });
+                        });
+                        egui::CollapsingHeader::new(
+                            RichText::new(format!("Details  •  {}  •  {}", fp.model, fp.driver_id))
+                                .size(12.5)
+                                .strong(),
+                        )
+                        .id_salt(("conn_extra_ial_details", fp_id.as_str()))
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Footprint ID: {}  •  Serial: {}",
+                                    fp_id,
+                                    if fp.serial_number.is_empty() {
+                                        "(unassigned)"
+                                    } else {
+                                        &fp.serial_number
+                                    }
+                                ))
+                                .size(12.0)
+                                .color(pal.text_secondary),
+                            );
+                            if ui.small_button("Edit in Block Diagram ->").clicked() {
+                                app.block_diagram.selected_footprint = Some(fp_id);
+                                app.active_workspace = WorkspaceTab::BlockDiagram;
+                            }
+                        });
                     });
+                }
 
                 if app.cal_ep_form != cal_form_before {
                     if let Some(ref mut cs) = app.calibrator_state {

@@ -357,4 +357,39 @@ impl Datron1281Driver {
     ) -> Result<Datron1281CalStepResult, Datron1281Error> {
         self.run_external_cal_point(setup_cmd, Some(certified_value))
     }
+
+    /// Executes the Datron 1281 **Special Internal** calibration procedure:
+    /// `ENBCAL SPECIAL[,<pass>]` -> optional `CLRMEM SELF` -> optional `SRCE_CAL?` -> `*CAL?` ->
+    /// optional `SELFCORR ON` -> `EXITCAL ["<date>"]`.
+    ///
+    /// Always re-locks calibration via `EXITCAL` on error paths as well.
+    pub fn run_special_internal_cal(
+        &mut self,
+        passnumber: &str,
+        clear_selfcal_memory: bool,
+        run_source_cal: bool,
+        enable_selfcorr_after: bool,
+        date_stamp: Option<&str>,
+    ) -> Result<Datron1281CalStepResult, Datron1281Error> {
+        self.enable_calibration(Datron1281CalScope::Special, passnumber)?;
+        let res = (|| -> Result<Datron1281CalStepResult, Datron1281Error> {
+            if clear_selfcal_memory {
+                self.clear_selfcal_memory()?;
+            }
+            if run_source_cal {
+                let _ = self.run_source_cal()?;
+            }
+            let sc = self.run_selfcal()?;
+            if enable_selfcorr_after {
+                self.set_selfcorr(true)?;
+            }
+            Ok(sc)
+        })();
+        let exit_res = self.exit_calibration(if res.is_ok() { date_stamp } else { None });
+        match (res, exit_res) {
+            (Ok(step), Ok(())) => Ok(step),
+            (Err(e), _) => Err(e),
+            (Ok(_), Err(e)) => Err(e),
+        }
+    }
 }

@@ -441,35 +441,19 @@ impl SequencerPanel {
     ) -> &'static str {
         if mode == OperationMode::ArtifactAdjustment3458A {
             return match dmm {
-                pandora_core::PrimaryReferenceDmm::Hp3458A => "ADJUST 3458A • CAL 0 / 10V / 10K",
-                pandora_core::PrimaryReferenceDmm::Datron1281 => {
-                    "ADJUST 1281 • ZERO / 10V / OHMS / *CAL?"
-                }
-                pandora_core::PrimaryReferenceDmm::Datron1271 => {
-                    "ADJUST 1271 • ZERO / 10V / OHMS / *CAL?"
-                }
-                pandora_core::PrimaryReferenceDmm::Fluke8508a => {
-                    "ADJUST 8508A • ZERO / 10V / OHMS / *CAL?"
-                }
-                pandora_core::PrimaryReferenceDmm::Datron4950 => "ADJUST 4950 • ZERO / 10V / OHMS",
-                pandora_core::PrimaryReferenceDmm::Keithley2002 => {
-                    "ADJUST 2002 • :CAL:PROT DC / AC"
-                }
+                pandora_core::PrimaryReferenceDmm::Hp3458A => "ADJUST 3458A • ARTIFACT CAL",
+                pandora_core::PrimaryReferenceDmm::Datron1281 => "ADJUST 1281 • SPECIAL INTERNAL",
+                pandora_core::PrimaryReferenceDmm::Datron1271 => "ADJUST 1271 • SPECIAL INTERNAL",
+                pandora_core::PrimaryReferenceDmm::Datron4950 => "ADJUST 4950 • CHAR & HISTORY",
+                pandora_core::PrimaryReferenceDmm::Fluke8508a => "ADJUST 8508A • PER-RANGE",
+                pandora_core::PrimaryReferenceDmm::Keithley2002 => "ADJUST 2002 • PER-RANGE",
                 pandora_core::PrimaryReferenceDmm::Keithley2001 => {
-                    "ADJUST 2001 • :CAL:PROT DC / AC"
+                    "ADJUST 2001 (+1801) • PER-RANGE"
                 }
-                pandora_core::PrimaryReferenceDmm::Keithley2182 => {
-                    "ADJUST 2182A • :CAL:PROT ZERO / DCV"
-                }
-                pandora_core::PrimaryReferenceDmm::Keithley182 => {
-                    "ADJUST 182 • DDC C0X / C1X / L0X"
-                }
-                pandora_core::PrimaryReferenceDmm::Hp34420a => {
-                    "ADJUST 34420A • CAL:VAL ZERO / DCV / OHM"
-                }
-                pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => {
-                    "ADJUST SDM3065X • CAL:VAL DCV / OHM / DCI"
-                }
+                pandora_core::PrimaryReferenceDmm::Keithley2182 => "ADJUST 2182A • PER-RANGE",
+                pandora_core::PrimaryReferenceDmm::Keithley182 => "ADJUST 182 • PER-RANGE DDC",
+                pandora_core::PrimaryReferenceDmm::Hp34420a => "ADJUST 34420A • PER-RANGE",
+                pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => "ADJUST SDM3065X • PER-RANGE",
             };
         }
         if !is_datron {
@@ -506,11 +490,37 @@ impl SequencerPanel {
     ) -> &'static str {
         if mode == OperationMode::ArtifactAdjustment3458A {
             return match dmm {
-                pandora_core::PrimaryReferenceDmm::Hp3458A => "Artifact adjustment for 3458A",
+                pandora_core::PrimaryReferenceDmm::Hp3458A => "Artifact Adjustment for HP 3458A",
                 pandora_core::PrimaryReferenceDmm::Datron1281 => {
-                    "External & Selfcal Adjustment for Datron 1281"
+                    "Special Internal & External Cal for Datron 1281"
                 }
-                _ => "Reference DMM Adjustment",
+                pandora_core::PrimaryReferenceDmm::Datron1271 => {
+                    "Special Internal & External Cal for Datron 1271"
+                }
+                pandora_core::PrimaryReferenceDmm::Datron4950 => {
+                    "Characterization & History Cal for Datron 4950"
+                }
+                pandora_core::PrimaryReferenceDmm::Fluke8508a => {
+                    "Manual Per-Range Adjustment for Fluke 8508A"
+                }
+                pandora_core::PrimaryReferenceDmm::Keithley2001 => {
+                    "Manual Per-Range Adjustment for Keithley 2001 (+1801)"
+                }
+                pandora_core::PrimaryReferenceDmm::Keithley2002 => {
+                    "Manual Per-Range Adjustment for Keithley 2002"
+                }
+                pandora_core::PrimaryReferenceDmm::Hp34420a => {
+                    "Manual Per-Range Adjustment for HP 34420A"
+                }
+                pandora_core::PrimaryReferenceDmm::Keithley2182 => {
+                    "Manual Per-Range Adjustment for Keithley 2182 / 2182A"
+                }
+                pandora_core::PrimaryReferenceDmm::Keithley182 => {
+                    "Manual Per-Range Adjustment for Keithley 182"
+                }
+                pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => {
+                    "Manual Per-Range Adjustment for Siglent SDM3065X"
+                }
             };
         }
         if !is_datron {
@@ -533,11 +543,15 @@ impl SequencerPanel {
         if mode == OperationMode::ArtifactAdjustment3458A {
             return match dmm {
                 pandora_core::PrimaryReferenceDmm::Hp3458A => mode.summary(),
-                pandora_core::PrimaryReferenceDmm::Datron1281 => {
-                    "Datron 1281 Service Manual adjustment: captures pre-adjustment snapshot, verifies rear CAL ENABLE key & ENBCAL passnumber, runs guided 4-wire ZERO?, 10 V DC, 10 kΩ (plus optional decade Ohms / ACV / DCI / ACI) external standards, internal Selfcal (*CAL?), SELFCORR ON, and re-locks ENBCAL OFF."
+                pandora_core::PrimaryReferenceDmm::Datron1281
+                | pandora_core::PrimaryReferenceDmm::Datron1271 => {
+                    "Datron 1271/1281 Special Internal & External calibration: supports ENBCAL SPECIAL (optional CLRMEM SELF -> SRCE_CAL? -> *CAL?), guided external per-range standards, SELFCORR ON, and EXITCAL commit."
+                }
+                pandora_core::PrimaryReferenceDmm::Datron4950 => {
+                    "Wavetek / Datron 4950 Multifunction Transfer Standard Characterization Adjustment: runs *CAL?, guided per-range primary standard characterization, EXITCAL commit, and persistent History Data Storage."
                 }
                 _ => {
-                    "Automated external DMM adjustment is currently supported for HP 3458A and Datron 1281. Select either meter in 1. Bench Connection."
+                    "Guided manual per-range adjustment for the active Reference DMM: captures pre-adjustment backup, unlocks calibration NVM, steps through each enabled range with operator gates, and commits/re-locks NVM."
                 }
             };
         }
@@ -6055,25 +6069,53 @@ impl SequencerPanel {
                         card_frame(pal).show(&mut cols[cols_n - 1], |ui| {
                             ui.set_width(ui.available_width());
                             match app.config.primary_dmm {
-                                pandora_core::PrimaryReferenceDmm::Datron1281 => {
+                                pandora_core::PrimaryReferenceDmm::Datron1281
+                                | pandora_core::PrimaryReferenceDmm::Datron1271 => {
+                                    let is_1271 = app.config.primary_dmm
+                                        == pandora_core::PrimaryReferenceDmm::Datron1271;
+                                    let model_lbl = if is_1271 {
+                                        "Datron 1271"
+                                    } else {
+                                        "Datron 1281"
+                                    };
                                     ui.label(
-                                        RichText::new(
-                                            "Datron 1281 Adjustment Setup (Service Manual)",
-                                        )
+                                        RichText::new(format!(
+                                            "{model_lbl} Special Internal & External Calibration"
+                                        ))
                                         .size(16.0)
                                         .strong(),
                                     );
                                     ui.label(
                                         RichText::new(
-                                            "Requires rear-panel CAL ENABLE key = ENABLE (passnumber optional unless LOCK NUM_ON). Supports Calibrator-Driven (57xx/4808) & Semi-Manual modes, full per-function/per-range matrix, SRCE_CAL?, *CAL?, and quoted EXITCAL.",
+                                            "Requires rear-panel CAL ENABLE key = ENABLE (passnumber optional unless LOCK NUM_ON). Supports Special Internal (ENBCAL SPECIAL -> SRCE_CAL? -> *CAL?), Calibrator-Driven & Semi-Manual per-range external calibration, and quoted EXITCAL.",
                                         )
                                         .size(12.2)
                                         .color(pal.text_muted),
                                     );
                                     ui.add_space(6.0);
 
-                                    // Standalone Selfcal & SELFCORR toolbar (accessible directly here too)
+                                    // Standalone Special Internal, Selfcal & SELFCORR toolbar
                                     ui.horizontal_wrapped(|ui| {
+                                        let sp_btn = egui::Button::new(
+                                            RichText::new("Run Special Internal Cal (ENBCAL SPECIAL)")
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(pal.hv_danger);
+                                        if ui.add(sp_btn).clicked() {
+                                            app.sync_config_from_forms();
+                                            let d = &app.config.artifact_datron1281;
+                                            let _ = app.channels.cmd_tx.send(
+                                                EngineCommand::RunDatronSpecialInternalCal {
+                                                    config: Box::new(app.config.clone()),
+                                                    passnumber: d.passnumber.clone(),
+                                                    clear_selfcal_memory: d.clear_selfcal_memory,
+                                                    run_source_cal: d.run_source_cal,
+                                                    enable_selfcorr_after: d.enable_selfcorr_after,
+                                                    date_stamp: d.cal_due_date_stamp.clone(),
+                                                },
+                                            );
+                                        }
                                         let sc_btn = egui::Button::new(
                                             RichText::new("Run Standalone Selfcal (*CAL?)")
                                                 .strong()
@@ -6602,6 +6644,10 @@ impl SequencerPanel {
 
                                     ui.add_space(6.0);
                                     ui.checkbox(
+                                        &mut d1281.run_special_internal,
+                                        "Include Special Internal Calibration (ENBCAL SPECIAL -> optional CLRMEM/SRCE_CAL? -> *CAL?)",
+                                    );
+                                    ui.checkbox(
                                         &mut d1281.clear_selfcal_memory,
                                         "Clear Selfcal Memory (CLRMEM SELF — explicit opt-in before SRCE_CAL?)",
                                     );
@@ -6745,57 +6791,222 @@ impl SequencerPanel {
                                             ui.end_row();
                                         });
                                 }
-                                other => {
-                                    let is_nvm = matches!(
-                                        other,
-                                        pandora_core::PrimaryReferenceDmm::Keithley2182
-                                            | pandora_core::PrimaryReferenceDmm::Keithley182
+                                pandora_core::PrimaryReferenceDmm::Datron4950 => {
+                                    ui.label(
+                                        RichText::new(
+                                            "Wavetek / Datron 4950 Characterization Adjustment & History",
+                                        )
+                                        .size(16.0)
+                                        .strong(),
                                     );
+                                    ui.label(
+                                        RichText::new(
+                                            "Multifunction Transfer Standard characterization workflow (ENBCAL / *CAL? / per-range CAL? / EXITCAL) with persistent History Data Storage.",
+                                        )
+                                        .size(12.2)
+                                        .color(pal.text_muted),
+                                    );
+                                    ui.add_space(6.0);
+
+                                    let c4950 = &mut app.config.artifact_datron4950;
+                                    egui::Grid::new("adj_4950_meta_grid")
+                                        .num_columns(2)
+                                        .spacing([10.0, 6.0])
+                                        .show(ui, |ui| {
+                                            ui.label("ENBCAL Passnumber:");
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut c4950.passnumber)
+                                                    .hint_text("Optional (0..999999)")
+                                                    .desired_width(180.0),
+                                            );
+                                            ui.end_row();
+                                            ui.label("EXITCAL Date Stamp (8 char):");
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut c4950.cal_due_date_stamp,
+                                                )
+                                                .hint_text("e.g. 122927")
+                                                .desired_width(140.0),
+                                            );
+                                            ui.end_row();
+                                            ui.label("Characterization Note:");
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut c4950.operator_note)
+                                                    .hint_text("e.g. Primary 10V / 10k transfer char")
+                                                    .desired_width(220.0),
+                                            );
+                                            ui.end_row();
+                                            ui.label("Ambient Temp / RH:");
+                                            ui.horizontal(|ui| {
+                                                ui.add(
+                                                    egui::DragValue::new(&mut c4950.ambient_temp_c)
+                                                        .speed(0.1)
+                                                        .range(10.0..=40.0)
+                                                        .fixed_decimals(1)
+                                                        .suffix(" °C"),
+                                                );
+                                                ui.add(
+                                                    egui::DragValue::new(&mut c4950.ambient_rh_pct)
+                                                        .speed(0.5)
+                                                        .range(5.0..=90.0)
+                                                        .fixed_decimals(1)
+                                                        .suffix(" %RH"),
+                                                );
+                                            });
+                                            ui.end_row();
+                                        });
+
+                                    ui.add_space(6.0);
+                                    ui.checkbox(
+                                        &mut c4950.run_selfcal_before,
+                                        "Run Pre-Characterization Selfcal (*CAL?)",
+                                    );
+                                    ui.checkbox(
+                                        &mut c4950.run_zero_front,
+                                        "Front 4-Wire Low-Thermal Short Zero Characterization",
+                                    );
+
+                                    egui::CollapsingHeader::new(format!(
+                                        "Characterization Range Matrix ({} / {} enabled)",
+                                        c4950.char_points.iter().filter(|p| p.enabled).count(),
+                                        c4950.char_points.len()
+                                    ))
+                                    .id_salt("adj_4950_char_matrix")
+                                    .default_open(true)
+                                    .show(ui, |ui| {
+                                        egui::Grid::new("adj_4950_char_pts_grid")
+                                            .num_columns(3)
+                                            .spacing([10.0, 4.0])
+                                            .show(ui, |ui| {
+                                                for pt in &mut c4950.char_points {
+                                                    let suffix = match pt.function.as_str() {
+                                                        "OHM" => " Ω",
+                                                        "DCI" | "ACI" => " A",
+                                                        _ => " V",
+                                                    };
+                                                    ui.checkbox(
+                                                        &mut pt.enabled,
+                                                        format!("{} {}", pt.function, pt.range_label),
+                                                    );
+                                                    ui.add_enabled(
+                                                        pt.enabled,
+                                                        egui::DragValue::new(&mut pt.exact_ref)
+                                                            .speed((pt.range_si * 1e-5).max(1e-7))
+                                                            .fixed_decimals(6)
+                                                            .suffix(suffix),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&pt.cal_cmd_hint)
+                                                            .size(11.0)
+                                                            .color(pal.text_muted),
+                                                    );
+                                                    ui.end_row();
+                                                }
+                                            });
+                                    });
+
+                                    ui.add_space(6.0);
+                                    ui.checkbox(
+                                        &mut c4950.run_selfcal_after,
+                                        "Run Post-Characterization Selfcal (*CAL?)",
+                                    );
+                                    ui.checkbox(
+                                        &mut c4950.enable_selfcorr_after,
+                                        "Enable Selfcal Corrections (SELFCORR ON) & EXITCAL",
+                                    );
+                                    ui.checkbox(
+                                        &mut c4950.store_history_record,
+                                        "Persist Characterization History Data (<output_dir>/datron4950_history/history.json)",
+                                    );
+
+                                    let hist_path = pandora_instruments::datron4950::Datron4950HistoryArchive::default_path(
+                                        &app.config.output_dir,
+                                    );
+                                    let hist_entries = pandora_instruments::datron4950::Datron4950HistoryArchive::load(
+                                        &hist_path,
+                                    )
+                                    .map(|a| a.entries)
+                                    .unwrap_or_default();
+                                    egui::CollapsingHeader::new(format!(
+                                        "Stored 4950 Characterization History ({} records)",
+                                        hist_entries.len()
+                                    ))
+                                    .id_salt("adj_4950_hist_view")
+                                    .default_open(false)
+                                    .show(ui, |ui| {
+                                        if hist_entries.is_empty() {
+                                            ui.label(
+                                                RichText::new("No 4950 characterization history records saved yet.")
+                                                    .size(11.8)
+                                                    .color(pal.text_muted),
+                                            );
+                                        } else {
+                                            for entry in hist_entries.iter().rev().take(8) {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} • SN {} • {} pts • {}",
+                                                        entry.timestamp_utc.format("%Y-%m-%d %H:%M UTC"),
+                                                        entry.serial_number,
+                                                        entry.points.len(),
+                                                        if entry.operator_note.is_empty() {
+                                                            "(no note)"
+                                                        } else {
+                                                            &entry.operator_note
+                                                        }
+                                                    ))
+                                                    .size(11.8),
+                                                );
+                                            }
+                                        }
+                                    });
+                                }
+                                other => {
                                     let supports_self_cal = matches!(
                                         other,
-                                        pandora_core::PrimaryReferenceDmm::Datron1271
-                                            | pandora_core::PrimaryReferenceDmm::Fluke8508a
+                                        pandora_core::PrimaryReferenceDmm::Fluke8508a
                                             | pandora_core::PrimaryReferenceDmm::Keithley2002
                                             | pandora_core::PrimaryReferenceDmm::Keithley2001
                                     );
-                                    let supports_current_ac = !is_nvm
-                                        && other != pandora_core::PrimaryReferenceDmm::Hp34420a;
 
                                     let (proto_note, sec_hint) = match other {
-                                        pandora_core::PrimaryReferenceDmm::Datron1271
-                                        | pandora_core::PrimaryReferenceDmm::Fluke8508a
-                                        | pandora_core::PrimaryReferenceDmm::Datron4950 => (
-                                            "IEEE-488.2 ENBCAL / *CAL? / CAL? / EXITCAL workflow (requires rear-panel CAL ENABLE switch = ENABLE).",
+                                        pandora_core::PrimaryReferenceDmm::Fluke8508a => (
+                                            "IEEE-488.2 ENBCAL / *CAL? / per-range CAL? / EXITCAL workflow (requires rear-panel CAL ENABLE = ENABLE).",
                                             "Optional ENBCAL passnumber (0..999999)",
                                         ),
-                                        pandora_core::PrimaryReferenceDmm::Keithley2002
-                                        | pandora_core::PrimaryReferenceDmm::Keithley2001 => (
-                                            "SCPI :CAL:PROT:INIT / :CAL:PROT:AC / :CAL:PROT:DC:STEPn / :CAL:PROT:SAVE / :CAL:PROT:LOCK (requires front-panel CAL switch unlocked).",
+                                        pandora_core::PrimaryReferenceDmm::Keithley2002 => (
+                                            "SCPI :CAL:PROT:INIT / :CAL:PROT:AC / per-range :CAL:PROT:DC:STEPn / :CAL:PROT:SAVE / :CAL:PROT:LOCK.",
+                                            "Not required (hardware CAL switch)",
+                                        ),
+                                        pandora_core::PrimaryReferenceDmm::Keithley2001 => (
+                                            "SCPI :CAL:PROT:INIT / :CAL:PROT:AC / per-range :CAL:PROT:DC:STEPn (+ optional 1801 preamp) / :CAL:PROT:SAVE.",
                                             "Not required (hardware CAL switch)",
                                         ),
                                         pandora_core::PrimaryReferenceDmm::Keithley2182 => (
-                                            "SCPI :CAL:PROT:CODE / :CAL:PROT:INIT / :CAL:PROT:DC:STEPn / :CAL:PROT:SAVE / :CAL:PROT:LOCK.",
+                                            "SCPI :CAL:PROT:CODE / :CAL:PROT:INIT / per-range Ch1 & Ch2 :CAL:PROT:DC:STEPn / :CAL:PROT:SAVE.",
                                             "Default: KI002182",
                                         ),
                                         pandora_core::PrimaryReferenceDmm::Keithley182 => (
-                                            "DDC C0X (Zero) / C1X (Gain) / L0X (Store NVM) workflow (requires front-panel CAL switch unlocked).",
+                                            "DDC per-range R1X..R5X + C0X (Zero) / C1X (Gain) / L0X (Store NVM) workflow (front-panel CAL switch).",
                                             "Not required (hardware CAL switch)",
                                         ),
                                         pandora_core::PrimaryReferenceDmm::Hp34420a => (
-                                            "SCPI CAL:SEC:STAT OFF / CAL:VAL / CAL? / CAL:STR / CAL:SEC:STAT ON.",
+                                            "SCPI CAL:SEC:STAT OFF / per-range CONF + CAL:VAL / CAL? / CAL:STR / CAL:SEC:STAT ON.",
                                             "Default: HP034420",
                                         ),
                                         pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => (
-                                            "SCPI CAL:SEC:STAT OFF / CAL:VAL / CAL? / CAL:STR / CAL:SEC:STAT ON.",
+                                            "SCPI CAL:SEC:STAT OFF / per-range CONF + CAL:VAL / CAL? / CAL:STR / CAL:SEC:STAT ON.",
                                             "Default: SDM3065X",
                                         ),
                                         _ => ("", ""),
                                     };
 
                                     ui.label(
-                                        RichText::new(format!("{} Adjustment Setup", other.label()))
-                                            .size(16.0)
-                                            .strong(),
+                                        RichText::new(format!(
+                                            "{} Manual Per-Range Adjustment",
+                                            other.label()
+                                        ))
+                                        .size(16.0)
+                                        .strong(),
                                     );
                                     ui.label(
                                         RichText::new(proto_note)
@@ -6805,6 +7016,8 @@ impl SequencerPanel {
                                     ui.add_space(6.0);
 
                                     let g = &mut app.config.artifact_dmm;
+                                    g.ensure_ranges_for(other);
+
                                     egui::Grid::new("adj_generic_dmm_sec_grid")
                                         .num_columns(2)
                                         .spacing([10.0, 6.0])
@@ -6833,6 +7046,21 @@ impl SequencerPanel {
                                         });
 
                                     ui.add_space(6.0);
+                                    if other == pandora_core::PrimaryReferenceDmm::Keithley2001
+                                        && ui
+                                            .checkbox(
+                                                &mut g.keithley_1801_preamp_enabled,
+                                                "Include Keithley 1801 Nanovolt Preamp Ranges (20 µV – 200 mV)",
+                                            )
+                                            .changed()
+                                    {
+                                        g.per_range_points =
+                                            pandora_core::default_manual_range_points_for(
+                                                other,
+                                                g.keithley_1801_preamp_enabled,
+                                            );
+                                        g.per_range_dmm_owner = Some(other);
+                                    }
                                     if supports_self_cal {
                                         let self_lbl = match other {
                                             pandora_core::PrimaryReferenceDmm::Keithley2002
@@ -6849,68 +7077,71 @@ impl SequencerPanel {
                                     );
 
                                     ui.add_space(6.0);
-                                    egui::Grid::new("adj_generic_dmm_pts_grid")
-                                        .num_columns(3)
-                                        .spacing([10.0, 6.0])
-                                        .show(ui, |ui| {
-                                            ui.checkbox(&mut g.run_dcv_gain, "DCV Reference:");
-                                            ui.add_enabled(
-                                                g.run_dcv_gain,
-                                                egui::DragValue::new(&mut g.exact_dcv_ref)
-                                                    .speed(1e-6)
-                                                    .range(0.001..=1000.0)
-                                                    .fixed_decimals(7)
-                                                    .suffix(" V"),
-                                            );
-                                            ui.label("Certified DCV standard");
-                                            ui.end_row();
-
-                                            if !is_nvm {
-                                                ui.checkbox(&mut g.run_ohm_gain, "4W OHM Reference:");
-                                                ui.add_enabled(
-                                                    g.run_ohm_gain,
-                                                    egui::DragValue::new(&mut g.exact_ohm_ref)
-                                                        .speed(1e-3)
-                                                        .range(1.0..=1e8)
-                                                        .fixed_decimals(4)
-                                                        .suffix(" Ω"),
-                                                );
-                                                ui.label("Certified 4-wire resistor");
-                                                ui.end_row();
+                                    let enabled_n =
+                                        g.per_range_points.iter().filter(|p| p.enabled).count();
+                                    let total_n = g.per_range_points.len();
+                                    egui::CollapsingHeader::new(format!(
+                                        "Manual Per-Range Adjustment Matrix ({enabled_n} / {total_n} selected)"
+                                    ))
+                                    .id_salt(("adj_generic_per_range_matrix", other as usize))
+                                    .default_open(true)
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            if ui.small_button("Select All").clicked() {
+                                                for p in &mut g.per_range_points {
+                                                    p.enabled = true;
+                                                }
                                             }
-
-                                            if supports_current_ac {
-                                                ui.checkbox(&mut g.run_dci_gain, "DCI Reference:");
-                                                ui.add_enabled(
-                                                    g.run_dci_gain,
-                                                    egui::DragValue::new(&mut g.exact_dci_ref)
-                                                        .speed(1e-6)
-                                                        .range(1e-5..=2.0)
-                                                        .fixed_decimals(6)
-                                                        .suffix(" A"),
-                                                );
-                                                ui.label("Certified DC current");
-                                                ui.end_row();
-
-                                                ui.checkbox(&mut g.run_acv_gain, "ACV Reference:");
-                                                ui.add_enabled(
-                                                    g.run_acv_gain,
-                                                    egui::DragValue::new(&mut g.exact_acv_ref)
-                                                        .speed(1e-4)
-                                                        .range(0.01..=1000.0)
-                                                        .fixed_decimals(5)
-                                                        .suffix(" V"),
-                                                );
-                                                ui.add_enabled(
-                                                    g.run_acv_gain,
-                                                    egui::DragValue::new(&mut g.acv_freq_hz)
-                                                        .speed(10.0)
-                                                        .range(10.0..=100_000.0)
-                                                        .suffix(" Hz"),
-                                                );
-                                                ui.end_row();
+                                            if ui.small_button("Clear All").clicked() {
+                                                for p in &mut g.per_range_points {
+                                                    p.enabled = false;
+                                                }
+                                            }
+                                            if ui.small_button("Reset Defaults").clicked() {
+                                                g.per_range_points =
+                                                    pandora_core::default_manual_range_points_for(
+                                                        other,
+                                                        g.keithley_1801_preamp_enabled,
+                                                    );
+                                                g.per_range_dmm_owner = Some(other);
                                             }
                                         });
+                                        ui.add_space(4.0);
+                                        egui::Grid::new("adj_generic_dmm_pts_grid")
+                                            .num_columns(3)
+                                            .spacing([10.0, 4.0])
+                                            .show(ui, |ui| {
+                                                for pt in &mut g.per_range_points {
+                                                    let suffix = match pt.function.as_str() {
+                                                        "OHM" => " Ω",
+                                                        "DCI" | "ACI" => " A",
+                                                        _ => " V",
+                                                    };
+                                                    let lbl = if pt.requires_hv {
+                                                        format!(
+                                                            "{} {} [HV]",
+                                                            pt.function, pt.range_label
+                                                        )
+                                                    } else {
+                                                        format!("{} {}", pt.function, pt.range_label)
+                                                    };
+                                                    ui.checkbox(&mut pt.enabled, lbl);
+                                                    ui.add_enabled(
+                                                        pt.enabled,
+                                                        egui::DragValue::new(&mut pt.exact_ref)
+                                                            .speed((pt.range_si * 1e-5).max(1e-7))
+                                                            .fixed_decimals(7)
+                                                            .suffix(suffix),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&pt.cal_cmd_hint)
+                                                            .size(11.0)
+                                                            .color(pal.text_muted),
+                                                    );
+                                                    ui.end_row();
+                                                }
+                                            });
+                                    });
 
                                     ui.add_space(6.0);
                                     ui.checkbox(

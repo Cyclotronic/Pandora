@@ -15,14 +15,15 @@ use eframe::egui::{
 };
 use pandora_core::{
     default_layout_for_bench, describe_wiring_group, export_drawio_xml,
-    help_anchor_for_wiring_group, import_drawio_xml, synthesize_netlist_for_wiring_group,
-    terminals_for_footprint, CableHarnessMode, CalibratorFamily, ConnectionNetlist, EngineCommand,
-    GateCalibrator, GateDecision, NetlistDiff, NetlistEdge, NetlistNodeLayout, OperatorGate,
-    PrimaryReferenceDmm, SignalRole, TerminalRef, WiringGroup,
+    help_anchor_for_wiring_group, import_drawio_xml, predefined_terminals_for_footprint,
+    synthesize_netlist_for_wiring_group, CableHarnessMode, CalibratorFamily, ConnectionNetlist,
+    EngineCommand, GateCalibrator, GateDecision, NetlistDiff, NetlistEdge, NetlistNodeLayout,
+    OperatorGate, PrimaryReferenceDmm, SignalRole, TerminalRef, WiringGroup,
 };
 use pandora_instruments::{
-    BenchSetup, FootprintId, FootprintInventory, InstrumentFamily, InstrumentFootprint,
-    InstrumentInstance, InstrumentType, InterconnectMetadata,
+    BenchSetup, DriverRegistry, FootprintId, FootprintInventory, InstrumentDriver,
+    InstrumentDriverMeta, InstrumentFamily, InstrumentFootprint, InstrumentInstance,
+    InstrumentType, InterconnectMetadata,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -106,7 +107,17 @@ pub fn infer_signal_role(from_term: &str, to_term: &str) -> SignalRole {
     let f = from_term.to_ascii_uppercase();
     let t = to_term.to_ascii_uppercase();
     let any = |k: &str| f.contains(k) || t.contains(k);
-    if any("WB") || any("RF") || any("COAX") || any("N_TYPE") {
+    if any("IEEE-488") || any("GPIB") || any("LAN") || any("RS232") || any("USB") || any("HOST") {
+        SignalRole::InterfaceBus
+    } else if any("EARTH") || any("GND") {
+        SignalRole::Ground
+    } else if any("WB")
+        || any("RF")
+        || any("COAX")
+        || any("N_TYPE")
+        || any("CENTER")
+        || any("SHIELD")
+    {
         SignalRole::Coax
     } else if any("GUARD") || any("GRD") {
         SignalRole::Guard
@@ -148,8 +159,14 @@ pub struct BlockDiagramState {
     pub selected_edge_id: Option<String>,
     /// Footprint currently being dragged on the canvas.
     dragging_footprint: Option<FootprintId>,
+    /// Active wire pivot being dragged `(edge_id, waypoint_index)`.
+    dragging_wire_pivot: Option<(String, usize)>,
     /// Active manual mouse-wiring origin `(footprint_id, terminal_name)` while dragging from a pin.
     pub wiring_from: Option<(FootprintId, String)>,
+    /// Whether the draw.io-style left IAL Library pane is open.
+    pub show_library: bool,
+    /// Search filter text for the left IAL Library pane.
+    pub library_filter: String,
     /// Most recent right-click target on the canvas.
     pub context_menu_target: Option<BlockDiagramContextTarget>,
     /// Active small edit popup (Rename / Assign Serial) opened from an instrument right-click menu.
@@ -198,7 +215,10 @@ impl Default for BlockDiagramState {
             selected_footprint: None,
             selected_edge_id: None,
             dragging_footprint: None,
+            dragging_wire_pivot: None,
             wiring_from: None,
+            show_library: true,
+            library_filter: String::new(),
             context_menu_target: None,
             edit_modal: None,
             add_interconnect_popup: false,
@@ -500,18 +520,18 @@ impl BlockDiagramState {
             if let Ok(lead_fp) = FootprintId::new("FP_LEAD_SET_1") {
                 inv.upsert(InstrumentFootprint {
                     footprint_id: lead_fp.clone(),
-                    display_tag: "Primary Low-Thermal Lead Set".to_string(),
+                    display_tag: "PTFE Kelvin cable 4W".to_string(),
                     serial_number: String::new(),
-                    manufacturer: "Bench".to_string(),
-                    model: "Low-Thermal Leads".to_string(),
+                    manufacturer: "Interconnect".to_string(),
+                    model: "PTFE Kelvin cable 4W".to_string(),
                     family: InstrumentFamily::Interconnect,
-                    driver_id: "generic_interconnect".to_string(),
+                    driver_id: "interconnect_ptfe_kelvin_4w".to_string(),
                     user_notes: "Default calibration interconnect".to_string(),
                     pdf_report_path: None,
                     pdf_report_sha256: None,
                     cal_report_id: None,
                     interconnect: Some(InterconnectMetadata {
-                        wire_type: "PTFE Silver-Plated Copper".to_string(),
+                        wire_type: "PTFE Kelvin cable 4W".to_string(),
                         length_m: Some(1.0),
                         connector_type: "Low-Thermal Spade / Banana".to_string(),
                         thermal_emf_uv: Some(0.5),
@@ -539,6 +559,113 @@ impl BlockDiagramState {
                     pre_commands: None,
                     endpoint_override: None,
                 });
+            }
+        }
+
+        // 6. Communications Transport Backend Interface blocks (deduplicated by backend key)
+        let endpoint_interface_meta =
+            |ep: &pandora_transport::EndpointConfig| -> (String, &'static str, String) {
+                match ep {
+                    pandora_transport::EndpointConfig::Vxi11Lan { host, .. } => (
+                        format!("VXI11_{}", host.replace(['.', ':'], "_")),
+                        "interface_vxi11",
+                        format!("VXI-11 Gateway ({host})"),
+                    ),
+                    pandora_transport::EndpointConfig::PrologixEthernet { host, port, .. } => (
+                        format!("PLX_LAN_{}_{}", host.replace(['.', ':'], "_"), port),
+                        "interface_prologix_lan",
+                        format!("Prologix LAN ({host}:{port})"),
+                    ),
+                    pandora_transport::EndpointConfig::PrologixUsb { port_name, .. } => (
+                        format!("PLX_USB_{}", port_name.replace(['/', '\\', ':'], "_")),
+                        "interface_prologix_usb",
+                        format!("Prologix USB ({port_name})"),
+                    ),
+                    pandora_transport::EndpointConfig::Visa { resource, .. } => {
+                        let bus = resource.split("::").next().unwrap_or("GPIB0");
+                        (
+                            format!("VISA_{bus}"),
+                            "interface_visa_gpib",
+                            format!("NI-VISA Bus ({bus})"),
+                        )
+                    }
+                    pandora_transport::EndpointConfig::LxiRaw { host, port, .. } => (
+                        format!("LXI_{}_{}", host.replace(['.', ':'], "_"), port),
+                        "interface_vxi11",
+                        format!("LXI LAN ({host}:{port})"),
+                    ),
+                    pandora_transport::EndpointConfig::Simulated { .. } => (
+                        "SIM_BUS".to_string(),
+                        "interface_simulation",
+                        "Pandora Simulation Bus".to_string(),
+                    ),
+                    _ => (
+                        "BUS_GENERIC".to_string(),
+                        "interface_vxi11",
+                        "Lab Transport Interface".to_string(),
+                    ),
+                }
+            };
+
+        let mut iface_links: Vec<(FootprintId, FootprintId)> = Vec::new();
+        let mut seen_ifaces: std::collections::BTreeMap<String, FootprintId> =
+            std::collections::BTreeMap::new();
+        let mut register_iface = |ep: &pandora_transport::EndpointConfig, target_fp_str: &str| {
+            let (key, drv_id, tag) = endpoint_interface_meta(ep);
+            let iface_fp = seen_ifaces
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    let clean: String = key
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .take(24)
+                        .collect();
+                    let fp_id = FootprintId::new(format!("FP_IFACE_{clean}"))
+                        .unwrap_or_else(|_| FootprintId::new("FP_IFACE_1").unwrap());
+                    inv.upsert(InstrumentFootprint {
+                        footprint_id: fp_id.clone(),
+                        display_tag: tag.clone(),
+                        serial_number: String::new(),
+                        manufacturer: "Interface".to_string(),
+                        model: tag,
+                        family: InstrumentFamily::Interface,
+                        driver_id: drv_id.to_string(),
+                        user_notes: "Communications transport backend".to_string(),
+                        pdf_report_path: None,
+                        pdf_report_sha256: None,
+                        cal_report_id: None,
+                        interconnect: None,
+                    });
+                    instances.push(InstrumentInstance {
+                        footprint_id: fp_id.clone(),
+                        instrument_type: InstrumentType::Auxiliary,
+                        enabled: true,
+                        selected_spec_interval: None,
+                        pre_commands: None,
+                        endpoint_override: None,
+                    });
+                    fp_id
+                })
+                .clone();
+            if let Ok(tgt) = FootprintId::new(target_fp_str) {
+                iface_links.push((iface_fp, tgt));
+            }
+        };
+
+        let (cal_fp_id_s, _, _, _) = calibrator_footprint_meta(config.calibrator_family);
+        register_iface(&config.calibrator_endpoint, cal_fp_id_s);
+        if config.meter_3458a_enabled {
+            let (dmm_fp_id_s, _, _, _, _) = dmm_footprint_meta(config.primary_dmm);
+            register_iface(&config.meter_endpoint, dmm_fp_id_s);
+        }
+        if meter_5790a_enabled {
+            if let Some(ref ep) = config.meter_5790a_endpoint {
+                register_iface(ep, "FP_DMM_5790A_A");
+            }
+        }
+        if mil6010b_active {
+            if let Some(ref ep) = config.mil6010b_endpoint {
+                register_iface(ep, "FP_BRG_6010B_A");
             }
         }
 
@@ -581,6 +708,23 @@ impl BlockDiagramState {
                 &self.inventory,
                 config.cable_harness,
             );
+            // Attach thin golden/blue InterfaceBus edges from each Interface block to its instruments.
+            for (bus_idx, (iface_fp, inst_fp)) in iface_links.into_iter().enumerate() {
+                if let (Ok(from), Ok(to)) = (
+                    TerminalRef::new(iface_fp, "IEEE-488"),
+                    TerminalRef::new(inst_fp, "IEEE-488"),
+                ) {
+                    self.active_netlist.edges.push(NetlistEdge {
+                        id: format!("BUS{}", bus_idx + 1),
+                        from,
+                        to,
+                        via_interconnect: None,
+                        signal_role: SignalRole::InterfaceBus,
+                        label: Some("GPIB/Bus".to_string()),
+                        waypoints: Vec::new(),
+                    });
+                }
+            }
             if force {
                 self.user_customized = false;
             }
@@ -784,6 +928,7 @@ impl BlockDiagramState {
             via_interconnect: None,
             signal_role: role.clone(),
             label: None,
+            waypoints: Vec::new(),
         });
         self.selected_edge_id = Some(id.clone());
         self.user_customized = true;
@@ -791,6 +936,158 @@ impl BlockDiagramState {
             "Wired {id}: {from_fp}:{from_term} -> {to_fp}:{to_term} ({})",
             role.pps_code()
         ))
+    }
+
+    /// Adds a new instance of any registered IAL driver (Instrument, Interface, or Interconnect)
+    /// from the draw.io-style left Library Pane onto the Block Diagram canvas.
+    pub fn add_driver_instance(&mut self, meta: &InstrumentDriverMeta) -> FootprintId {
+        let prefix = match meta.family {
+            InstrumentFamily::Interface => "FP_IFACE",
+            InstrumentFamily::Interconnect => "FP_LEAD",
+            InstrumentFamily::Calibrator | InstrumentFamily::Source => "FP_SRC",
+            InstrumentFamily::Smu => "FP_SMU",
+            InstrumentFamily::Electrometer => "FP_ELEC",
+            InstrumentFamily::Multimeter | InstrumentFamily::Voltmeter => "FP_DMM",
+            InstrumentFamily::FixedPointStandard => "FP_STD",
+            InstrumentFamily::ManualDevice => "FP_MAN",
+        };
+        let short_drv: String = meta
+            .driver_id
+            .to_ascii_uppercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(10)
+            .collect();
+        let mut idx = 1usize;
+        let fp_id = loop {
+            let candidate = format!("{prefix}_{short_drv}_{idx}");
+            if let Ok(id) = FootprintId::new(&candidate) {
+                if self.inventory.get(&id).is_none() {
+                    break id;
+                }
+            }
+            idx += 1;
+        };
+        let inst_type = match meta.family {
+            InstrumentFamily::Calibrator | InstrumentFamily::Source | InstrumentFamily::Smu => {
+                InstrumentType::Dut
+            }
+            InstrumentFamily::Multimeter
+            | InstrumentFamily::Voltmeter
+            | InstrumentFamily::Electrometer => InstrumentType::MeasurementReference,
+            InstrumentFamily::FixedPointStandard => InstrumentType::Standard,
+            InstrumentFamily::ManualDevice
+            | InstrumentFamily::Interconnect
+            | InstrumentFamily::Interface => InstrumentType::Auxiliary,
+        };
+        let display_tag = if meta.family == InstrumentFamily::Interconnect {
+            meta.model.clone()
+        } else {
+            format!("{} {}", meta.manufacturer, meta.model)
+                .trim()
+                .to_string()
+        };
+        self.inventory.upsert(InstrumentFootprint {
+            footprint_id: fp_id.clone(),
+            display_tag,
+            serial_number: String::new(),
+            manufacturer: meta.manufacturer.clone(),
+            model: meta.model.clone(),
+            family: meta.family,
+            driver_id: meta.driver_id.clone(),
+            user_notes: String::new(),
+            pdf_report_path: None,
+            pdf_report_sha256: None,
+            cal_report_id: None,
+            interconnect: (meta.family == InstrumentFamily::Interconnect).then(|| {
+                InterconnectMetadata {
+                    wire_type: meta.model.clone(),
+                    length_m: Some(1.0),
+                    connector_type: "Standard".to_string(),
+                    thermal_emf_uv: None,
+                    lead_resistance_ohm: None,
+                }
+            }),
+        });
+        self.bench_setup.instances.push(InstrumentInstance {
+            footprint_id: fp_id.clone(),
+            instrument_type: inst_type,
+            enabled: true,
+            selected_spec_interval: meta.spec_intervals.first().map(|s| s.code.clone()),
+            pre_commands: None,
+            endpoint_override: None,
+        });
+        let n_nodes = self.active_netlist.nodes.len();
+        let (x, y, w) = match meta.family {
+            InstrumentFamily::Interface => (80.0 + (n_nodes % 3) as f64 * 260.0, 24.0, 220.0),
+            InstrumentFamily::Interconnect => (340.0, 120.0 + (n_nodes % 4) as f64 * 120.0, 210.0),
+            _ => (
+                90.0 + (n_nodes % 3) as f64 * 280.0,
+                140.0 + (n_nodes / 3) as f64 * 170.0,
+                240.0,
+            ),
+        };
+        self.active_netlist.nodes.push(NetlistNodeLayout {
+            footprint_id: fp_id.clone(),
+            x,
+            y,
+            width: w,
+            height: 112.0,
+        });
+        self.selected_footprint = Some(fp_id.clone());
+        self.user_customized = true;
+        fp_id
+    }
+
+    /// Removes a footprint block (Interconnect, Interface, or library instrument) and all
+    /// wires attached to it from the Block Diagram.
+    pub fn remove_footprint(&mut self, fp_id: &FootprintId) {
+        self.bench_setup
+            .instances
+            .retain(|i| &i.footprint_id != fp_id);
+        self.inventory.footprints.remove(fp_id);
+        self.active_netlist
+            .nodes
+            .retain(|n| &n.footprint_id != fp_id);
+        self.active_netlist
+            .edges
+            .retain(|e| &e.from.footprint_id != fp_id && &e.to.footprint_id != fp_id);
+        self.user_overrides.remove(fp_id);
+        if self.selected_footprint.as_ref() == Some(fp_id) {
+            self.selected_footprint = None;
+        }
+        self.user_customized = true;
+    }
+
+    /// Switches an Interconnect footprint's cable type among the 12 registered IAL interconnect
+    /// drivers and prunes any wires attached to terminals no longer present on the new type.
+    pub fn set_interconnect_driver(
+        &mut self,
+        fp_id: &FootprintId,
+        new_driver_id: &str,
+        registry: &DriverRegistry,
+    ) {
+        let Some(drv) = registry.get(new_driver_id) else {
+            return;
+        };
+        let meta = drv.metadata();
+        let valid_terms: std::collections::BTreeSet<&str> =
+            meta.terminals.iter().map(|t| t.id.as_str()).collect();
+        if let Some(fp) = self.inventory.footprints.get_mut(fp_id) {
+            fp.driver_id = meta.driver_id.clone();
+            fp.model = meta.model.clone();
+            fp.display_tag = meta.model.clone();
+            if let Some(ref mut ic) = fp.interconnect {
+                ic.wire_type = meta.model.clone();
+            }
+        }
+        self.active_netlist.edges.retain(|e| {
+            let from_ok =
+                &e.from.footprint_id != fp_id || valid_terms.contains(e.from.terminal.as_str());
+            let to_ok = &e.to.footprint_id != fp_id || valid_terms.contains(e.to.terminal.as_str());
+            from_ok && to_ok
+        });
+        self.user_customized = true;
     }
 
     /// Evaluates valid wired connections between enabled instruments and derives which calibration
@@ -945,18 +1242,191 @@ impl BlockDiagramState {
 
 pub struct BlockDiagramPanel;
 
-fn parse_hex_color(hex: &str) -> Color32 {
-    let s = hex.trim().trim_start_matches('#');
-    if s.len() == 6 {
-        if let (Ok(r), Ok(g), Ok(b)) = (
-            u8::from_str_radix(&s[0..2], 16),
-            u8::from_str_radix(&s[2..4], 16),
-            u8::from_str_radix(&s[4..6], 16),
-        ) {
-            return Color32::from_rgb(r, g, b);
+/// Theme-contrasted signal wire colors: light vivid tones on dark themes, deep tones on light
+/// themes. Returns `(primary_color, optional_secondary_stripe_color)`.
+/// - Force HI: Red
+/// - Force LO: White (dark theme) / Black (light theme)
+/// - Sense HI: Yellow / Ochre
+/// - Sense LO: Green
+/// - Guard: Blue
+/// - Earth / Ground: Orange + Green alternating stripes
+/// - InterfaceBus: Thin golden (GPIB/VXI-11/Prologix) / steel-blue
+pub fn signal_role_theme_colors(role: &SignalRole, is_dark: bool) -> (Color32, Option<Color32>) {
+    match (role, is_dark) {
+        (SignalRole::ForceHi | SignalRole::CurrentHi, true) => {
+            (Color32::from_rgb(255, 92, 92), None)
+        }
+        (SignalRole::ForceHi | SignalRole::CurrentHi, false) => {
+            (Color32::from_rgb(198, 28, 28), None)
+        }
+        (SignalRole::ForceLo | SignalRole::CurrentLo, true) => {
+            (Color32::from_rgb(235, 240, 248), None)
+        }
+        (SignalRole::ForceLo | SignalRole::CurrentLo, false) => {
+            (Color32::from_rgb(24, 28, 34), None)
+        }
+        (SignalRole::SenseHi, true) => (Color32::from_rgb(255, 214, 64), None),
+        (SignalRole::SenseHi, false) => (Color32::from_rgb(180, 128, 0), None),
+        (SignalRole::SenseLo, true) => (Color32::from_rgb(74, 222, 128), None),
+        (SignalRole::SenseLo, false) => (Color32::from_rgb(21, 128, 61), None),
+        (SignalRole::Guard, true) => (Color32::from_rgb(96, 165, 250), None),
+        (SignalRole::Guard, false) => (Color32::from_rgb(29, 78, 216), None),
+        (SignalRole::Ground, true) => (
+            Color32::from_rgb(251, 146, 60),
+            Some(Color32::from_rgb(74, 222, 128)),
+        ),
+        (SignalRole::Ground, false) => (
+            Color32::from_rgb(217, 119, 6),
+            Some(Color32::from_rgb(21, 128, 61)),
+        ),
+        (SignalRole::InterfaceBus, true) => (
+            Color32::from_rgb(245, 197, 66),
+            Some(Color32::from_rgb(96, 165, 250)),
+        ),
+        (SignalRole::InterfaceBus, false) => (
+            Color32::from_rgb(180, 130, 10),
+            Some(Color32::from_rgb(37, 99, 235)),
+        ),
+        (SignalRole::Coax, true) => (Color32::from_rgb(192, 132, 252), None),
+        (SignalRole::Coax, false) => (Color32::from_rgb(107, 33, 168), None),
+        (SignalRole::Short, true) => (Color32::from_rgb(34, 211, 238), None),
+        (SignalRole::Short, false) => (Color32::from_rgb(14, 116, 144), None),
+        (SignalRole::Aux | SignalRole::Custom(_), true) => (Color32::from_rgb(148, 163, 184), None),
+        (SignalRole::Aux | SignalRole::Custom(_), false) => (Color32::from_rgb(71, 85, 105), None),
+    }
+}
+
+/// Builds a rounded-corner polyline from `raw_pts` by replacing interior pivot vertices with
+/// quadratic Bezier fillet arcs of radius up to `corner_radius`.
+fn rounded_polyline_points(raw_pts: &[Pos2], corner_radius: f32) -> Vec<Pos2> {
+    if raw_pts.len() <= 2 {
+        return raw_pts.to_vec();
+    }
+    let mut out = Vec::with_capacity(raw_pts.len() * 6);
+    out.push(raw_pts[0]);
+    for i in 1..raw_pts.len() - 1 {
+        let prev = raw_pts[i - 1];
+        let curr = raw_pts[i];
+        let next = raw_pts[i + 1];
+        let v1 = prev - curr;
+        let v2 = next - curr;
+        let l1 = v1.length();
+        let l2 = v2.length();
+        if l1 < 1.0 || l2 < 1.0 {
+            out.push(curr);
+            continue;
+        }
+        let r = corner_radius.min(l1 * 0.42).min(l2 * 0.42);
+        let p_in = curr + (v1 / l1) * r;
+        let p_out = curr + (v2 / l2) * r;
+        let steps = 6usize;
+        for s in 0..=steps {
+            let t = s as f32 / steps as f32;
+            let mt = 1.0 - t;
+            let x = mt * mt * p_in.x + 2.0 * mt * t * curr.x + t * t * p_out.x;
+            let y = mt * mt * p_in.y + 2.0 * mt * t * curr.y + t * t * p_out.y;
+            out.push(Pos2::new(x, y));
         }
     }
-    Color32::from_rgb(100, 116, 139)
+    out.push(*raw_pts.last().unwrap());
+    out
+}
+
+/// Draws a direct straight wire when `waypoints` is empty, or a rounded-corner pivoted wire
+/// when `waypoints` is non-empty. Supports dashed disconnect previews and dual-color striped
+/// rendering (e.g. Orange+Green for Earth, thin golden/blue for Interface bus).
+#[allow(clippy::too_many_arguments)]
+fn draw_direct_or_pivoted_wire(
+    painter: &egui::Painter,
+    from: Pos2,
+    to: Pos2,
+    waypoints: &[Pos2],
+    col: Color32,
+    secondary_col: Option<Color32>,
+    width: f32,
+    dashed: bool,
+    is_dark: bool,
+) {
+    let mut raw_pts = Vec::with_capacity(waypoints.len() + 2);
+    raw_pts.push(from);
+    raw_pts.extend_from_slice(waypoints);
+    raw_pts.push(to);
+    let pts = rounded_polyline_points(&raw_pts, 14.0);
+
+    if dashed {
+        for seg in pts.windows(2) {
+            let a = seg[0];
+            let b = seg[1];
+            let v = b - a;
+            let len = v.length();
+            if len < 1.0 {
+                continue;
+            }
+            let dir = v / len;
+            let mut d = 0.0_f32;
+            while d < len {
+                let d_end = (d + 8.0).min(len);
+                painter.line_segment([a + dir * d, a + dir * d_end], Stroke::new(width, col));
+                d += 14.0;
+            }
+        }
+        return;
+    }
+
+    let halo = if is_dark {
+        Color32::from_black_alpha(120)
+    } else {
+        Color32::from_white_alpha(150)
+    };
+    painter.add(egui::Shape::line(
+        pts.clone(),
+        Stroke::new(width + 1.8, halo),
+    ));
+    painter.add(egui::Shape::line(pts.clone(), Stroke::new(width, col)));
+
+    if let Some(col2) = secondary_col {
+        // Overlay alternating dashes in the secondary color (Orange+Green Earth / Golden+Blue Bus).
+        let dash_len = 9.0_f32;
+        let period = 18.0_f32;
+        let mut accum = 0.0_f32;
+        for seg in pts.windows(2) {
+            let a = seg[0];
+            let b = seg[1];
+            let v = b - a;
+            let len = v.length();
+            if len < 0.5 {
+                continue;
+            }
+            let dir = v / len;
+            let mut d = 0.0_f32;
+            while d < len {
+                let phase = (accum + d) % period;
+                if phase < dash_len {
+                    let step = (dash_len - phase).min(len - d);
+                    painter.line_segment(
+                        [a + dir * d, a + dir * (d + step)],
+                        Stroke::new(width, col2),
+                    );
+                    d += step;
+                } else {
+                    d += (period - phase).min(len - d);
+                }
+            }
+            accum += len;
+        }
+    }
+}
+
+/// Shortest distance from point `p` to line segment `a..b`.
+fn point_to_segment_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len_sq = ab.length_sq();
+    if len_sq < 1e-4 {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0);
+    let proj = a + ab * t;
+    p.distance(proj)
 }
 
 fn instrument_type_colors(inst_type: InstrumentType, is_dark: bool) -> (Color32, Color32, Color32) {
@@ -1006,45 +1476,17 @@ fn instrument_type_colors(inst_type: InstrumentType, is_dark: bool) -> (Color32,
 }
 
 /// Draws a smooth orthogonal routed wire with optional dashed style for disconnected edges.
+#[allow(dead_code)]
 fn draw_routed_wire(
     painter: &egui::Painter,
     from: Pos2,
     to: Pos2,
-    mid_x: f32,
+    _mid_x: f32,
     col: Color32,
     width: f32,
     dashed: bool,
 ) {
-    let pts = if (from.y - to.y).abs() < 1.5 {
-        vec![from, to]
-    } else {
-        vec![from, Pos2::new(mid_x, from.y), Pos2::new(mid_x, to.y), to]
-    };
-
-    if dashed {
-        for seg in pts.windows(2) {
-            let a = seg[0];
-            let b = seg[1];
-            let v = b - a;
-            let len = v.length();
-            if len < 1.0 {
-                continue;
-            }
-            let dir = v / len;
-            let mut d = 0.0_f32;
-            while d < len {
-                let d_end = (d + 8.0).min(len);
-                painter.line_segment([a + dir * d, a + dir * d_end], Stroke::new(width, col));
-                d += 14.0;
-            }
-        }
-    } else {
-        painter.add(egui::Shape::line(
-            pts.clone(),
-            Stroke::new(width + 2.2, Color32::from_black_alpha(120)),
-        ));
-        painter.add(egui::Shape::line(pts, Stroke::new(width, col)));
-    }
+    draw_direct_or_pivoted_wire(painter, from, to, &[], col, None, width, dashed, true);
 }
 
 impl BlockDiagramPanel {
@@ -1114,18 +1556,35 @@ impl BlockDiagramPanel {
 
         ui.add_space(6.0);
 
-        // 3. Main Split: Interactive Point-to-Point Canvas + Optional Right-Hand Inspector
+        // 3. Main 3-Pane Draw.io-Style Split: Left IAL Library Pane + Interactive Canvas + Right Inspector
         let avail = ui.available_size();
-        let inspector_w = if app.block_diagram.show_inspector && avail.x > 760.0 {
-            330.0
+        let library_w = if app.block_diagram.show_library && avail.x > 640.0 {
+            225.0
         } else {
             0.0
         };
-        let canvas_w =
-            (avail.x - inspector_w - if inspector_w > 0.0 { 10.0 } else { 0.0 }).max(300.0);
-        let canvas_h = avail.y.max(360.0);
+        let inspector_w = if app.block_diagram.show_inspector && avail.x > 920.0 {
+            320.0
+        } else {
+            0.0
+        };
+        let gaps =
+            if library_w > 0.0 { 8.0 } else { 0.0 } + if inspector_w > 0.0 { 8.0 } else { 0.0 };
+        let canvas_w = (avail.x - library_w - inspector_w - gaps).max(280.0);
+        let canvas_h = avail.y.max(380.0);
 
         ui.horizontal_top(|ui| {
+            if library_w > 0.0 {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(library_w, canvas_h),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        Self::show_library_pane(app, ui, pal);
+                    },
+                );
+                ui.add_space(6.0);
+            }
+
             ui.allocate_ui_with_layout(
                 Vec2::new(canvas_w, canvas_h),
                 egui::Layout::top_down(egui::Align::LEFT),
@@ -1145,6 +1604,135 @@ impl BlockDiagramPanel {
                 );
             }
         });
+    }
+
+    /// Draw.io-style left IAL Library Pane listing all supported Interfaces, Interconnects (12
+    /// types), Calibrators, Sources, Multimeters, Voltmeters, SMUs, Electrometers, and Standards.
+    fn show_library_pane(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        Frame::NONE
+            .fill(pal.card_bg)
+            .stroke(Stroke::new(1.0_f32, pal.border))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(8, 8))
+            .show(ui, |ui| {
+                ui.label(RichText::new("IAL Library").strong().size(13.5));
+                ui.label(
+                    RichText::new("Click any device to add to canvas")
+                        .size(10.8)
+                        .color(pal.text_muted),
+                );
+                ui.add_space(4.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.block_diagram.library_filter)
+                        .hint_text("Filter instruments / cables...")
+                        .desired_width(ui.available_width()),
+                );
+                ui.add_space(6.0);
+
+                let filter = app.block_diagram.library_filter.trim().to_ascii_lowercase();
+                let mut add_meta: Option<InstrumentDriverMeta> = None;
+
+                let categories: &[(&str, &[InstrumentFamily], bool)] = &[
+                    (
+                        "Interfaces (Backends)",
+                        &[InstrumentFamily::Interface],
+                        true,
+                    ),
+                    (
+                        "Interconnects (12 Types)",
+                        &[InstrumentFamily::Interconnect],
+                        true,
+                    ),
+                    (
+                        "Calibrators & Sources",
+                        &[InstrumentFamily::Calibrator, InstrumentFamily::Source],
+                        false,
+                    ),
+                    (
+                        "Multimeters & Voltmeters",
+                        &[InstrumentFamily::Multimeter, InstrumentFamily::Voltmeter],
+                        false,
+                    ),
+                    (
+                        "SMUs & Electrometers",
+                        &[InstrumentFamily::Smu, InstrumentFamily::Electrometer],
+                        false,
+                    ),
+                    (
+                        "Standards & Manual",
+                        &[
+                            InstrumentFamily::FixedPointStandard,
+                            InstrumentFamily::ManualDevice,
+                        ],
+                        false,
+                    ),
+                ];
+
+                egui::ScrollArea::vertical()
+                    .id_salt("block_diagram_library_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (cat_name, families, default_open) in categories {
+                            let mut items: Vec<&InstrumentDriverMeta> = app
+                                .driver_registry
+                                .all()
+                                .map(|d| d.metadata())
+                                .filter(|m| families.contains(&m.family))
+                                .filter(|m| {
+                                    filter.is_empty()
+                                        || m.model.to_ascii_lowercase().contains(&filter)
+                                        || m.manufacturer.to_ascii_lowercase().contains(&filter)
+                                        || m.driver_id.to_ascii_lowercase().contains(&filter)
+                                })
+                                .collect();
+                            items.sort_by(|a, b| a.model.cmp(&b.model));
+                            if items.is_empty() && !filter.is_empty() {
+                                continue;
+                            }
+                            egui::CollapsingHeader::new(
+                                RichText::new(format!("{cat_name} ({})", items.len()))
+                                    .size(11.8)
+                                    .strong(),
+                            )
+                            .id_salt(("bd_lib_cat", *cat_name))
+                            .default_open(*default_open || !filter.is_empty())
+                            .show(ui, |ui| {
+                                for m in items {
+                                    let btn_lbl = if m.family == InstrumentFamily::Interconnect
+                                        || m.family == InstrumentFamily::Interface
+                                    {
+                                        format!("+ {}", m.model)
+                                    } else {
+                                        format!("+ {} {}", m.manufacturer, m.model)
+                                    };
+                                    let resp = ui.add(
+                                        egui::Button::new(RichText::new(btn_lbl).size(11.2))
+                                            .min_size(Vec2::new(ui.available_width(), 22.0)),
+                                    );
+                                    if resp
+                                        .on_hover_text(format!(
+                                            "{} • {} ports",
+                                            m.driver_id,
+                                            m.terminals.len()
+                                        ))
+                                        .clicked()
+                                    {
+                                        add_meta = Some(m.clone());
+                                    }
+                                }
+                            });
+                        }
+                    });
+
+                if let Some(meta) = add_meta {
+                    let fp_id = app.block_diagram.add_driver_instance(&meta);
+                    app.block_diagram.status_banner = Some((
+                        false,
+                        format!("Added {} ({}) to Block Diagram.", meta.model, fp_id),
+                    ));
+                    app.propagate_diagram_to_bench_and_params();
+                }
+            });
     }
 
     fn show_pinned_gate_action_bar(
@@ -1430,6 +2018,19 @@ impl BlockDiagramPanel {
                     }
 
                     ui.separator();
+
+                    let lib_lbl = if app.block_diagram.show_library {
+                        "Hide Library"
+                    } else {
+                        "Show Library"
+                    };
+                    if ui
+                        .button(lib_lbl)
+                        .on_hover_text("Toggle draw.io-style left IAL instrument, interface & interconnect library")
+                        .clicked()
+                    {
+                        app.block_diagram.show_library = !app.block_diagram.show_library;
+                    }
 
                     if ui
                         .button("Regenerate System")
@@ -1823,23 +2424,15 @@ impl BlockDiagramPanel {
                     gy += step;
                 }
 
-                // Render all non-interconnect instances (including disabled ones, shown dimmed so
-                // right-click can re-enable them).
-                let active_non_ic: Vec<InstrumentInstance> = app
+                // Render ALL bench instances on the canvas: Instruments, Interfaces (transport
+                // backends), and first-class Interconnect cable blocks (including disabled ones).
+                let all_blocks: Vec<InstrumentInstance> = app
                     .block_diagram
                     .bench_setup
                     .instances
-                    .iter()
-                    .filter(|i| {
-                        app.block_diagram
-                            .inventory
-                            .get(&i.footprint_id)
-                            .map_or(true, |f| f.family != InstrumentFamily::Interconnect)
-                    })
-                    .cloned()
-                    .collect();
+                    .clone();
 
-                for (idx, inst) in active_non_ic.iter().enumerate() {
+                for (idx, inst) in all_blocks.iter().enumerate() {
                     if !app
                         .block_diagram
                         .active_netlist
@@ -1847,25 +2440,44 @@ impl BlockDiagramPanel {
                         .iter()
                         .any(|n| n.footprint_id == inst.footprint_id)
                     {
+                        let fam = app
+                            .block_diagram
+                            .inventory
+                            .get(&inst.footprint_id)
+                            .map(|f| f.family);
+                        let (x, y, w) = match fam {
+                            Some(InstrumentFamily::Interface) => {
+                                (80.0 + ((idx % 3) as f64) * 260.0, 20.0, 220.0)
+                            }
+                            Some(InstrumentFamily::Interconnect) => {
+                                (340.0, 120.0 + ((idx % 4) as f64) * 120.0, 205.0)
+                            }
+                            _ => (
+                                80.0 + ((idx % 3) as f64) * 300.0,
+                                130.0 + ((idx / 3) as f64) * 165.0,
+                                240.0,
+                            ),
+                        };
                         app.block_diagram
                             .active_netlist
                             .nodes
                             .push(NetlistNodeLayout {
                                 footprint_id: inst.footprint_id.clone(),
-                                x: 80.0 + ((idx % 3) as f64) * 300.0,
-                                y: 80.0 + ((idx / 3) as f64) * 165.0,
-                                width: 240.0,
+                                x,
+                                y,
+                                width: w,
                                 height: 112.0,
                             });
                     }
                 }
 
-                // Compute screen-space block rects and terminal pin anchor positions first so
-                // manual mouse wiring, block dragging, and right-click hit-testing share exact geometry.
+                // Compute screen-space block rects and fixed always-visible predefined terminal
+                // pin anchor positions for every instrument, interface, and interconnect block.
                 let mut block_rects: BTreeMap<FootprintId, Rect> = BTreeMap::new();
                 let mut terminal_pos: BTreeMap<(FootprintId, String), Pos2> = BTreeMap::new();
+                let mut terminal_on_right: BTreeMap<(FootprintId, String), bool> = BTreeMap::new();
 
-                for inst in &active_non_ic {
+                for inst in &all_blocks {
                     let Some(node) = app
                         .block_diagram
                         .active_netlist
@@ -1876,29 +2488,82 @@ impl BlockDiagramPanel {
                         continue;
                     };
                     let fp = app.block_diagram.inventory.get(&inst.footprint_id);
-                    let terms = terminals_for_footprint(
+                    let fam = fp.map(|f| f.family);
+                    let terms = predefined_terminals_for_footprint(
                         &app.block_diagram.active_netlist,
                         &inst.footprint_id,
-                        fp.map(|f| f.family),
+                        &app.block_diagram.inventory,
+                        &app.driver_registry,
                     );
-                    let min_h = (56.0 + (terms.len().max(2) as f64) * 20.0).max(node.height);
+                    let is_interconnect = fam == Some(InstrumentFamily::Interconnect);
+                    let rows_needed = if is_interconnect {
+                        let left_n = terms
+                            .iter()
+                            .filter(|t| t.starts_with("A_") || *t == "END_A")
+                            .count();
+                        let right_n = terms.len().saturating_sub(left_n);
+                        left_n.max(right_n).max(1)
+                    } else {
+                        terms.len().max(2)
+                    };
+                    let min_h = (58.0 + (rows_needed as f64) * 19.5).max(node.height);
                     let r = Rect::from_min_size(
                         origin + Vec2::new(node.x as f32 * zoom, node.y as f32 * zoom),
                         Vec2::new(node.width as f32 * zoom, min_h as f32 * zoom),
                     );
                     block_rects.insert(inst.footprint_id.clone(), r);
 
-                    // DUTs put terminals on the right edge; Measurement References on the left edge.
-                    let on_right = matches!(inst.instrument_type, InstrumentType::Dut);
-                    let pin_x = if on_right { r.right() } else { r.left() };
                     let top_pad = 44.0 * zoom;
-                    let spacing = ((r.height() - top_pad - 12.0 * zoom)
-                        / (terms.len().max(1) as f32))
-                        .clamp(14.0 * zoom, 24.0 * zoom);
-                    for (t_idx, term) in terms.iter().enumerate() {
-                        let py = r.top() + top_pad + (t_idx as f32 + 0.5) * spacing;
-                        terminal_pos
-                            .insert((inst.footprint_id.clone(), term.clone()), Pos2::new(pin_x, py));
+                    if is_interconnect {
+                        // First-class dual-end interconnect: End A on left edge, End B on right edge.
+                        let left_terms: Vec<&String> = terms
+                            .iter()
+                            .filter(|t| t.starts_with("A_") || *t == "END_A")
+                            .collect();
+                        let right_terms: Vec<&String> = terms
+                            .iter()
+                            .filter(|t| !t.starts_with("A_") && *t != "END_A")
+                            .collect();
+                        let sp_l = ((r.height() - top_pad - 12.0 * zoom)
+                            / (left_terms.len().max(1) as f32))
+                            .clamp(14.0 * zoom, 24.0 * zoom);
+                        for (t_idx, term) in left_terms.iter().enumerate() {
+                            let py = r.top() + top_pad + (t_idx as f32 + 0.5) * sp_l;
+                            terminal_pos.insert(
+                                (inst.footprint_id.clone(), (*term).clone()),
+                                Pos2::new(r.left(), py),
+                            );
+                            terminal_on_right
+                                .insert((inst.footprint_id.clone(), (*term).clone()), false);
+                        }
+                        let sp_r = ((r.height() - top_pad - 12.0 * zoom)
+                            / (right_terms.len().max(1) as f32))
+                            .clamp(14.0 * zoom, 24.0 * zoom);
+                        for (t_idx, term) in right_terms.iter().enumerate() {
+                            let py = r.top() + top_pad + (t_idx as f32 + 0.5) * sp_r;
+                            terminal_pos.insert(
+                                (inst.footprint_id.clone(), (*term).clone()),
+                                Pos2::new(r.right(), py),
+                            );
+                            terminal_on_right
+                                .insert((inst.footprint_id.clone(), (*term).clone()), true);
+                        }
+                    } else {
+                        // DUTs put terminals on the right edge; Measurement References & Interfaces on the left/right.
+                        let on_right = matches!(inst.instrument_type, InstrumentType::Dut);
+                        let pin_x = if on_right { r.right() } else { r.left() };
+                        let spacing = ((r.height() - top_pad - 12.0 * zoom)
+                            / (terms.len().max(1) as f32))
+                            .clamp(14.0 * zoom, 24.0 * zoom);
+                        for (t_idx, term) in terms.iter().enumerate() {
+                            let py = r.top() + top_pad + (t_idx as f32 + 0.5) * spacing;
+                            terminal_pos.insert(
+                                (inst.footprint_id.clone(), term.clone()),
+                                Pos2::new(pin_x, py),
+                            );
+                            terminal_on_right
+                                .insert((inst.footprint_id.clone(), term.clone()), on_right);
+                        }
                     }
                 }
 
@@ -1922,12 +2587,49 @@ impl BlockDiagramPanel {
                     None
                 };
 
+                // Helper to locate a wire edge near `pos` (either an existing pivot or a line segment).
+                let find_wire_near =
+                    |edges: &[NetlistEdge], pos: Pos2, radius: f32| -> Option<(String, Option<usize>)> {
+                    for edge in edges {
+                        let (Some(&p1), Some(&p2)) = (
+                            terminal_pos
+                                .get(&(edge.from.footprint_id.clone(), edge.from.terminal.clone())),
+                            terminal_pos
+                                .get(&(edge.to.footprint_id.clone(), edge.to.terminal.clone())),
+                        ) else {
+                            continue;
+                        };
+                        let wps: Vec<Pos2> = edge
+                            .waypoints
+                            .iter()
+                            .map(|[wx, wy]| origin + Vec2::new(*wx as f32 * zoom, *wy as f32 * zoom))
+                            .collect();
+                        for (wi, &wp) in wps.iter().enumerate() {
+                            if wp.distance(pos) <= radius * 1.15 {
+                                return Some((edge.id.clone(), Some(wi)));
+                            }
+                        }
+                        let mut seg_pts = Vec::with_capacity(wps.len() + 2);
+                        seg_pts.push(p1);
+                        seg_pts.extend(wps);
+                        seg_pts.push(p2);
+                        for seg in seg_pts.windows(2) {
+                            if point_to_segment_dist(pos, seg[0], seg[1]) <= radius {
+                                return Some((edge.id.clone(), None));
+                            }
+                        }
+                    }
+                    None
+                };
+
                 let mut netlist_or_bench_changed = false;
 
-                // Handle pointer drag: pin drag => manual mouse wiring; body drag => move block.
+                // Handle pointer drag: pin drag => manual wiring; block drag => move block;
+                // wire middle drag => create/move rounded-corner pivot waypoint!
                 if response.drag_started_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
                         app.block_diagram.dragging_footprint = None;
+                        app.block_diagram.dragging_wire_pivot = None;
                         app.block_diagram.wiring_from = None;
                         if let Some((pin_fp, pin_term, _)) = find_pin_near(pos, 12.0 * zoom) {
                             app.block_diagram.wiring_from = Some((pin_fp.clone(), pin_term));
@@ -1937,13 +2639,57 @@ impl BlockDiagramPanel {
                             app.block_diagram.dragging_footprint = Some(fp_id.clone());
                             app.block_diagram.selected_footprint = Some(fp_id);
                             app.block_diagram.selected_edge_id = None;
+                        } else if let Some((edge_id, existing_wp)) = find_wire_near(
+                            &app.block_diagram.active_netlist.edges,
+                            pos,
+                            12.0 * zoom,
+                        ) {
+                            let canvas_pt = [
+                                ((pos.x - origin.x) / zoom).round() as i32,
+                                ((pos.y - origin.y) / zoom).round() as i32,
+                            ];
+                            if let Some(edge) = app
+                                .block_diagram
+                                .active_netlist
+                                .edges
+                                .iter_mut()
+                                .find(|e| e.id == edge_id)
+                            {
+                                let wp_idx = match existing_wp {
+                                    Some(i) => i,
+                                    None => {
+                                        edge.waypoints.push(canvas_pt);
+                                        edge.waypoints.len() - 1
+                                    }
+                                };
+                                app.block_diagram.dragging_wire_pivot = Some((edge_id.clone(), wp_idx));
+                                app.block_diagram.selected_edge_id = Some(edge_id);
+                                app.block_diagram.selected_footprint = None;
+                                app.block_diagram.user_customized = true;
+                            }
                         }
                     }
                 }
                 if response.dragged_by(egui::PointerButton::Primary)
                     && app.block_diagram.wiring_from.is_none()
                 {
-                    if let Some(ref drag_fp) = app.block_diagram.dragging_footprint {
+                    if let Some((ref edge_id, wp_idx)) = app.block_diagram.dragging_wire_pivot {
+                        if let Some(pos) = response.interact_pointer_pos() {
+                            if let Some(edge) = app
+                                .block_diagram
+                                .active_netlist
+                                .edges
+                                .iter_mut()
+                                .find(|e| &e.id == edge_id)
+                            {
+                                if let Some(wp) = edge.waypoints.get_mut(wp_idx) {
+                                    wp[0] = ((pos.x - origin.x) / zoom).round() as i32;
+                                    wp[1] = ((pos.y - origin.y) / zoom).round() as i32;
+                                    app.block_diagram.user_customized = true;
+                                }
+                            }
+                        }
+                    } else if let Some(ref drag_fp) = app.block_diagram.dragging_footprint {
                         let delta = response.drag_delta() / zoom;
                         if let Some(node) = app
                             .block_diagram
@@ -1981,12 +2727,20 @@ impl BlockDiagramPanel {
                         }
                     }
                     app.block_diagram.dragging_footprint = None;
+                    app.block_diagram.dragging_wire_pivot = None;
                 }
                 if response.clicked() {
                     if let Some(pos) = response.interact_pointer_pos() {
                         if let Some(hit) = find_block_at(pos) {
                             app.block_diagram.selected_footprint = Some(hit);
                             app.block_diagram.selected_edge_id = None;
+                        } else if let Some((eid, _)) = find_wire_near(
+                            &app.block_diagram.active_netlist.edges,
+                            pos,
+                            12.0 * zoom,
+                        ) {
+                            app.block_diagram.selected_edge_id = Some(eid);
+                            app.block_diagram.selected_footprint = None;
                         }
                     }
                 }
@@ -1997,50 +2751,24 @@ impl BlockDiagramPanel {
                             app.block_diagram.selected_edge_id = None;
                             app.block_diagram.context_menu_target =
                                 Some(BlockDiagramContextTarget::Instrument(fp_id));
+                        } else if let Some((eid, _)) = find_wire_near(
+                            &app.block_diagram.active_netlist.edges,
+                            pos,
+                            16.0 * zoom,
+                        ) {
+                            app.block_diagram.selected_edge_id = Some(eid.clone());
+                            app.block_diagram.context_menu_target =
+                                Some(BlockDiagramContextTarget::Wire(eid));
                         } else {
-                            // Check if right-clicked near an active wire midpoint
-                            let mut hit_edge = None;
-                            for (idx, edge) in
-                                app.block_diagram.active_netlist.edges.iter().enumerate()
-                            {
-                                if let (Some(&p1), Some(&p2)) = (
-                                    terminal_pos
-                                        .get(&(edge.from.footprint_id.clone(), edge.from.terminal.clone())),
-                                    terminal_pos
-                                        .get(&(edge.to.footprint_id.clone(), edge.to.terminal.clone())),
-                                ) {
-                                    let mid_x = if edge.from.footprint_id == edge.to.footprint_id {
-                                        p1.x - 36.0 * zoom
-                                    } else {
-                                        let spread = (idx as f32
-                                            - (app.block_diagram.active_netlist.edges.len() as f32 - 1.0)
-                                                * 0.5)
-                                            * 16.0
-                                            * zoom;
-                                        (p1.x + p2.x) * 0.5 + spread
-                                    };
-                                    let mid = Pos2::new(mid_x, (p1.y + p2.y) * 0.5);
-                                    if mid.distance(pos) <= 22.0 * zoom {
-                                        hit_edge = Some(edge.id.clone());
-                                        break;
-                                    }
-                                }
-                            }
-                            if let Some(eid) = hit_edge {
-                                app.block_diagram.selected_edge_id = Some(eid.clone());
-                                app.block_diagram.context_menu_target =
-                                    Some(BlockDiagramContextTarget::Wire(eid));
-                            } else {
-                                app.block_diagram.context_menu_target =
-                                    Some(BlockDiagramContextTarget::Canvas);
-                            }
+                            app.block_diagram.context_menu_target =
+                                Some(BlockDiagramContextTarget::Canvas);
                         }
                     }
                 }
 
                 // Draw ghost dashed wires for edges to disconnect during a connection gate.
                 if let Some(diff) = active_diff {
-                    for (idx, edge) in diff.edges_to_disconnect.iter().enumerate() {
+                    for edge in &diff.edges_to_disconnect {
                         if let (Some(&p1), Some(&p2)) = (
                             terminal_pos
                                 .get(&(edge.from.footprint_id.clone(), edge.from.terminal.clone()))
@@ -2055,9 +2783,18 @@ impl BlockDiagramPanel {
                                     block_rects.get(&edge.to.footprint_id).map(|r| &r.min)
                                 }),
                         ) {
-                            let mid_x = (p1.x + p2.x) * 0.5 + ((idx as f32) - 1.5) * 14.0 * zoom;
-                            draw_routed_wire(&painter, p1, p2, mid_x, pal.hv_danger, 2.2, true);
-                            let mid = Pos2::new(mid_x, (p1.y + p2.y) * 0.5);
+                            draw_direct_or_pivoted_wire(
+                                &painter,
+                                p1,
+                                p2,
+                                &[],
+                                pal.hv_danger,
+                                None,
+                                2.2,
+                                true,
+                                pal.is_dark,
+                            );
+                            let mid = Pos2::new((p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5);
                             painter.text(
                                 mid,
                                 Align2::CENTER_CENTER,
@@ -2069,12 +2806,13 @@ impl BlockDiagramPanel {
                     }
                 }
 
-                // Draw active point-to-point netlist wires.
+                // Draw active point-to-point netlist wires (direct straight lines by default,
+                // or rounded-corner pivoted polylines when waypoints are present).
                 let connect_ids: Vec<&str> = active_diff
                     .map(|d| d.edges_to_connect.iter().map(|e| e.id.as_str()).collect())
                     .unwrap_or_default();
 
-                for (idx, edge) in app.block_diagram.active_netlist.edges.iter().enumerate() {
+                for edge in &app.block_diagram.active_netlist.edges {
                     let Some(&p1) =
                         terminal_pos.get(&(edge.from.footprint_id.clone(), edge.from.terminal.clone()))
                     else {
@@ -2091,26 +2829,58 @@ impl BlockDiagramPanel {
                         .as_deref()
                         == Some(edge.id.as_str());
                     let is_new_connect = connect_ids.contains(&edge.id.as_str());
-                    let base_col = parse_hex_color(edge.signal_role.stroke_color());
-                    let stroke_w = if is_selected {
-                        4.2
+                    let is_bus = edge.signal_role == SignalRole::InterfaceBus;
+                    let (base_col, sec_col) =
+                        signal_role_theme_colors(&edge.signal_role, pal.is_dark);
+                    let stroke_w = if is_bus {
+                        if is_selected { 2.4 } else { 1.4 }
+                    } else if is_selected {
+                        4.0
                     } else if is_new_connect {
-                        3.5
+                        3.4
                     } else {
                         2.5
                     };
 
-                    // Self-loop (e.g. 4-terminal low-thermal zero short on a single instrument)
-                    let mid_x = if edge.from.footprint_id == edge.to.footprint_id {
-                        p1.x - 36.0 * zoom
-                    } else {
-                        let spread = (idx as f32 - (app.block_diagram.active_netlist.edges.len() as f32 - 1.0) * 0.5)
-                            * 16.0
-                            * zoom;
-                        (p1.x + p2.x) * 0.5 + spread
-                    };
+                    let mut wps: Vec<Pos2> = edge
+                        .waypoints
+                        .iter()
+                        .map(|[wx, wy]| origin + Vec2::new(*wx as f32 * zoom, *wy as f32 * zoom))
+                        .collect();
+                    // Self-loop (e.g. 4-terminal zero short on one instrument): add a clean outer pivot if empty.
+                    if wps.is_empty() && edge.from.footprint_id == edge.to.footprint_id {
+                        let out_x = p1.x - 36.0 * zoom;
+                        wps.push(Pos2::new(out_x, (p1.y + p2.y) * 0.5));
+                    }
 
-                    draw_routed_wire(&painter, p1, p2, mid_x, base_col, stroke_w, false);
+                    draw_direct_or_pivoted_wire(
+                        &painter,
+                        p1,
+                        p2,
+                        &wps,
+                        base_col,
+                        sec_col,
+                        stroke_w,
+                        false,
+                        pal.is_dark,
+                    );
+
+                    // Draw pivot handles when selected or when waypoints exist
+                    for &wp in &wps {
+                        painter.circle_filled(wp, 4.0 * zoom, base_col);
+                        painter.circle_stroke(
+                            wp,
+                            4.0 * zoom,
+                            Stroke::new(
+                                1.0_f32,
+                                if pal.is_dark {
+                                    Color32::BLACK
+                                } else {
+                                    Color32::WHITE
+                                },
+                            ),
+                        );
+                    }
 
                     let lbl = edge.label.clone().unwrap_or_else(|| {
                         if let Some(ref via) = edge.via_interconnect {
@@ -2124,28 +2894,56 @@ impl BlockDiagramPanel {
                     } else {
                         lbl
                     };
-                    let label_pos = Pos2::new(mid_x, (p1.y + p2.y) * 0.5 - 8.0 * zoom);
+                    let label_pos = if let Some(&mid_wp) = wps.first() {
+                        Pos2::new(mid_wp.x, mid_wp.y - 10.0 * zoom)
+                    } else {
+                        Pos2::new((p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5 - 8.0 * zoom)
+                    };
                     painter.text(
                         label_pos,
                         Align2::CENTER_CENTER,
                         tag,
-                        FontId::monospace((10.5 * zoom).clamp(8.5, 14.0)),
+                        FontId::monospace((10.0 * zoom).clamp(8.0, 13.0)),
                         if is_new_connect {
                             pal.good
+                        } else if is_bus {
+                            base_col
                         } else {
                             pal.text_primary
                         },
                     );
                 }
 
-                // Draw instrument blocks and their terminal pins on top of wires.
-                for inst in &active_non_ic {
+                // Draw all instrument, interface, and interconnect blocks + fixed predefined pins.
+                for inst in &all_blocks {
                     let Some(&r) = block_rects.get(&inst.footprint_id) else {
                         continue;
                     };
                     let fp = app.block_diagram.inventory.get(&inst.footprint_id);
-                    let (mut fill, mut stroke_col, mut badge_col) =
-                        instrument_type_colors(inst.instrument_type, pal.is_dark);
+                    let fam = fp.map(|f| f.family);
+                    let (mut fill, mut stroke_col, mut badge_col) = match (fam, pal.is_dark) {
+                        (Some(InstrumentFamily::Interface), true) => (
+                            Color32::from_rgb(46, 38, 18),
+                            Color32::from_rgb(245, 197, 66),
+                            Color32::from_rgb(180, 128, 10),
+                        ),
+                        (Some(InstrumentFamily::Interface), false) => (
+                            Color32::from_rgb(254, 249, 195),
+                            Color32::from_rgb(180, 128, 10),
+                            Color32::from_rgb(161, 98, 7),
+                        ),
+                        (Some(InstrumentFamily::Interconnect), true) => (
+                            Color32::from_rgb(22, 42, 52),
+                            Color32::from_rgb(56, 189, 248),
+                            Color32::from_rgb(14, 116, 144),
+                        ),
+                        (Some(InstrumentFamily::Interconnect), false) => (
+                            Color32::from_rgb(224, 242, 254),
+                            Color32::from_rgb(14, 116, 144),
+                            Color32::from_rgb(14, 116, 144),
+                        ),
+                        _ => instrument_type_colors(inst.instrument_type, pal.is_dark),
+                    };
                     if !inst.enabled {
                         fill = fill.gamma_multiply(0.45);
                         stroke_col = Color32::from_rgb(100, 116, 139);
@@ -2223,17 +3021,21 @@ impl BlockDiagramPanel {
                         pal.text_secondary,
                     );
 
-                    // Terminal binding posts
-                    let terms = terminals_for_footprint(
+                    // Fixed always-visible predefined terminal binding posts
+                    let terms = predefined_terminals_for_footprint(
                         &app.block_diagram.active_netlist,
                         &inst.footprint_id,
-                        fp.map(|f| f.family),
+                        &app.block_diagram.inventory,
+                        &app.driver_registry,
                     );
-                    let on_right = matches!(inst.instrument_type, InstrumentType::Dut);
                     for term in &terms {
                         if let Some(&pin_pos) =
                             terminal_pos.get(&(inst.footprint_id.clone(), term.clone()))
                         {
+                            let on_right = terminal_on_right
+                                .get(&(inst.footprint_id.clone(), term.clone()))
+                                .copied()
+                                .unwrap_or(false);
                             let connected = app.block_diagram.active_netlist.edges.iter().any(|e| {
                                 (e.from.footprint_id == inst.footprint_id
                                     && &e.from.terminal == term)
@@ -2324,7 +3126,7 @@ impl BlockDiagramPanel {
                 painter.text(
                     Pos2::new(rect.center().x, rect.bottom() - 16.0),
                     Align2::CENTER_CENTER,
-                    "Drag from any terminal pin to another pin to wire • Drag blocks to move • Right-click any instrument, wire, or canvas to edit",
+                    "Drag pin-to-pin to wire • Drag middle of any wire to add rounded-corner pivot • Drag blocks to move • Right-click to edit",
                     FontId::proportional(11.5),
                     pal.text_secondary,
                 );
@@ -2417,10 +3219,28 @@ impl BlockDiagramPanel {
                             }
                             ui.close_menu();
                         }
+                        if ui.button("Remove Block from Diagram").clicked() {
+                            app.block_diagram.remove_footprint(fp_id);
+                            netlist_or_bench_changed = true;
+                            ui.close_menu();
+                        }
                     }
                     BlockDiagramContextTarget::Wire(ref edge_id) => {
                         ui.label(RichText::new(format!("Wire {edge_id}")).strong());
                         ui.separator();
+                        if ui.button("Reset to Straight Line").clicked() {
+                            if let Some(e) = app
+                                .block_diagram
+                                .active_netlist
+                                .edges
+                                .iter_mut()
+                                .find(|e| &e.id == edge_id)
+                            {
+                                e.waypoints.clear();
+                                app.block_diagram.user_customized = true;
+                            }
+                            ui.close_menu();
+                        }
                         if ui.button("Delete Wire").clicked() {
                             app.block_diagram
                                 .active_netlist
@@ -2641,8 +3461,8 @@ impl BlockDiagramPanel {
                         // A. Selected Instrument Details
                         ui.label(RichText::new("Instrument Inspector").strong().size(13.5));
                         ui.add_space(4.0);
-                        if let Some(ref sel_fp) = app.block_diagram.selected_footprint {
-                            if let Some(fp) = app.block_diagram.inventory.get(sel_fp) {
+                        if let Some(sel_fp) = app.block_diagram.selected_footprint.clone() {
+                            if let Some(fp) = app.block_diagram.inventory.get(&sel_fp).cloned() {
                                 ui.label(
                                     RichText::new(format!("{} ({})", fp.display_tag, fp.footprint_id))
                                         .strong()
@@ -2663,6 +3483,51 @@ impl BlockDiagramPanel {
                                             .monospace()
                                             .size(11.5),
                                     );
+                                }
+                                if fp.family == InstrumentFamily::Interconnect {
+                                    ui.add_space(4.0);
+                                    let mut chosen_drv = fp.driver_id.clone();
+                                    let ic_drivers: Vec<(String, String)> = app
+                                        .driver_registry
+                                        .by_family(InstrumentFamily::Interconnect)
+                                        .into_iter()
+                                        .map(|d| {
+                                            (
+                                                d.metadata().driver_id.clone(),
+                                                d.metadata().model.clone(),
+                                            )
+                                        })
+                                        .collect();
+                                    let cur_lbl = ic_drivers
+                                        .iter()
+                                        .find(|(id, _)| id == &chosen_drv)
+                                        .map(|(_, m)| m.as_str())
+                                        .unwrap_or(&fp.model);
+                                    egui::ComboBox::from_id_salt("insp_interconnect_type")
+                                        .selected_text(cur_lbl)
+                                        .width(ui.available_width())
+                                        .show_ui(ui, |ui| {
+                                            for (id, model) in &ic_drivers {
+                                                ui.selectable_value(
+                                                    &mut chosen_drv,
+                                                    id.clone(),
+                                                    model,
+                                                );
+                                            }
+                                        });
+                                    if chosen_drv != fp.driver_id {
+                                        app.block_diagram.set_interconnect_driver(
+                                            &sel_fp,
+                                            &chosen_drv,
+                                            &app.driver_registry,
+                                        );
+                                        app.propagate_diagram_to_bench_and_params();
+                                    }
+                                }
+                                ui.add_space(4.0);
+                                if ui.small_button("Remove Block").clicked() {
+                                    app.block_diagram.remove_footprint(&sel_fp);
+                                    app.propagate_diagram_to_bench_and_params();
                                 }
                             }
                         } else {
@@ -2823,6 +3688,7 @@ impl BlockDiagramPanel {
                                                 via_interconnect: via,
                                                 signal_role: app.block_diagram.new_wire_role.clone(),
                                                 label: None,
+                                                waypoints: Vec::new(),
                                             });
                                             app.block_diagram.user_customized = true;
                                             app.propagate_diagram_to_bench_and_params();
@@ -2972,13 +3838,28 @@ mod tests {
             "Datron 4808 + 1281 Block Diagram must have zero 3458A/5720A bleed"
         );
 
-        let edited = xml.replace("x=\"500.0\"", "x=\"615.0\"");
+        let edited = xml.replace("x=\"720.0\"", "x=\"615.0\"");
         let warnings = app
             .block_diagram
             .import_drawio_str(&edited)
             .expect("re-import edited draw.io XML");
         assert!(warnings.is_empty());
-        assert_eq!(app.block_diagram.active_netlist.edges.len(), 2);
+        let signal_edges = app
+            .block_diagram
+            .active_netlist
+            .edges
+            .iter()
+            .filter(|e| e.signal_role != SignalRole::InterfaceBus)
+            .count();
+        let bus_edges = app
+            .block_diagram
+            .active_netlist
+            .edges
+            .iter()
+            .filter(|e| e.signal_role == SignalRole::InterfaceBus)
+            .count();
+        assert_eq!(signal_edges, 2);
+        assert_eq!(bus_edges, 2);
         let dmm_node = app
             .block_diagram
             .active_netlist
@@ -3154,5 +4035,62 @@ mod tests {
         // Disabling DMM prevents wiring and disables cross-instrument tests
         state.set_footprint_enabled(&dmm_fp, false);
         assert!(!state.derive_enabled_tests(false).dcv);
+    }
+
+    #[test]
+    fn stage2_signal_colors_library_interconnect_switching_and_predefined_ports() {
+        // Theme-contrasted signal colors: Earth has Orange+Green dual stripe, Force LO flips Black/White.
+        let (lo_dark, _) = signal_role_theme_colors(&SignalRole::ForceLo, true);
+        let (lo_light, _) = signal_role_theme_colors(&SignalRole::ForceLo, false);
+        assert!(lo_dark.r() > 200 && lo_light.r() < 50);
+        let (_, earth_sec) = signal_role_theme_colors(&SignalRole::Ground, true);
+        assert!(earth_sec.is_some());
+        let (_, bus_sec) = signal_role_theme_colors(&SignalRole::InterfaceBus, false);
+        assert!(bus_sec.is_some());
+
+        // Library add, interconnect type switching among 12 types, predefined ports, and removal.
+        let reg = DriverRegistry::with_builtin_drivers();
+        assert!(!reg.by_family(InstrumentFamily::Interface).is_empty());
+        assert!(reg.by_family(InstrumentFamily::Interconnect).len() >= 12);
+
+        let mut state = BlockDiagramState::default();
+        let meta_3458 = reg.get("hp_3458a").unwrap().metadata();
+        let fp_3458 = state.add_driver_instance(meta_3458);
+        let terms_3458 = predefined_terminals_for_footprint(
+            &state.active_netlist,
+            &fp_3458,
+            &state.inventory,
+            &reg,
+        );
+        assert!(terms_3458.contains(&"HI".to_string()));
+        assert!(terms_3458.contains(&"LO".to_string()));
+        assert!(terms_3458.contains(&"SENSE_HI".to_string()));
+        assert!(terms_3458.contains(&"SENSE_LO".to_string()));
+        assert!(terms_3458.contains(&"GUARD".to_string()));
+        assert!(terms_3458.contains(&"AMPS_I".to_string()));
+        assert!(terms_3458.contains(&"IEEE-488".to_string()));
+        assert!(terms_3458.contains(&"EARTH".to_string()));
+
+        let meta_ic = reg.get("interconnect_dcv_2w").unwrap().metadata();
+        let fp_ic = state.add_driver_instance(meta_ic);
+        let terms_2w = predefined_terminals_for_footprint(
+            &state.active_netlist,
+            &fp_ic,
+            &state.inventory,
+            &reg,
+        );
+        assert_eq!(terms_2w.len(), 4); // 2 conductors * 2 ends
+
+        state.set_interconnect_driver(&fp_ic, "interconnect_ptfe_penta_5w", &reg);
+        let terms_5w = predefined_terminals_for_footprint(
+            &state.active_netlist,
+            &fp_ic,
+            &state.inventory,
+            &reg,
+        );
+        assert_eq!(terms_5w.len(), 10); // 5 conductors * 2 ends
+
+        state.remove_footprint(&fp_ic);
+        assert!(state.inventory.get(&fp_ic).is_none());
     }
 }

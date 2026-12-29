@@ -10,7 +10,7 @@
 //!   to Pandora instrument and interconnect [`FootprintId`]s.
 
 use pandora_instruments::{
-    BenchSetup, FootprintId, FootprintInventory, InstrumentFamily, InstrumentType,
+    BenchSetup, FootprintId, FootprintInventory, InstrumentDriver, InstrumentFamily, InstrumentType,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,6 +66,7 @@ pub enum SignalRole {
     Aux,
     Short,
     Ground,
+    InterfaceBus,
     Custom(String),
 }
 
@@ -83,6 +84,7 @@ impl SignalRole {
             Self::Aux => "aux",
             Self::Short => "short",
             Self::Ground => "ground",
+            Self::InterfaceBus => "interface_bus",
             Self::Custom(s) => s.as_str(),
         }
     }
@@ -99,7 +101,8 @@ impl SignalRole {
             "coax" | "rf" => Self::Coax,
             "aux" => Self::Aux,
             "short" => Self::Short,
-            "ground" | "gnd" => Self::Ground,
+            "ground" | "gnd" | "earth" => Self::Ground,
+            "interface_bus" | "bus" | "comm" => Self::InterfaceBus,
             other => Self::Custom(other.to_string()),
         }
     }
@@ -108,9 +111,11 @@ impl SignalRole {
         match self {
             Self::ForceHi | Self::CurrentHi => "#d32f2f",
             Self::ForceLo | Self::CurrentLo => "#212121",
-            Self::SenseHi => "#f57c00",
-            Self::SenseLo => "#1976d2",
-            Self::Guard | Self::Ground => "#2e7d32",
+            Self::SenseHi => "#d4a017",
+            Self::SenseLo => "#2e7d32",
+            Self::Guard => "#1976d2",
+            Self::Ground => "#e67e22",
+            Self::InterfaceBus => "#d4a017",
             Self::Coax => "#6a1b9a",
             Self::Short => "#00838f",
             Self::Aux | Self::Custom(_) => "#546e7a",
@@ -139,6 +144,10 @@ pub struct NetlistEdge {
     pub signal_role: SignalRole,
     #[serde(default)]
     pub label: Option<String>,
+    /// Optional user-dragged intermediate pivot waypoints in unscaled canvas coordinates (`[x, y]`).
+    /// Empty => direct straight line connection; non-empty => polyline with rounded corners.
+    #[serde(default)]
+    pub waypoints: Vec<[i32; 2]>,
 }
 
 impl NetlistEdge {
@@ -297,6 +306,46 @@ pub fn default_layout_for_bench(
     nodes
 }
 
+/// Returns the fixed, always-visible predefined physical terminal names for an instrument
+/// footprint from the IAL [`pandora_instruments::DriverRegistry`], followed by any legacy edge
+/// terminal names that might still be referenced in `netlist.edges`.
+pub fn predefined_terminals_for_footprint(
+    netlist: &ConnectionNetlist,
+    footprint_id: &FootprintId,
+    inventory: &FootprintInventory,
+    registry: &pandora_instruments::DriverRegistry,
+) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    let push_unique = |list: &mut Vec<String>, t: &str| {
+        if !list.iter().any(|existing| existing == t) {
+            list.push(t.to_string());
+        }
+    };
+    if let Some(fp) = inventory.get(footprint_id) {
+        if let Some(drv) = registry.get(&fp.driver_id) {
+            for t in &drv.metadata().terminals {
+                push_unique(&mut terms, &t.id);
+            }
+        }
+    }
+    for edge in &netlist.edges {
+        if &edge.from.footprint_id == footprint_id {
+            push_unique(&mut terms, &edge.from.terminal);
+        }
+        if &edge.to.footprint_id == footprint_id {
+            push_unique(&mut terms, &edge.to.terminal);
+        }
+    }
+    if terms.is_empty() {
+        return terminals_for_footprint(
+            netlist,
+            footprint_id,
+            inventory.get(footprint_id).map(|f| f.family),
+        );
+    }
+    terms
+}
+
 /// Returns the ordered list of physical terminal names to render on an instrument block:
 /// all terminals referenced by `netlist.edges` for `footprint_id`, plus sensible default posts
 /// when the instrument currently has no attached wires (e.g. open-terminals standalone self-test).
@@ -443,6 +492,7 @@ pub fn synthesize_netlist_for_wiring_group(
                 via_interconnect: default_interconnect.clone(),
                 signal_role: role,
                 label: label.map(str::to_string),
+                waypoints: Vec::new(),
             });
             next_edge += 1;
         }
@@ -909,13 +959,27 @@ pub fn export_drawio_xml(
         );
         let _ = writeln!(
             out,
-            "          <mxCell style=\"edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeWidth=2;strokeColor={};\" edge=\"1\" parent=\"1\" source=\"{src_cell}\" target=\"{dst_cell}\">",
+            "          <mxCell style=\"rounded=1;html=1;strokeWidth={};strokeColor={};\" edge=\"1\" parent=\"1\" source=\"{src_cell}\" target=\"{dst_cell}\">",
+            if edge.signal_role == SignalRole::InterfaceBus { 1 } else { 2 },
             edge.signal_role.stroke_color()
         );
-        let _ = writeln!(
-            out,
-            "            <mxGeometry relative=\"1\" as=\"geometry\" />"
-        );
+        if edge.waypoints.is_empty() {
+            let _ = writeln!(
+                out,
+                "            <mxGeometry relative=\"1\" as=\"geometry\" />"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "            <mxGeometry relative=\"1\" as=\"geometry\">"
+            );
+            let _ = writeln!(out, "              <Array as=\"points\">");
+            for [wx, wy] in &edge.waypoints {
+                let _ = writeln!(out, "                <mxPoint x=\"{wx}\" y=\"{wy}\" />");
+            }
+            let _ = writeln!(out, "              </Array>");
+            let _ = writeln!(out, "            </mxGeometry>");
+        }
         let _ = writeln!(out, "          </mxCell>");
         let _ = writeln!(out, "        </object>");
     }
@@ -1161,6 +1225,7 @@ pub fn import_drawio_xml(xml: &str) -> Result<ImportedDrawioDiagram, String> {
             via_interconnect,
             signal_role,
             label: obj_attrs.get("label").filter(|s| !s.is_empty()).cloned(),
+            waypoints: Vec::new(),
         });
     }
 
@@ -1288,6 +1353,7 @@ mod tests {
                     via_interconnect: Some(fp_lead.clone()),
                     signal_role: SignalRole::ForceHi,
                     label: None,
+                    waypoints: Vec::new(),
                 },
                 NetlistEdge {
                     id: "W2".into(),
@@ -1296,6 +1362,7 @@ mod tests {
                     via_interconnect: Some(fp_lead),
                     signal_role: SignalRole::ForceLo,
                     label: None,
+                    waypoints: Vec::new(),
                 },
             ],
         };
@@ -1316,6 +1383,7 @@ mod tests {
             via_interconnect: None,
             signal_role: SignalRole::SenseHi,
             label: None,
+            waypoints: Vec::new(),
         });
 
         let diff = net_2w.diff(&net_4w);

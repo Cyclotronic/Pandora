@@ -1809,7 +1809,10 @@ impl Cal5700App {
             let Some(fp) = self.block_diagram.inventory.get(&inst.footprint_id) else {
                 continue;
             };
-            if fp.family == InstrumentFamily::Interconnect {
+            if matches!(
+                fp.family,
+                InstrumentFamily::Interconnect | InstrumentFamily::Interface
+            ) {
                 continue;
             }
             let supported = crate::panels::cal_specs::supported_intervals_for_driver(
