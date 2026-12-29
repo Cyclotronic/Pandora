@@ -47,6 +47,56 @@ fn default_analyzer_drift_limit() -> f64 {
     DEFAULT_DRIFT_LIMIT_PPM_PER_DAY
 }
 
+/// Trend model used for forward stability forecasting and shaded 95% prediction cones.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+pub enum ForecastTrendModel {
+    /// First-order linear drift (`y(t) = a + b·t`) using the recommended temp-normalized drift rate.
+    Linear,
+    /// Second-order polynomial drift (`y(t) = c0 + c1·t + c2·t²`) capturing aging curvature.
+    #[default]
+    Polynomial2,
+    /// Logarithmic aging drift (`y(t) = a + b·ln(t + 1)`), classic resistor/reference stabilization curve.
+    Logarithmic,
+    /// Exponential drift (`y(t) = y_off + exp(a + b·t)` via shifted log-linear OLS).
+    Exponential,
+}
+
+impl ForecastTrendModel {
+    pub const ALL: [Self; 4] = [
+        Self::Polynomial2,
+        Self::Linear,
+        Self::Logarithmic,
+        Self::Exponential,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear",
+            Self::Polynomial2 => "Polynomial (2nd order)",
+            Self::Logarithmic => "Logarithmic",
+            Self::Exponential => "Exponential",
+        }
+    }
+
+    pub fn api_key(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Polynomial2 => "poly2",
+            Self::Logarithmic => "log",
+            Self::Exponential => "exp",
+        }
+    }
+
+    pub fn from_api_key(key: &str) -> Self {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "linear" => Self::Linear,
+            "log" | "logarithmic" => Self::Logarithmic,
+            "exp" | "exponential" => Self::Exponential,
+            _ => Self::Polynomial2,
+        }
+    }
+}
+
 /// Complete user-configurable parameters for deep per-unit `CAL? 72` (or multi-constant) analysis.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AnalysisWindowSpec {
@@ -78,6 +128,9 @@ pub struct AnalysisWindowSpec {
     pub iso_tolerance_c: f64,
     /// Expected peak-to-peak room/internal `TEMP?` excursion (`±°C`) folded into forward guard bands.
     pub lab_temp_guard_plus_minus_c: f64,
+    /// Selected forward prediction trend model (defaults to `Polynomial2`).
+    #[serde(default)]
+    pub forecast_model: ForecastTrendModel,
 }
 
 impl Default for AnalysisWindowSpec {
@@ -93,6 +146,7 @@ impl Default for AnalysisWindowSpec {
             iso_target_temp_c: None,
             iso_tolerance_c: 0.055,
             lab_temp_guard_plus_minus_c: 1.0,
+            forecast_model: ForecastTrendModel::Polynomial2,
         }
     }
 }
@@ -364,6 +418,16 @@ pub struct ThresholdBudgetRow {
     pub status_note: String,
 }
 
+/// One sampled point along the forward 30-day prediction trajectory & shaded cones.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForecastCurvePoint {
+    pub delta_days: f64,
+    pub delta_from_now_ppm: f64,
+    pub predicted_ppm: f64,
+    pub stat_ci95_ppm: f64,
+    pub total_guard_ppm: f64,
+}
+
 /// Forward drift projection and calibration interval budget report.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DriftProjectionReport {
@@ -371,6 +435,16 @@ pub struct DriftProjectionReport {
     pub used_ci95_ppm_per_day: f64,
     pub used_tempco_ppm_per_c: f64,
     pub lab_temp_guard_c: f64,
+    #[serde(default)]
+    pub forecast_model: ForecastTrendModel,
+    #[serde(default)]
+    pub effective_model: ForecastTrendModel,
+    #[serde(default)]
+    pub model_summary: String,
+    #[serde(default)]
+    pub model_r2: Option<f64>,
+    #[serde(default)]
+    pub curve_30d: Vec<ForecastCurvePoint>,
     pub horizons: Vec<DriftHorizonRow>,
     pub budgets: Vec<ThresholdBudgetRow>,
 }
@@ -1084,6 +1158,8 @@ pub fn analyze_slot_deep(
         beta_used_for_traces,
         spec.lab_temp_guard_plus_minus_c.abs(),
         hours_since_last_acal,
+        spec.forecast_model,
+        &points,
     );
 
     // 8. Synthesize concise engineering findings
@@ -1689,6 +1765,405 @@ fn pearson_r(x: &[f64], y: &[f64]) -> Option<f64> {
     (den > 1e-12).then_some((s_xy / den).clamp(-1.0, 1.0))
 }
 
+fn invert_3x3(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1];
+    let c01 = -(m[1][0] * m[2][2] - m[1][2] * m[2][0]);
+    let c02 = m[1][0] * m[2][1] - m[1][1] * m[2][0];
+
+    let c10 = -(m[0][1] * m[2][2] - m[0][2] * m[2][1]);
+    let c11 = m[0][0] * m[2][2] - m[0][2] * m[2][0];
+    let c12 = -(m[0][0] * m[2][1] - m[0][1] * m[2][0]);
+
+    let c20 = m[0][1] * m[1][2] - m[0][2] * m[1][1];
+    let c21 = -(m[0][0] * m[1][2] - m[0][2] * m[1][0]);
+    let c22 = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+
+    let det = m[0][0] * c00 + m[0][1] * c01 + m[0][2] * c02;
+    if !det.is_finite() || det.abs() <= 1e-18 {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+    let inv = [
+        [c00 * inv_det, c10 * inv_det, c20 * inv_det],
+        [c01 * inv_det, c11 * inv_det, c21 * inv_det],
+        [c02 * inv_det, c12 * inv_det, c22 * inv_det],
+    ];
+    if inv.iter().flatten().all(|v| v.is_finite()) {
+        Some(inv)
+    } else {
+        None
+    }
+}
+
+enum FittedForecastTrend {
+    Linear {
+        alpha_ppm_per_day: f64,
+        ci95_ppm_per_day: f64,
+        obs_pred_ci: f64,
+    },
+    Polynomial2 {
+        t_now: f64,
+        t_mean: f64,
+        c1: f64,
+        c2: f64,
+        inv_xtx: [[f64; 3]; 3],
+        t_crit_s: f64,
+    },
+    Logarithmic {
+        t_now: f64,
+        z_bar: f64,
+        s_zz: f64,
+        n: f64,
+        b: f64,
+        t_crit_s: f64,
+    },
+    Exponential {
+        t_now: f64,
+        t_bar: f64,
+        s_tt: f64,
+        n: f64,
+        a: f64,
+        b: f64,
+        t_crit_sw: f64,
+        obs_pred_ci: f64,
+    },
+}
+
+impl FittedForecastTrend {
+    fn eval(&self, dt_days: f64) -> (f64, f64) {
+        let dt = dt_days.max(0.0);
+        match *self {
+            Self::Linear {
+                alpha_ppm_per_day,
+                ci95_ppm_per_day,
+                obs_pred_ci,
+            } => {
+                let d_now = alpha_ppm_per_day * dt;
+                let slope_ci = ci95_ppm_per_day * dt;
+                let pred_ci = (slope_ci * slope_ci + obs_pred_ci * obs_pred_ci).sqrt();
+                (d_now, pred_ci)
+            }
+            Self::Polynomial2 {
+                t_now,
+                t_mean,
+                c1,
+                c2,
+                inv_xtx,
+                t_crit_s,
+            } => {
+                let u_now = t_now - t_mean;
+                let u_f = (t_now + dt) - t_mean;
+                let d_now = c1 * (u_f - u_now) + c2 * (u_f * u_f - u_now * u_now);
+                let xf = [1.0, u_f, u_f * u_f];
+                let mut lev = 0.0;
+                for i in 0..3 {
+                    let mut row_dot = 0.0;
+                    for j in 0..3 {
+                        row_dot += inv_xtx[i][j] * xf[j];
+                    }
+                    lev += xf[i] * row_dot;
+                }
+                let pred_ci = t_crit_s * (1.0 + lev.max(0.0)).sqrt();
+                (
+                    if d_now.is_finite() { d_now } else { 0.0 },
+                    if pred_ci.is_finite() { pred_ci } else { 0.0 },
+                )
+            }
+            Self::Logarithmic {
+                t_now,
+                z_bar,
+                s_zz,
+                n,
+                b,
+                t_crit_s,
+            } => {
+                let z_now = (t_now + 1.0).ln();
+                let z_f = (t_now + dt + 1.0).ln();
+                let d_now = b * (z_f - z_now);
+                let lev = 1.0 / n + (z_f - z_bar).powi(2) / s_zz;
+                let pred_ci = t_crit_s * (1.0 + lev.max(0.0)).sqrt();
+                (
+                    if d_now.is_finite() { d_now } else { 0.0 },
+                    if pred_ci.is_finite() { pred_ci } else { 0.0 },
+                )
+            }
+            Self::Exponential {
+                t_now,
+                t_bar,
+                s_tt,
+                n,
+                a,
+                b,
+                t_crit_sw,
+                obs_pred_ci,
+            } => {
+                let w_now = (a + b * t_now).clamp(-30.0, 30.0);
+                let w_f = (a + b * (t_now + dt)).clamp(-30.0, 30.0);
+                let d_now = w_f.exp() - w_now.exp();
+                let lev = 1.0 / n + (t_now + dt - t_bar).powi(2) / s_tt;
+                let w_ci = (t_crit_sw * (1.0 + lev.max(0.0)).sqrt()).min(15.0);
+                let hi = (w_f + w_ci).clamp(-30.0, 30.0).exp();
+                let lo = (w_f - w_ci).clamp(-30.0, 30.0).exp();
+                let pred_ci = (0.5 * (hi - lo)).abs().max(obs_pred_ci);
+                (
+                    if d_now.is_finite() { d_now } else { 0.0 },
+                    if pred_ci.is_finite() { pred_ci } else { 0.0 },
+                )
+            }
+        }
+    }
+}
+
+fn find_days_to_reach_threshold<F: Fn(f64) -> f64>(metric: F, limit: f64) -> Option<f64> {
+    if !limit.is_finite() || limit <= 0.0 {
+        return None;
+    }
+    let max_days = 36_500.0_f64;
+    let steps = 200;
+    let mut prev_t = 0.0_f64;
+    for k in 1..=steps {
+        let frac = k as f64 / steps as f64;
+        let t = 0.01_f64 * (max_days / 0.01_f64).powf(frac);
+        let val = metric(t);
+        if val.is_finite() && val >= limit {
+            let mut lo = prev_t;
+            let mut hi = t;
+            for _ in 0..40 {
+                let mid = 0.5 * (lo + hi);
+                if metric(mid) >= limit {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            return Some(hi);
+        }
+        prev_t = t;
+    }
+    None
+}
+
+fn compute_r2_from_residuals(ys: &[f64], sse: f64) -> Option<f64> {
+    if ys.len() < 2 {
+        return None;
+    }
+    let mean = ys.iter().sum::<f64>() / ys.len() as f64;
+    let sst: f64 = ys.iter().map(|y| (y - mean).powi(2)).sum();
+    if sst <= 1e-18 {
+        return None;
+    }
+    Some((1.0 - sse / sst).clamp(0.0, 1.0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fit_forecast_trend(
+    requested: ForecastTrendModel,
+    points: &[WindowedPoint],
+    alpha_ppm_per_day: f64,
+    ci95_ppm_per_day: f64,
+    obs_pred_ci: f64,
+) -> (FittedForecastTrend, ForecastTrendModel, String, Option<f64>) {
+    let linear_fallback = |note: Option<&str>| {
+        let summary = match note {
+            Some(reason) => format!(
+                "Linear fallback ({reason}): α = {alpha_ppm_per_day:+.4} ± {ci95_ppm_per_day:.4} ppm/d"
+            ),
+            None => format!(
+                "Linear: α = {alpha_ppm_per_day:+.4} ± {ci95_ppm_per_day:.4} ppm/d"
+            ),
+        };
+        (
+            FittedForecastTrend::Linear {
+                alpha_ppm_per_day,
+                ci95_ppm_per_day,
+                obs_pred_ci,
+            },
+            ForecastTrendModel::Linear,
+            summary,
+            None,
+        )
+    };
+
+    if requested == ForecastTrendModel::Linear || points.len() < 3 {
+        return if requested == ForecastTrendModel::Linear {
+            linear_fallback(None)
+        } else {
+            linear_fallback(Some("need ≥3 samples"))
+        };
+    }
+
+    let t0_h = points.first().map(|p| p.hours).unwrap_or(0.0);
+    let ts: Vec<f64> = points
+        .iter()
+        .map(|p| ((p.hours - t0_h) / 24.0).max(0.0))
+        .collect();
+    let ys: Vec<f64> = points.iter().map(|p| p.temp_normalized_ppm).collect();
+    let n = ts.len();
+    let n_f = n as f64;
+    let t_now = ts.last().copied().unwrap_or(0.0);
+
+    match requested {
+        ForecastTrendModel::Linear => linear_fallback(None),
+        ForecastTrendModel::Polynomial2 => {
+            if n < 4 {
+                return linear_fallback(Some("need ≥4 samples for 2nd-order polynomial"));
+            }
+            let t_mean = ts.iter().sum::<f64>() / n_f;
+            let mut xtx = [[0.0_f64; 3]; 3];
+            let mut xty = [0.0_f64; 3];
+            for (&t, &y) in ts.iter().zip(ys.iter()) {
+                let u = t - t_mean;
+                let row = [1.0, u, u * u];
+                for i in 0..3 {
+                    xty[i] += row[i] * y;
+                    for j in 0..3 {
+                        xtx[i][j] += row[i] * row[j];
+                    }
+                }
+            }
+            let Some(inv_xtx) = invert_3x3(xtx) else {
+                return linear_fallback(Some("collinear time span"));
+            };
+            let mut beta = [0.0_f64; 3];
+            for i in 0..3 {
+                beta[i] = inv_xtx[i][0] * xty[0] + inv_xtx[i][1] * xty[1] + inv_xtx[i][2] * xty[2];
+            }
+            if !beta.iter().all(|v| v.is_finite()) {
+                return linear_fallback(Some("non-finite polynomial fit"));
+            }
+            let sse: f64 = ts
+                .iter()
+                .zip(ys.iter())
+                .map(|(&t, &y)| {
+                    let u = t - t_mean;
+                    let yhat = beta[0] + beta[1] * u + beta[2] * u * u;
+                    (y - yhat).powi(2)
+                })
+                .sum();
+            let df = (n - 3).max(1) as f64;
+            let s_res = (sse / df).sqrt();
+            let t_crit_s = crate::student_t_crit_95(df) * s_res;
+            let r2 = compute_r2_from_residuals(&ys, sse);
+            let r2_txt = r2.map(|v| format!(", R² = {v:.3}")).unwrap_or_default();
+            let summary = format!(
+                "Polynomial (2nd order): c1 = {:+.4} ppm/d, c2 = {:+.5} ppm/d²{r2_txt}",
+                beta[1], beta[2]
+            );
+            (
+                FittedForecastTrend::Polynomial2 {
+                    t_now,
+                    t_mean,
+                    c1: beta[1],
+                    c2: beta[2],
+                    inv_xtx,
+                    t_crit_s,
+                },
+                ForecastTrendModel::Polynomial2,
+                summary,
+                r2,
+            )
+        }
+        ForecastTrendModel::Logarithmic => {
+            let zs: Vec<f64> = ts.iter().map(|&t| (t + 1.0).ln()).collect();
+            let z_bar = zs.iter().sum::<f64>() / n_f;
+            let y_bar = ys.iter().sum::<f64>() / n_f;
+            let mut s_zz = 0.0;
+            let mut s_zy = 0.0;
+            for (&z, &y) in zs.iter().zip(ys.iter()) {
+                let dz = z - z_bar;
+                s_zz += dz * dz;
+                s_zy += dz * (y - y_bar);
+            }
+            if s_zz <= 1e-12 {
+                return linear_fallback(Some("zero time span"));
+            }
+            let b = s_zy / s_zz;
+            let a = y_bar - b * z_bar;
+            let sse: f64 = zs
+                .iter()
+                .zip(ys.iter())
+                .map(|(&z, &y)| (y - (a + b * z)).powi(2))
+                .sum();
+            let df = (n - 2).max(1) as f64;
+            let s_res = (sse / df).sqrt();
+            let t_crit_s = crate::student_t_crit_95(df) * s_res;
+            let r2 = compute_r2_from_residuals(&ys, sse);
+            let r2_txt = r2.map(|v| format!(", R² = {v:.3}")).unwrap_or_default();
+            let summary = format!("Logarithmic: y(t) = {a:+.4} {b:+.4}·ln(t+1){r2_txt}");
+            (
+                FittedForecastTrend::Logarithmic {
+                    t_now,
+                    z_bar,
+                    s_zz,
+                    n: n_f,
+                    b,
+                    t_crit_s,
+                },
+                ForecastTrendModel::Logarithmic,
+                summary,
+                r2,
+            )
+        }
+        ForecastTrendModel::Exponential => {
+            let t_bar = ts.iter().sum::<f64>() / n_f;
+            let s_tt: f64 = ts.iter().map(|&t| (t - t_bar).powi(2)).sum();
+            if s_tt <= 1e-12 {
+                return linear_fallback(Some("zero time span"));
+            }
+            let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
+            let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let span_y = (max_y - min_y).max(0.0);
+            let y_off = min_y - (0.1 * span_y).max(1.0);
+            let ws: Vec<f64> = ys.iter().map(|&y| (y - y_off).max(1e-9).ln()).collect();
+            let w_bar = ws.iter().sum::<f64>() / n_f;
+            let s_tw: f64 = ts
+                .iter()
+                .zip(ws.iter())
+                .map(|(&t, &w)| (t - t_bar) * (w - w_bar))
+                .sum();
+            let b = s_tw / s_tt;
+            let a = w_bar - b * t_bar;
+            if !a.is_finite() || !b.is_finite() {
+                return linear_fallback(Some("non-finite exponential fit"));
+            }
+            let sse_w: f64 = ts
+                .iter()
+                .zip(ws.iter())
+                .map(|(&t, &w)| (w - (a + b * t)).powi(2))
+                .sum();
+            let sse_y: f64 = ts
+                .iter()
+                .zip(ys.iter())
+                .map(|(&t, &y)| {
+                    let yhat = y_off + (a + b * t).clamp(-30.0, 30.0).exp();
+                    (y - yhat).powi(2)
+                })
+                .sum();
+            let df = (n - 2).max(1) as f64;
+            let s_w = (sse_w / df).sqrt();
+            let t_crit_sw = crate::student_t_crit_95(df) * s_w;
+            let r2 = compute_r2_from_residuals(&ys, sse_y);
+            let r2_txt = r2.map(|v| format!(", R² = {v:.3}")).unwrap_or_default();
+            let summary = format!("Exponential: rate b = {b:+.5} /day{r2_txt}");
+            (
+                FittedForecastTrend::Exponential {
+                    t_now,
+                    t_bar,
+                    s_tt,
+                    n: n_f,
+                    a,
+                    b,
+                    t_crit_sw,
+                    obs_pred_ci,
+                },
+                ForecastTrendModel::Exponential,
+                summary,
+                r2,
+            )
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compute_drift_projections(
     baseline_cal72: f64,
@@ -1700,6 +2175,8 @@ fn compute_drift_projections(
     beta_ppm_per_c: f64,
     lab_temp_guard_c: f64,
     hours_since_last_acal: f64,
+    forecast_model: ForecastTrendModel,
+    points: &[WindowedPoint],
 ) -> DriftProjectionReport {
     let specs = [
         ("24 Hours (+1 d)", 1.0),
@@ -1719,13 +2196,33 @@ fn compute_drift_projections(
         0.0
     };
 
+    let (fitted, effective_model, model_summary, model_r2) = fit_forecast_trend(
+        forecast_model,
+        points,
+        alpha_ppm_per_day,
+        ci95_ppm_per_day,
+        obs_pred_ci,
+    );
+
+    let curve_30d: Vec<ForecastCurvePoint> = (0..=20)
+        .map(|s| {
+            let dt = 30.0 * (s as f64 / 20.0);
+            let (d_now, pred_ci) = fitted.eval(dt);
+            ForecastCurvePoint {
+                delta_days: dt,
+                delta_from_now_ppm: d_now,
+                predicted_ppm: latest_norm_ppm + d_now,
+                stat_ci95_ppm: pred_ci,
+                total_guard_ppm: pred_ci + thermal_guard_ppm,
+            }
+        })
+        .collect();
+
     let horizons = specs
         .into_iter()
         .map(|(lbl, days)| {
-            let d_now = alpha_ppm_per_day * days;
+            let (d_now, pred_ci) = fitted.eval(days);
             let tot = latest_norm_ppm + d_now;
-            let slope_ci = ci95_ppm_per_day * days;
-            let pred_ci = (slope_ci * slope_ci + obs_pred_ci * obs_pred_ci).sqrt();
             let worst = d_now.abs() + pred_ci + thermal_guard_ppm;
             DriftHorizonRow {
                 label: lbl.to_string(),
@@ -1756,18 +2253,34 @@ fn compute_drift_projections(
         .into_iter()
         .map(|(name, lim)| {
             let cur_abs = (hours_since_last_acal / 24.0) * abs_a;
-            let _rem_ppm = (lim - cur_abs).max(0.0);
-
-            // Base days_to_budget strictly on budget_ppm / |drift_ppm_per_day|
-            let full_days_after_acal = (abs_a >= 1e-5).then_some(lim / abs_a);
-            let days_opt = full_days_after_acal;
-
-            // plus pessimistic CI bound using max(|ci_low|, |ci_high|) -> which is rate_fast
-            let days_ci_low = (rate_fast >= 1e-5).then_some(lim / rate_fast);
-            let days_ci_high = (rate_slow >= 1e-5).then_some(lim / rate_slow);
+            let (days_opt, days_ci_low, days_ci_high) = if effective_model == ForecastTrendModel::Linear {
+                (
+                    (abs_a >= 1e-5).then_some(lim / abs_a),
+                    (rate_fast >= 1e-5).then_some(lim / rate_fast),
+                    (rate_slow >= 1e-5).then_some(lim / rate_slow),
+                )
+            } else {
+                (
+                    find_days_to_reach_threshold(|dt| fitted.eval(dt).0.abs(), lim),
+                    find_days_to_reach_threshold(
+                        |dt| {
+                            let (d, ci) = fitted.eval(dt);
+                            d.abs() + ci
+                        },
+                        lim,
+                    ),
+                    find_days_to_reach_threshold(
+                        |dt| {
+                            let (d, ci) = fitted.eval(dt);
+                            (d.abs() - ci).max(0.0)
+                        },
+                        lim,
+                    ),
+                )
+            };
 
             let status_note = if cur_abs >= lim {
-                match full_days_after_acal {
+                match days_opt {
                     Some(fd) if fd < 2.0 => format!(
                         "Exceeded uncalibrated budget! ({cur_abs:+.2} ppm since last ACAL) — run ACAL DCV (holds {:.1} h)",
                         fd * 24.0
@@ -1777,7 +2290,9 @@ fn compute_drift_projections(
                     ),
                     None => format!("Exceeded uncalibrated budget! ({cur_abs:+.2} ppm since last ACAL) — run ACAL DCV"),
                 }
-            } else if abs_a < 1e-5 || (rate_slow <= 0.0 && abs_a < WATCH_DRIFT_PPM_PER_DAY) {
+            } else if effective_model == ForecastTrendModel::Linear
+                && (abs_a < 1e-5 || (rate_slow <= 0.0 && abs_a < WATCH_DRIFT_PPM_PER_DAY))
+            {
                 match days_opt {
                     None => "Negligible drift (> 100 yrs)".to_string(),
                     Some(d) if d > 365.0 => format!("Slope within noise (> {:.1} yrs)", d / 365.25),
@@ -1810,6 +2325,11 @@ fn compute_drift_projections(
         used_ci95_ppm_per_day: ci95_ppm_per_day,
         used_tempco_ppm_per_c: beta_ppm_per_c,
         lab_temp_guard_c,
+        forecast_model,
+        effective_model,
+        model_summary,
+        model_r2,
+        curve_30d,
         horizons,
         budgets,
     }
@@ -2471,6 +2991,8 @@ fn empty_deep_analysis(
             0.0,
             spec.lab_temp_guard_plus_minus_c.abs(),
             0.0,
+            spec.forecast_model,
+            &[],
         ),
         stability: StabilityAndNoiseReport {
             median_cadence_hours: None,
@@ -3275,6 +3797,108 @@ Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,
             (s1.edf - exact).abs() < 1e-6,
             "expected exact White FM EDF {exact:.6} for 10 independent values, got {:.6}",
             s1.edf
+        );
+    }
+
+    #[test]
+    fn forecast_trend_defaults_to_polynomial2_and_fits_all_four_models() {
+        let default_spec = AnalysisWindowSpec::default();
+        assert_eq!(default_spec.forecast_model, ForecastTrendModel::Polynomial2);
+
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-06-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let c0 = 1.000_000_0_f64;
+
+        // Synthetic 15-day quadratic drift: y(t) = 0.05*t + 0.01*t^2 ppm at constant TEMP? = 35.0 C
+        let quad_samples: Vec<Cal72Sample> = (0..=15)
+            .map(|day| {
+                let d = day as f64;
+                let ppm = 0.05 * d + 0.01 * d * d;
+                Cal72Sample {
+                    timestamp_utc: t0 + chrono::Duration::days(day),
+                    elapsed_hours: d * 24.0,
+                    slot_id: "slot_q".into(),
+                    meter_id: "HP3458A".into(),
+                    event_kind: "ACAL_DCV".into(),
+                    temp_c: 35.0,
+                    temp_imputed: false,
+                    cal72: c0 * (1.0 + ppm * 1e-6),
+                    cal72_ppm: ppm,
+                    cal73: None,
+                    cal_40k_ohm: None,
+                    cal_7v_ref: None,
+                    calnum: Some(1),
+                    dcv_mean_v: None,
+                    rms_noise_ppm: None,
+                    allan_dev_ppm: None,
+                    nplc1_vs_100_ppm: None,
+                    err_codes: String::new(),
+                    extra_constants: BTreeMap::new(),
+                    env_pressure_hpa: None,
+                    calstr: String::new(),
+                    annotation: None,
+                    env_rh_pct: None,
+                    env_temp_c: None,
+                }
+            })
+            .collect();
+
+        // 1. Default (Polynomial 2nd order) recovers exact +10d delta:
+        //    y(25) - y(15) = (0.05*25 + 0.01*625) - (0.05*15 + 0.01*225) = 7.5 - 3.0 = 4.5 ppm
+        let deep_poly = analyze_slot_deep("slot_q", &quad_samples, &default_spec);
+        assert_eq!(
+            deep_poly.projections.forecast_model,
+            ForecastTrendModel::Polynomial2
+        );
+        assert_eq!(
+            deep_poly.projections.effective_model,
+            ForecastTrendModel::Polynomial2
+        );
+        assert_eq!(deep_poly.projections.curve_30d.len(), 21);
+        let h10_poly = deep_poly
+            .projections
+            .horizons
+            .iter()
+            .find(|h| (h.horizon_days - 10.0).abs() < 1e-6)
+            .unwrap();
+        assert!(
+            (h10_poly.delta_from_now_ppm - 4.5).abs() < 1e-3,
+            "expected poly2 +10d delta ~4.5 ppm, got {}",
+            h10_poly.delta_from_now_ppm
+        );
+        assert!(deep_poly.projections.model_r2.unwrap_or(0.0) > 0.999);
+
+        // 2. Linear, Logarithmic, and Exponential all run cleanly and produce finite 21-pt curves
+        for model in [
+            ForecastTrendModel::Linear,
+            ForecastTrendModel::Logarithmic,
+            ForecastTrendModel::Exponential,
+        ] {
+            let spec = AnalysisWindowSpec {
+                forecast_model: model,
+                ..AnalysisWindowSpec::default()
+            };
+            let deep = analyze_slot_deep("slot_q", &quad_samples, &spec);
+            assert_eq!(deep.projections.forecast_model, model);
+            assert_eq!(deep.projections.effective_model, model);
+            assert_eq!(deep.projections.curve_30d.len(), 21);
+            assert!(deep
+                .projections
+                .curve_30d
+                .iter()
+                .all(|p| p.predicted_ppm.is_finite() && p.stat_ci95_ppm.is_finite()));
+        }
+
+        // 3. Fallback to Linear when fewer than 4 points exist for Polynomial2
+        let short_deep = analyze_slot_deep("slot_q", &quad_samples[..3], &default_spec);
+        assert_eq!(
+            short_deep.projections.forecast_model,
+            ForecastTrendModel::Polynomial2
+        );
+        assert_eq!(
+            short_deep.projections.effective_model,
+            ForecastTrendModel::Linear
         );
     }
 }

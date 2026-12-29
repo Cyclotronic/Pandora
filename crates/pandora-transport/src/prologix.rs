@@ -310,6 +310,7 @@ pub struct PrologixSession {
     pub sad: Option<u8>,
     pub link: Arc<Mutex<PrologixLinkState>>,
     pub monitor: BusMonitor,
+    io_timeout: Duration,
     post_timeout_mav_guard_until: Option<Instant>,
 }
 
@@ -340,6 +341,7 @@ impl PrologixSession {
             sad,
             link,
             monitor,
+            io_timeout: Duration::from_secs(5),
             post_timeout_mav_guard_until: None,
         })
     }
@@ -708,6 +710,9 @@ impl GpibSession for PrologixSession {
     fn set_gate_mode(&mut self, mode: WriteGateMode) {
         self.gate_mode = mode;
     }
+    fn set_io_timeout(&mut self, timeout: Duration) {
+        self.io_timeout = timeout.max(Duration::from_millis(100));
+    }
     fn is_desync_suspected(&self) -> bool {
         self.desync_suspected
     }
@@ -920,7 +925,7 @@ impl GpibSession for PrologixSession {
         }
         link.handle.flush().unwrap_or(());
 
-        let reply = match self.read_line(&mut link, Duration::from_secs(1)) {
+        let reply = match self.read_line(&mut link, self.io_timeout.max(Duration::from_secs(1))) {
             Ok(r) => r,
             Err(e) => {
                 self.desync_suspected = true;

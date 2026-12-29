@@ -26,11 +26,12 @@ impl Hp3458ADriver {
             return Ok(());
         }
         let is_sim = matches!(self.session.endpoint(), EndpointConfig::Simulated { .. });
+        let t = io_timeout.max(Duration::from_secs(2));
+        self.session.set_io_timeout(t);
         let _ = self.session.clear();
         if !is_sim {
             std::thread::sleep(Duration::from_millis(30));
         }
-        let t = io_timeout.max(Duration::from_secs(2));
         self.session.write("END ALWAYS", t)?;
         self.session.write("TARM HOLD", t)?;
         self.session.write("OFORMAT ASCII", t)?;
@@ -81,6 +82,8 @@ impl Hp3458ADriver {
         io_timeout: Duration,
     ) -> Result<(String, String), MeterError> {
         let t = io_timeout.max(Duration::from_secs(2));
+        self.io_timeout = t;
+        self.session.set_io_timeout(t);
         // Always send `clear()` first on connect (`identify`) before `END ALWAYS` so any
         // interrupted query or queued readings on the 3458A are flushed immediately.
         self.bus_prepared = false;

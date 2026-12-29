@@ -438,6 +438,7 @@ pub struct VisaSession {
     endpoint: EndpointConfig,
     gate_mode: WriteGateMode,
     desync_suspected: bool,
+    io_timeout: Duration,
     monitor: Option<BusMonitor>,
 }
 
@@ -524,6 +525,7 @@ impl VisaSession {
             },
             gate_mode: WriteGateMode::ReadOnly,
             desync_suspected: false,
+            io_timeout: Duration::from_secs(10),
             monitor,
         })
     }
@@ -552,6 +554,9 @@ impl GpibSession for VisaSession {
     }
     fn set_gate_mode(&mut self, mode: WriteGateMode) {
         self.gate_mode = mode;
+    }
+    fn set_io_timeout(&mut self, timeout: Duration) {
+        self.io_timeout = timeout.max(Duration::from_millis(100));
     }
     fn is_desync_suspected(&self) -> bool {
         self.desync_suspected
@@ -724,6 +729,11 @@ impl GpibSession for VisaSession {
 
     fn read_stb(&mut self) -> Result<u8, TransportError> {
         let start = Instant::now();
+        let tmo_ms = (self.io_timeout.as_millis().min((u32::MAX - 1) as u128)) as u32;
+        unsafe {
+            self.backend
+                .viSetAttribute(self.vi, VI_ATTR_TMO_VALUE, tmo_ms as usize);
+        }
         let mut stb = 0;
         let status = unsafe { self.backend.viReadSTB(self.vi, &mut stb) };
 
@@ -750,6 +760,11 @@ impl GpibSession for VisaSession {
 
     fn clear(&mut self) -> Result<(), TransportError> {
         let start = Instant::now();
+        let tmo_ms = (self.io_timeout.as_millis().min((u32::MAX - 1) as u128)) as u32;
+        unsafe {
+            self.backend
+                .viSetAttribute(self.vi, VI_ATTR_TMO_VALUE, tmo_ms as usize);
+        }
         let status = unsafe { self.backend.viClear(self.vi) };
         if status >= 0 {
             self.desync_suspected = false;
@@ -781,6 +796,11 @@ impl GpibSession for VisaSession {
 
     fn go_local(&mut self) -> Result<(), TransportError> {
         let start = Instant::now();
+        let tmo_ms = (self.io_timeout.as_millis().min((u32::MAX - 1) as u128)) as u32;
+        unsafe {
+            self.backend
+                .viSetAttribute(self.vi, VI_ATTR_TMO_VALUE, tmo_ms as usize);
+        }
         let status = unsafe {
             self.backend
                 .viGpibControlREN(self.vi, VI_GPIB_REN_ADDRESS_GTL)

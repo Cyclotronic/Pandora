@@ -3062,15 +3062,46 @@ impl Cal72AnalyzerPanel {
             }
         };
 
-        ui.label(
-            RichText::new(format!(
-                "{meter_hdr} — {const_short} 30-Day Forward Stability Forecast  (α = {:+.4} ± {:.4} ppm/d, Thermal Guard ±{:.3} ppm)",
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{meter_hdr} — {const_short} 30-Day Forward Stability Forecast"
+                ))
+                .size(13.0)
+                .strong()
+                .color(pal.text_primary),
+            );
+            ui.separator();
+            ui.label(
+                RichText::new("Forecast Trend:")
+                    .strong()
+                    .color(pal.text_primary),
+            );
+            egui::ComboBox::from_id_salt("deep_forecast_trend_model_combo")
+                .selected_text(app.cal72_analyzer_spec.forecast_model.label())
+                .width(175.0)
+                .show_ui(ui, |ui| {
+                    for model in pandora_core::ForecastTrendModel::ALL {
+                        ui.selectable_value(
+                            &mut app.cal72_analyzer_spec.forecast_model,
+                            model,
+                            model.label(),
+                        );
+                    }
+                });
+        });
+        let summary_line = if pr.model_summary.is_empty() {
+            format!(
+                "α = {:+.4} ± {:.4} ppm/d • Thermal Guard ±{:.3} ppm",
                 pr.used_drift_ppm_per_day, pr.used_ci95_ppm_per_day, thermal_guard
-            ))
-            .size(13.0)
-            .strong()
-            .color(pal.text_primary),
-        );
+            )
+        } else {
+            format!(
+                "{} • Thermal Guard ±{:.3} ppm",
+                pr.model_summary, thermal_guard
+            )
+        };
+        ui.label(RichText::new(summary_line).size(11.8).color(pal.text_muted));
 
         let proj_leg = [
             (LegendGlyph::SolidLine(col), "Observed Temp-Corrected"),
@@ -3104,41 +3135,47 @@ impl Cal72AnalyzerPanel {
             .map(|p| p.temp_normalized_ppm)
             .unwrap_or(0.0);
         let proj_span_d = 30.0_f64;
-        let obs_scatter = pr
-            .horizons
-            .first()
-            .map(|h| {
-                (h.stat_ci95_ppm.powi(2) - (pr.used_ci95_ppm_per_day * h.horizon_days).powi(2))
-                    .max(0.0)
-                    .sqrt()
-            })
-            .unwrap_or(0.0);
 
-        let mut mean_ray = Vec::with_capacity(21);
-        let mut inner_hi = Vec::with_capacity(21);
-        let mut inner_lo = Vec::with_capacity(21);
-        let mut outer_hi = Vec::with_capacity(21);
-        let mut outer_lo = Vec::with_capacity(21);
+        let mut mean_ray = Vec::with_capacity(pr.curve_30d.len().max(21));
+        let mut inner_hi = Vec::with_capacity(pr.curve_30d.len().max(21));
+        let mut inner_lo = Vec::with_capacity(pr.curve_30d.len().max(21));
+        let mut outer_hi = Vec::with_capacity(pr.curve_30d.len().max(21));
+        let mut outer_lo = Vec::with_capacity(pr.curve_30d.len().max(21));
         let mut proj_min_y = -2.8_f64;
         let mut proj_max_y = 2.8_f64;
         for p in &hist_pts {
             proj_min_y = proj_min_y.min(p[1]);
             proj_max_y = proj_max_y.max(p[1]);
         }
-        for s in 0..=20 {
-            let dt = proj_span_d * (s as f64 / 20.0);
-            let x = t_now_x + dt * 86_400.0;
-            let ym = y_now + pr.used_drift_ppm_per_day * dt;
-            let stat_b =
-                ((pr.used_ci95_ppm_per_day * dt).powi(2) + obs_scatter * obs_scatter).sqrt();
-            let tot_b = stat_b + thermal_guard;
-            proj_min_y = proj_min_y.min(ym - tot_b);
-            proj_max_y = proj_max_y.max(ym + tot_b);
-            mean_ray.push([x, ym]);
-            inner_hi.push([x, ym + stat_b]);
-            inner_lo.push([x, ym - stat_b]);
-            outer_hi.push([x, ym + tot_b]);
-            outer_lo.push([x, ym - tot_b]);
+        if !pr.curve_30d.is_empty() {
+            for pt in &pr.curve_30d {
+                let x = t_now_x + pt.delta_days * 86_400.0;
+                let ym = pt.predicted_ppm;
+                let stat_b = pt.stat_ci95_ppm;
+                let tot_b = pt.total_guard_ppm;
+                proj_min_y = proj_min_y.min(ym - tot_b);
+                proj_max_y = proj_max_y.max(ym + tot_b);
+                mean_ray.push([x, ym]);
+                inner_hi.push([x, ym + stat_b]);
+                inner_lo.push([x, ym - stat_b]);
+                outer_hi.push([x, ym + tot_b]);
+                outer_lo.push([x, ym - tot_b]);
+            }
+        } else {
+            for s in 0..=20 {
+                let dt = proj_span_d * (s as f64 / 20.0);
+                let x = t_now_x + dt * 86_400.0;
+                let ym = y_now + pr.used_drift_ppm_per_day * dt;
+                let stat_b = (pr.used_ci95_ppm_per_day * dt).abs();
+                let tot_b = stat_b + thermal_guard;
+                proj_min_y = proj_min_y.min(ym - tot_b);
+                proj_max_y = proj_max_y.max(ym + tot_b);
+                mean_ray.push([x, ym]);
+                inner_hi.push([x, ym + stat_b]);
+                inner_lo.push([x, ym - stat_b]);
+                outer_hi.push([x, ym + tot_b]);
+                outer_lo.push([x, ym - tot_b]);
+            }
         }
         let proj_pad_y = ((proj_max_y - proj_min_y) * 0.10).max(0.2);
 

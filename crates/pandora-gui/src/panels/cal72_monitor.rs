@@ -1095,7 +1095,7 @@ impl Cal72MonitorPanel {
                         kind: pandora_instruments::InstrumentProbeKind::Hp3458A,
                         endpoint: slot.ep_form.to_endpoint(),
                         display_label: lbl,
-                        timeout_secs: u64::from(app.cal72_io_timeout_secs.clamp(2, 30)),
+                        timeout_secs: u64::from(app.cal72_io_timeout_secs.max(2)),
                     });
                 }
             }
@@ -1110,7 +1110,7 @@ impl Cal72MonitorPanel {
                             target_key: key,
                             kind: pandora_instruments::InstrumentProbeKind::Hp3458A,
                             endpoint: slot.ep_form.to_endpoint(),
-                            timeout_secs: u64::from(app.cal72_io_timeout_secs.clamp(2, 30)),
+                            timeout_secs: u64::from(app.cal72_io_timeout_secs.max(2)),
                         });
                 }
             }

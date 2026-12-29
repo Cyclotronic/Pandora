@@ -40,6 +40,10 @@ impl GpibSession for BusSerializedSession {
         self.inner.set_gate_mode(mode);
     }
 
+    fn set_io_timeout(&mut self, timeout: Duration) {
+        self.inner.set_io_timeout(timeout);
+    }
+
     fn is_desync_suspected(&self) -> bool {
         self.inner.is_desync_suspected()
     }
@@ -220,7 +224,7 @@ impl TransportHub {
         connect_timeout: std::time::Duration,
     ) -> Result<Box<dyn GpibSession>, TransportError> {
         let bus_lock = self.bus_lock_for(&endpoint);
-        let inner: Box<dyn GpibSession> = match endpoint {
+        let mut inner: Box<dyn GpibSession> = match endpoint {
             EndpointConfig::Visa { ref resource } => {
                 let mut sess =
                     VisaSession::new_for_target(target_name, resource, Some(self.monitor.clone()))?;
@@ -295,6 +299,7 @@ impl TransportHub {
                 self.monitor.clone(),
             )),
         };
+        inner.set_io_timeout(connect_timeout);
         Ok(Box::new(BusSerializedSession {
             inner,
             bus_lock,

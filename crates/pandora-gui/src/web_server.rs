@@ -1452,6 +1452,8 @@ struct DeepReq {
     epoch_origin_idx: Option<usize>,
     #[serde(default)]
     epoch_origin_utc: Option<String>,
+    #[serde(default)]
+    forecast_model: Option<String>,
 }
 
 fn default_const_key() -> String {
@@ -2078,6 +2080,11 @@ fn handle_http_connection(
                     constant_key: req.constant_key,
                     compensate_ltz_steps: req.compensate_ltz_steps,
                     drift_limit_ppm_per_day: g.cal72_config.drift_limit_ppm_per_day,
+                    forecast_model: req
+                        .forecast_model
+                        .as_deref()
+                        .map(pandora_core::ForecastTrendModel::from_api_key)
+                        .unwrap_or(pandora_core::ForecastTrendModel::Polynomial2),
                     ..AnalysisWindowSpec::default()
                 };
                 (

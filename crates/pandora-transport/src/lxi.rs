@@ -150,6 +150,7 @@ pub struct LxiRawSession {
     host: String,
     port: u16,
     terminator: LxiTerminator,
+    io_timeout: Duration,
     rx_buf: Vec<u8>,
 }
 
@@ -214,6 +215,7 @@ impl LxiRawSession {
             host: clean_host,
             port: resolved_port,
             terminator,
+            io_timeout: connect_timeout.max(Duration::from_millis(100)),
             rx_buf: Vec::with_capacity(256),
         })
     }
@@ -539,6 +541,10 @@ impl GpibSession for LxiRawSession {
         self.gate_mode = mode;
     }
 
+    fn set_io_timeout(&mut self, timeout: Duration) {
+        self.io_timeout = timeout.max(Duration::from_millis(100));
+    }
+
     fn is_desync_suspected(&self) -> bool {
         self.desync_suspected
     }
@@ -849,7 +855,7 @@ impl GpibSession for LxiRawSession {
             // After a timeout or I/O fault, a late reply to the earlier query may still
             // be in flight on the old socket; closing and reconnecting guarantees it can
             // never be delivered to a subsequent query.
-            if let Err(err) = self.reconnect(Duration::from_secs(3)) {
+            if let Err(err) = self.reconnect(self.io_timeout) {
                 self.io_broken = true;
                 self.desync_suspected = true;
                 self.emit(
@@ -894,7 +900,7 @@ impl GpibSession for LxiRawSession {
             }
 
             if need_reconnect {
-                if let Err(err) = self.reconnect(Duration::from_secs(3)) {
+                if let Err(err) = self.reconnect(self.io_timeout) {
                     self.io_broken = true;
                     self.desync_suspected = true;
                     self.emit(

@@ -977,7 +977,8 @@ async function fetchDeepAndRender() {
     iso_target_c: S.isoTarget,
     iso_tol_c: S.isoTol,
     epoch_origin_idx: S.epochOriginUtc ? null : (getSlotEpochIdx(S.driftSub) || null),
-    epoch_origin_utc: S.epochOriginUtc || null
+    epoch_origin_utc: S.epochOriginUtc || null,
+    forecast_model: S.forecastModel || 'poly2'
   };
   const key = JSON.stringify(req) + ':' + ((S.state && S.state.cal72_slots[S.driftSub]) ? S.state.cal72_slots[S.driftSub].samples.length : 0);
   if (key !== S.deepKey) {
@@ -1453,6 +1454,7 @@ function renderDeepAnalyzer(main, st, idx) {
         </div>
       </div>`;
   } else if (S.deepSub === 1) {
+    const fm = S.forecastModel || 'poly2';
     const hRows = d.projections.horizons.map(h => `<tr>
       <td><strong>${esc(h.label)}</strong></td>
       <td class="mono">${fmtSigned(h.delta_from_now_ppm,2)} ppm</td>
@@ -1465,7 +1467,18 @@ function renderDeepAnalyzer(main, st, idx) {
       <td class="mono">±${b.limit_ppm.toFixed(2)} ppm</td>
       <td><strong>${esc(b.status_note)}</strong></td>
     </tr>`).join('');
-    subBody = `<div class="two-col">
+    subBody = `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+      <label style="font-weight:700;font-size:12.5px">Forecast Trend:
+        <select onchange="S.forecastModel=this.value;refreshDeep()" style="margin-left:6px">
+          <option value="poly2" ${fm==='poly2'?'selected':''}>Polynomial (2nd order)</option>
+          <option value="linear" ${fm==='linear'?'selected':''}>Linear</option>
+          <option value="log" ${fm==='log'?'selected':''}>Logarithmic</option>
+          <option value="exp" ${fm==='exp'?'selected':''}>Exponential</option>
+        </select>
+      </label>
+      <span style="font-size:11.8px;color:var(--fg-sec)">${esc(d.projections.model_summary || '')}</span>
+    </div>
+    <div class="two-col">
       <div><div style="font-weight:700;margin-bottom:4px">Forward Drift Horizons (+1d to +1 Year)</div>
         <div class="tbl-wrap"><table><thead><tr><th>Horizon</th><th>Δ Now</th><th>±95% CI</th><th>Worst w/ ±ΔT</th><th>Proj CAL? 72</th></tr></thead><tbody>${hRows}</tbody></table></div>
       </div>

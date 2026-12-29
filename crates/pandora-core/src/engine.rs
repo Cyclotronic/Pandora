@@ -15450,12 +15450,12 @@ impl Cal72MonitorWorker {
             return;
         };
         let target_name = endpoint.format_bus_target(&label, true);
-        let quick_timeout = Duration::from_secs(3);
+        let io_timeout = Duration::from_secs(u64::from(self.config.io_timeout_secs.max(2)));
         let sess = match self.hub.open_session_with_timeout(
             &target_name,
             endpoint,
             WriteGateMode::ReadOnly,
-            quick_timeout,
+            io_timeout,
         ) {
             Ok(s) => s,
             Err(e) => {
@@ -15469,7 +15469,7 @@ impl Cal72MonitorWorker {
                 return;
             }
         };
-        let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(quick_timeout);
+        let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(io_timeout);
         if let Err(e) = dmm.prepare_for_queries() {
             self.log(
                 LogLevel::Warn,
@@ -16295,7 +16295,7 @@ impl Cal72MonitorWorker {
                     }
                 };
 
-                let mut dmm = Hp3458ADriver::new(sess);
+                let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(io_timeout);
                 let (id_str, rev_str) = match dmm.identify_with_timeout(io_timeout) {
                     Ok(pair) => pair,
                     Err(e) => {
@@ -16395,7 +16395,7 @@ impl Cal72MonitorWorker {
                             return;
                         }
                     };
-                    let mut dmm = Hp3458ADriver::new(sess);
+                    let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(io_timeout);
                     if let Err(e) = dmm.start_acal_nonblocking(acal_kind, io_timeout) {
                         let extra_errs = dmm.drain_errors().unwrap_or_default();
                         dmm.release_to_free_run();
@@ -16497,7 +16497,7 @@ impl Cal72MonitorWorker {
                         continue;
                     }
                 };
-                let mut dmm = Hp3458ADriver::new(sess);
+                let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(io_timeout);
 
                 if poll_mode.runs_acal() && !all_sim {
                     // Confirm STB bit 4 (`0x10` = Ready for Instructions) in interruptible 500 ms ticks
@@ -16505,7 +16505,8 @@ impl Cal72MonitorWorker {
                     let grace = Duration::from_secs(
                         u64::from(self.config.io_timeout_secs.max(10))
                             .saturating_mul(12)
-                            .min(240),
+                            .min(240)
+                            .max(u64::from(self.config.io_timeout_secs)),
                     );
                     let stb_start = Instant::now();
                     let mut stb_failed: Option<(&str, String)> = None;

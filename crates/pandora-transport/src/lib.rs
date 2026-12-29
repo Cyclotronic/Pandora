@@ -720,6 +720,9 @@ pub trait GpibSession: Send {
     fn endpoint(&self) -> &EndpointConfig;
     fn gate_mode(&self) -> WriteGateMode;
     fn set_gate_mode(&mut self, mode: WriteGateMode);
+    /// Configures the default I/O timeout used by hardware control operations that do not take an
+    /// explicit per-call `Duration` (`clear`, `read_stb`, `go_local`, link reconnects).
+    fn set_io_timeout(&mut self, _timeout: Duration) {}
     fn is_desync_suspected(&self) -> bool;
     fn write(&mut self, cmd: &str, timeout: Duration) -> Result<(), TransportError>;
     fn read_to_eoi(&mut self, timeout: Duration) -> Result<String, TransportError>;

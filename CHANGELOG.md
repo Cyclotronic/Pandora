@@ -4,6 +4,21 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.153] - 2026-12-29
+
+### Added
+- **Selectable Forecast Trend Models in `Pandora-3458A` Deep Stability Analyzer (`pandora-core`, `pandora-gui`)**:
+  - Added `ForecastTrendModel` (`Polynomial (2nd order)` [default], `Linear`, `Logarithmic`, and `Exponential`) to `AnalysisWindowSpec` and `DriftProjectionReport`, computing 21-point 30-day forward trajectories (`curve_30d`), leverage-based Student-`t` 95% prediction intervals, cumulative forecast horizons (`+1d` to `+1 Year`), and metrology spec hold-time budgets under the selected trend model (with automatic linear fallback when fewer than 4 samples are available for 2nd-order polynomial fitting).
+  - Added a **Forecast Trend** dropdown selector to Tab 3 (`Forecast Cone & Spec Budgets`) in the desktop Deep Stability Analyzer and to the `Drift Projections & Spec Budgets` tab in the Web UI (`web_ui.html` / `/api/deep`), defaulting to `Polynomial (2nd order)`.
+  - Added unit test `cal72_analyzer::tests::forecast_trend_defaults_to_polynomial2_and_fits_all_four_models`.
+
+### Fixed
+- **Full I/O Timeout Propagation Across All Hardware Control Operations (`pandora-transport`, `pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added `GpibSession::set_io_timeout` (forwarded through `BusSerializedSession` and initialized from `connect_timeout` in `TransportHub::open_session_with_timeout`) so hardware control operations that do not accept a per-call timeout parameter (`clear`, `read_stb`, `go_local`, and stale-link reconnects) honor the operator's configured I/O timeout instead of falling back to short hardcoded 1–15 s defaults (e.g. VXI-11 `DEVICE_CLEAR` previously timed out after 5 s even when I/O timeout was configured to 350 s).
+  - Updated `Vxi11Session` (`DEVICE_CLEAR`, `DEVICE_READSTB`, `DEVICE_LOCAL`, and `reconnect_link`), `VisaSession` (`VI_ATTR_TMO_VALUE` before `viClear`, `viReadSTB`, and `viGpibControlREN`), `PrologixSession` (`++spoll` reply wait), and `LxiRawSession` (`clear()` reconnect) to use the configured session I/O timeout.
+  - Propagated `io_timeout` through `Hp3458ADriver::with_io_timeout`, `set_io_timeout`, `prepare_for_queries_with_timeout`, `identify_with_timeout`, all `Cal72MonitorWorker` polling and VFD display-toggle sessions, the ACAL STB ready grace window, and `Pandora-3458A` Validate / Restore Display commands (removing the previous 30 s UI clamp).
+  - Added unit test `vxi11::tests::vxi11_clear_read_stb_and_go_local_respect_configured_io_timeout`.
+
 ## [0.6.152] - 2026-12-29
 
 ### Fixed

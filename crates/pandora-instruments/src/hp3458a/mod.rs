@@ -174,11 +174,13 @@ impl Hp3458ADriver {
 
     pub fn with_io_timeout(mut self, timeout: Duration) -> Self {
         self.io_timeout = timeout.max(Duration::from_secs(2));
+        self.session.set_io_timeout(self.io_timeout);
         self
     }
 
     pub fn set_io_timeout(&mut self, timeout: Duration) {
         self.io_timeout = timeout.max(Duration::from_secs(2));
+        self.session.set_io_timeout(self.io_timeout);
     }
 
     pub fn live_state(&self) -> &Meter3458ALiveState {

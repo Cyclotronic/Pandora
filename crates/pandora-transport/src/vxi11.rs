@@ -1865,6 +1865,7 @@ pub struct Vxi11Session {
     monitor: BusMonitor,
     core: Vxi11LinkCore,
     io_options: Vxi11IoOptions,
+    io_timeout: Duration,
     last_partial_read: Option<Vxi11PartialRead>,
     last_partial_write: Option<Vxi11PartialWrite>,
     post_timeout_mav_guard_until: Option<Instant>,
@@ -2074,6 +2075,7 @@ impl Vxi11Session {
             monitor,
             core,
             io_options,
+            io_timeout: connect_timeout.max(Duration::from_millis(100)),
             last_partial_read: None,
             last_partial_write: None,
             post_timeout_mav_guard_until: None,
@@ -2610,6 +2612,10 @@ impl GpibSession for Vxi11Session {
         self.gate_mode = mode;
     }
 
+    fn set_io_timeout(&mut self, timeout: Duration) {
+        self.io_timeout = timeout.max(Duration::from_millis(100));
+    }
+
     fn is_desync_suspected(&self) -> bool {
         self.desync_suspected || self.is_link_stale()
     }
@@ -2877,22 +2883,23 @@ impl GpibSession for Vxi11Session {
             return Err(TransportError::DesyncSuspected);
         }
         let start = Instant::now();
+        let stb_tmo = self.io_timeout;
+        let tmo = compute_vxi11_timeout(stb_tmo, Duration::ZERO, Some(1000));
         let mut args = Vec::with_capacity(16);
         args.extend_from_slice(&self.core.lid.to_be_bytes());
         args.extend_from_slice(&0u32.to_be_bytes()); // flags
         args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
-        let stb_io_ms = 15_000u32;
-        args.extend_from_slice(&stb_io_ms.to_be_bytes()); // io_timeout
+        args.extend_from_slice(&tmo.wire_io_ms.to_be_bytes()); // io_timeout
 
         let reply = match self
             .core
-            .rpc_call(DEVICE_READSTB, &args, Duration::from_secs(18))
+            .rpc_call(DEVICE_READSTB, &args, tmo.effective_rpc_timeout)
         {
             Ok(r) => r,
             Err(TransportError::Timeout(_)) => {
                 self.desync_suspected = true;
                 self.emit(BusDirection::Error, "read_stb", start.elapsed());
-                return Err(TransportError::Timeout(Duration::from_secs(15)));
+                return Err(TransportError::Timeout(stb_tmo));
             }
             Err(e) => {
                 self.desync_suspected = true;
@@ -2913,7 +2920,7 @@ impl GpibSession for Vxi11Session {
             if code == Vxi11ErrorCode::IoTimeout {
                 self.desync_suspected = true;
                 self.emit(BusDirection::Error, "read_stb", start.elapsed());
-                return Err(TransportError::Timeout(Duration::from_secs(15)));
+                return Err(TransportError::Timeout(stb_tmo));
             }
             self.emit(BusDirection::Error, "read_stb", start.elapsed());
             return Err(TransportError::Vxi11 {
@@ -2942,12 +2949,14 @@ impl GpibSession for Vxi11Session {
     fn clear(&mut self) -> Result<(), TransportError> {
         let was_desync = self.desync_suspected || self.is_link_stale();
         let start = Instant::now();
+        let clear_tmo = self.io_timeout;
+        let tmo = compute_vxi11_timeout(clear_tmo, Duration::ZERO, Some(1000));
         if self.core.abort_port != 0 {
             let _ = self.core.device_abort();
         }
 
         if self.is_link_stale() {
-            if let Err(err) = self.core.reconnect_link(Duration::from_secs(5)) {
+            if let Err(err) = self.core.reconnect_link(clear_tmo) {
                 self.desync_suspected = true;
                 self.emit(
                     BusDirection::Error,
@@ -2962,11 +2971,11 @@ impl GpibSession for Vxi11Session {
         args.extend_from_slice(&self.core.lid.to_be_bytes());
         args.extend_from_slice(&0u32.to_be_bytes()); // flags
         args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
-        args.extend_from_slice(&5000u32.to_be_bytes()); // io_timeout
+        args.extend_from_slice(&tmo.wire_io_ms.to_be_bytes()); // io_timeout
 
         let reply = match self
             .core
-            .rpc_call(DEVICE_CLEAR, &args, Duration::from_secs(7))
+            .rpc_call(DEVICE_CLEAR, &args, tmo.effective_rpc_timeout)
         {
             Ok(r) => r,
             Err(err) => {
@@ -3005,15 +3014,17 @@ impl GpibSession for Vxi11Session {
 
     fn go_local(&mut self) -> Result<(), TransportError> {
         let start = Instant::now();
+        let local_tmo = self.io_timeout;
+        let tmo = compute_vxi11_timeout(local_tmo, Duration::ZERO, Some(1000));
         let mut args = Vec::with_capacity(16);
         args.extend_from_slice(&self.core.lid.to_be_bytes());
         args.extend_from_slice(&0u32.to_be_bytes()); // flags
         args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
-        args.extend_from_slice(&3000u32.to_be_bytes()); // io_timeout
+        args.extend_from_slice(&tmo.wire_io_ms.to_be_bytes()); // io_timeout
 
         let reply = match self
             .core
-            .rpc_call(DEVICE_LOCAL, &args, Duration::from_secs(4))
+            .rpc_call(DEVICE_LOCAL, &args, tmo.effective_rpc_timeout)
         {
             Ok(r) => r,
             Err(e) => {
@@ -5142,5 +5153,86 @@ mod tests {
 
         drop(sess);
         srv.join().unwrap();
+    }
+
+    #[test]
+    fn vxi11_clear_read_stb_and_go_local_respect_configured_io_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let observed = Arc::new(Mutex::new(Vec::<(u32, u32)>::new()));
+        let obs_srv = observed.clone();
+
+        let srv = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            while let Ok(req) = read_rpc_record(&mut s, Duration::from_secs(2)) {
+                if req.len() < 40 {
+                    break;
+                }
+                let xid = u32::from_be_bytes(req[0..4].try_into().unwrap());
+                let proc = u32::from_be_bytes(req[20..24].try_into().unwrap());
+                let args = &req[40..];
+                match proc {
+                    CREATE_LINK => {
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&77u32.to_be_bytes());
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&65536u32.to_be_bytes());
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DEVICE_CLEAR | DEVICE_LOCAL => {
+                        let io_ms = u32::from_be_bytes(args[12..16].try_into().unwrap());
+                        obs_srv.lock().push((proc, io_ms));
+                        let _ = s.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                    }
+                    DEVICE_READSTB => {
+                        let io_ms = u32::from_be_bytes(args[12..16].try_into().unwrap());
+                        obs_srv.lock().push((proc, io_ms));
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&0x10u32.to_be_bytes());
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DESTROY_LINK => {
+                        let _ = s.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                        break;
+                    }
+                    _ => {
+                        let _ = s.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                    }
+                }
+            }
+        });
+
+        let host_port = format!("127.0.0.1:{port}");
+        let mut sess = Vxi11Session::new_direct_lxi_with_timeout(
+            "TEST_3458B",
+            &host_port,
+            "inst0",
+            Duration::from_secs(350),
+            BusMonitor::new(),
+        )
+        .unwrap();
+
+        sess.clear().unwrap();
+        assert_eq!(sess.read_stb().unwrap(), 0x10);
+        sess.go_local().unwrap();
+
+        sess.set_io_timeout(Duration::from_secs(120));
+        sess.clear().unwrap();
+
+        drop(sess);
+        srv.join().unwrap();
+
+        let calls = observed.lock().clone();
+        assert_eq!(
+            calls,
+            vec![
+                (DEVICE_CLEAR, 350_000),
+                (DEVICE_READSTB, 350_000),
+                (DEVICE_LOCAL, 350_000),
+                (DEVICE_CLEAR, 120_000),
+            ]
+        );
     }
 }
