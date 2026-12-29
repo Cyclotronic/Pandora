@@ -2667,6 +2667,15 @@ pub struct RunConfiguration {
     /// When `mil6010b_in_main_sequencer` is enabled, route resistance verification through MIL 6010B.
     #[serde(default)]
     pub use_mil6010b_for_ohms: bool,
+    /// Optional 0.8.x active multi-instrument bench setup (1..8+ footprints).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench_setup: Option<pandora_instruments::ial::BenchSetup>,
+    /// Optional 0.8.x persistent footprint inventory referenced by `bench_setup`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint_inventory: Option<pandora_instruments::ial::FootprintInventory>,
+    /// Optional 0.8.x active post-capture evaluation profile (per-footprint spec selections & overrides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation_profile: Option<crate::live_eval::EvaluationProfile>,
 }
 
 impl RunConfiguration {
@@ -2860,6 +2869,9 @@ impl Default for RunConfiguration {
             mil6010b_config: pandora_instruments::Mil6010bConfig::default(),
             mil6010b_in_main_sequencer: false,
             use_mil6010b_for_ohms: false,
+            bench_setup: None,
+            footprint_inventory: None,
+            evaluation_profile: None,
         }
     }
 }
@@ -5255,6 +5267,12 @@ pub struct CalibrationDatasetFile {
     /// Immutable resolved test plan(s) captured at campaign start (`DESIGN.md` Section 5.2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resolved_plans: Vec<crate::resolved_plan::ResolvedTestPlan>,
+    /// Optional active multi-instrument bench setup (1..8+ footprints).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench_setup: Option<pandora_instruments::ial::BenchSetup>,
+    /// Optional persistent footprint inventory referenced by `bench_setup`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint_inventory: Option<pandora_instruments::ial::FootprintInventory>,
     /// Optional post-capture evaluation profile (per-footprint spec selections and overrides).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluation_profile: Option<crate::live_eval::EvaluationProfile>,
@@ -5286,6 +5304,33 @@ pub fn save_calibration_results_file_with_plans(
     resolved_plans: &[crate::resolved_plan::ResolvedTestPlan],
     path: &Path,
 ) -> Result<PathBuf, String> {
+    save_calibration_results_file_full(
+        results,
+        calibrator_id,
+        meter_id,
+        user_tags,
+        resolved_plans,
+        None,
+        None,
+        None,
+        path,
+    )
+}
+
+/// Saves captured `RangePointResult` records with resolved plans and optional 0.8.x IAL bench
+/// setup, footprint inventory, and active evaluation profile.
+#[allow(clippy::too_many_arguments)]
+pub fn save_calibration_results_file_full(
+    results: &[RangePointResult],
+    calibrator_id: &str,
+    meter_id: &str,
+    user_tags: &InstrumentUserTags,
+    resolved_plans: &[crate::resolved_plan::ResolvedTestPlan],
+    bench_setup: Option<&pandora_instruments::ial::BenchSetup>,
+    footprint_inventory: Option<&pandora_instruments::ial::FootprintInventory>,
+    evaluation_profile: Option<&crate::live_eval::EvaluationProfile>,
+    path: &Path,
+) -> Result<PathBuf, String> {
     let actual_path = pandora_transport::resolve_app_path(path);
     if let Some(parent) = actual_path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
@@ -5301,8 +5346,10 @@ pub fn save_calibration_results_file_with_plans(
         user_tags: user_tags.clone(),
         lab_env_summary: LabEnvSummary::from_results(results),
         resolved_plans: resolved_plans.to_vec(),
+        bench_setup: bench_setup.cloned(),
+        footprint_inventory: footprint_inventory.cloned(),
+        evaluation_profile: evaluation_profile.cloned(),
         results: results.to_vec(),
-        evaluation_profile: None,
     };
     let file =
         std::fs::File::create(&actual_path).map_err(|e| format!("Failed to create file: {e}"))?;
@@ -5449,6 +5496,9 @@ pub enum EngineCommand {
         results: Vec<RangePointResult>,
         csv_path: PathBuf,
         json_path: PathBuf,
+        /// Optional up-to-date configuration carrying active 0.8.x `bench_setup`,
+        /// `footprint_inventory`, and `evaluation_profile` (falls back to `last_config`).
+        config: Option<RunConfiguration>,
     },
     /// Update `SimBench` knobs live during simulated runs.
     UpdateSimKnobs {

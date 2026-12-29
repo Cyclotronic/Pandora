@@ -473,6 +473,7 @@ impl ResultsPanel {
                         ),
                         Vec::new(),
                     ));
+                    app.sync_ial_context_to_config();
                     let cal_id = app.formatted_calibrator_id();
                     let meter_id = app.formatted_meter_id(false);
                     let _ = app.channels.cmd_tx.send(EngineCommand::GeneratePdfReport {
@@ -496,6 +497,7 @@ impl ResultsPanel {
                     .clicked()
                 {
                     app.sync_config_from_forms();
+                    app.sync_ial_context_to_config();
                     let ts = Utc::now().format("%Y%m%d_%H%M%S");
                     let csv_path = app
                         .config
@@ -509,6 +511,7 @@ impl ResultsPanel {
                         results: app.completed_results.clone(),
                         csv_path,
                         json_path,
+                        config: Some(app.config.clone()),
                     });
                 }
 

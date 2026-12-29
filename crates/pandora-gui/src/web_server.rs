@@ -4268,6 +4268,7 @@ fn handle_http_connection(
                         results: prior_results,
                         csv_path: arch_dir.join(format!("{bin}_archived_{ts}.csv")),
                         json_path: arch_dir.join(format!("{bin}_archived_{ts}.json")),
+                        config: None,
                     });
                 }
             }

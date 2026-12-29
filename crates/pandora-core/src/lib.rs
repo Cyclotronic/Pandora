@@ -1,5 +1,6 @@
 //! Calibration sequencer, live point statistics, backup/diff/restore vault, and reporting.
 
+pub mod bench_coordinator;
 pub mod cal72_analyzer;
 pub mod cal72_monitor;
 pub mod cal_deep_analyzer;
@@ -35,6 +36,7 @@ pub mod vault;
 pub mod vi_export;
 pub mod vi_tracer;
 
+pub use bench_coordinator::*;
 pub use cal72_analyzer::*;
 pub use cal72_monitor::*;
 pub use cal_deep_analyzer::*;

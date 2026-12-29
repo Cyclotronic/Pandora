@@ -1758,6 +1758,16 @@ impl Cal5700App {
         }
     }
 
+    /// Synchronizes the active 0.8.x IAL bench setup, footprint inventory, and evaluation profile
+    /// onto `self.config` so `EngineWorker` campaigns and PDF/CSV/JSON reports carry live context.
+    pub fn sync_ial_context_to_config(&mut self) {
+        self.sync_block_diagram(false);
+        self.sync_evaluation_profile_from_bench();
+        self.config.bench_setup = Some(self.block_diagram.bench_setup.clone());
+        self.config.footprint_inventory = Some(self.block_diagram.inventory.clone());
+        self.config.evaluation_profile = Some(self.evaluation_profile.clone());
+    }
+
     /// Runs global live post-capture uncertainty recalculation across Main Results (and Plots),
     /// DUT AC Flatness, WBV Test, and Linearity sweeps using `self.evaluation_profile`,
     /// preserving all per-point user overrides.
@@ -2048,6 +2058,7 @@ impl Cal5700App {
                 }
                 if !self.completed_results.is_empty() {
                     self.sync_config_from_forms();
+                    self.sync_ial_context_to_config();
                     let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
                     let arch_dir = self.config.output_dir.join(format!("archive_{ts}"));
                     let _ = std::fs::create_dir_all(&arch_dir);
@@ -2058,6 +2069,7 @@ impl Cal5700App {
                         results: self.completed_results.clone(),
                         csv_path,
                         json_path,
+                        config: Some(self.config.clone()),
                     });
                 }
                 self.clear_all_data_results();
@@ -3940,12 +3952,16 @@ impl Cal5700App {
             } else {
                 format!("{base} [{tag}]")
             }
+        } else if !self.config.meter_3458a_enabled {
+            "Standalone (No Reference Meter)".to_string()
         } else {
             let base = self
                 .meter_state
                 .as_ref()
                 .map(|m| m.id_string.clone())
-                .unwrap_or_else(|| "HP 3458A Reference DMM".to_string());
+                .unwrap_or_else(|| {
+                    format!("{} Reference DMM", self.config.primary_dmm.short_label())
+                });
             let tag = self.config.user_tags.meter_3458a.trim();
             if tag.is_empty() {
                 base
@@ -3981,14 +3997,18 @@ impl Cal5700App {
     /// Saves `completed_results` (with instrument identities & `user_tags`) to a portable `.json` dataset (#21).
     pub fn save_results_dataset_to_path(&mut self, path: &Path) -> Result<PathBuf, String> {
         self.sync_config_from_forms();
+        self.sync_ial_context_to_config();
         let cal_id = self.formatted_calibrator_id();
         let meter_id = self.formatted_meter_id(false);
-        let written = pandora_core::save_calibration_results_file_with_plans(
+        let written = pandora_core::save_calibration_results_file_full(
             &self.completed_results,
             &cal_id,
             &meter_id,
             &self.config.user_tags,
             &self.resolved_plans,
+            self.config.bench_setup.as_ref(),
+            self.config.footprint_inventory.as_ref(),
+            self.config.evaluation_profile.as_ref(),
             path,
         )?;
         let msg = format!(

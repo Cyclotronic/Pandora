@@ -143,7 +143,7 @@ fn cal72_fixture_is_reproduced_by_the_writer_plus_trailing_flag_column() {
 // Results CSV
 // ---------------------------------------------------------------------------------------------
 
-const RESULTS_CSV_HEADER: &str = "index,completed_at_utc,phase,function,test_point,cal_range,uut_output,unit,freq_hz,measured_freq_hz,as_found_std_reading,as_found_deviation,as_found_rel_dev_ppm,as_found_median_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,as_found_verdict,as_returned_verdict,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,env_temp_c,env_rh_pct,env_pressure_hpa,env_temp_std_c,env_rh_std_pct,env_pressure_std_hpa,notes,annotation,row_kind,point_id,run_id,attempt,readback_at_utc,failed_attempts";
+const RESULTS_CSV_HEADER: &str = "index,completed_at_utc,phase,function,test_point,cal_range,uut_output,unit,freq_hz,measured_freq_hz,as_found_std_reading,as_found_deviation,as_found_rel_dev_ppm,as_found_median_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,as_found_verdict,as_returned_verdict,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,env_temp_c,env_rh_pct,env_pressure_hpa,env_temp_std_c,env_rh_std_pct,env_pressure_std_hpa,notes,annotation,row_kind,point_id,run_id,attempt,readback_at_utc,failed_attempts,source_footprint_id,reference_footprint_id,interconnect_footprint_ids,auxiliary_footprint_ids,evaluation_profile";
 
 #[test]
 fn results_csv_header_is_pinned() {
@@ -162,10 +162,10 @@ fn results_csv_header_is_pinned() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 3);
     assert_eq!(lines[0], RESULTS_CSV_HEADER);
-    assert_eq!(RESULTS_CSV_HEADER.split(',').count(), 49);
+    assert_eq!(RESULTS_CSV_HEADER.split(',').count(), 54);
     // Every data row keeps the same number of columns as the header.
-    assert_eq!(field_count(lines[1], ','), 49);
-    assert_eq!(field_count(lines[2], ','), 49);
+    assert_eq!(field_count(lines[1], ','), 54);
+    assert_eq!(field_count(lines[2], ','), 54);
 
     // Column positions that spreadsheets and scripts rely on.
     let cols: Vec<&str> = RESULTS_CSV_HEADER.split(',').collect();

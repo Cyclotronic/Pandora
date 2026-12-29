@@ -4,6 +4,22 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.4] - 2026-12-29
+
+### Added
+- **Pandora 0.8.x Phase 5 — Multi-Instrument (1..8+) `EngineWorker` Coordination (`pandora-core`, `pandora-gui`)**:
+  - Added `BenchCoordinator` (`bench_coordinator.rs`) to validate active `BenchSetup` configurations against `FootprintInventory` and `DriverRegistry` (supporting 1-instrument standalone self-test runs through 8+ multi-standard setups, rejecting duplicate or unregistered active footprints), compute intersected downstream `InputProtectionEnvelope` safety ceilings, enforce output limits against active downstream instruments, and log zero-bleed active bench summaries at campaign start.
+  - Added optional `bench_setup`, `footprint_inventory`, and `evaluation_profile` context fields on `RunConfiguration` and `CalibrationDatasetFile` (`save_calibration_results_file_full`), synchronized automatically from `Cal5700App::sync_ial_context_to_config()` before campaigns, PDF/CSV/JSON exports, and dataset saves.
+  - Wired `EngineWorker::emit_point()` through `BenchCoordinator::stamp_point()` so every captured `RangePointResult` automatically records its immutable `CaptureHardwareContext` (DUT, matched primary Reference, secondary References, Standards, Auxiliaries, passive Interconnects, range tokens, and driver-specific mode flags) and applies the active `EvaluationProfile` live.
+- **Generalized Dynamic PDF, CSV, and JSON Calibration Reports (`pandora-core`)**:
+  - Added dynamic **Active Bench Footprints & Evaluation Profile** vector PDF certificate page(s) in `generate_stage_pdf_report_inner()` listing every active footprint (ID, Tag, Role/Type, Family, Model/Driver, Serial, active spec selection / attached `DigitalCalReport` certificate / passive interconnect wire metadata), evaluation profile metadata (override count, attached certificates, evaluation timestamp), and intersected downstream protection envelope ceilings.
+  - Generalized PDF certificate banners and page-1 metadata headers from active `BenchSetup` / `FootprintInventory` / `EvaluationProfile` so Datron-only or standalone setups render zero `57XX` / `5720A` / `3458A` bleed.
+  - Extended results CSV exports (`export_results_csv_with_profile`) with 5 trailing IAL provenance columns (`source_footprint_id`, `reference_footprint_id`, `interconnect_footprint_ids`, `auxiliary_footprint_ids`, `evaluation_profile`) and embedded `bench_setup`, `footprint_inventory`, and `evaluation_profile` into exported JSON bundles (`JsonBundle`).
+
+### Fixed
+- **Zero-Bleed Reference Meter Fallback Label (`pandora-gui`)**:
+  - Updated `Cal5700App::formatted_meter_id()` to fall back to the active `primary_dmm` label (or `"Standalone (No Reference Meter)"` when no reference meter is enabled) instead of hardcoded `"HP 3458A Reference DMM"`.
+
 ## [0.8.3] - 2026-12-29
 
 ### Added

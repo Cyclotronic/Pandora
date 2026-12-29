@@ -206,6 +206,12 @@ struct JsonBundle {
     lab_env_summary: Option<LabEnvSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     resolved_plans: Vec<crate::resolved_plan::ResolvedTestPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bench_setup: Option<pandora_instruments::ial::BenchSetup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    footprint_inventory: Option<pandora_instruments::ial::FootprintInventory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    evaluation_profile: Option<crate::live_eval::EvaluationProfile>,
     total_points: usize,
     results: Vec<RangePointResult>,
 }
@@ -246,12 +252,18 @@ pub fn export_results_json_with_plans(
         .clone()
         .or_else(|| LabEnvSummary::from_results(results));
     safe_config.lab_env_summary = lab_env_summary.clone();
+    let bench_setup = safe_config.bench_setup.clone();
+    let footprint_inventory = safe_config.footprint_inventory.clone();
+    let evaluation_profile = safe_config.evaluation_profile.clone();
     let bundle = JsonBundle {
         schema_version: crate::record_upgrade::DATASET_SCHEMA_VERSION,
         generated_at_utc: Utc::now(),
         config: safe_config,
         lab_env_summary,
         resolved_plans: resolved_plans.to_vec(),
+        bench_setup,
+        footprint_inventory,
+        evaluation_profile,
         total_points: results.len(),
         results: results.to_vec(),
     };
@@ -267,8 +279,12 @@ fn esc_csv(s: &str) -> String {
 
 /// CSV line for an As-Returned result that a later run replaced on row `r`: the same columns as
 /// the row itself with the As-Found columns left empty and `row_kind` set to `superseded`.
-fn superseded_csv_row(r: &RangePointResult, stage: &SupersededPostStage) -> String {
-    let mut f: Vec<String> = vec![String::new(); 49];
+fn superseded_csv_row(
+    r: &RangePointResult,
+    stage: &SupersededPostStage,
+    eval_profile_name: &str,
+) -> String {
+    let mut f: Vec<String> = vec![String::new(); 54];
     f[0] = (r.index + 1).to_string();
     f[1] = stage.completed_at.to_rfc3339();
     f[2] = format!("{:?}", r.phase);
@@ -301,11 +317,48 @@ fn superseded_csv_row(r: &RangePointResult, stage: &SupersededPostStage) -> Stri
     f[44] = esc_csv(&r.effective_point_id());
     f[45] = esc_csv(stage.run_id.as_deref().unwrap_or(""));
     f[46] = stage.attempt.map(|a| a.to_string()).unwrap_or_default();
+    if let Some(ref ctx) = r.capture_context {
+        f[49] = esc_csv(
+            ctx.source_footprint_id
+                .as_ref()
+                .map(|id| id.as_str())
+                .unwrap_or(""),
+        );
+        f[50] = esc_csv(
+            ctx.reference_footprint_id
+                .as_ref()
+                .map(|id| id.as_str())
+                .unwrap_or(""),
+        );
+        f[51] = esc_csv(
+            &ctx.interconnect_footprint_ids
+                .iter()
+                .map(|id| id.as_str())
+                .collect::<Vec<_>>()
+                .join(";"),
+        );
+        f[52] = esc_csv(
+            &ctx.auxiliary_footprint_ids
+                .iter()
+                .map(|id| id.as_str())
+                .collect::<Vec<_>>()
+                .join(";"),
+        );
+    }
+    f[53] = esc_csv(eval_profile_name);
     f.join(",")
 }
 
 pub fn export_results_csv(
     results: &[RangePointResult],
+    csv_path: &Path,
+) -> Result<(), ReportError> {
+    export_results_csv_with_profile(results, None, csv_path)
+}
+
+pub fn export_results_csv_with_profile(
+    results: &[RangePointResult],
+    evaluation_profile: Option<&crate::live_eval::EvaluationProfile>,
     csv_path: &Path,
 ) -> Result<(), ReportError> {
     let actual_csv_path = pandora_transport::resolve_app_path(csv_path);
@@ -314,10 +367,13 @@ pub fn export_results_csv(
             std::fs::create_dir_all(p)?;
         }
     }
+    let eval_profile_name = evaluation_profile
+        .map(|p| p.profile_name.trim())
+        .unwrap_or("");
     let mut w = BufWriter::new(File::create(&actual_csv_path)?);
     writeln!(
         w,
-        "index,completed_at_utc,phase,function,test_point,cal_range,uut_output,unit,freq_hz,measured_freq_hz,as_found_std_reading,as_found_deviation,as_found_rel_dev_ppm,as_found_median_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,as_found_verdict,as_returned_verdict,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,env_temp_c,env_rh_pct,env_pressure_hpa,env_temp_std_c,env_rh_std_pct,env_pressure_std_hpa,notes,annotation,row_kind,point_id,run_id,attempt,readback_at_utc,failed_attempts"
+        "index,completed_at_utc,phase,function,test_point,cal_range,uut_output,unit,freq_hz,measured_freq_hz,as_found_std_reading,as_found_deviation,as_found_rel_dev_ppm,as_found_median_ppm,as_found_dmm_uncert_ppm,uut_spec_ppm,as_found_total_uncert_ppm,ref_dmm_uncert_ppm,tur,as_found_pct_total_uncert,as_found_grade,applied_adjustment,as_returned_std_reading,as_returned_rel_dev_ppm,as_returned_dmm_uncert_ppm,as_returned_total_uncert_ppm,as_returned_pct_total_uncert,as_returned_grade,as_found_verdict,as_returned_verdict,verdict,spec_source,skipped_reason,kept_samples,discarded_samples,env_temp_c,env_rh_pct,env_pressure_hpa,env_temp_std_c,env_rh_std_pct,env_pressure_std_hpa,notes,annotation,row_kind,point_id,run_id,attempt,readback_at_utc,failed_attempts,source_footprint_id,reference_footprint_id,interconnect_footprint_ids,auxiliary_footprint_ids,evaluation_profile"
     )?;
 
     for r in results {
@@ -513,17 +569,45 @@ pub fn export_results_csv(
             })
             .collect::<Vec<_>>()
             .join(" | ");
+        let (src_fp_csv, ref_fp_csv, ic_fp_csv, aux_fp_csv) = match r.capture_context.as_ref() {
+            Some(ctx) => (
+                ctx.source_footprint_id
+                    .as_ref()
+                    .map(|id| id.as_str().to_string())
+                    .unwrap_or_default(),
+                ctx.reference_footprint_id
+                    .as_ref()
+                    .map(|id| id.as_str().to_string())
+                    .unwrap_or_default(),
+                ctx.interconnect_footprint_ids
+                    .iter()
+                    .map(|id| id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(";"),
+                ctx.auxiliary_footprint_ids
+                    .iter()
+                    .map(|id| id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(";"),
+            ),
+            None => (String::new(), String::new(), String::new(), String::new()),
+        };
         writeln!(
             w,
-            "{line},result,{},{},{},{},{}",
+            "{line},result,{},{},{},{},{},{},{},{},{},{}",
             esc_csv(&r.effective_point_id()),
             esc_csv(r.run_id.as_deref().unwrap_or("")),
             r.attempt.map(|a| a.to_string()).unwrap_or_default(),
             r.readback_at.map(|t| t.to_rfc3339()).unwrap_or_default(),
             esc_csv(&failed),
+            esc_csv(&src_fp_csv),
+            esc_csv(&ref_fp_csv),
+            esc_csv(&ic_fp_csv),
+            esc_csv(&aux_fp_csv),
+            esc_csv(eval_profile_name),
         )?;
         for stage in &r.superseded_post {
-            writeln!(w, "{}", superseded_csv_row(r, stage))?;
+            writeln!(w, "{}", superseded_csv_row(r, stage, eval_profile_name))?;
         }
     }
     w.flush()?;
@@ -1353,6 +1437,168 @@ fn format_stage_summary_line(c: StageSummaryCounts) -> String {
     }
 }
 
+fn format_footprint_spec_summary(
+    fp: &pandora_instruments::ial::InstrumentFootprint,
+    eval_profile: Option<&crate::live_eval::EvaluationProfile>,
+) -> String {
+    use crate::live_eval::FootprintSpecSelection;
+    use pandora_instruments::ial::InstrumentFamily;
+
+    if fp.family == InstrumentFamily::Interconnect {
+        if let Some(ref ic) = fp.interconnect {
+            let mut parts = Vec::new();
+            if !ic.wire_type.trim().is_empty() {
+                parts.push(ic.wire_type.trim().to_string());
+            }
+            if let Some(len) = ic.length_m {
+                parts.push(format!("{len:.2} m"));
+            }
+            if let Some(emf) = ic.thermal_emf_uv {
+                parts.push(format!("EMF {emf:.2} uV"));
+            }
+            if !parts.is_empty() {
+                return format!("Interconnect ({})", parts.join(", "));
+            }
+        }
+        return "Passive Interconnect".to_string();
+    }
+
+    if let Some(prof) = eval_profile {
+        if let Some(fsp) = prof.footprint_profiles.get(&fp.footprint_id) {
+            return match fsp.selection {
+                FootprintSpecSelection::PublishedInterval(iv) => {
+                    let mut s = format!("Published {}", iv.as_str());
+                    if fp.driver_id == "hp_3458a" {
+                        if let Some(tier) = fsp.meter_3458a_tier {
+                            s.push_str(&format!(" ({})", tier.cert_label()));
+                        }
+                    } else if matches!(
+                        fp.driver_id.as_str(),
+                        "fluke_5700a" | "fluke_5700aep" | "fluke_5720a" | "fluke_5730a"
+                    ) {
+                        s.push_str(&format!(" ({})", fsp.spec_confidence.label()));
+                    }
+                    s
+                }
+                FootprintSpecSelection::AsCalibratedReport => {
+                    if let Some(rep) = prof.cal_reports.get(&fp.footprint_id) {
+                        let cert = if rep.cert_id.trim().is_empty() {
+                            "Cert Attached"
+                        } else {
+                            rep.cert_id.trim()
+                        };
+                        format!("As-Calibrated ({cert}, {} pts)", rep.points.len())
+                    } else {
+                        "As-Calibrated Report".to_string()
+                    }
+                }
+                FootprintSpecSelection::CustomFixedPpm(ppm) => format!("Custom ±{ppm:.3} ppm"),
+            };
+        }
+    }
+    "Default Spec".to_string()
+}
+
+fn dynamic_banner_title(stage: CertificateStage, config: &RunConfiguration) -> String {
+    if let (Some(setup), Some(inv)) = (&config.bench_setup, &config.footprint_inventory) {
+        let dut = setup
+            .active_instances()
+            .into_iter()
+            .find(|i| i.instrument_type == pandora_instruments::ial::InstrumentType::Dut)
+            .and_then(|i| inv.get(&i.footprint_id));
+        if let Some(fp) = dut {
+            let model_raw = if fp.manufacturer.trim().is_empty() {
+                fp.model.trim().to_string()
+            } else {
+                format!("{} {}", fp.manufacturer.trim(), fp.model.trim())
+            };
+            let subject = model_raw.trim().to_ascii_uppercase();
+            if !subject.is_empty() {
+                return format!(
+                    "PANDORA - {subject} {} CALIBRATION & VERIFICATION CERTIFICATE",
+                    stage.short_label()
+                );
+            }
+        }
+        return format!(
+            "PANDORA - {} CALIBRATION & VERIFICATION CERTIFICATE",
+            stage.short_label()
+        );
+    }
+    stage
+        .banner_title_for(config.calibrator_family.is_datron())
+        .to_string()
+}
+
+fn dynamic_meta_line1(
+    config: &RunConfiguration,
+    cal_id_tagged: &str,
+    meter_id_tagged: &str,
+    ref_tier_lbl: &str,
+) -> String {
+    use pandora_instruments::ial::{InstrumentFamily, InstrumentType};
+
+    if let (Some(setup), Some(inv)) = (&config.bench_setup, &config.footprint_inventory) {
+        let active = setup.active_instances();
+        if !active.is_empty() {
+            let eval_prof = config.evaluation_profile.as_ref();
+            let mut dut_part: Option<String> = None;
+            let mut ref_part: Option<String> = None;
+            let mut extra_count = 0usize;
+
+            for inst in &active {
+                let Some(fp) = inv.get(&inst.footprint_id) else {
+                    continue;
+                };
+                if fp.family == InstrumentFamily::Interconnect {
+                    extra_count += 1;
+                    continue;
+                }
+                let tag = if fp.display_tag.trim().is_empty() {
+                    fp.footprint_id.as_str()
+                } else {
+                    fp.display_tag.trim()
+                };
+                let model = if fp.manufacturer.trim().is_empty() {
+                    fp.model.trim().to_string()
+                } else {
+                    format!("{} {}", fp.manufacturer.trim(), fp.model.trim())
+                };
+                let spec_lbl = format_footprint_spec_summary(fp, eval_prof);
+                match inst.instrument_type {
+                    InstrumentType::Dut if dut_part.is_none() => {
+                        dut_part = Some(format!("DUT: {tag} — {model} ({spec_lbl})"));
+                    }
+                    InstrumentType::MeasurementReference if ref_part.is_none() => {
+                        ref_part = Some(format!("Ref: {tag} — {model} ({spec_lbl})"));
+                    }
+                    _ => extra_count += 1,
+                }
+            }
+
+            let mut parts = Vec::new();
+            if let Some(d) = dut_part {
+                parts.push(d);
+            }
+            if let Some(r) = ref_part {
+                parts.push(r);
+            }
+            if extra_count > 0 {
+                parts.push(format!("+{extra_count} Active Bench Footprint(s)"));
+            }
+            if !parts.is_empty() {
+                return parts.join("  |  ");
+            }
+        }
+    }
+
+    format!(
+        "UUT Calibrator: {cal_id_tagged} (Spec: {})  |  Reference Standard: {meter_id_tagged} ({ref_tier_lbl}, Spec: {})",
+        config.cal_spec_interval.as_str(),
+        config.ref_spec_interval.as_str()
+    )
+}
+
 fn generate_stage_pdf_report_inner(
     results: &[RangePointResult],
     config: &RunConfiguration,
@@ -1379,6 +1625,18 @@ fn generate_stage_pdf_report_inner(
         .filter_map(|r| stage_row_view(r, stage).map(|(st, g, pct, v)| (r, st, g, pct, v)))
         .collect();
 
+    let active_footprints: Vec<(
+        &pandora_instruments::ial::InstrumentInstance,
+        &pandora_instruments::ial::InstrumentFootprint,
+    )> = match (&config.bench_setup, &config.footprint_inventory) {
+        (Some(setup), Some(inv)) => setup
+            .active_instances()
+            .into_iter()
+            .filter_map(|inst| inv.get(&inst.footprint_id).map(|fp| (inst, fp)))
+            .collect(),
+        _ => Vec::new(),
+    };
+
     let generated_ts = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
     let rows_per_table_page = 22usize;
     let table_pages = if stage_rows.is_empty() {
@@ -1392,9 +1650,16 @@ fn generate_stage_pdf_report_inner(
     } else {
         stage_rows.len().div_ceil(4)
     };
-    let total_pages = table_pages + chart_pages + detail_pages;
+    let rows_per_footprint_page = 18usize;
+    let footprint_pages = if active_footprints.is_empty() {
+        0
+    } else {
+        active_footprints.len().div_ceil(rows_per_footprint_page)
+    };
+    let total_pages = table_pages + chart_pages + detail_pages + footprint_pages;
 
-    let banner_title = stage.banner_title_for(config.calibrator_family.is_datron());
+    let banner_title_owned = dynamic_banner_title(stage, config);
+    let banner_title = banner_title_owned.as_str();
     let (doc, page1, layer1) = PdfDocument::new(banner_title, Mm(297.0), Mm(210.0), "Layer 1");
     let font = doc
         .add_external_font(std::io::Cursor::new(REGULAR))
@@ -1572,11 +1837,8 @@ fn generate_stage_pdf_report_inner(
             }
         };
 
-        let meta_line1 = format!(
-            "UUT Calibrator: {cal_id_tagged} (Spec: {})  |  Reference Standard: {meter_id_tagged} ({ref_tier_lbl}, Spec: {})",
-            config.cal_spec_interval.as_str(),
-            config.ref_spec_interval.as_str()
-        );
+        let meta_line1 =
+            dynamic_meta_line1(config, &cal_id_tagged, &meter_id_tagged, &ref_tier_lbl);
         draw_pdf_text(
             &l,
             &meta_line1,
@@ -2267,6 +2529,169 @@ fn generate_stage_pdf_report_inner(
                     bx + 2.5,
                     by + 2.5,
                     &font_mono,
+                );
+            }
+
+            draw_footer(&l, page_num);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 4. Dynamic Active Bench Footprints & Evaluation Profile Pages (1..8+)
+    // ------------------------------------------------------------------------
+    if footprint_pages > 0 {
+        let registry = pandora_instruments::ial::DriverRegistry::with_builtin_drivers();
+        let env_str = match (&config.bench_setup, &config.footprint_inventory) {
+            (Some(setup), Some(inv)) => {
+                let env = setup.active_protection_envelope(inv, &registry);
+                crate::bench_coordinator::format_protection_envelope(&env)
+                    .unwrap_or_else(|| "Unconstrained (Standalone / Passive)".to_string())
+            }
+            _ => "Unconstrained".to_string(),
+        };
+        let eval_summary = match config.evaluation_profile.as_ref() {
+            Some(prof) => format!(
+                "Evaluation Profile: {}  |  Evaluated: {}  |  Per-Point Overrides: {}  |  Attached Digital Certs: {}",
+                if prof.profile_name.trim().is_empty() {
+                    "Active Profile"
+                } else {
+                    prof.profile_name.trim()
+                },
+                prof.evaluated_at_utc.format("%Y-%m-%d %H:%M:%S UTC"),
+                prof.user_overrides.len(),
+                prof.cal_reports.len(),
+            ),
+            None => "Evaluation Profile: Default Published Specifications".to_string(),
+        };
+        let bench_name = config
+            .bench_setup
+            .as_ref()
+            .map(|s| s.name.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Active Calibration Bench");
+
+        for fp_page in 0..footprint_pages {
+            let page_num = table_pages + chart_pages + detail_pages + fp_page + 1;
+            let (np, nl) = doc.add_page(Mm(297.0), Mm(210.0), "Layer 1");
+            let l = doc.get_page(np).get_layer(nl);
+
+            draw_filled_rect(&l, 10.0, 188.0, 277.0, 14.0, rgb(0.08, 0.12, 0.18));
+            draw_pandora_pdf_mark(&l, 12.5, 190.2, 9.6);
+            l.set_fill_color(rgb(1.0, 1.0, 1.0));
+            draw_pdf_text_within(
+                &l,
+                "ACTIVE BENCH FOOTPRINTS & EVALUATION PROFILE",
+                11.5,
+                24.5,
+                193.5,
+                200.0,
+                &font_bold,
+            );
+            draw_filled_rect(&l, 228.0, 190.5, 55.0, 9.0, rgb(0.18, 0.45, 0.78));
+            l.set_fill_color(rgb(1.0, 1.0, 1.0));
+            draw_pdf_text(
+                &l,
+                &format!("{} ACTIVE FOOTPRINT(S)", active_footprints.len()),
+                7.6,
+                230.5,
+                193.8,
+                &font_bold,
+            );
+
+            // Evaluation Profile & Protection Envelope box
+            draw_filled_rect(&l, 10.0, 173.0, 277.0, 13.0, rgb(0.95, 0.96, 0.98));
+            draw_stroked_rect(&l, 10.0, 173.0, 277.0, 13.0, rgb(0.78, 0.81, 0.86), 0.5);
+            l.set_fill_color(rgb(0.10, 0.12, 0.16));
+            draw_pdf_text_within(
+                &l,
+                &format!("Bench Setup: {bench_name}  |  Downstream Protection Envelope: {env_str}"),
+                7.6,
+                13.0,
+                181.2,
+                270.0,
+                &font_bold,
+            );
+            draw_pdf_text_within(&l, &eval_summary, 7.0, 13.0, 175.8, 270.0, &font);
+
+            // Footprint Table Header
+            draw_filled_rect(&l, 10.0, 164.0, 277.0, 6.5, rgb(0.16, 0.21, 0.28));
+            l.set_fill_color(rgb(1.0, 1.0, 1.0));
+            let fp_cols = [4, 18, 16, 18, 16, 22, 16, 36];
+            const FP_LEFT: &[bool] = &[true; 8];
+            table_line_aligned(
+                &l,
+                &font_mono,
+                166.2,
+                5.6,
+                272.0,
+                &fp_cols,
+                FP_LEFT,
+                &[
+                    "#",
+                    "Footprint ID",
+                    "Tag",
+                    "Role (Type)",
+                    "Family",
+                    "Model / Driver",
+                    "Serial",
+                    "Active Spec / Cert / Metadata",
+                ],
+            );
+
+            let start = fp_page * rows_per_footprint_page;
+            let end = (start + rows_per_footprint_page).min(active_footprints.len());
+            for (offset, (inst, fp)) in active_footprints[start..end].iter().enumerate() {
+                let row_y = 157.5 - (offset as f32 * 7.6);
+                if offset % 2 == 1 {
+                    draw_filled_rect(&l, 10.0, row_y - 1.8, 277.0, 7.4, rgb(0.96, 0.97, 0.99));
+                }
+                draw_line_seg(
+                    &l,
+                    10.0,
+                    row_y - 1.8,
+                    287.0,
+                    row_y - 1.8,
+                    rgb(0.88, 0.90, 0.93),
+                    0.3,
+                );
+                let idx_str = (start + offset + 1).to_string();
+                let tag_str = if fp.display_tag.trim().is_empty() {
+                    "—"
+                } else {
+                    fp.display_tag.trim()
+                };
+                let model_str = if fp.manufacturer.trim().is_empty() {
+                    fp.model.trim().to_string()
+                } else {
+                    format!("{} {}", fp.manufacturer.trim(), fp.model.trim())
+                };
+                let serial_str = if fp.serial_number.trim().is_empty() {
+                    "—"
+                } else {
+                    fp.serial_number.trim()
+                };
+                let spec_str =
+                    format_footprint_spec_summary(fp, config.evaluation_profile.as_ref());
+
+                l.set_fill_color(rgb(0.12, 0.14, 0.18));
+                table_line_aligned(
+                    &l,
+                    &font_mono,
+                    row_y,
+                    5.5,
+                    272.0,
+                    &fp_cols,
+                    FP_LEFT,
+                    &[
+                        &idx_str,
+                        fp.footprint_id.as_str(),
+                        tag_str,
+                        inst.instrument_type.label(),
+                        fp.family.label(),
+                        &model_str,
+                        serial_str,
+                        &spec_str,
+                    ],
                 );
             }
 
@@ -4611,7 +5036,12 @@ mod tests {
                 "run_id",
                 "attempt",
                 "readback_at_utc",
-                "failed_attempts"
+                "failed_attempts",
+                "source_footprint_id",
+                "reference_footprint_id",
+                "interconnect_footprint_ids",
+                "auxiliary_footprint_ids",
+                "evaluation_profile"
             ]
         );
         assert!(lines[1].contains(",result,DCV_R1_1e1_0.000HZ,run-2,2,"));
@@ -5535,6 +5965,195 @@ mod tests {
             &RunConfiguration::default(),
             "Fluke 5720A",
             "HP 3458A",
+            CertificateStage::AsFound,
+            &pdf_path,
+        )
+        .unwrap();
+        let pdf_bytes = std::fs::read(&pdf_path).unwrap();
+        assert!(pdf_bytes.starts_with(b"%PDF-"));
+        assert!(String::from_utf8_lossy(&pdf_bytes).contains("%%EOF"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generalized_pdf_csv_json_render_active_footprints_and_eval_profile_without_bleed() {
+        use crate::live_eval::{
+            EvaluationProfile, FootprintSpecProfile, FootprintSpecSelection, UserPointOverride,
+        };
+        use crate::manual_specs::CalInterval;
+        use pandora_instruments::ial::{
+            BenchSetup, FootprintId, FootprintInventory, InstrumentFamily, InstrumentFootprint,
+            InstrumentInstance, InstrumentType, InterconnectMetadata,
+        };
+
+        let dir = std::env::temp_dir().join("pandora_phase5_generalized_reports_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut inv = FootprintInventory::default();
+        inv.upsert(InstrumentFootprint {
+            footprint_id: FootprintId::new("FP_4808_A").unwrap(),
+            serial_number: "SN-4808-001".into(),
+            family: InstrumentFamily::Calibrator,
+            driver_id: "datron_4808".into(),
+            manufacturer: "Datron".into(),
+            model: "4808".into(),
+            display_tag: "Lab-4808".into(),
+            user_notes: String::new(),
+            pdf_report_path: None,
+            pdf_report_sha256: None,
+            cal_report_id: None,
+            interconnect: None,
+        });
+        inv.upsert(InstrumentFootprint {
+            footprint_id: FootprintId::new("FP_1281_A").unwrap(),
+            serial_number: "SN-1281-002".into(),
+            family: InstrumentFamily::Multimeter,
+            driver_id: "datron_1281".into(),
+            manufacturer: "Datron".into(),
+            model: "1281".into(),
+            display_tag: "Ref-1281".into(),
+            user_notes: String::new(),
+            pdf_report_path: None,
+            pdf_report_sha256: None,
+            cal_report_id: None,
+            interconnect: None,
+        });
+        inv.upsert(InstrumentFootprint {
+            footprint_id: FootprintId::new("FP_LEAD_01").unwrap(),
+            serial_number: "LEAD-01".into(),
+            family: InstrumentFamily::Interconnect,
+            driver_id: "generic_interconnect".into(),
+            manufacturer: "Pomona".into(),
+            model: "PTFE-2W".into(),
+            display_tag: "Low-EMF Lead".into(),
+            user_notes: String::new(),
+            pdf_report_path: None,
+            pdf_report_sha256: None,
+            cal_report_id: None,
+            interconnect: Some(InterconnectMetadata {
+                wire_type: "PTFE Shielded Copper".into(),
+                length_m: Some(1.2),
+                connector_type: "Low-Thermal Spade".into(),
+                thermal_emf_uv: Some(0.15),
+                lead_resistance_ohm: Some(0.018),
+            }),
+        });
+
+        let setup = BenchSetup {
+            name: "Datron 4808 + 1281 Bench".into(),
+            description: String::new(),
+            instances: vec![
+                InstrumentInstance {
+                    footprint_id: FootprintId::new("FP_4808_A").unwrap(),
+                    instrument_type: InstrumentType::Dut,
+                    enabled: true,
+                    selected_spec_interval: Some("90d".into()),
+                    pre_commands: None,
+                    endpoint_override: None,
+                },
+                InstrumentInstance {
+                    footprint_id: FootprintId::new("FP_1281_A").unwrap(),
+                    instrument_type: InstrumentType::MeasurementReference,
+                    enabled: true,
+                    selected_spec_interval: Some("90d".into()),
+                    pre_commands: None,
+                    endpoint_override: None,
+                },
+                InstrumentInstance {
+                    footprint_id: FootprintId::new("FP_LEAD_01").unwrap(),
+                    instrument_type: InstrumentType::Auxiliary,
+                    enabled: true,
+                    selected_spec_interval: None,
+                    pre_commands: None,
+                    endpoint_override: None,
+                },
+            ],
+        };
+
+        let mut profile = EvaluationProfile::new("Datron 90d Evaluation");
+        profile.set_footprint_profile(FootprintSpecProfile::published(
+            FootprintId::new("FP_4808_A").unwrap(),
+            "datron_4808",
+            CalInterval::Days90,
+        ));
+        let mut ref_prof = FootprintSpecProfile::published(
+            FootprintId::new("FP_1281_A").unwrap(),
+            "datron_1281",
+            CalInterval::Days90,
+        );
+        ref_prof.selection = FootprintSpecSelection::CustomFixedPpm(1.5);
+        profile.set_footprint_profile(ref_prof);
+        profile.set_user_override(
+            "DCV|10|0",
+            &FootprintId::new("FP_4808_A").unwrap(),
+            UserPointOverride::new(4.2),
+        );
+
+        let cfg = RunConfiguration {
+            calibrator_family: crate::CalibratorFamily::Datron4808,
+            primary_dmm: crate::PrimaryReferenceDmm::Datron1281,
+            bench_setup: Some(setup),
+            footprint_inventory: Some(inv),
+            evaluation_profile: Some(profile.clone()),
+            ..Default::default()
+        };
+
+        let coord = crate::bench_coordinator::BenchCoordinator::from_config(&cfg).unwrap();
+        let mut pt = make_result(0);
+        pt.readback_source = Some(crate::ReadbackSource::Datron1281);
+        pt.point_id = "DCV|10|0".into();
+        coord.stamp_point(&mut pt, &cfg);
+        let pts = vec![pt];
+
+        // 1. Dynamic banner & metadata line have zero 3458A/5720A bleed.
+        let banner = dynamic_banner_title(CertificateStage::AsFound, &cfg);
+        assert!(banner.contains("DATRON 4808"));
+        assert!(!banner.contains("57XX"));
+        assert!(!banner.contains("5720A"));
+        assert!(!banner.contains("3458A"));
+
+        let meta1 = dynamic_meta_line1(&cfg, "Datron 4808", "Datron 1281", "Datron 1281");
+        assert!(meta1.contains("Lab-4808"));
+        assert!(meta1.contains("Ref-1281"));
+        assert!(meta1.contains("+1 Active Bench Footprint(s)"));
+        assert!(!meta1.contains("3458A"));
+        assert!(!meta1.contains("5720A"));
+
+        // 2. CSV export includes the 5 IAL columns populated from CaptureHardwareContext + EvaluationProfile.
+        let csv_path = dir.join("datron_bench.csv");
+        export_results_csv_with_profile(&pts, Some(&profile), &csv_path).unwrap();
+        let csv_txt = std::fs::read_to_string(&csv_path).unwrap();
+        let mut lines = csv_txt.lines();
+        let header = lines.next().unwrap();
+        let row = lines.next().unwrap();
+        assert!(header.ends_with("source_footprint_id,reference_footprint_id,interconnect_footprint_ids,auxiliary_footprint_ids,evaluation_profile"));
+        assert!(row.contains("FP_4808_A"));
+        assert!(row.contains("FP_1281_A"));
+        assert!(row.contains("FP_LEAD_01"));
+        assert!(row.contains("Datron 90d Evaluation"));
+
+        // 3. JSON export embeds bench_setup, footprint_inventory, and evaluation_profile.
+        let json_path = dir.join("datron_bench.json");
+        export_results_json_with_plans(&pts, &cfg, &[], &json_path).unwrap();
+        let json_txt = std::fs::read_to_string(&json_path).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json_txt).unwrap();
+        assert_eq!(v["bench_setup"]["name"], "Datron 4808 + 1281 Bench");
+        assert_eq!(
+            v["evaluation_profile"]["profile_name"],
+            "Datron 90d Evaluation"
+        );
+        assert!(v["footprint_inventory"]["footprints"]["FP_4808_A"].is_object());
+        assert!(v["footprint_inventory"]["footprints"]["FP_LEAD_01"].is_object());
+
+        // 4. PDF export builds cleanly including the dynamic Active Bench Footprints & Evaluation Profile page.
+        let pdf_path = dir.join("datron_bench.pdf");
+        generate_stage_pdf_report_summary(
+            &pts,
+            &cfg,
+            "Datron 4808",
+            "Datron 1281",
             CertificateStage::AsFound,
             &pdf_path,
         )

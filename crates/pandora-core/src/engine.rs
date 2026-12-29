@@ -975,6 +975,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         parked_5790a_in_run: false,
         meter_blank_display_flag,
         deferred_cmds: std::collections::VecDeque::new(),
+        bench_coordinator: crate::bench_coordinator::BenchCoordinator::default(),
     };
 
     thread::Builder::new()
@@ -1100,6 +1101,8 @@ struct EngineWorker {
     parked_5790a_in_run: bool,
     meter_blank_display_flag: Arc<AtomicBool>,
     deferred_cmds: std::collections::VecDeque<EngineCommand>,
+    /// Multi-instrument (1..8+) IAL bench coordinator active for the current campaign.
+    bench_coordinator: crate::bench_coordinator::BenchCoordinator,
 }
 
 /// Maximum number of `Cal72Sample` entries held in RAM per 3458A stability slot.
@@ -3011,14 +3014,20 @@ impl EngineWorker {
                 results,
                 csv_path,
                 json_path,
+                config,
             } => {
-                if let Err(e) = report::export_results_csv(&results, &csv_path) {
+                let effective_cfg = config.as_ref().unwrap_or(&self.last_config);
+                if let Err(e) = report::export_results_csv_with_profile(
+                    &results,
+                    effective_cfg.evaluation_profile.as_ref(),
+                    &csv_path,
+                ) {
                     self.emit_error("CSV export", e.to_string());
                     return;
                 }
                 if let Err(e) = report::export_results_json_with_plans(
                     &results,
-                    &self.last_config,
+                    effective_cfg,
                     &self.resolved_plans,
                     &json_path,
                 ) {
@@ -3078,6 +3087,28 @@ impl EngineWorker {
                     return;
                 }
                 self.log_user_tags(&config);
+                self.bench_coordinator =
+                    match crate::bench_coordinator::BenchCoordinator::from_config(&config) {
+                        Ok(coord) => {
+                            for line in coord.active_summary_lines() {
+                                self.log(LogLevel::Info, line);
+                            }
+                            coord
+                        }
+                        Err(reason) => {
+                            self.emit_error("Invalid bench setup", reason.clone());
+                            let _ = self.ev_tx.send(EngineEvent::CampaignAborted {
+                                reason: reason.clone(),
+                                auto_bundle_path: None,
+                            });
+                            let _ = self.ev_tx.send(EngineEvent::CampaignFinished {
+                                aborted: true,
+                                summary: format!("Campaign aborted: {reason}"),
+                            });
+                            self.emit_phase(None, &format!("ABORTED due to {reason}"), 0.0, false);
+                            return;
+                        }
+                    };
                 self.last_calibrator_ep = Some(config.calibrator_endpoint.clone());
                 if let Ok(mut g) = self.active_calibrator_ep.lock() {
                     *g = Some((config.calibrator_endpoint.clone(), config.calibrator_family));
@@ -15744,6 +15775,8 @@ impl EngineWorker {
             result.post_run_id = result.run_id.clone();
             result.post_attempt = result.attempt;
         }
+        self.bench_coordinator
+            .stamp_point(&mut result, &self.last_config);
         self.journal_point(&result);
         let _ = self.ev_tx.send(EngineEvent::PointCompleted(result));
     }
@@ -21560,6 +21593,7 @@ mod tests {
             parked_5790a_in_run: false,
             meter_blank_display_flag: Arc::new(AtomicBool::new(false)),
             deferred_cmds: std::collections::VecDeque::new(),
+            bench_coordinator: crate::bench_coordinator::BenchCoordinator::default(),
         };
 
         let make_pt = |index: usize, nominal: f64| RangePointResult {
