@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.7] - 2026-12-29
+
+### Fixed
+- **MIL 6010B DCC Bridge Measurement Startup, Error Clearing & Status Polling (`pandora-transport`, `pandora-instruments`, `pandora-core`)**:
+  - Fixed `BusSerializedSession` / `check_datron_r2d2_stateful` misclassifying MIL 6010B measurement-count commands (`M<count>`, e.g. `M10`) as Datron R2D2 calibrator commands and aborting `BridgeMeasurement` sessions.
+  - Updated `Mil6010bDriver::ensure_standby` to issue GPIB Device Clear + serial-poll, drain any stale queued bridge error replies (`E<cmd><num>` such as `EA7`, `EI7`, `EN5`), send `S` only when the bridge is actively measuring (`'s'`), and verify exact case-sensitive `RSq` status before configuration begins.
+  - Replaced repeated `Q` polling between `I`, `T`, `A`, `B`, `M` configuration commands with IEEE-488 serial-poll (`read_stb`) status pulls and a single post-configuration status check; added serial-poll readiness waiting before sample reads (`read_next_sample`), and ensured cleanup only sends `S` when measurement was actually started.
+- **I/O Stream Log — MIL 6010B DCC Bridge Device Selection & Filter (`pandora-gui`)**:
+  - Added the configured **MIL 6010B (DCC Bridge)** endpoint (with dedicated quick presets `Q`, `S`, `R`, `L`, `M10`) to the **GPIB Command & Query Console** target selector when enabled in **Bench Connection**, and added a **MIL 6010B (DCC)** instrument filter to the Live I/O Stream table.
+- **Unfiltered Manual GPIB Command & Query Console (`pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Removed command-guard, dynamic protection envelope, and stateful Datron R2D2 blocking/filtering in `WriteGateMode::InteractiveConsole` so manual GPIB Write, Read, and Query operations (such as sending `M80` to a custom endpoint) are transmitted directly to hardware regardless of automated campaign gates.
+
 ## [0.8.6] - 2026-12-29
 
 ### Added

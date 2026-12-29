@@ -588,7 +588,8 @@ impl Mil6010bDriver {
         Ok(cleaned)
     }
 
-    /// Polls `Q` until the bridge is no longer in standby-transition (`reply[1] != 's'`).
+    /// Polls `Q` until the bridge reports exact case-sensitive `"RSq"` (Remote, Standby ON,
+    /// front-panel Remote key not pressed), draining any stale queued error replies (`E<cmd><num>`).
     pub fn wait_until_ready(&mut self, max_attempts: usize) -> Result<String, Mil6010bError> {
         let poll_delay = if self.is_simulated() {
             Duration::from_millis(5)
@@ -596,18 +597,52 @@ impl Mil6010bDriver {
             Duration::from_millis(500)
         };
         for _ in 0..max_attempts.max(1) {
-            let status = self.query_status()?;
-            if !is_status_standby_busy(&status) {
-                return Ok(status);
+            let reply = self.link.query("Q", self.io_timeout)?;
+            let cleaned = reply.trim().to_string();
+            self.live_state.connected = true;
+            self.live_state.status_raw = cleaned.clone();
+            self.live_state.updated_at = Utc::now();
+            if cleaned == "RSq" {
+                self.live_state.standby = true;
+                self.live_state.measuring = false;
+                self.live_state.status_summary = "Remote, Standby ON".to_string();
+                self.live_state.last_error = None;
+                return Ok(cleaned);
             }
+            if parse_error_reply(&cleaned).is_some() {
+                let _ = self.link.read_stb();
+                std::thread::sleep(poll_delay);
+                continue;
+            }
+            if let Ok(parsed) = parse_status_reply(&cleaned) {
+                self.live_state.standby = parsed.standby_on;
+                self.live_state.measuring = !parsed.standby_on;
+                self.live_state.status_summary = parsed.summary();
+                if parsed.remote_key_pressed {
+                    return Err(Mil6010bError::OperatorReturnedToLocal);
+                }
+                if parsed.standby_on && !parsed.remote {
+                    let _ = self.link.write("R", self.io_timeout);
+                }
+            }
+            let _ = self.link.read_stb();
             std::thread::sleep(poll_delay);
         }
         Err(Mil6010bError::StatusTimeout(max_attempts))
     }
 
-    /// Places the MIL 6010B into safe Standby (`S`) and waits for ready status (`Q`).
+    /// Places the MIL 6010B into safe Standby (`S`) and waits for ready status (`RSq`).
+    ///
+    /// Note: `S` should only be sent to stop an active bridge measurement and bring it to standby.
     pub fn standby(&mut self) -> Result<String, Mil6010bError> {
         self.link.write("S", self.io_timeout)?;
+        let settle = if self.is_simulated() {
+            Duration::from_millis(5)
+        } else {
+            Duration::from_millis(500)
+        };
+        std::thread::sleep(settle);
+        let _ = self.link.read_stb();
         let status = self.wait_until_ready(30)?;
         self.live_state.standby = true;
         self.live_state.measuring = false;
@@ -615,35 +650,92 @@ impl Mil6010bDriver {
         Ok(status)
     }
 
-    /// Queries the MIL 6010B status (`Q`) and places the bridge into Standby (`S`) only if it is
-    /// not already in Standby.
+    /// Ensures the MIL 6010B is fully stopped, any stale queued errors are cleared, and the
+    /// bridge reports exact case-sensitive `"RSq"` before configuring a new measurement.
+    ///
+    /// `S` is sent ONLY if the bridge reports Standby OFF (`'s'`, i.e., actively measuring).
     pub fn ensure_standby(&mut self) -> Result<String, Mil6010bError> {
-        let status = self.query_status()?;
-        if let Ok(parsed) = parse_status_reply(&status) {
-            if parsed.standby_on {
+        let _ = self.link.clear();
+        let _ = self.link.read_stb();
+        let poll_delay = if self.is_simulated() {
+            Duration::from_millis(5)
+        } else {
+            Duration::from_millis(400)
+        };
+        let mut sent_stop = false;
+        for attempt in 0..20 {
+            let reply = self.link.query("Q", self.io_timeout)?;
+            let cleaned = reply.trim().to_string();
+            self.live_state.connected = true;
+            self.live_state.status_raw = cleaned.clone();
+            self.live_state.updated_at = Utc::now();
+
+            if cleaned == "RSq" {
                 self.live_state.standby = true;
                 self.live_state.measuring = false;
-                self.live_state.updated_at = Utc::now();
-                return Ok(status);
+                self.live_state.status_summary = "Remote, Standby ON".to_string();
+                self.live_state.last_error = None;
+                return Ok(cleaned);
             }
+
+            if parse_error_reply(&cleaned).is_some() {
+                // Drain stale queued bridge error (`EA7`, `EI7`, `EN5`, etc.) before configuring.
+                let _ = self.link.read_stb();
+                std::thread::sleep(poll_delay);
+                continue;
+            }
+
+            if let Ok(parsed) = parse_status_reply(&cleaned) {
+                self.live_state.standby = parsed.standby_on;
+                self.live_state.measuring = !parsed.standby_on;
+                self.live_state.status_summary = parsed.summary();
+                if parsed.remote_key_pressed {
+                    return Err(Mil6010bError::OperatorReturnedToLocal);
+                }
+                if !parsed.standby_on {
+                    if !sent_stop || attempt % 3 == 2 {
+                        self.link.write("S", self.io_timeout)?;
+                        sent_stop = true;
+                    }
+                    let _ = self.link.read_stb();
+                    std::thread::sleep(if self.is_simulated() {
+                        Duration::from_millis(5)
+                    } else {
+                        Duration::from_millis(1000)
+                    });
+                    continue;
+                }
+                if !parsed.remote {
+                    let _ = self.link.write("R", self.io_timeout);
+                    std::thread::sleep(poll_delay);
+                    continue;
+                }
+            }
+
+            let _ = self.link.read_stb();
+            std::thread::sleep(poll_delay);
         }
-        self.standby()
+        Err(Mil6010bError::StatusTimeout(20))
     }
 
-    /// Configures `Ix`, `T`, `Rs`, `Rx`, and `M` on the MIL 6010B while in Standby.
+    /// Configures `Ix`, `T`, `Rs`, `Rx`, and `M` on the MIL 6010B while in Standby (`RSq`).
+    ///
+    /// Uses serial-poll status pulls (`read_stb`) between configuration steps rather than
+    /// spamming `Q` queries, and verifies status once after all configuration commands complete.
     pub fn configure(&mut self, cfg: &Mil6010bConfig) -> Result<(), Mil6010bError> {
         let cmds = cfg.build_config_commands()?;
         let step_delay = if self.is_simulated() {
             Duration::from_millis(5)
         } else {
-            Duration::from_millis(400)
+            Duration::from_millis(500)
         };
-        self.wait_until_ready(20)?;
         for cmd in cmds {
             self.link.write(&cmd, self.io_timeout)?;
             std::thread::sleep(step_delay);
-            self.wait_until_ready(20)?;
+            let _ = self.link.read_stb();
         }
+        // Single post-configuration status check to surface any configuration error immediately.
+        let _ = self.query_status()?;
         self.live_state.config = cfg.clone();
         self.live_state.updated_at = Utc::now();
         self.samples_ohms.clear();
@@ -652,7 +744,8 @@ impl Mil6010bDriver {
         Ok(())
     }
 
-    /// Starts a MIL 6010B measurement / statistics run (`J<stat_count>`).
+    /// Completes the MIL 6010B configuration sequence (`J<stat_count>`), which automatically
+    /// begins measurement acquisition on the bridge (there is no separate start command).
     pub fn start_measurement(&mut self, stat_count: u32) -> Result<(), Mil6010bError> {
         if stat_count == 0 {
             return Err(Mil6010bError::InvalidParameter(
@@ -667,13 +760,15 @@ impl Mil6010bDriver {
             Duration::from_millis(500)
         };
         std::thread::sleep(step_delay);
+        let _ = self.link.read_stb();
         self.live_state.standby = false;
         self.live_state.measuring = true;
         self.live_state.updated_at = Utc::now();
         Ok(())
     }
 
-    /// Reads the next completed measurement line from the MIL 6010B and updates rolling stats.
+    /// Waits for data-ready via IEEE-488 serial poll (`read_stb` != 0) on physical hardware,
+    /// then reads the next completed measurement line from the MIL 6010B and updates rolling stats.
     ///
     /// Automatically skips informational report headers (`D<desc>`, `#<index>`) emitted before
     /// ratio/resistance lines, and surfaces any `E<cmd><num>` bridge error immediately.
@@ -684,6 +779,18 @@ impl Mil6010bDriver {
             let rev_tmo = u64::from(self.live_state.config.reversal_time_secs) * 6 + 30;
             self.io_timeout.max(Duration::from_secs(rev_tmo.max(60)))
         };
+        if !self.is_simulated() {
+            let deadline = std::time::Instant::now() + read_tmo;
+            while std::time::Instant::now() < deadline {
+                match self.link.read_stb() {
+                    Ok(stb) if stb != 0 => break,
+                    Ok(_) => std::thread::sleep(Duration::from_millis(100)),
+                    Err(_) => break,
+                }
+            }
+        } else {
+            let _ = self.link.read_stb();
+        }
         let mut raw = String::new();
         for _ in 0..5 {
             raw = self.link.read_to_eoi(read_tmo)?;
@@ -960,5 +1067,39 @@ mod tests {
         assert_eq!(st2, "RSq");
         assert!(drv_busy.live_state().standby);
         assert_eq!(*writes2.lock().unwrap(), vec!["Q", "S", "Q"]);
+
+        // Case 3: Queued stale errors (`EA7`, `EI7`) -> drains errors until exact `RSq`, no `S`.
+        let writes3 = Arc::new(Mutex::new(Vec::new()));
+        let mut drv_err = Mil6010bDriver::new(Box::new(ScriptedBridgeSession {
+            ep: EndpointConfig::default_calibrator_visa(),
+            writes: writes3.clone(),
+            replies: VecDeque::from(["EA7".to_string(), "EI7".to_string(), "RSq".to_string()]),
+        }));
+        let st3 = drv_err.ensure_standby().unwrap();
+        assert_eq!(st3, "RSq");
+        assert!(drv_err.live_state().standby);
+        assert_eq!(*writes3.lock().unwrap(), vec!["Q", "Q", "Q"]);
+
+        // Case 4: configure() does not spam Q between I/T/A/B/M (only one Q check at end).
+        let writes4 = Arc::new(Mutex::new(Vec::new()));
+        let mut drv_cfg = Mil6010bDriver::new(Box::new(ScriptedBridgeSession {
+            ep: EndpointConfig::default_calibrator_visa(),
+            writes: writes4.clone(),
+            replies: VecDeque::from(["RSq".to_string()]),
+        }));
+        let cfg = Mil6010bConfig {
+            ix_ma: 5.0,
+            reversal_time_secs: 8,
+            rs_ohms: 10.0,
+            rx_nominal_ohms: 10.0,
+            meas_count: 10,
+            stat_count: 10,
+            ..Default::default()
+        };
+        drv_cfg.configure(&cfg).unwrap();
+        assert_eq!(
+            *writes4.lock().unwrap(),
+            vec!["I5.000", "T8", "A10.000000", "B10.000000", "M10", "Q"]
+        );
     }
 }
