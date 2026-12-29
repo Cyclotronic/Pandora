@@ -3,6 +3,7 @@
 pub mod cal72_analyzer;
 pub mod cal72_monitor;
 pub mod cal_deep_analyzer;
+pub mod cal_report;
 pub mod datalogger;
 pub mod datron_specs;
 pub mod diagnostics;
@@ -14,8 +15,10 @@ pub mod gum_mc;
 pub mod log_migration;
 pub mod manual_specs;
 pub mod mcp;
+pub mod netlist;
 pub mod ppa_datalogger;
 pub mod pps;
+pub mod pps_v2;
 pub mod primary_dmm;
 pub mod protocol;
 pub mod raw_data;
@@ -34,11 +37,14 @@ pub mod vi_tracer;
 pub use cal72_analyzer::*;
 pub use cal72_monitor::*;
 pub use cal_deep_analyzer::*;
+pub use cal_report::*;
 pub use datalogger::*;
 pub use diagnostics::*;
 pub use divider::*;
 pub use engine::{describe_wiring_group, help_anchor_for_wiring_group};
+pub use netlist::*;
 pub use pps::{export_pps_spell, parse_pps_spell, ParsedPpsSpell};
+pub use pps_v2::*;
 pub use primary_dmm::{
     dmm_max_direct_amps, dmm_nplc_bounds, dmm_ranges_for_function, optimal_dmm_range_for_point,
     DmmBackupOutcome, GenericDmmBackup, PrimaryDmmDriver, PrimaryDmmReadError, PrimaryDmmSession,

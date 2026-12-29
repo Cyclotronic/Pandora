@@ -14,6 +14,7 @@ pub mod fluke5790a;
 pub mod fluke8508a;
 pub mod hp34420a;
 pub mod hp3458a;
+pub mod ial;
 pub mod keithley182;
 pub mod keithley2001;
 pub mod keithley2002;
@@ -94,6 +95,7 @@ pub use hp3458a::{
     covering_3458a_range, format_3458a_range_label, HP3458A_ACI_RANGES_A, HP3458A_ACV_RANGES_V,
     HP3458A_DCI_RANGES_A, HP3458A_DCV_RANGES_V, HP3458A_OHM_RANGES,
 };
+pub use ial::*;
 pub use keithley182::{
     compute_182_thermal_reversal, covering_182_range, format_182_range_label,
     keithley182_uncertainty_for_value, low_level_pcal_182_adjustment_steps, range_to_ddc_code,

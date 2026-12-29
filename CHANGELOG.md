@@ -4,6 +4,22 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-29
+
+### Added
+- **Pandora 0.8.x Phase 1 — Instrument Abstraction Layer (IAL) Core & Persistent Footprint Inventory (`pandora-instruments`)**:
+  - Added the 4-axis Instrument Abstraction Layer (`ial.rs`) cleanly separating persistent physical laboratory assets (`InstrumentFootprint`, `FootprintInventory`, `FootprintId`) from per-setup functional roles (`InstrumentType`: `Dut`, `MeasurementReference`, `Standard`, `Auxiliary`), instrument families (`InstrumentFamily`: `Calibrator`, `Source`, `Multimeter`, `Voltmeter`, `FixedPointStandard`, `ManualDevice`, `Interconnect`), and declarative drivers (`InstrumentDriver`, `InstrumentDriverMeta`, `DriverRegistry`, `ControlMode`, `TerminalSpec`, `DriverSpecInterval`).
+  - Populated `DriverRegistry::with_builtin_drivers()` with clean-room descriptors, terminal specs, spec intervals, and hardware input-protection envelopes for all supported calibrators, multimeters, nanovoltmeters, resistance bridges, fixed-point standards, manual devices, and passive interconnects, supporting dynamic 1-to-8+ instrument `BenchSetup` configurations with zero hardcoded model bleed.
+- **Dynamic Downstream Hardware Protection Envelopes (`pandora-transport`)**:
+  - Added `ProtectionEnvelope` and `check_gate_with_envelope()` in `gate.rs` so output voltage/current ceilings are derived dynamically from the intersection of active downstream instrument drivers while unconditionally preserving all safety invariants (`WriteGateMode`, >100 V HV interlock, `FORMAT ALL` ban, `CAL` guard, and emergency `STBY`).
+- **Canonical `DigitalCalReport` Model (`pandora-core`)**:
+  - Added `cal_report.rs` (`DigitalCalReport`, `CalReportPoint`, `CalReportFormat`, `MeasureFunction`, `UncDistribution`) with exact/nearest-point as-calibrated uncertainty lookup, PDF SHA-256 integrity hashing, and JSON round-trip support for live post-capture uncertainty recalculation.
+- **Point-to-Point Connection Netlist & draw.io XML Export/Import (`pandora-core`)**:
+  - Added `netlist.rs` (`ConnectionNetlist`, `TerminalRef`, `NetlistEdge`, `SignalRole`, `NetlistDiff`) replacing closed wiring-group assumptions with general 1-to-8+ instrument point-to-point netlist diffing for Block Diagram connection gates.
+  - Added pure-Rust uncompressed draw.io XML (`<mxfile>`) export (`export_drawio_xml`) and import (`import_drawio_xml`) carrying explicit `pandora_*` object attributes so users can edit, rearrange, and annotate block diagrams in draw.io and re-import them with full instrument, terminal, and interconnect linkages preserved.
+- **Native Pandora Protocol Script v2.0 (`pandora-core`)**:
+  - Added `pps_v2.rs` (`PpsV2Document`, `parse_pps_v2`, `export_pps_v2`) supporting instrument-agnostic `@footprint`, `@cal_report`, `@bench`, `@netlist`, and generalized `@spell` (`version = 2.0`) sections with lossless text and JSON round-trip.
+
 ## [0.7.25] - 2026-12-28
 
 ### Fixed

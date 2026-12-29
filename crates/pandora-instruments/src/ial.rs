@@ -1,0 +1,1149 @@
+//! 4-axis Instrument Abstraction Layer (IAL) and persistent Footprint Inventory for Pandora 0.8.x.
+//!
+//! Separates persistent physical laboratory assets ([`InstrumentFootprint`]) from per-setup
+//! functional roles ([`InstrumentType`]) so the same physical instrument can serve as a
+//! `MeasurementReference` in one campaign and a `Dut` in another, across setups ranging from
+//! a single-instrument self-test to 8+ coordinated instruments.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// Unique persistent identifier for a physical instrument or interconnect in the lab inventory
+/// (e.g. `FP_CAL_4808_A`, `FP_DMM_1281_A`, `FP_LEAD_LO1`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FootprintId(String);
+
+impl FootprintId {
+    /// Creates a validated [`FootprintId`], trimming surrounding whitespace.
+    pub fn new(raw: impl Into<String>) -> Result<Self, String> {
+        let trimmed = raw.into().trim().to_string();
+        if trimmed.is_empty() {
+            return Err("FootprintId cannot be empty".to_string());
+        }
+        if trimmed.chars().any(|c| c.is_whitespace() || c == ':') {
+            return Err(format!(
+                "FootprintId `{trimmed}` cannot contain whitespace or ':'"
+            ));
+        }
+        Ok(Self(trimmed))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for FootprintId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Per-setup purpose/role of an instrument instance within a calibration bench configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstrumentType {
+    /// Device Under Test — the unknown artifact being calibrated or verified.
+    Dut,
+    /// Immediate calibrated standard used directly to measure or stimulate the DUT.
+    MeasurementReference,
+    /// Higher-level or secondary calibrated standard used for uncertainty & traceability chains.
+    Standard,
+    /// Auxiliary device providing supporting data or passive interconnects (e.g. thermometer, airbath, leads).
+    Auxiliary,
+}
+
+impl InstrumentType {
+    pub const ALL: [Self; 4] = [
+        Self::Dut,
+        Self::MeasurementReference,
+        Self::Standard,
+        Self::Auxiliary,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Dut => "DUT",
+            Self::MeasurementReference => "Measurement Reference",
+            Self::Standard => "Standard",
+            Self::Auxiliary => "Auxiliary",
+        }
+    }
+
+    pub const fn pps_code(self) -> &'static str {
+        match self {
+            Self::Dut => "dut",
+            Self::MeasurementReference => "ref",
+            Self::Standard => "std",
+            Self::Auxiliary => "aux",
+        }
+    }
+
+    pub fn from_pps_code(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "dut" | "uut" => Ok(Self::Dut),
+            "ref" | "reference" | "measurement_reference" => Ok(Self::MeasurementReference),
+            "std" | "standard" => Ok(Self::Standard),
+            "aux" | "auxiliary" => Ok(Self::Auxiliary),
+            other => Err(format!("Unknown instrument type `{other}`")),
+        }
+    }
+}
+
+/// Functional family of an instrument or passive bench component.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstrumentFamily {
+    /// Multifunction remotely programmable calibrator (e.g. Fluke 5720A, Datron 4808).
+    Calibrator,
+    /// Simplified or single-function programmable source (e.g. Fluke 5450A, SMU).
+    Source,
+    /// Multifunction remotely controlled multimeter (e.g. HP 3458A, Datron 1281, Fluke 8508A).
+    Multimeter,
+    /// Single-function voltmeter or nanovoltmeter (e.g. Keithley 182, Keithley 2182A).
+    Voltmeter,
+    /// Single-point fixed standard, programmable or manual (e.g. Fluke 732B, 742A, SR104).
+    FixedPointStandard,
+    /// Offline user-controlled device requiring step-by-step operator guidance (e.g. 752A, 262 divider).
+    ManualDevice,
+    /// Passive cable, lead set, harness, or adapter connecting terminals on the Block Diagram.
+    Interconnect,
+}
+
+impl InstrumentFamily {
+    pub const ALL: [Self; 7] = [
+        Self::Calibrator,
+        Self::Source,
+        Self::Multimeter,
+        Self::Voltmeter,
+        Self::FixedPointStandard,
+        Self::ManualDevice,
+        Self::Interconnect,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Calibrator => "Calibrator",
+            Self::Source => "Source",
+            Self::Multimeter => "Multimeter",
+            Self::Voltmeter => "Voltmeter",
+            Self::FixedPointStandard => "Fixed Point Standard",
+            Self::ManualDevice => "Manual Device",
+            Self::Interconnect => "Interconnect",
+        }
+    }
+
+    pub const fn pps_code(self) -> &'static str {
+        match self {
+            Self::Calibrator => "calibrator",
+            Self::Source => "source",
+            Self::Multimeter => "multimeter",
+            Self::Voltmeter => "voltmeter",
+            Self::FixedPointStandard => "fixed_point_standard",
+            Self::ManualDevice => "manual_device",
+            Self::Interconnect => "interconnect",
+        }
+    }
+
+    pub fn from_pps_code(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "calibrator" | "cal" => Ok(Self::Calibrator),
+            "source" | "src" => Ok(Self::Source),
+            "multimeter" | "dmm" => Ok(Self::Multimeter),
+            "voltmeter" | "nvm" => Ok(Self::Voltmeter),
+            "fixed_point_standard" | "fixed_standard" | "artifact" => Ok(Self::FixedPointStandard),
+            "manual_device" | "manual" => Ok(Self::ManualDevice),
+            "interconnect" | "cable" | "lead" | "harness" => Ok(Self::Interconnect),
+            other => Err(format!("Unknown instrument family `{other}`")),
+        }
+    }
+}
+
+/// How Pandora interacts with a driver during measurement campaigns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlMode {
+    /// Fully controlled over GPIB / VXI-11 / LXI / Serial / VISA.
+    Remote,
+    /// Offline manual instrument; Pandora guides the operator through each setting change.
+    Manual,
+    /// Supports remote telemetry/control plus mandatory manual switches or range jumpers.
+    Hybrid,
+    /// Passive component (e.g. interconnect cable/harness) with no active control loop.
+    Passive,
+}
+
+/// Electrical or environmental capability exposed by an instrument driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriverFunction {
+    DcVolts,
+    AcVolts,
+    DcCurrent,
+    AcCurrent,
+    Resistance2W,
+    Resistance4W,
+    WidebandAc,
+    Frequency,
+    Ratio,
+    Temperature,
+    Humidity,
+    Pressure,
+    BridgeResistance,
+}
+
+/// Physical terminal descriptor exposed on an instrument block for netlist & Block Diagram wiring.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalSpec {
+    pub id: String,
+    pub label: String,
+    pub max_voltage_peak_v: Option<u32>,
+}
+
+impl TerminalSpec {
+    pub fn new(id: &str, label: &str, max_voltage_peak_v: Option<u32>) -> Self {
+        Self {
+            id: id.to_string(),
+            label: label.to_string(),
+            max_voltage_peak_v,
+        }
+    }
+}
+
+/// Published or certificate-derived specification interval offered by an instrument driver.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriverSpecInterval {
+    pub code: String,
+    pub label: String,
+}
+
+impl DriverSpecInterval {
+    pub fn new(code: &str, label: &str) -> Self {
+        Self {
+            code: code.to_string(),
+            label: label.to_string(),
+        }
+    }
+}
+
+/// Hardware input protection ratings for a single instrument driver or an intersection of
+/// downstream connected instruments.
+///
+/// Any `None` ceiling means that instrument does not impose an additional bound on that quantity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct InputProtectionEnvelope {
+    pub max_dc_volts: Option<f64>,
+    pub max_ac_volts_rms: Option<f64>,
+    pub max_ac_volt_hz: Option<f64>,
+    pub max_dc_amps: Option<f64>,
+    pub max_ac_amps_rms: Option<f64>,
+    pub max_sense_peak_volts: Option<f64>,
+}
+
+fn min_opt(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
+impl InputProtectionEnvelope {
+    /// Returns the strict intersection (most protective lower bound on every axis) of two envelopes.
+    pub fn intersect(&self, other: &Self) -> Self {
+        Self {
+            max_dc_volts: min_opt(self.max_dc_volts, other.max_dc_volts),
+            max_ac_volts_rms: min_opt(self.max_ac_volts_rms, other.max_ac_volts_rms),
+            max_ac_volt_hz: min_opt(self.max_ac_volt_hz, other.max_ac_volt_hz),
+            max_dc_amps: min_opt(self.max_dc_amps, other.max_dc_amps),
+            max_ac_amps_rms: min_opt(self.max_ac_amps_rms, other.max_ac_amps_rms),
+            max_sense_peak_volts: min_opt(self.max_sense_peak_volts, other.max_sense_peak_volts),
+        }
+    }
+
+    /// Converts this IAL envelope to the transport-layer [`pandora_transport::ProtectionEnvelope`].
+    pub fn to_transport_envelope(&self) -> pandora_transport::ProtectionEnvelope {
+        pandora_transport::ProtectionEnvelope {
+            max_dc_volts: self.max_dc_volts,
+            max_ac_volts_rms: self.max_ac_volts_rms,
+            max_ac_volt_hz: self.max_ac_volt_hz,
+            max_dc_amps: self.max_dc_amps,
+            max_ac_amps_rms: self.max_ac_amps_rms,
+            label: "IAL Active Downstream Protection Envelope".to_string(),
+        }
+    }
+}
+
+/// Complete declarative metadata for an instrument driver registered in the IAL.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstrumentDriverMeta {
+    pub driver_id: String,
+    pub manufacturer: String,
+    pub model: String,
+    pub family: InstrumentFamily,
+    pub control_mode: ControlMode,
+    pub supported_functions: Vec<DriverFunction>,
+    pub terminals: Vec<TerminalSpec>,
+    pub spec_intervals: Vec<DriverSpecInterval>,
+    pub protection_envelope: InputProtectionEnvelope,
+    pub default_gpib_pad: Option<u8>,
+}
+
+/// Trait implemented by Pandora 0.8.x IAL instrument driver descriptors.
+pub trait InstrumentDriver: Send + Sync {
+    fn metadata(&self) -> &InstrumentDriverMeta;
+
+    fn driver_id(&self) -> &str {
+        &self.metadata().driver_id
+    }
+
+    fn display_name(&self) -> String {
+        let m = self.metadata();
+        format!("{} {}", m.manufacturer, m.model)
+    }
+
+    fn requires_manual_guidance(&self) -> bool {
+        matches!(
+            self.metadata().control_mode,
+            ControlMode::Manual | ControlMode::Hybrid
+        )
+    }
+}
+
+/// Concrete descriptor-backed driver entry used by [`DriverRegistry`].
+#[derive(Debug, Clone)]
+pub struct StaticDriverDescriptor {
+    meta: InstrumentDriverMeta,
+}
+
+impl StaticDriverDescriptor {
+    pub fn new(meta: InstrumentDriverMeta) -> Self {
+        Self { meta }
+    }
+}
+
+impl InstrumentDriver for StaticDriverDescriptor {
+    fn metadata(&self) -> &InstrumentDriverMeta {
+        &self.meta
+    }
+}
+
+/// Registry of all built-in and custom IAL instrument drivers.
+#[derive(Debug, Clone, Default)]
+pub struct DriverRegistry {
+    drivers: BTreeMap<String, StaticDriverDescriptor>,
+}
+
+impl DriverRegistry {
+    /// Constructs a registry populated with all standard Pandora 0.8.x drivers.
+    pub fn with_builtin_drivers() -> Self {
+        let mut reg = Self::default();
+        for meta in builtin_driver_catalog() {
+            reg.register(StaticDriverDescriptor::new(meta));
+        }
+        reg
+    }
+
+    pub fn register(&mut self, driver: StaticDriverDescriptor) {
+        self.drivers
+            .insert(driver.metadata().driver_id.clone(), driver);
+    }
+
+    pub fn get(&self, driver_id: &str) -> Option<&StaticDriverDescriptor> {
+        self.drivers.get(driver_id)
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &StaticDriverDescriptor> {
+        self.drivers.values()
+    }
+
+    pub fn by_family(&self, family: InstrumentFamily) -> Vec<&StaticDriverDescriptor> {
+        self.drivers
+            .values()
+            .filter(|d| d.metadata().family == family)
+            .collect()
+    }
+}
+
+/// Passive metadata stored on `InstrumentFamily::Interconnect` footprints.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct InterconnectMetadata {
+    #[serde(default)]
+    pub wire_type: String,
+    #[serde(default)]
+    pub length_m: Option<f64>,
+    #[serde(default)]
+    pub connector_type: String,
+    #[serde(default)]
+    pub thermal_emf_uv: Option<f64>,
+    #[serde(default)]
+    pub lead_resistance_ohm: Option<f64>,
+}
+
+/// Persistent physical asset record stored in the lab [`FootprintInventory`].
+///
+/// Independent of setup role ([`InstrumentType`]), allowing the same physical unit to be
+/// assigned as DUT in one run and Measurement Reference in another.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstrumentFootprint {
+    pub footprint_id: FootprintId,
+    pub display_tag: String,
+    #[serde(default)]
+    pub serial_number: String,
+    #[serde(default)]
+    pub manufacturer: String,
+    #[serde(default)]
+    pub model: String,
+    pub family: InstrumentFamily,
+    pub driver_id: String,
+    #[serde(default)]
+    pub user_notes: String,
+    #[serde(default)]
+    pub pdf_report_path: Option<String>,
+    #[serde(default)]
+    pub pdf_report_sha256: Option<String>,
+    #[serde(default)]
+    pub cal_report_id: Option<String>,
+    #[serde(default)]
+    pub interconnect: Option<InterconnectMetadata>,
+}
+
+/// Persistent collection of all known laboratory instrument and interconnect footprints.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FootprintInventory {
+    pub footprints: BTreeMap<FootprintId, InstrumentFootprint>,
+}
+
+impl FootprintInventory {
+    pub fn upsert(&mut self, footprint: InstrumentFootprint) {
+        self.footprints
+            .insert(footprint.footprint_id.clone(), footprint);
+    }
+
+    pub fn get(&self, id: &FootprintId) -> Option<&InstrumentFootprint> {
+        self.footprints.get(id)
+    }
+
+    pub fn remove(&mut self, id: &FootprintId) -> Option<InstrumentFootprint> {
+        self.footprints.remove(id)
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    pub fn from_json(raw: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(raw)
+    }
+}
+
+/// Binding of one persistent [`InstrumentFootprint`] into a specific calibration [`BenchSetup`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstrumentInstance {
+    pub footprint_id: FootprintId,
+    pub instrument_type: InstrumentType,
+    pub enabled: bool,
+    #[serde(default)]
+    pub selected_spec_interval: Option<String>,
+    #[serde(default)]
+    pub pre_commands: Option<String>,
+    #[serde(default)]
+    pub endpoint_override: Option<String>,
+}
+
+/// Dynamic 1-to-8+ instrument bench configuration referencing persistent footprints.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BenchSetup {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub instances: Vec<InstrumentInstance>,
+}
+
+impl BenchSetup {
+    /// Returns all currently enabled instrument instances in this bench setup.
+    pub fn active_instances(&self) -> Vec<&InstrumentInstance> {
+        self.instances.iter().filter(|i| i.enabled).collect()
+    }
+
+    /// Formats the canonical 0.8.x Calibration Specifications row label:
+    /// `"<Tag/ID> — <Type> — <Family> — <Model>"` with zero hardcoded instrument bleed.
+    pub fn spec_selector_label(
+        instance: &InstrumentInstance,
+        inventory: &FootprintInventory,
+    ) -> String {
+        if let Some(fp) = inventory.get(&instance.footprint_id) {
+            let tag = if fp.display_tag.trim().is_empty() {
+                fp.footprint_id.as_str()
+            } else {
+                fp.display_tag.as_str()
+            };
+            let model = if fp.manufacturer.is_empty() {
+                fp.model.clone()
+            } else {
+                format!("{} {}", fp.manufacturer, fp.model)
+            };
+            format!(
+                "{tag} — {} — {} — {}",
+                instance.instrument_type.label(),
+                fp.family.label(),
+                model.trim()
+            )
+        } else {
+            format!(
+                "{} — {} — Unknown",
+                instance.footprint_id,
+                instance.instrument_type.label()
+            )
+        }
+    }
+
+    /// Computes the intersected hardware input protection envelope across all enabled downstream
+    /// measurement/reference/standard instruments present in this bench setup.
+    pub fn active_protection_envelope(
+        &self,
+        inventory: &FootprintInventory,
+        registry: &DriverRegistry,
+    ) -> InputProtectionEnvelope {
+        let mut combined = InputProtectionEnvelope::default();
+        for inst in self.active_instances() {
+            let Some(fp) = inventory.get(&inst.footprint_id) else {
+                continue;
+            };
+            let Some(drv) = registry.get(&fp.driver_id) else {
+                continue;
+            };
+            combined = combined.intersect(&drv.metadata().protection_envelope);
+        }
+        combined
+    }
+}
+
+fn standard_calibrator_terminals() -> Vec<TerminalSpec> {
+    vec![
+        TerminalSpec::new("HI", "OUTPUT HI", Some(1100)),
+        TerminalSpec::new("LO", "OUTPUT LO", Some(1100)),
+        TerminalSpec::new("SENSE_HI", "SENSE HI", Some(250)),
+        TerminalSpec::new("SENSE_LO", "SENSE LO", Some(250)),
+        TerminalSpec::new("GUARD", "GUARD", Some(250)),
+        TerminalSpec::new("AUX", "AUX CURRENT", Some(250)),
+    ]
+}
+
+fn standard_dmm_terminals(max_v: u32) -> Vec<TerminalSpec> {
+    vec![
+        TerminalSpec::new("HI", "INPUT HI", Some(max_v)),
+        TerminalSpec::new("LO", "INPUT LO", Some(max_v)),
+        TerminalSpec::new("SENSE_HI", "SENSE HI", Some(200)),
+        TerminalSpec::new("SENSE_LO", "SENSE LO", Some(200)),
+        TerminalSpec::new("GUARD", "GUARD", Some(200)),
+        TerminalSpec::new("AMPS_I", "AMPS (I)", Some(250)),
+    ]
+}
+
+fn standard_cal_intervals() -> Vec<DriverSpecInterval> {
+    vec![
+        DriverSpecInterval::new("24h", "24 Hours"),
+        DriverSpecInterval::new("90d", "90 Days"),
+        DriverSpecInterval::new("1y", "1 Year"),
+    ]
+}
+
+fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
+    use DriverFunction::*;
+    let mfc_funcs = vec![
+        DcVolts,
+        AcVolts,
+        DcCurrent,
+        AcCurrent,
+        Resistance2W,
+        Resistance4W,
+        WidebandAc,
+    ];
+    let dmm_funcs = vec![
+        DcVolts,
+        AcVolts,
+        DcCurrent,
+        AcCurrent,
+        Resistance2W,
+        Resistance4W,
+        Frequency,
+    ];
+
+    vec![
+        // Multifunction Calibrators
+        InstrumentDriverMeta {
+            driver_id: "fluke_5700a".into(),
+            manufacturer: "Fluke".into(),
+            model: "5700A".into(),
+            family: InstrumentFamily::Calibrator,
+            control_mode: ControlMode::Remote,
+            supported_functions: mfc_funcs.clone(),
+            terminals: standard_calibrator_terminals(),
+            spec_intervals: standard_cal_intervals(),
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: Some(1),
+        },
+        InstrumentDriverMeta {
+            driver_id: "fluke_5700aep".into(),
+            manufacturer: "Fluke".into(),
+            model: "5700A/EP".into(),
+            family: InstrumentFamily::Calibrator,
+            control_mode: ControlMode::Remote,
+            supported_functions: mfc_funcs.clone(),
+            terminals: standard_calibrator_terminals(),
+            spec_intervals: standard_cal_intervals(),
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: Some(1),
+        },
+        InstrumentDriverMeta {
+            driver_id: "fluke_5720a".into(),
+            manufacturer: "Fluke".into(),
+            model: "5720A".into(),
+            family: InstrumentFamily::Calibrator,
+            control_mode: ControlMode::Remote,
+            supported_functions: mfc_funcs.clone(),
+            terminals: standard_calibrator_terminals(),
+            spec_intervals: standard_cal_intervals(),
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: Some(1),
+        },
+        InstrumentDriverMeta {
+            driver_id: "fluke_5730a".into(),
+            manufacturer: "Fluke".into(),
+            model: "5730A".into(),
+            family: InstrumentFamily::Calibrator,
+            control_mode: ControlMode::Remote,
+            supported_functions: mfc_funcs.clone(),
+            terminals: standard_calibrator_terminals(),
+            spec_intervals: standard_cal_intervals(),
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: Some(1),
+        },
+        InstrumentDriverMeta {
+            driver_id: "datron_4708".into(),
+            manufacturer: "Datron".into(),
+            model: "4708".into(),
+            family: InstrumentFamily::Calibrator,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![DcVolts, AcVolts, DcCurrent, AcCurrent, Resistance4W],
+            terminals: standard_calibrator_terminals(),
+            spec_intervals: vec![
+                DriverSpecInterval::new("24h", "24 Hours"),
+                DriverSpecInterval::new("90d", "90 Days"),
+                DriverSpecInterval::new("1y", "1 Year"),
+            ],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: Some(16),
+        },
+        InstrumentDriverMeta {
+            driver_id: "datron_4808".into(),
+            manufacturer: "Datron".into(),
+            model: "4808".into(),
+            family: InstrumentFamily::Calibrator,
+            control_mode: ControlMode::Remote,
+            supported_functions: mfc_funcs,
+            terminals: standard_calibrator_terminals(),
+            spec_intervals: vec![
+                DriverSpecInterval::new("24h", "24 Hours"),
+                DriverSpecInterval::new("90d", "90 Days"),
+                DriverSpecInterval::new("1y", "1 Year"),
+            ],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: Some(16),
+        },
+        // Reference Multimeters & AC Standards
+        InstrumentDriverMeta {
+            driver_id: "hp_3458a".into(),
+            manufacturer: "HP/Keysight".into(),
+            model: "3458A".into(),
+            family: InstrumentFamily::Multimeter,
+            control_mode: ControlMode::Remote,
+            supported_functions: dmm_funcs.clone(),
+            terminals: standard_dmm_terminals(1000),
+            spec_intervals: vec![
+                DriverSpecInterval::new("24h", "24 Hours"),
+                DriverSpecInterval::new("90d", "90 Days"),
+                DriverSpecInterval::new("1y", "1 Year"),
+                DriverSpecInterval::new("2y", "2 Years"),
+            ],
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(1000.0),
+                max_ac_volts_rms: Some(700.0),
+                max_ac_volt_hz: Some(1.0e8),
+                max_dc_amps: Some(1.05),
+                max_ac_amps_rms: Some(1.05),
+                max_sense_peak_volts: Some(200.0),
+            },
+            default_gpib_pad: Some(22),
+        },
+        InstrumentDriverMeta {
+            driver_id: "datron_1281".into(),
+            manufacturer: "Datron".into(),
+            model: "1281".into(),
+            family: InstrumentFamily::Multimeter,
+            control_mode: ControlMode::Remote,
+            supported_functions: dmm_funcs.clone(),
+            terminals: standard_dmm_terminals(1000),
+            spec_intervals: standard_cal_intervals(),
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(1000.0),
+                max_ac_volts_rms: Some(1000.0),
+                max_ac_volt_hz: Some(1.0e8),
+                max_dc_amps: Some(2.0),
+                max_ac_amps_rms: Some(2.0),
+                max_sense_peak_volts: Some(250.0),
+            },
+            default_gpib_pad: Some(16),
+        },
+        InstrumentDriverMeta {
+            driver_id: "datron_1271".into(),
+            manufacturer: "Datron".into(),
+            model: "1271".into(),
+            family: InstrumentFamily::Multimeter,
+            control_mode: ControlMode::Remote,
+            supported_functions: dmm_funcs.clone(),
+            terminals: standard_dmm_terminals(1000),
+            spec_intervals: standard_cal_intervals(),
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(1000.0),
+                max_ac_volts_rms: Some(1000.0),
+                max_ac_volt_hz: Some(1.0e8),
+                max_dc_amps: Some(2.0),
+                max_ac_amps_rms: Some(2.0),
+                max_sense_peak_volts: Some(250.0),
+            },
+            default_gpib_pad: Some(16),
+        },
+        InstrumentDriverMeta {
+            driver_id: "datron_4950".into(),
+            manufacturer: "Datron".into(),
+            model: "4950".into(),
+            family: InstrumentFamily::Multimeter,
+            control_mode: ControlMode::Remote,
+            supported_functions: dmm_funcs.clone(),
+            terminals: standard_dmm_terminals(1000),
+            spec_intervals: standard_cal_intervals(),
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(1000.0),
+                max_ac_volts_rms: Some(1000.0),
+                max_ac_volt_hz: Some(1.0e8),
+                max_dc_amps: Some(2.0),
+                max_ac_amps_rms: Some(2.0),
+                max_sense_peak_volts: Some(250.0),
+            },
+            default_gpib_pad: Some(16),
+        },
+        InstrumentDriverMeta {
+            driver_id: "fluke_8508a".into(),
+            manufacturer: "Fluke".into(),
+            model: "8508A".into(),
+            family: InstrumentFamily::Multimeter,
+            control_mode: ControlMode::Remote,
+            supported_functions: dmm_funcs.clone(),
+            terminals: standard_dmm_terminals(1000),
+            spec_intervals: standard_cal_intervals(),
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(1000.0),
+                max_ac_volts_rms: Some(1000.0),
+                max_ac_volt_hz: Some(1.0e8),
+                max_dc_amps: Some(20.0),
+                max_ac_amps_rms: Some(20.0),
+                max_sense_peak_volts: Some(250.0),
+            },
+            default_gpib_pad: Some(10),
+        },
+        InstrumentDriverMeta {
+            driver_id: "fluke_5790a".into(),
+            manufacturer: "Fluke".into(),
+            model: "5790A".into(),
+            family: InstrumentFamily::Multimeter,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![AcVolts, DcVolts, WidebandAc],
+            terminals: vec![
+                TerminalSpec::new("INPUT_1", "INPUT 1", Some(1000)),
+                TerminalSpec::new("INPUT_2", "INPUT 2 (HV)", Some(1000)),
+                TerminalSpec::new("WIDEBAND", "WIDEBAND N", Some(7)),
+            ],
+            spec_intervals: standard_cal_intervals(),
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(1000.0),
+                max_ac_volts_rms: Some(1000.0),
+                max_ac_volt_hz: Some(2.2e8),
+                max_dc_amps: None,
+                max_ac_amps_rms: None,
+                max_sense_peak_volts: None,
+            },
+            default_gpib_pad: Some(6),
+        },
+        InstrumentDriverMeta {
+            driver_id: "keithley_2002".into(),
+            manufacturer: "Keithley".into(),
+            model: "2002".into(),
+            family: InstrumentFamily::Multimeter,
+            control_mode: ControlMode::Remote,
+            supported_functions: dmm_funcs.clone(),
+            terminals: standard_dmm_terminals(1000),
+            spec_intervals: standard_cal_intervals(),
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(1000.0),
+                max_ac_volts_rms: Some(750.0),
+                max_ac_volt_hz: Some(2.0e7),
+                max_dc_amps: Some(2.1),
+                max_ac_amps_rms: Some(2.1),
+                max_sense_peak_volts: Some(250.0),
+            },
+            default_gpib_pad: Some(16),
+        },
+        InstrumentDriverMeta {
+            driver_id: "keithley_2001".into(),
+            manufacturer: "Keithley".into(),
+            model: "2001".into(),
+            family: InstrumentFamily::Multimeter,
+            control_mode: ControlMode::Remote,
+            supported_functions: dmm_funcs.clone(),
+            terminals: standard_dmm_terminals(1000),
+            spec_intervals: standard_cal_intervals(),
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(1000.0),
+                max_ac_volts_rms: Some(750.0),
+                max_ac_volt_hz: Some(2.0e7),
+                max_dc_amps: Some(2.1),
+                max_ac_amps_rms: Some(2.1),
+                max_sense_peak_volts: Some(250.0),
+            },
+            default_gpib_pad: Some(16),
+        },
+        InstrumentDriverMeta {
+            driver_id: "siglent_sdm3065x".into(),
+            manufacturer: "Siglent".into(),
+            model: "SDM3065X".into(),
+            family: InstrumentFamily::Multimeter,
+            control_mode: ControlMode::Remote,
+            supported_functions: dmm_funcs,
+            terminals: standard_dmm_terminals(1000),
+            spec_intervals: standard_cal_intervals(),
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(1000.0),
+                max_ac_volts_rms: Some(750.0),
+                max_ac_volt_hz: Some(2.0e7),
+                max_dc_amps: Some(10.0),
+                max_ac_amps_rms: Some(10.0),
+                max_sense_peak_volts: Some(200.0),
+            },
+            default_gpib_pad: None,
+        },
+        // Nanovoltmeters / Voltmeters
+        InstrumentDriverMeta {
+            driver_id: "hp_34420a".into(),
+            manufacturer: "HP/Agilent".into(),
+            model: "34420A".into(),
+            family: InstrumentFamily::Voltmeter,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![DcVolts, Resistance4W, Ratio],
+            terminals: vec![
+                TerminalSpec::new("CH1_HI", "CH1 HI", Some(120)),
+                TerminalSpec::new("CH1_LO", "CH1 LO", Some(120)),
+                TerminalSpec::new("CH2_HI", "CH2 HI", Some(12)),
+                TerminalSpec::new("CH2_LO", "CH2 LO", Some(12)),
+            ],
+            spec_intervals: standard_cal_intervals(),
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(120.0),
+                max_ac_volts_rms: None,
+                max_ac_volt_hz: None,
+                max_dc_amps: None,
+                max_ac_amps_rms: None,
+                max_sense_peak_volts: Some(12.0),
+            },
+            default_gpib_pad: Some(22),
+        },
+        InstrumentDriverMeta {
+            driver_id: "keithley_2182a".into(),
+            manufacturer: "Keithley".into(),
+            model: "2182A".into(),
+            family: InstrumentFamily::Voltmeter,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![DcVolts, Temperature],
+            terminals: vec![
+                TerminalSpec::new("CH1_HI", "CH1 HI", Some(120)),
+                TerminalSpec::new("CH1_LO", "CH1 LO", Some(120)),
+                TerminalSpec::new("CH2_HI", "CH2 HI", Some(12)),
+                TerminalSpec::new("CH2_LO", "CH2 LO", Some(12)),
+            ],
+            spec_intervals: standard_cal_intervals(),
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(120.0),
+                max_ac_volts_rms: None,
+                max_ac_volt_hz: None,
+                max_dc_amps: None,
+                max_ac_amps_rms: None,
+                max_sense_peak_volts: Some(12.0),
+            },
+            default_gpib_pad: Some(7),
+        },
+        InstrumentDriverMeta {
+            driver_id: "keithley_182".into(),
+            manufacturer: "Keithley".into(),
+            model: "182".into(),
+            family: InstrumentFamily::Voltmeter,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![DcVolts],
+            terminals: vec![
+                TerminalSpec::new("HI", "INPUT HI", Some(30)),
+                TerminalSpec::new("LO", "INPUT LO", Some(30)),
+            ],
+            spec_intervals: vec![DriverSpecInterval::new("1y", "1 Year")],
+            protection_envelope: InputProtectionEnvelope {
+                max_dc_volts: Some(30.0),
+                max_ac_volts_rms: None,
+                max_ac_volt_hz: None,
+                max_dc_amps: None,
+                max_ac_amps_rms: None,
+                max_sense_peak_volts: None,
+            },
+            default_gpib_pad: Some(7),
+        },
+        // Resistance Bridge
+        InstrumentDriverMeta {
+            driver_id: "mil_6010b".into(),
+            manufacturer: "Measurements International".into(),
+            model: "6010B".into(),
+            family: InstrumentFamily::Multimeter,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![BridgeResistance, Ratio],
+            terminals: vec![
+                TerminalSpec::new("RX_C1", "Rx C1", Some(50)),
+                TerminalSpec::new("RX_P1", "Rx P1", Some(50)),
+                TerminalSpec::new("RX_P2", "Rx P2", Some(50)),
+                TerminalSpec::new("RX_C2", "Rx C2", Some(50)),
+                TerminalSpec::new("RS_C1", "Rs C1", Some(50)),
+                TerminalSpec::new("RS_P1", "Rs P1", Some(50)),
+                TerminalSpec::new("RS_P2", "Rs P2", Some(50)),
+                TerminalSpec::new("RS_C2", "Rs C2", Some(50)),
+            ],
+            spec_intervals: vec![DriverSpecInterval::new("1y", "1 Year")],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: Some(15),
+        },
+        // Fixed Point Standards, Manual Devices & Passive Interconnects
+        InstrumentDriverMeta {
+            driver_id: "fluke_732b".into(),
+            manufacturer: "Fluke".into(),
+            model: "732B".into(),
+            family: InstrumentFamily::FixedPointStandard,
+            control_mode: ControlMode::Manual,
+            supported_functions: vec![DcVolts],
+            terminals: vec![
+                TerminalSpec::new("10V_HI", "10V +", Some(15)),
+                TerminalSpec::new("10V_LO", "10V -", Some(15)),
+                TerminalSpec::new("1V_HI", "1.018V +", Some(15)),
+                TerminalSpec::new("1V_LO", "1.018V -", Some(15)),
+                TerminalSpec::new("GUARD", "GUARD", Some(15)),
+            ],
+            spec_intervals: vec![
+                DriverSpecInterval::new("30d", "30 Days"),
+                DriverSpecInterval::new("90d", "90 Days"),
+                DriverSpecInterval::new("1y", "1 Year"),
+            ],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "fluke_742a".into(),
+            manufacturer: "Fluke".into(),
+            model: "742A".into(),
+            family: InstrumentFamily::FixedPointStandard,
+            control_mode: ControlMode::Manual,
+            supported_functions: vec![Resistance4W],
+            terminals: vec![
+                TerminalSpec::new("C1", "C1 (HI)", Some(50)),
+                TerminalSpec::new("P1", "P1 (SENSE HI)", Some(50)),
+                TerminalSpec::new("P2", "P2 (SENSE LO)", Some(50)),
+                TerminalSpec::new("C2", "C2 (LO)", Some(50)),
+                TerminalSpec::new("GUARD", "CASE / GUARD", Some(50)),
+            ],
+            spec_intervals: vec![DriverSpecInterval::new("1y", "1 Year")],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "fluke_752a".into(),
+            manufacturer: "Fluke".into(),
+            model: "752A".into(),
+            family: InstrumentFamily::ManualDevice,
+            control_mode: ControlMode::Manual,
+            supported_functions: vec![Ratio, DcVolts],
+            terminals: vec![
+                TerminalSpec::new("IN_HI", "INPUT HI", Some(1100)),
+                TerminalSpec::new("IN_LO", "INPUT LO", Some(1100)),
+                TerminalSpec::new("OUT_HI", "OUTPUT HI", Some(100)),
+                TerminalSpec::new("OUT_LO", "OUTPUT LO", Some(100)),
+                TerminalSpec::new("GUARD", "GUARD", Some(1100)),
+            ],
+            spec_intervals: vec![DriverSpecInterval::new("1y", "1 Year")],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "generic_thp_sensor".into(),
+            manufacturer: "Generic".into(),
+            model: "THP Environmental Sensor".into(),
+            family: InstrumentFamily::ManualDevice,
+            control_mode: ControlMode::Hybrid,
+            supported_functions: vec![Temperature, Humidity, Pressure],
+            terminals: vec![TerminalSpec::new("PROBE", "AMBIENT PROBE", None)],
+            spec_intervals: vec![DriverSpecInterval::new("1y", "1 Year")],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
+            driver_id: "generic_interconnect".into(),
+            manufacturer: "Generic".into(),
+            model: "Low-Thermal Interconnect".into(),
+            family: InstrumentFamily::Interconnect,
+            control_mode: ControlMode::Passive,
+            supported_functions: vec![],
+            terminals: vec![
+                TerminalSpec::new("END_A", "END A", Some(1100)),
+                TerminalSpec::new("END_B", "END B", Some(1100)),
+            ],
+            spec_intervals: vec![],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn footprint_id_validation_rejects_empty_and_colons() {
+        assert!(FootprintId::new("").is_err());
+        assert!(FootprintId::new("   ").is_err());
+        assert!(FootprintId::new("FP:BAD").is_err());
+        assert!(FootprintId::new("FP BAD").is_err());
+        let ok = FootprintId::new("  FP_DMM_1281_A ").expect("valid footprint id");
+        assert_eq!(ok.as_str(), "FP_DMM_1281_A");
+    }
+
+    #[test]
+    fn builtin_registry_contains_all_core_families() {
+        let reg = DriverRegistry::with_builtin_drivers();
+        assert!(reg.get("datron_4808").is_some());
+        assert!(reg.get("datron_1281").is_some());
+        assert!(reg.get("hp_3458a").is_some());
+        assert!(reg.get("fluke_5720a").is_some());
+        assert!(reg.get("fluke_732b").is_some());
+        assert!(reg.get("generic_interconnect").is_some());
+        assert!(!reg.by_family(InstrumentFamily::Calibrator).is_empty());
+        assert!(!reg.by_family(InstrumentFamily::Multimeter).is_empty());
+        assert!(!reg.by_family(InstrumentFamily::Interconnect).is_empty());
+    }
+
+    #[test]
+    fn bench_setup_computes_dynamic_protection_envelope_without_3458a_bleed() {
+        let reg = DriverRegistry::with_builtin_drivers();
+        let mut inv = FootprintInventory::default();
+        let fp_cal = FootprintId::new("FP_CAL_4808_A").unwrap();
+        let fp_dmm = FootprintId::new("FP_DMM_1281_A").unwrap();
+
+        inv.upsert(InstrumentFootprint {
+            footprint_id: fp_cal.clone(),
+            display_tag: "4808-Main".into(),
+            serial_number: "SN-000101".into(),
+            manufacturer: "Datron".into(),
+            model: "4808".into(),
+            family: InstrumentFamily::Calibrator,
+            driver_id: "datron_4808".into(),
+            user_notes: String::new(),
+            pdf_report_path: None,
+            pdf_report_sha256: None,
+            cal_report_id: None,
+            interconnect: None,
+        });
+        inv.upsert(InstrumentFootprint {
+            footprint_id: fp_dmm.clone(),
+            display_tag: "1281-Ref".into(),
+            serial_number: "SN-000202".into(),
+            manufacturer: "Datron".into(),
+            model: "1281".into(),
+            family: InstrumentFamily::Multimeter,
+            driver_id: "datron_1281".into(),
+            user_notes: String::new(),
+            pdf_report_path: None,
+            pdf_report_sha256: None,
+            cal_report_id: None,
+            interconnect: None,
+        });
+
+        let setup = BenchSetup {
+            name: "Datron 4808 via 1281".into(),
+            description: String::new(),
+            instances: vec![
+                InstrumentInstance {
+                    footprint_id: fp_cal.clone(),
+                    instrument_type: InstrumentType::Dut,
+                    enabled: true,
+                    selected_spec_interval: Some("1y".into()),
+                    pre_commands: None,
+                    endpoint_override: None,
+                },
+                InstrumentInstance {
+                    footprint_id: fp_dmm.clone(),
+                    instrument_type: InstrumentType::MeasurementReference,
+                    enabled: true,
+                    selected_spec_interval: Some("90d".into()),
+                    pre_commands: None,
+                    endpoint_override: None,
+                },
+            ],
+        };
+
+        // Datron 1281 supports 1000 V ACV and 2.0 A DCI/ACI (not 3458A's 700 V / 1.05 A).
+        let env = setup.active_protection_envelope(&inv, &reg);
+        assert_eq!(env.max_ac_volts_rms, Some(1000.0));
+        assert_eq!(env.max_dc_amps, Some(2.0));
+
+        // Labels must contain zero 3458A or 5720A strings.
+        for inst in setup.active_instances() {
+            let lbl = BenchSetup::spec_selector_label(inst, &inv);
+            assert!(!lbl.contains("3458A"));
+            assert!(!lbl.contains("5720A"));
+        }
+    }
+
+    #[test]
+    fn footprint_inventory_json_round_trip() {
+        let mut inv = FootprintInventory::default();
+        let id = FootprintId::new("FP_LEAD_01").unwrap();
+        inv.upsert(InstrumentFootprint {
+            footprint_id: id.clone(),
+            display_tag: "Low-Thermal Copper Pair".into(),
+            serial_number: "LT-01".into(),
+            manufacturer: "Custom".into(),
+            model: "PTFE Twisted Pair".into(),
+            family: InstrumentFamily::Interconnect,
+            driver_id: "generic_interconnect".into(),
+            user_notes: "Tellurium copper spades".into(),
+            pdf_report_path: None,
+            pdf_report_sha256: None,
+            cal_report_id: None,
+            interconnect: Some(InterconnectMetadata {
+                wire_type: "PTFE OFHC 18AWG".into(),
+                length_m: Some(1.2),
+                connector_type: "Low-Thermal Spade".into(),
+                thermal_emf_uv: Some(0.15),
+                lead_resistance_ohm: Some(0.045),
+            }),
+        });
+        let json = inv.to_json_pretty().expect("serialize");
+        let parsed = FootprintInventory::from_json(&json).expect("deserialize");
+        assert_eq!(parsed, inv);
+    }
+}

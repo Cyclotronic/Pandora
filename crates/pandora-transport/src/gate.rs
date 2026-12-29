@@ -1,5 +1,206 @@
 use crate::{TransportError, WriteGateMode};
 
+/// Dynamic downstream hardware input-protection envelope derived from the active
+/// Instrument Abstraction Layer (IAL) bench setup.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProtectionEnvelope {
+    pub max_dc_volts: Option<f64>,
+    pub max_ac_volts_rms: Option<f64>,
+    pub max_ac_volt_hz: Option<f64>,
+    pub max_dc_amps: Option<f64>,
+    pub max_ac_amps_rms: Option<f64>,
+    pub label: String,
+}
+
+impl ProtectionEnvelope {
+    /// Checks an `OUT ...` command against this dynamic envelope.
+    pub fn check_out_command(&self, cmd: &str, mode: WriteGateMode) -> Result<(), TransportError> {
+        let trimmed = cmd.trim();
+        let uc = trimmed.to_uppercase();
+        let raw_tokens: Vec<&str> = trimmed
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|s| !s.is_empty())
+            .collect();
+        let tokens: Vec<&str> = uc
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|s| !s.is_empty())
+            .collect();
+        if tokens.first().copied() != Some("OUT") {
+            return Ok(());
+        }
+
+        let mut volts_opt: Option<f64> = None;
+        let mut amps_opt: Option<f64> = None;
+        let mut freq_opt: Option<f64> = None;
+        let mut idx = 1usize;
+        while idx < raw_tokens.len() {
+            let tok = raw_tokens[idx];
+            if let Some((num, u)) = split_glued_number_unit(tok) {
+                if let Some(q) = parse_unit_scale(num, u) {
+                    match q {
+                        ParsedQty::Volts(v) => volts_opt = Some(v),
+                        ParsedQty::Amps(a) => amps_opt = Some(a),
+                        ParsedQty::Hz(f) => freq_opt = Some(f),
+                        _ => {}
+                    }
+                }
+                idx += 1;
+            } else if let Ok(num) = tok.parse::<f64>() {
+                if let Some(&next_u) = raw_tokens.get(idx + 1) {
+                    if let Some(q) = parse_unit_scale(num, next_u) {
+                        match q {
+                            ParsedQty::Volts(v) => volts_opt = Some(v),
+                            ParsedQty::Amps(a) => amps_opt = Some(a),
+                            ParsedQty::Hz(f) => freq_opt = Some(f),
+                            _ => {}
+                        }
+                        idx += 2;
+                        continue;
+                    }
+                }
+                idx += 1;
+            } else {
+                idx += 1;
+            }
+        }
+
+        let is_ac = freq_opt.is_some_and(|f| f.abs() > 0.0);
+        if let Some(v) = volts_opt {
+            let v_abs = v.abs();
+            if is_ac {
+                if let Some(max_acv) = self.max_ac_volts_rms {
+                    if v_abs > max_acv {
+                        return Err(TransportError::GateRefused {
+                            cmd: cmd.to_string(),
+                            mode,
+                            reason: format!(
+                                "`OUT` {v_abs} V RMS exceeds {} ACV limit ({max_acv} V RMS)",
+                                self.label
+                            ),
+                        });
+                    }
+                }
+                if let (Some(max_vhz), Some(f)) = (self.max_ac_volt_hz, freq_opt) {
+                    if v_abs * f.abs() > max_vhz {
+                        return Err(TransportError::GateRefused {
+                            cmd: cmd.to_string(),
+                            mode,
+                            reason: format!(
+                                "`OUT` V*Hz product ({:.2e}) exceeds {} limit ({max_vhz:.2e})",
+                                v_abs * f.abs(),
+                                self.label
+                            ),
+                        });
+                    }
+                }
+            } else if let Some(max_dcv) = self.max_dc_volts {
+                if v_abs > max_dcv {
+                    return Err(TransportError::GateRefused {
+                        cmd: cmd.to_string(),
+                        mode,
+                        reason: format!(
+                            "`OUT` {v_abs} V DC exceeds {} DCV limit ({max_dcv} V)",
+                            self.label
+                        ),
+                    });
+                }
+            }
+        }
+        if let Some(a) = amps_opt {
+            let a_abs = a.abs();
+            let ceiling = if is_ac {
+                self.max_ac_amps_rms
+            } else {
+                self.max_dc_amps
+            };
+            if let Some(max_a) = ceiling {
+                if a_abs > max_a {
+                    return Err(TransportError::GateRefused {
+                        cmd: cmd.to_string(),
+                        mode,
+                        reason: format!(
+                            "`OUT` {a_abs} A exceeds {} current limit ({max_a} A)",
+                            self.label
+                        ),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Enforces the transport-level safety gate using an optional dynamic IAL [`ProtectionEnvelope`].
+///
+/// Always preserves all non-negotiable safety invariants (`WriteGateMode`, >100 V HV interlock,
+/// `FORMAT ALL` ban, `CAL` guard, and emergency `STBY` pass-through).
+pub fn check_gate_with_envelope(
+    cmd: &str,
+    mode: WriteGateMode,
+    envelope: Option<&ProtectionEnvelope>,
+) -> Result<(), TransportError> {
+    let Some(env) = envelope else {
+        return check_gate(cmd, mode);
+    };
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.contains('\n') || trimmed.contains('\r') {
+        return Err(TransportError::GateRefused {
+            cmd: cmd.to_string(),
+            mode,
+            reason: "Embedded CR/LF newline inside command is blocked by the command guard".into(),
+        });
+    }
+    // Check dynamic envelope on every subcommand first (protects sensitive instruments like 30V NVM),
+    // and fall back to standard check_gate for non-OUT commands or whenever >100 V HV interlock applies.
+    for sub in trimmed.split(';') {
+        let part = sub.trim();
+        if part.is_empty() {
+            continue;
+        }
+        env.check_out_command(part, mode)?;
+        let uc = part.to_uppercase();
+        if uc.starts_with("OUT ") || uc.starts_with("OUT\t") {
+            // Preserve WriteGateMode & >100 V HV interlock on OUT even when a non-3458A downstream
+            // instrument allows >700 V ACV or >1.05 A DCI.
+            match mode {
+                WriteGateMode::VerificationOutput {
+                    allow_hv_above_100v,
+                }
+                | WriteGateMode::ExtendedStandardOutput {
+                    allow_hv_above_100v,
+                }
+                | WriteGateMode::CalibrationUnlocked {
+                    allow_hv_above_100v,
+                }
+                | WriteGateMode::InteractiveConsole {
+                    allow_hv_above_100v,
+                } => {
+                    let raw_tokens: Vec<&str> = part
+                        .split(|c: char| c.is_whitespace() || c == ',')
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if !allow_hv_above_100v && commands_high_voltage(&uc, &raw_tokens) {
+                        return Err(TransportError::GateRefused {
+                            cmd: cmd.to_string(),
+                            mode,
+                            reason: "Command exceeds 100 V HV interlock ceiling".into(),
+                        });
+                    }
+                }
+                _ => {
+                    check_single_subcommand(part, cmd, mode)?;
+                }
+            }
+        } else {
+            check_single_subcommand(part, cmd, mode)?;
+        }
+    }
+    Ok(())
+}
+
 /// Enforces the transport-level safety gate on every semicolon-delimited subcommand
 /// before any byte is written to a physical or simulated bus.
 pub fn check_gate(cmd: &str, mode: WriteGateMode) -> Result<(), TransportError> {
@@ -3808,5 +4009,56 @@ mod tests {
                 "`{cmd}` must be refused in MeterDatron1281CalUnlocked"
             );
         }
+    }
+
+    #[test]
+    fn dynamic_protection_envelope_respects_downstream_driver_and_hv_interlock() {
+        let nvm_env = ProtectionEnvelope {
+            max_dc_volts: Some(30.0),
+            max_ac_volts_rms: None,
+            max_ac_volt_hz: None,
+            max_dc_amps: None,
+            max_ac_amps_rms: None,
+            label: "Keithley 182".into(),
+        };
+        let d1281_env = ProtectionEnvelope {
+            max_dc_volts: Some(1000.0),
+            max_ac_volts_rms: Some(1000.0),
+            max_ac_volt_hz: Some(1.0e8),
+            max_dc_amps: Some(2.0),
+            max_ac_amps_rms: Some(2.0),
+            label: "Datron 1281".into(),
+        };
+
+        let verif_lv = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let verif_hv = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: true,
+        };
+
+        // Keithley 182 envelope blocks 50 V DC even though <= 100 V HV interlock
+        assert!(check_gate_with_envelope("OUT 10 V", verif_lv, Some(&nvm_env)).is_ok());
+        assert!(check_gate_with_envelope("OUT 50 V", verif_lv, Some(&nvm_env)).is_err());
+
+        // Datron 1281 envelope allows 1000 V ACV when HV interlock is unlocked,
+        // and still enforces >100 V HV interlock when locked!
+        assert!(
+            check_gate_with_envelope("OUT 1000 V, 1000 HZ", verif_lv, Some(&d1281_env)).is_err()
+        );
+        assert!(
+            check_gate_with_envelope("OUT 1000 V, 1000 HZ", verif_hv, Some(&d1281_env)).is_ok()
+        );
+        assert!(check_gate_with_envelope("OUT 1.9 A", verif_lv, Some(&d1281_env)).is_ok());
+        assert!(check_gate_with_envelope("OUT 2.5 A", verif_lv, Some(&d1281_env)).is_err());
+
+        // ReadOnly & FORMAT ALL remain unconditionally blocked
+        assert!(
+            check_gate_with_envelope("OUT 1 V", WriteGateMode::ReadOnly, Some(&d1281_env)).is_err()
+        );
+        assert!(check_gate_with_envelope("FORMAT ALL", verif_hv, Some(&d1281_env)).is_err());
+        assert!(
+            check_gate_with_envelope("STBY", WriteGateMode::ReadOnly, Some(&d1281_env)).is_ok()
+        );
     }
 }
