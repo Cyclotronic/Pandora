@@ -5062,11 +5062,9 @@ mod tests {
                         let (data, _) = read_xdr_string(&frag, 56).unwrap();
                         let cmd = String::from_utf8_lossy(data).trim().to_string();
                         if cmd == "*IDN?" {
-                            let q_late = q_srv.clone();
-                            thread::spawn(move || {
-                                thread::sleep(Duration::from_millis(220));
-                                q_late.lock().push_back("STALE_Q1_REPLY\n".into());
-                            });
+                            // Q1 times out with no reply yet; the test deterministically injects
+                            // STALE_Q1_REPLY into `queue` after Q2 completes so CI scheduler jitter
+                            // can never race Q2 against a wall-clock sleep.
                         } else if cmd == "MEAS?" {
                             q_srv.lock().push_back("REPLY_A\n".into());
                         } else if cmd == "TEMP?" {
@@ -5130,12 +5128,17 @@ mod tests {
         let r2 = sess.query("MEAS?", Duration::from_secs(1)).unwrap();
         assert_eq!(r2, "REPLY_A");
 
-        // Wait until STALE_Q1_REPLY arrives in the instrument output queue (setting MAV).
-        thread::sleep(Duration::from_millis(260));
+        // Deterministically simulate STALE_Q1_REPLY arriving in the instrument output queue
+        // (setting IEEE-488.2 STB MAV = 0x10) after Q2 completes.
+        queue.lock().push_back("STALE_Q1_REPLY\n".into());
 
         // Q3 must probe MAV, discard STALE_Q1_REPLY, and return REPLY_B.
         let r3 = sess.query("TEMP?", Duration::from_secs(1)).unwrap();
         assert_eq!(r3, "REPLY_B");
+        assert!(
+            queue.lock().is_empty(),
+            "All queued replies including STALE_Q1_REPLY must be consumed"
+        );
 
         drop(sess);
         srv.join().unwrap();

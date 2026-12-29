@@ -4,6 +4,12 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.150] - 2026-12-28
+
+### Fixed
+- **Deterministic Post-Timeout MAV Drain Tests (`pandora-transport`)**:
+  - Replaced wall-clock `thread::sleep` late-reply injection in `prologix::tests::prologix_post_timeout_mav_drain_discards_late_reply_retained_across_clear` and `vxi11::tests::vxi11_post_timeout_mav_drain_discards_late_reply_retained_across_clear` with deterministic queue injection after the intermediate query (`MEAS?`), eliminating a CI timing race where scheduler jitter during `PrologixSession::clear()`'s 120 ms quiet drain could allow `STALE_Q1_REPLY` to land ahead of `REPLY_A`.
+
 ## [0.6.149] - 2026-12-28
 
 ### Fixed
