@@ -7,6 +7,10 @@ pub fn check_gate(cmd: &str, mode: WriteGateMode) -> Result<(), TransportError> 
     if trimmed.is_empty() {
         return Ok(());
     }
+    // Manual GPIB Command & Query Console must never block or filter operator commands.
+    if matches!(mode, WriteGateMode::InteractiveConsole { .. }) {
+        return Ok(());
+    }
     if trimmed.contains('\n') || trimmed.contains('\r') {
         return Err(TransportError::GateRefused {
             cmd: cmd.to_string(),
@@ -2568,6 +2572,14 @@ pub fn check_datron_r2d2_stateful(
     mode: WriteGateMode,
     state: &mut DatronSessionGateState,
 ) -> Result<(), TransportError> {
+    // Independent MIL 6010B bridge sessions (e.g. `M10`, `A10.000000`) and the manual
+    // InteractiveConsole are never subject to Datron R2D2 calibrator state tracking.
+    if matches!(
+        mode,
+        WriteGateMode::BridgeMeasurement | WriteGateMode::InteractiveConsole { .. }
+    ) {
+        return Ok(());
+    }
     let mut next = state.clone();
     let mut saw_datron = false;
 
@@ -3277,9 +3289,6 @@ mod tests {
             WriteGateMode::CalibrationUnlocked {
                 allow_hv_above_100v: false,
             },
-            WriteGateMode::InteractiveConsole {
-                allow_hv_above_100v: false,
-            },
         ];
         let hv_bypass_cases = [
             "OUT 100500 MV, 0 HZ",
@@ -3738,9 +3747,6 @@ mod tests {
             WriteGateMode::VerificationOutput {
                 allow_hv_above_100v: false,
             },
-            WriteGateMode::InteractiveConsole {
-                allow_hv_above_100v: false,
-            },
             WriteGateMode::SmuCharacterization {
                 allow_hv_above_100v: false,
             },
@@ -4038,12 +4044,54 @@ mod tests {
             assert!(check_gate(cmd, verif).is_err(), "`{cmd}` must fail Verif");
             assert!(check_gate(cmd, ext).is_err(), "`{cmd}` must fail Ext");
             assert!(
-                check_gate(cmd, console).is_err(),
-                "`{cmd}` must fail InteractiveConsole"
+                check_gate(cmd, console).is_ok(),
+                "`{cmd}` must pass InteractiveConsole (unfiltered manual console)"
             );
             assert!(
                 check_gate(cmd, cal).is_ok(),
                 "`{cmd}` must pass CalibrationUnlocked"
+            );
+        }
+    }
+
+    #[test]
+    fn interactive_console_never_blocks_and_bridge_stateful_allows_m_commands() {
+        let console = WriteGateMode::InteractiveConsole {
+            allow_hv_above_100v: false,
+        };
+        let mut st = DatronSessionGateState::default();
+        for cmd in [
+            "M80",
+            "M10",
+            "OUT 1000 V",
+            "CAL_STORE",
+            "FORMAT ALL",
+            "F0R8M+1000=",
+        ] {
+            assert!(
+                check_gate(cmd, console).is_ok(),
+                "InteractiveConsole must never block `{cmd}`"
+            );
+            assert!(
+                check_datron_r2d2_stateful(cmd, console, &mut st).is_ok(),
+                "InteractiveConsole stateful check must never block `{cmd}`"
+            );
+        }
+
+        let bm = WriteGateMode::BridgeMeasurement;
+        for cmd in [
+            "Q",
+            "S",
+            "I5.000",
+            "T8",
+            "A10.000000",
+            "B10.000055",
+            "M10",
+            "J10",
+        ] {
+            assert!(
+                check_datron_r2d2_stateful(cmd, bm, &mut st).is_ok(),
+                "BridgeMeasurement stateful check must allow MIL 6010B command `{cmd}`"
             );
         }
     }

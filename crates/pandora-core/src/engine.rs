@@ -7517,7 +7517,9 @@ impl EngineWorker {
                         }
                         Ok(())
                     })();
-                    let _ = bridge.standby();
+                    if bridge.live_state().measuring {
+                        let _ = bridge.standby();
+                    }
                     let _ = self
                         .ev_tx
                         .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
@@ -11709,8 +11711,10 @@ impl EngineWorker {
             Ok(acquired)
         })();
 
-        // Always return bridge to Standby cleanly when finished or stopped.
-        let _ = bridge.standby();
+        // Return bridge to Standby cleanly only if measurement was started.
+        if bridge.live_state().measuring {
+            let _ = bridge.standby();
+        }
         let _ = self
             .ev_tx
             .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
@@ -12813,6 +12817,7 @@ impl EngineWorker {
         let bus_target = endpoint.format_bus_target(&label, is_3458a);
         let reply_label = format!("{} [{}]", label.trim(), endpoint.bus_summary());
         if is_3458a
+            && !matches!(gate_mode, WriteGateMode::InteractiveConsole { .. })
             && matches!(op, ManualBusOp::Write | ManualBusOp::Query)
             && payload.to_ascii_uppercase().contains("*IDN?")
         {
@@ -17331,7 +17336,9 @@ impl EngineWorker {
                         }
                         Ok(())
                     })();
-                    let _ = bridge.standby();
+                    if bridge.live_state().measuring {
+                        let _ = bridge.standby();
+                    }
                     let _ = self
                         .ev_tx
                         .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
@@ -22947,25 +22954,25 @@ mod tests {
         ch.cmd_tx
             .send(EngineCommand::ManualBusCommand {
                 endpoint: cfg.calibrator_endpoint.clone(),
-                label: "Fluke 5720A".into(),
+                label: "MIL 6010B".into(),
                 is_3458a: false,
                 op: crate::protocol::ManualBusOp::Write,
-                payload: "CAL_STORE".into(),
+                payload: "M80".into(),
                 allow_hv_above_100v: false,
             })
             .unwrap();
-        let mut blocked_nvm = false;
+        let mut allowed_manual_m80 = false;
         while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(2)) {
             if let EngineEvent::ManualQueryReply { reply, .. } = ev {
                 assert!(
-                    reply.is_err(),
-                    "InteractiveConsole must still block CAL_STORE"
+                    reply.is_ok(),
+                    "InteractiveConsole must never block manual commands like M80: {reply:?}"
                 );
-                blocked_nvm = true;
+                allowed_manual_m80 = true;
                 break;
             }
         }
-        assert!(blocked_nvm);
+        assert!(allowed_manual_m80);
 
         // 4. OHM2W verification campaign runs 0 Ohm 2W short + 17 cardinal 2W points (= 18 points)
         //    (disable independent Alternate 5790A ACV so only OHM2W executes in this step)

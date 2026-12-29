@@ -7444,7 +7444,7 @@ impl SimMil6010bState {
         } else if up == "L" {
             self.measuring = false;
         } else if up == "Q" {
-            let status = if self.standby { "0S00" } else { "0M00" };
+            let status = if self.standby { "RSq" } else { "Rsq" };
             self.tx_queue
                 .push_back(SimReply::Message(status.to_string()));
         } else if let Some(rest) = up.strip_prefix('I') {

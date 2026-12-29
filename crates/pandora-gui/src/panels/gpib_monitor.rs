@@ -249,13 +249,18 @@ impl GpibMonitor {
                 "Fluke 5790A".to_string(),
                 false,
             ),
+            3 => (
+                app.mil6010b_ep_form.to_endpoint(),
+                "MIL 6010B (DCC Bridge)".to_string(),
+                false,
+            ),
             usize::MAX => {
                 let ep = app.console_custom_ep.to_endpoint();
                 let is_3458 = ep.bus_summary().to_ascii_lowercase().contains("3458");
                 (ep, "Custom GPIB Target".to_string(), is_3458)
             }
             idx => {
-                if let Some(hit) = app.gpib_scan_hits.get(idx.saturating_sub(3)) {
+                if let Some(hit) = app.gpib_scan_hits.get(idx.saturating_sub(4)) {
                     let is_3458 = matches!(hit.kind, pandora_instruments::GpibScannedKind::Hp3458A);
                     (
                         hit.endpoint.clone(),
@@ -309,6 +314,8 @@ impl GpibMonitor {
                         && Self::resolve_cal_console_target(app).2);
                 let is_5790a_mode =
                     app.flavor != AppFlavor::Study3458a && app.console_cal_target_idx == 2;
+                let is_mil6010b_mode =
+                    app.flavor != AppFlavor::Study3458a && app.console_cal_target_idx == 3;
                 let presets: &[(&str, &str, ManualBusOp)] = if is_3458a_mode {
                     &[
                         ("ID?", "ID?", ManualBusOp::Query),
@@ -319,6 +326,14 @@ impl GpibMonitor {
                         ("CAL? 1,1", "CAL? 1,1", ManualBusOp::Query),
                         ("CALNUM?", "CALNUM?", ManualBusOp::Query),
                         ("ERRSTR?", "ERRSTR?", ManualBusOp::Query),
+                    ]
+                } else if is_mil6010b_mode {
+                    &[
+                        ("Q (Status)", "Q", ManualBusOp::Query),
+                        ("S (Standby)", "S", ManualBusOp::Write),
+                        ("R (Remote)", "R", ManualBusOp::Write),
+                        ("L (Local)", "L", ManualBusOp::Write),
+                        ("M10", "M10", ManualBusOp::Write),
                     ]
                 } else if is_5790a_mode {
                     &[
@@ -422,6 +437,7 @@ impl GpibMonitor {
                         let cal_bus = app.cal_ep_form.to_endpoint().bus_summary();
                         let mtr_bus = app.meter_ep_form.to_endpoint().bus_summary();
                         let m90_bus = app.meter_5790a_form.to_endpoint().bus_summary();
+                        let dcc_bus = app.mil6010b_ep_form.to_endpoint().bus_summary();
                         let cal_name = if app.is_datron_active() {
                             "Datron 4708/4808"
                         } else {
@@ -463,12 +479,23 @@ impl GpibMonitor {
                                 {
                                     app.console_target_is_meter = false;
                                 }
+                                if app.config.mil6010b_enabled
+                                    && ui
+                                        .selectable_value(
+                                            &mut app.console_cal_target_idx,
+                                            3,
+                                            format!("MIL 6010B (DCC Bridge)  —  {dcc_bus}"),
+                                        )
+                                        .clicked()
+                                {
+                                    app.console_target_is_meter = false;
+                                }
                                 if !app.gpib_scan_hits.is_empty() {
                                     ui.separator();
                                     for (hi, hit) in app.gpib_scan_hits.iter().enumerate() {
                                         ui.selectable_value(
                                             &mut app.console_cal_target_idx,
-                                            3 + hi,
+                                            4 + hi,
                                             format!(
                                                 "Scanned PAD {} — {} [{}]",
                                                 hit.pad,
@@ -535,7 +562,7 @@ impl GpibMonitor {
                     None => {
                         ui.label(
                             RichText::new(
-                                "Manual Write, Read, and Query frames are logged in Live GPIB Bus Trace (NVRAM overwrite commands stay protected).",
+                                "Manual Write, Read, and Query frames are sent directly (unfiltered) and logged in Live I/O Stream.",
                             )
                             .size(12.0)
                             .color(pal.text_muted),
@@ -777,9 +804,10 @@ impl GpibMonitor {
                         .selected_text(match app.gpib_target_filter {
                             1 => "Instrument: Calibrator",
                             2 => "Instrument: DMM / Detector",
+                            3 => "Instrument: MIL 6010B (DCC)",
                             _ => "Instrument: All",
                         })
-                        .width(185.0)
+                        .width(195.0)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut app.gpib_target_filter, 0, "Instrument: All");
                             ui.selectable_value(
@@ -791,6 +819,11 @@ impl GpibMonitor {
                                 &mut app.gpib_target_filter,
                                 2,
                                 "Instrument: DMM / Detector",
+                            );
+                            ui.selectable_value(
+                                &mut app.gpib_target_filter,
+                                3,
+                                "Instrument: MIL 6010B (DCC)",
                             );
                         });
                 }
@@ -907,6 +940,11 @@ impl GpibMonitor {
                                             || contains_ascii_case_insensitive(&inst_lbl, "34420")
                                             || contains_ascii_case_insensitive(&inst_lbl, "5790")
                                             || contains_ascii_case_insensitive(&inst_lbl, "sdm")
+                                    }
+                                    3 => {
+                                        contains_ascii_case_insensitive(&inst_lbl, "6010")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "dcc")
+                                            || contains_ascii_case_insensitive(&inst_lbl, "bridge")
                                     }
                                     _ => true,
                                 }
@@ -1607,7 +1645,7 @@ impl GpibMonitor {
                                 {
                                     app.console_custom_ep =
                                         EndpointFormState::from_endpoint(&hit.endpoint);
-                                    app.console_cal_target_idx = 3 + row_idx;
+                                    app.console_cal_target_idx = 4 + row_idx;
                                 }
                             }
                         });
