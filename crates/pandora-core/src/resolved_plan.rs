@@ -479,6 +479,7 @@ fn detector_label(
     };
     match choice {
         PointDetectorChoice::Fluke5790A => model_5790.to_string(),
+        PointDetectorChoice::Mil6010bDcc => "MIL 6010B DCC".to_string(),
         PointDetectorChoice::Hp3458ADcv
         | PointDetectorChoice::Hp3458AAcv
         | PointDetectorChoice::Hp3458AOhmf4W
@@ -1572,6 +1573,7 @@ mod tests {
                     wiring_group: None,
                     parallel_triggers: vec!["3458A".to_string()],
                     sense_mode: crate::protocol::SenseModeChoice::Auto,
+                    mil6010b_override: None,
                 },
                 EditableTestPoint::new_gate("Orphaned gate for disabled OHM"),
                 EditableTestPoint {
@@ -1595,6 +1597,7 @@ mod tests {
                     wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: crate::protocol::SenseModeChoice::Auto,
+                    mil6010b_override: None,
                 },
             ],
             ..Default::default()

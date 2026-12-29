@@ -237,6 +237,18 @@ fn custom_range_choices_for(
             ("AC220V", "220 V"),
             ("AC1100V", "1100 V"),
         ],
+        (false, "OHM-DCC") => &[
+            ("OHM1", "1 Ω"),
+            ("OHM1.9", "1.9 Ω"),
+            ("OHM10", "10 Ω"),
+            ("OHM19", "19 Ω"),
+            ("OHM100", "100 Ω"),
+            ("OHM190", "190 Ω"),
+            ("OHM1K", "1 kΩ"),
+            ("OHM1.9K", "1.9 kΩ"),
+            ("OHM10K", "10 kΩ"),
+            ("OHM19K", "19 kΩ"),
+        ],
         (false, "OHM" | "OHM2W") => &[
             ("OHMSHORT", "0 Ω Short"),
             ("OHM1", "1 Ω"),
@@ -292,16 +304,22 @@ fn custom_range_choices_for(
             ("R7", "100 V (R7)"),
             ("R8", "1000 V (R8)"),
         ],
+        (true, "OHM-DCC") => &[
+            ("R2", "10 Ω (R2)"),
+            ("R3", "100 Ω (R3)"),
+            ("R4", "1 kΩ (R4)"),
+            ("R5", "10 kΩ (R5)"),
+        ],
         (true, "OHM" | "OHM2W") => &[
             ("R0", "0 Ω Short (R0)"),
-            ("R1", "10 Ω (R1)"),
-            ("R2", "100 Ω (R2)"),
-            ("R3", "1 kΩ (R3)"),
-            ("R4", "10 kΩ (R4)"),
-            ("R5", "100 kΩ (R5)"),
-            ("R6", "1 MΩ (R6)"),
-            ("R7", "10 MΩ (R7)"),
-            ("R8", "100 MΩ (R8)"),
+            ("R2", "10 Ω (R2)"),
+            ("R3", "100 Ω (R3)"),
+            ("R4", "1 kΩ (R4)"),
+            ("R5", "10 kΩ (R5)"),
+            ("R6", "100 kΩ (R6)"),
+            ("R7", "1 MΩ (R7)"),
+            ("R8", "10 MΩ (R8)"),
+            ("R9", "100 MΩ (R9)"),
         ],
         (true, _) => &[
             ("R1", "100 µA (R1)"),
@@ -327,7 +345,31 @@ impl SequencerPanel {
                 pandora_core::PrimaryReferenceDmm::Datron1281 => {
                     "ADJUST 1281 • ZERO / 10V / OHMS / *CAL?"
                 }
-                _ => "ADJUST DMM • ACTIVE REF",
+                pandora_core::PrimaryReferenceDmm::Datron1271 => {
+                    "ADJUST 1271 • ZERO / 10V / OHMS / *CAL?"
+                }
+                pandora_core::PrimaryReferenceDmm::Fluke8508a => {
+                    "ADJUST 8508A • ZERO / 10V / OHMS / *CAL?"
+                }
+                pandora_core::PrimaryReferenceDmm::Datron4950 => "ADJUST 4950 • ZERO / 10V / OHMS",
+                pandora_core::PrimaryReferenceDmm::Keithley2002 => {
+                    "ADJUST 2002 • :CAL:PROT DC / AC"
+                }
+                pandora_core::PrimaryReferenceDmm::Keithley2001 => {
+                    "ADJUST 2001 • :CAL:PROT DC / AC"
+                }
+                pandora_core::PrimaryReferenceDmm::Keithley2182 => {
+                    "ADJUST 2182A • :CAL:PROT ZERO / DCV"
+                }
+                pandora_core::PrimaryReferenceDmm::Keithley182 => {
+                    "ADJUST 182 • DDC C0X / C1X / L0X"
+                }
+                pandora_core::PrimaryReferenceDmm::Hp34420a => {
+                    "ADJUST 34420A • CAL:VAL ZERO / DCV / OHM"
+                }
+                pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => {
+                    "ADJUST SDM3065X • CAL:VAL DCV / OHM / DCI"
+                }
             };
         }
         if !is_datron {
@@ -669,13 +711,7 @@ impl SequencerPanel {
                         }
                     }
                 };
-                let dmm_adj_supported = app.config.operation_mode
-                    != OperationMode::ArtifactAdjustment3458A
-                    || matches!(
-                        app.config.primary_dmm,
-                        pandora_core::PrimaryReferenceDmm::Hp3458A
-                            | pandora_core::PrimaryReferenceDmm::Datron1281
-                    );
+                let dmm_adj_supported = true;
                 let can_start = !is_running
                     && app.service_op_progress.is_none()
                     && (!for_adjustments || (app.config.adjustments_unlocked && dmm_adj_supported));
@@ -894,11 +930,241 @@ impl SequencerPanel {
             app.fn_ohm = false;
             app.fn_ohm_2w = false;
         }
+        let dcc_on = app.config.mil6010b_enabled;
+        if !dcc_on {
+            app.fn_ohm_dcc = false;
+        }
         let ohm_disabled_tip = format!(
             "Fluke 5790A cannot measure resistance; enable a Reference DMM ({dmm_lbl}) in 1. Bench Connection for OHM / OHM 2W"
         );
+        let dcc_disabled_tip = "Enable MIL 6010B DCC Resistance Bridge in 1. Bench Connection -> Optional Configurations for OHM-DCC";
 
-        if is_datron {
+        if app.is_fluke_5450a_active() {
+            app.fn_dcv = false;
+            app.fn_acv = false;
+            app.fn_dci = false;
+            app.fn_aci = false;
+            let disabled_tip = "Disabled: Fluke 5450A is a resistance-only calibrator (SHORT + 17 cardinal outputs 1 Ω .. 100 MΩ).";
+            ui.add_enabled(
+                false,
+                egui::Checkbox::new(&mut app.fn_dcv, "DC Voltage (DCV)  —  N/A on Fluke 5450A"),
+            )
+            .on_disabled_hover_text(disabled_tip);
+            ui.add_enabled(
+                false,
+                egui::Checkbox::new(&mut app.fn_acv, "AC Voltage (ACV)  —  N/A on Fluke 5450A"),
+            )
+            .on_disabled_hover_text(disabled_tip);
+            ui.add_enabled(
+                m3458a_on,
+                egui::Checkbox::new(
+                    &mut app.fn_ohm,
+                    "4-Wire Resistance (OHM)  —  SHORT + 17 cardinals (1 Ω .. 100 MΩ, VALUE; readback)",
+                ),
+            )
+            .on_disabled_hover_text(&ohm_disabled_tip);
+            ui.add_enabled(
+                m3458a_on,
+                egui::Checkbox::new(
+                    &mut app.fn_ohm_2w,
+                    "2-Wire Resistance (OHM 2W)  —  2 WIRE COMP ON (SHORT + 1 Ω .. 100 MΩ)",
+                ),
+            )
+            .on_disabled_hover_text(&ohm_disabled_tip);
+            ui.add_enabled(
+                dcc_on,
+                egui::Checkbox::new(
+                    &mut app.fn_ohm_dcc,
+                    "Alternate 4-Wire Resistance via DCC (OHM-DCC)  —  1 Ω to 19 kΩ via MIL 6010B (no short)",
+                ),
+            )
+            .on_disabled_hover_text(dcc_disabled_tip);
+            ui.add_enabled(
+                false,
+                egui::Checkbox::new(&mut app.fn_dci, "DC Current (DCI)  —  N/A on Fluke 5450A"),
+            )
+            .on_disabled_hover_text(disabled_tip);
+            ui.add_enabled(
+                false,
+                egui::Checkbox::new(&mut app.fn_aci, "AC Current (ACI)  —  N/A on Fluke 5450A"),
+            )
+            .on_disabled_hover_text(disabled_tip);
+
+            ui.add_space(6.0);
+            egui::CollapsingHeader::new(
+                RichText::new("Fluke 5450A Controls, 2-Wire Enhancement & SPCAL EAROM")
+                    .strong()
+                    .color(pal.accent_fg()),
+            )
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("Poll STAT;").clicked() {
+                        app.sync_config_from_forms();
+                        let _ = app.channels.cmd_tx.send(EngineCommand::Fluke5450aPollStatus {
+                            config: Box::new(app.config.clone()),
+                        });
+                    }
+                    let tw_on = app.fluke5450a_state.as_ref().is_some_and(|s| s.two_wire_comp);
+                    let eg_on = app.fluke5450a_state.as_ref().is_some_and(|s| s.ext_guard);
+                    if ui
+                        .small_button(if tw_on {
+                            "2 WIRE COMP: ON -> OFF"
+                        } else {
+                            "2 WIRE COMP: OFF -> ON"
+                        })
+                        .clicked()
+                    {
+                        app.sync_config_from_forms();
+                        let _ = app.channels.cmd_tx.send(EngineCommand::Fluke5450aSetControl {
+                            config: Box::new(app.config.clone()),
+                            two_wire_comp: Some(!tw_on),
+                            ext_guard: None,
+                        });
+                    }
+                    if ui
+                        .small_button(if eg_on {
+                            "EXT GUARD: ON -> OFF"
+                        } else {
+                            "EXT GUARD: OFF -> ON"
+                        })
+                        .clicked()
+                    {
+                        app.sync_config_from_forms();
+                        let _ = app.channels.cmd_tx.send(EngineCommand::Fluke5450aSetControl {
+                            config: Box::new(app.config.clone()),
+                            two_wire_comp: None,
+                            ext_guard: Some(!eg_on),
+                        });
+                    }
+                    if let Some(ref st) = app.fluke5450a_state {
+                        ui.label(
+                            RichText::new(format!(
+                                "CalSwitch: {} | VALUE;: {}",
+                                st.cal_switch.label(),
+                                st.characterized_ohms
+                                    .map(|v| format!("{v:.6} Ω"))
+                                    .unwrap_or_else(|| "OPEN".to_string())
+                            ))
+                            .size(11.5)
+                            .color(pal.text_secondary),
+                        );
+                    }
+                });
+
+                ui.separator();
+                ui.label(
+                    RichText::new("Volatile 2-Wire Enhancement (24 h, requires rear-panel CALIBRATION switch DISABLED):")
+                        .size(11.8)
+                        .strong(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Measured DMM Short (Ω):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.fluke5450a_2w_short_input)
+                            .desired_width(90.0),
+                    );
+                    if ui.small_button("Run 2-Wire Enhancement").clicked() {
+                        if let Ok(short_r) = app.fluke5450a_2w_short_input.trim().parse::<f64>() {
+                            app.sync_config_from_forms();
+                            let _ = app.channels.cmd_tx.send(
+                                EngineCommand::Fluke5450aRunTwoWireEnhancement {
+                                    config: Box::new(app.config.clone()),
+                                    dmm_short_ohms: short_r,
+                                },
+                            );
+                        } else {
+                            app.fluke5450a_last_action_msg =
+                                Some((false, "Enter a valid numeric short resistance in ohms.".into()));
+                        }
+                    }
+                });
+
+                ui.separator();
+                ui.label(
+                    RichText::new("Non-Volatile SPCAL EAROM Adjustment (requires rear-panel SP CAL + CALIBRATION ENABLE):")
+                        .size(11.8)
+                        .strong()
+                        .color(pal.bad),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    let cur_spec = &pandora_instruments::FLUKE_5450A_SPECS
+                        [app.fluke5450a_spcal_cardinal_idx.min(17)];
+                    crate::theme::combo_box("f5450a_spcal_point")
+                        .selected_text(cur_spec.label)
+                        .width(95.0)
+                        .show_ui(ui, |ui| {
+                            for (i, sp) in pandora_instruments::FLUKE_5450A_SPECS.iter().enumerate() {
+                                if ui
+                                    .selectable_value(
+                                        &mut app.fluke5450a_spcal_cardinal_idx,
+                                        i,
+                                        sp.label,
+                                    )
+                                    .clicked()
+                                {
+                                    app.fluke5450a_spcal_actual_input =
+                                        format!("{:.6}", sp.nominal_ohms);
+                                }
+                            }
+                        });
+                    ui.checkbox(&mut app.fluke5450a_spcal_two_wire, "2W Comp");
+                    ui.label("Actual (Ω):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.fluke5450a_spcal_actual_input)
+                            .desired_width(115.0),
+                    );
+                    ui.checkbox(&mut app.fluke5450a_spcal_armed, "Arm EAROM Write");
+                    if ui
+                        .add_enabled(
+                            app.fluke5450a_spcal_armed,
+                            egui::Button::new("Write SPCAL EAROM").small(),
+                        )
+                        .clicked()
+                    {
+                        if let Ok(actual_r) = app.fluke5450a_spcal_actual_input.trim().parse::<f64>()
+                        {
+                            let nom = pandora_instruments::FLUKE_5450A_SPECS
+                                [app.fluke5450a_spcal_cardinal_idx.min(17)]
+                            .nominal_ohms;
+                            app.sync_config_from_forms();
+                            let _ = app.channels.cmd_tx.send(EngineCommand::Fluke5450aSpcalAdjust {
+                                config: Box::new(app.config.clone()),
+                                nominal_ohms: nom,
+                                actual_ohms: actual_r,
+                                two_wire: app.fluke5450a_spcal_two_wire,
+                            });
+                        } else {
+                            app.fluke5450a_last_action_msg =
+                                Some((false, "Enter a valid numeric actual resistance in ohms.".into()));
+                        }
+                    }
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Personality (<=8 chars):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.fluke5450a_personality_input)
+                            .desired_width(90.0),
+                    );
+                    if ui.small_button("Set PERSONALITY").clicked() {
+                        app.sync_config_from_forms();
+                        let _ = app.channels.cmd_tx.send(EngineCommand::Fluke5450aSetPersonality {
+                            config: Box::new(app.config.clone()),
+                            text: app.fluke5450a_personality_input.clone(),
+                        });
+                    }
+                });
+
+                if let Some((ok, ref msg)) = app.fluke5450a_last_action_msg {
+                    ui.label(
+                        RichText::new(msg)
+                            .size(11.5)
+                            .color(if ok { pal.good } else { pal.bad }),
+                    );
+                }
+            });
+        } else if is_datron {
             ui.checkbox(&mut app.fn_dcv, "DC Voltage (DCV)  —  100 µV to 1000 V");
             if !m3458a_on && app.meter_5790a_enabled {
                 ui.label(
@@ -929,6 +1195,14 @@ impl SequencerPanel {
                 ),
             )
             .on_disabled_hover_text(&ohm_disabled_tip);
+            ui.add_enabled(
+                dcc_on,
+                egui::Checkbox::new(
+                    &mut app.fn_ohm_dcc,
+                    "Alternate 4-Wire Resistance via DCC (OHM-DCC)  —  10 Ω to 10 kΩ via MIL 6010B (no short)",
+                ),
+            )
+            .on_disabled_hover_text(dcc_disabled_tip);
             ui.checkbox(
                 &mut app.fn_dci,
                 format!("DC Current (DCI)  —  Ascending 100 µA..1 A ({dmm_lbl} direct)"),
@@ -971,6 +1245,14 @@ impl SequencerPanel {
                 ),
             )
             .on_disabled_hover_text(&ohm_disabled_tip);
+            ui.add_enabled(
+                dcc_on,
+                egui::Checkbox::new(
+                    &mut app.fn_ohm_dcc,
+                    "Alternate 4-Wire Resistance via DCC (OHM-DCC)  —  1 Ω to 19 kΩ via MIL 6010B (no short)",
+                ),
+            )
+            .on_disabled_hover_text(dcc_disabled_tip);
             ui.checkbox(
                 &mut app.fn_dci,
                 "DC Current (DCI)  —  Ascending 100 µA..2.2 A (+ 5725A 11 A)",
@@ -1508,69 +1790,23 @@ impl SequencerPanel {
 
                 ui.add_space(10.0);
 
-                // 3. Saved Procedures
-                card_frame(pal).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Saved Procedures:").strong());
-                        if !app.profiles_store.workflow_presets.is_empty() {
-                            let names: Vec<String> = app
-                                .profiles_store
-                                .workflow_presets
-                                .iter()
-                                .map(|p| p.name.clone())
-                                .collect();
-                            for (idx, name) in names.iter().enumerate() {
-                                let is_active = app
-                                    .workflow_preset_name_input
-                                    .trim()
-                                    .eq_ignore_ascii_case(name);
-                                if ui.selectable_label(is_active, name).clicked() {
-                                    app.apply_saved_workflow_preset(idx);
-                                    if app.config.operation_mode.writes_nvm()
-                                        && !app.config.adjustments_unlocked
-                                    {
-                                        app.apply_operation_mode(OperationMode::BasicCalibration);
-                                    }
-                                }
-                            }
-                        }
-                        ui.add(
-                            egui::TextEdit::singleline(&mut app.workflow_preset_name_input)
-                                .hint_text("Save current procedure as...")
-                                .desired_width(195.0),
-                        );
-                        let can_save = !app.workflow_preset_name_input.trim().is_empty();
-                        if ui
-                            .add_enabled(can_save, egui::Button::new("Save Procedure"))
-                            .clicked()
-                        {
-                            app.save_current_workflow_preset();
-                        }
-                        let entered = app.workflow_preset_name_input.trim().to_string();
-                        let exists = !entered.is_empty()
-                            && app
-                                .profiles_store
-                                .workflow_presets
-                                .iter()
-                                .any(|p| p.name.trim().eq_ignore_ascii_case(&entered));
-                        if ui
-                            .add_enabled(exists, egui::Button::new("Delete"))
-                            .clicked()
-                        {
-                            app.delete_saved_workflow_preset(&entered);
-                        }
-                    });
-                });
-
-                ui.add_space(12.0);
-
-                // 4. Two-Column Calibration Settings Cards
+                // 3. Two-Column Calibration Settings Cards (equalized height to fill empty space)
                 let setup_columns = if ui.available_width() >= 1400.0 { 2 } else { 1 };
+                let seq_pair_h_id = egui::Id::new("seq_two_col_settings_h");
+                let prev_seq_pair_h: f32 = if setup_columns == 2 {
+                    ui.ctx()
+                        .data(|d| d.get_temp::<f32>(seq_pair_h_id))
+                        .unwrap_or(0.0)
+                } else {
+                    0.0
+                };
+                let mut left_col_natural_h = 0.0_f32;
+                let mut right_col_natural_h = 0.0_f32;
                 ui.columns(setup_columns, |cols| {
                     // Left Column: Function Suites, 5790A Transfer, Extended Standards & HV Lock
                     card_frame(pal).show(&mut cols[0], |ui| {
                         ui.set_width(ui.available_width());
+                        let left_inner = ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new("Function Suites & Safety Interlocks")
@@ -1585,6 +1821,7 @@ impl SequencerPanel {
                                         app.fn_acv = false;
                                         app.fn_ohm = app.config.meter_3458a_enabled;
                                         app.fn_ohm_2w = false;
+                                        app.fn_ohm_dcc = false;
                                         app.fn_dci = false;
                                         app.fn_aci = false;
                                     }
@@ -1593,6 +1830,7 @@ impl SequencerPanel {
                                         app.fn_acv = true;
                                         app.fn_ohm = app.config.meter_3458a_enabled;
                                         app.fn_ohm_2w = app.config.meter_3458a_enabled;
+                                        app.fn_ohm_dcc = app.config.mil6010b_enabled;
                                         app.fn_dci = true;
                                         app.fn_aci = true;
                                     }
@@ -1966,11 +2204,20 @@ impl SequencerPanel {
                                     "Session-only (OFF by default on launch). Applies globally to Verification, AC Flatness, Linearity, and Diagnostics until the app is closed.",
                                 );
                             });
+                        });
+                        left_col_natural_h = left_inner.response.rect.height();
+                        if prev_seq_pair_h > left_col_natural_h {
+                            ui.allocate_space(egui::vec2(
+                                0.0,
+                                prev_seq_pair_h - left_col_natural_h,
+                            ));
+                        }
                     });
 
                     // Right Column: Reference Measurement, Cable Harness & Bus Timing
                     card_frame(pal).show(&mut cols[setup_columns - 1], |ui| {
                         ui.set_width(ui.available_width());
+                        let right_inner = ui.vertical(|ui| {
                         ui.label(
                             RichText::new("Reference Measurement & Bus Timing")
                                 .size(16.0)
@@ -2453,59 +2700,689 @@ impl SequencerPanel {
                                     _ => {}
                                 }
 
-                                if app.config.mil6010b_in_main_sequencer {
-                                    ui.label("MIL 6010B DCC Ref:");
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.checkbox(
-                                            &mut app.config.use_mil6010b_for_ohms,
-                                            "Use MIL 6010B as Resistance Reference",
-                                        );
-                                        ui.add(
-                                            egui::DragValue::new(
-                                                &mut app.config.mil6010b_config.rs_ohms,
-                                            )
-                                            .speed(1e-3)
-                                            .range(1e-4..=1e9)
-                                            .prefix("Rs=")
-                                            .suffix(" Ω"),
-                                        );
-                                        ui.add(
-                                            egui::DragValue::new(
-                                                &mut app.config.mil6010b_config.ix_ma,
-                                            )
-                                            .speed(0.1)
-                                            .range(
-                                                pandora_instruments::MIL6010B_MIN_IX_MA
-                                                    ..=pandora_instruments::MIL6010B_MAX_IX_MA,
-                                            )
-                                            .prefix("Ix=")
-                                            .suffix(" mA"),
-                                        );
-                                        if ui
-                                            .add_enabled(
-                                                !app.mil6010b_running,
-                                                egui::Button::new("Run DCC Batch"),
-                                            )
-                                            .clicked()
-                                        {
-                                            let ep = app.mil6010b_ep_form.to_endpoint();
-                                            app.config.mil6010b_endpoint = Some(ep.clone());
-                                            app.mil6010b_samples.clear();
-                                            app.mil6010b_running = true;
-                                            let _ = app.channels.cmd_tx.send(
-                                                EngineCommand::StartMil6010bRun {
-                                                    endpoint: ep,
-                                                    bridge_config: app
-                                                        .config
-                                                        .mil6010b_config
-                                                        .clone(),
-                                                    target_samples: app.mil6010b_target_samples,
-                                                },
-                                            );
+                                // Uniform DMM Additional Settings & Parameters (for all multimeters)
+                                if app.config.meter_3458a_enabled {
+                                    match dmm_kind {
+                                        PrimaryReferenceDmm::Datron1281 => {
+                                            ui.label("1281 ACV & Guard:");
+                                            ui.vertical(|ui| {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.checkbox(
+                                                        &mut app.config.datron1281_acv_hires,
+                                                        "High-Res ACV (6½d, FAST_OFF)",
+                                                    );
+                                                    crate::theme::combo_box("seq_d1281_ac_coup")
+                                                        .selected_text(
+                                                            app.config
+                                                                .datron1281_acv_coupling
+                                                                .command_token(),
+                                                        )
+                                                        .width(72.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for c in pandora_instruments::Datron1281Coupling::ALL {
+                                                                ui.selectable_value(
+                                                                    &mut app.config.datron1281_acv_coupling,
+                                                                    c,
+                                                                    c.label(),
+                                                                );
+                                                            }
+                                                        });
+                                                    crate::theme::combo_box("seq_d1281_ac_filt")
+                                                        .selected_text(
+                                                            app.config.datron1281_acv_filter.label(),
+                                                        )
+                                                        .width(120.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for f in pandora_instruments::Datron1281AcFilterBand::ALL {
+                                                                ui.selectable_value(
+                                                                    &mut app.config.datron1281_acv_filter,
+                                                                    f,
+                                                                    f.label(),
+                                                                );
+                                                            }
+                                                        });
+                                                });
+                                                ui.horizontal_wrapped(|ui| {
+                                                    let mut ext_grd = app.config.datron1281_guard_mode
+                                                        == pandora_instruments::Datron1281GuardMode::External;
+                                                    if ui.checkbox(&mut ext_grd, "Ext Guard").changed() {
+                                                        app.config.datron1281_guard_mode = if ext_grd {
+                                                            pandora_instruments::Datron1281GuardMode::External
+                                                        } else {
+                                                            pandora_instruments::Datron1281GuardMode::Internal
+                                                        };
+                                                    }
+                                                    ui.checkbox(
+                                                        &mut app.config.datron1281_selfcorr,
+                                                        "SelfCorr",
+                                                    );
+                                                });
+                                            });
+                                            ui.end_row();
                                         }
-                                        if ui.button("Open DCC Tab ->").clicked() {
-                                            app.active_workspace =
-                                                crate::app::WorkspaceTab::DccBridge;
+                                        PrimaryReferenceDmm::Datron1271 => {
+                                            ui.label("1271 ACV & Guard:");
+                                            ui.vertical(|ui| {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.checkbox(
+                                                        &mut app.config.datron1271_acv_hires,
+                                                        "High-Res ACV (6½d, FAST_OFF)",
+                                                    );
+                                                    crate::theme::combo_box("seq_d1271_ac_coup")
+                                                        .selected_text(
+                                                            app.config
+                                                                .datron1271_acv_coupling
+                                                                .command_token(),
+                                                        )
+                                                        .width(72.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for c in pandora_instruments::Datron1271Coupling::ALL {
+                                                                ui.selectable_value(
+                                                                    &mut app.config.datron1271_acv_coupling,
+                                                                    c,
+                                                                    c.label(),
+                                                                );
+                                                            }
+                                                        });
+                                                    crate::theme::combo_box("seq_d1271_ac_filt")
+                                                        .selected_text(
+                                                            app.config.datron1271_acv_filter.label(),
+                                                        )
+                                                        .width(120.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for f in pandora_instruments::Datron1271AcFilterBand::ALL {
+                                                                ui.selectable_value(
+                                                                    &mut app.config.datron1271_acv_filter,
+                                                                    f,
+                                                                    f.label(),
+                                                                );
+                                                            }
+                                                        });
+                                                });
+                                                ui.horizontal_wrapped(|ui| {
+                                                    let mut ext_grd = app.config.datron1271_guard_mode
+                                                        == pandora_instruments::Datron1271GuardMode::External;
+                                                    if ui.checkbox(&mut ext_grd, "Ext Guard").changed() {
+                                                        app.config.datron1271_guard_mode = if ext_grd {
+                                                            pandora_instruments::Datron1271GuardMode::External
+                                                        } else {
+                                                            pandora_instruments::Datron1271GuardMode::Internal
+                                                        };
+                                                    }
+                                                    ui.checkbox(
+                                                        &mut app.config.datron1271_selfcorr,
+                                                        "SelfCorr",
+                                                    );
+                                                });
+                                            });
+                                            ui.end_row();
+                                        }
+                                        PrimaryReferenceDmm::Datron4950 => {
+                                            ui.label("4950 Input & ACV:");
+                                            ui.vertical(|ui| {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    crate::theme::combo_box("seq_d4950_input_term")
+                                                        .selected_text(
+                                                            app.config.datron4950_input_terminal.label(),
+                                                        )
+                                                        .width(125.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for term in pandora_instruments::Datron4950InputTerminal::ALL {
+                                                                ui.selectable_value(
+                                                                    &mut app.config.datron4950_input_terminal,
+                                                                    term,
+                                                                    term.label(),
+                                                                );
+                                                            }
+                                                        });
+                                                    ui.checkbox(
+                                                        &mut app.config.datron4950_acv_hires,
+                                                        "High-Res ACV (6½d)",
+                                                    );
+                                                    crate::theme::combo_box("seq_d4950_ac_coup")
+                                                        .selected_text(
+                                                            app.config
+                                                                .datron4950_acv_coupling
+                                                                .command_token(),
+                                                        )
+                                                        .width(72.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for c in pandora_instruments::Datron4950Coupling::ALL {
+                                                                ui.selectable_value(
+                                                                    &mut app.config.datron4950_acv_coupling,
+                                                                    c,
+                                                                    c.label(),
+                                                                );
+                                                            }
+                                                        });
+                                                    crate::theme::combo_box("seq_d4950_ac_filt")
+                                                        .selected_text(
+                                                            app.config.datron4950_acv_filter.label(),
+                                                        )
+                                                        .width(120.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for f in pandora_instruments::Datron4950AcFilterBand::ALL {
+                                                                ui.selectable_value(
+                                                                    &mut app.config.datron4950_acv_filter,
+                                                                    f,
+                                                                    f.label(),
+                                                                );
+                                                            }
+                                                        });
+                                                });
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.checkbox(
+                                                        &mut app.config.datron4950_shunt_4953,
+                                                        "4953 10A Shunt",
+                                                    );
+                                                    let mut ext_grd = app.config.datron4950_guard_mode
+                                                        == pandora_instruments::Datron4950GuardMode::External;
+                                                    if ui.checkbox(&mut ext_grd, "Ext Guard").changed() {
+                                                        app.config.datron4950_guard_mode = if ext_grd {
+                                                            pandora_instruments::Datron4950GuardMode::External
+                                                        } else {
+                                                            pandora_instruments::Datron4950GuardMode::Internal
+                                                        };
+                                                    }
+                                                    ui.checkbox(
+                                                        &mut app.config.datron4950_selfcorr,
+                                                        "SelfCorr",
+                                                    );
+                                                });
+                                            });
+                                            ui.end_row();
+                                        }
+                                        PrimaryReferenceDmm::Fluke8508a => {
+                                            ui.label("8508A ACV & Guard:");
+                                            ui.vertical(|ui| {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.checkbox(
+                                                        &mut app.config.fluke8508a_acv_hires,
+                                                        "High-Res ACV (6½d, FAST_OFF)",
+                                                    );
+                                                    crate::theme::combo_box("seq_f8508a_ac_coup")
+                                                        .selected_text(
+                                                            app.config
+                                                                .fluke8508a_acv_coupling
+                                                                .command_token(),
+                                                        )
+                                                        .width(72.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for c in pandora_instruments::Fluke8508aCoupling::ALL {
+                                                                ui.selectable_value(
+                                                                    &mut app.config.fluke8508a_acv_coupling,
+                                                                    c,
+                                                                    c.label(),
+                                                                );
+                                                            }
+                                                        });
+                                                    crate::theme::combo_box("seq_f8508a_ac_filt")
+                                                        .selected_text(
+                                                            app.config.fluke8508a_acv_filter.label(),
+                                                        )
+                                                        .width(120.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for f in pandora_instruments::Fluke8508aAcFilterBand::ALL {
+                                                                ui.selectable_value(
+                                                                    &mut app.config.fluke8508a_acv_filter,
+                                                                    f,
+                                                                    f.label(),
+                                                                );
+                                                            }
+                                                        });
+                                                });
+                                                ui.horizontal_wrapped(|ui| {
+                                                    let mut ext_grd = app.config.fluke8508a_guard_mode
+                                                        == pandora_instruments::Fluke8508aGuardMode::External;
+                                                    if ui.checkbox(&mut ext_grd, "Ext Guard").changed() {
+                                                        app.config.fluke8508a_guard_mode = if ext_grd {
+                                                            pandora_instruments::Fluke8508aGuardMode::External
+                                                        } else {
+                                                            pandora_instruments::Fluke8508aGuardMode::Internal
+                                                        };
+                                                    }
+                                                });
+                                            });
+                                            ui.end_row();
+                                        }
+                                        PrimaryReferenceDmm::Keithley2001 => {
+                                            let b_fw_unlocked = app
+                                                .meter_2001_state
+                                                .as_ref()
+                                                .map(|s| s.preamp_1801_firmware_supported)
+                                                .unwrap_or(false);
+                                            ui.label("K2001 1801 Preamp:");
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.add_enabled_ui(b_fw_unlocked, |ui| {
+                                                    ui.checkbox(
+                                                        &mut app.config.keithley2001_preamp_1801,
+                                                        "Model 1801 Preamp",
+                                                    );
+                                                    crate::theme::combo_box("seq_k1801_filt")
+                                                        .selected_text(
+                                                            app.config
+                                                                .keithley2001_preamp_filter
+                                                                .label(),
+                                                        )
+                                                        .width(125.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for spd in pandora_instruments::Keithley1801FilterSpeed::ALL {
+                                                                ui.selectable_value(
+                                                                    &mut app.config.keithley2001_preamp_filter,
+                                                                    spd,
+                                                                    spd.label(),
+                                                                );
+                                                            }
+                                                        });
+                                                });
+                                                let fw_note = match app.meter_2001_state.as_ref() {
+                                                    Some(s) if s.preamp_1801_firmware_supported => format!(
+                                                        "Unlocked (FW {})",
+                                                        s.identity.firmware_display_str()
+                                                    ),
+                                                    Some(s) => format!(
+                                                        "Locked: FW {} (B-series required)",
+                                                        s.identity.firmware_display_str()
+                                                    ),
+                                                    None => "Connect B-series FW to unlock 1801".to_string(),
+                                                };
+                                                ui.label(
+                                                    RichText::new(fw_note)
+                                                        .size(11.0)
+                                                        .color(pal.text_muted),
+                                                );
+                                            });
+                                            ui.end_row();
+                                        }
+                                        PrimaryReferenceDmm::Hp34420a => {
+                                            ui.label("34420A Mode & Filter:");
+                                            ui.vertical(|ui| {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    crate::theme::combo_box("seq_hp34420a_func")
+                                                        .selected_text(
+                                                            app.config.hp34420a_function.label(),
+                                                        )
+                                                        .width(180.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for func in pandora_instruments::Hp34420aFunction::ALL {
+                                                                ui.selectable_value(
+                                                                    &mut app.config.hp34420a_function,
+                                                                    func,
+                                                                    func.label(),
+                                                                );
+                                                            }
+                                                        });
+                                                    ui.checkbox(
+                                                        &mut app.config.hp34420a_filter_enabled,
+                                                        "Input Filter",
+                                                    );
+                                                    if app.config.hp34420a_filter_enabled {
+                                                        crate::theme::combo_box("seq_hp34420a_filt_type")
+                                                            .selected_text(
+                                                                app.config
+                                                                    .hp34420a_filter_type
+                                                                    .label(),
+                                                            )
+                                                            .width(115.0)
+                                                            .show_ui(ui, |ui| {
+                                                                for ft in [
+                                                                    pandora_instruments::Hp34420aFilterType::Analog,
+                                                                    pandora_instruments::Hp34420aFilterType::Digital,
+                                                                    pandora_instruments::Hp34420aFilterType::Both,
+                                                                ] {
+                                                                    ui.selectable_value(
+                                                                        &mut app.config.hp34420a_filter_type,
+                                                                        ft,
+                                                                        ft.label(),
+                                                                    );
+                                                                }
+                                                            });
+                                                    }
+                                                });
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.checkbox(
+                                                        &mut app.config.hp34420a_zero_null_enabled,
+                                                        "Zero-Point Null",
+                                                    );
+                                                    ui.checkbox(
+                                                        &mut app.config.hp34420a_polarity_reversal,
+                                                        "Thermal EMF Reversal (±V)",
+                                                    );
+                                                });
+                                            });
+                                            ui.end_row();
+                                        }
+                                        PrimaryReferenceDmm::Keithley182 => {
+                                            ui.label("K182 Speed & Filter:");
+                                            ui.vertical(|ui| {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    crate::theme::combo_box("seq_k182_speed")
+                                                        .selected_text(
+                                                            app.config
+                                                                .keithley182_integration_rate
+                                                                .label(),
+                                                        )
+                                                        .width(145.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for rate in pandora_instruments::Keithley182IntegrationRate::ALL {
+                                                                ui.selectable_value(
+                                                                    &mut app.config.keithley182_integration_rate,
+                                                                    rate,
+                                                                    rate.label(),
+                                                                );
+                                                            }
+                                                        });
+                                                    crate::theme::combo_box("seq_k182_dfilt")
+                                                        .selected_text(
+                                                            app.config
+                                                                .keithley182_digital_filter
+                                                                .label(),
+                                                        )
+                                                        .width(110.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for df in pandora_instruments::Keithley182DigitalFilter::ALL {
+                                                                ui.selectable_value(
+                                                                    &mut app.config.keithley182_digital_filter,
+                                                                    df,
+                                                                    df.label(),
+                                                                );
+                                                            }
+                                                        });
+                                                });
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.checkbox(
+                                                        &mut app.config.keithley182_analog_filter,
+                                                        "Analog Filter (O1)",
+                                                    );
+                                                    ui.checkbox(
+                                                        &mut app.config.keithley182_rel_enabled,
+                                                        "Zero-Point Null (REL / Z1)",
+                                                    );
+                                                    ui.checkbox(
+                                                        &mut app.config.keithley182_polarity_reversal,
+                                                        "Thermal EMF Reversal (±V)",
+                                                    );
+                                                });
+                                            });
+                                            ui.end_row();
+                                        }
+                                        PrimaryReferenceDmm::Keithley2182 => {
+                                            ui.label("K2182 Channel & Filter:");
+                                            ui.vertical(|ui| {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    crate::theme::combo_box("seq_k2182_ch")
+                                                        .selected_text(
+                                                            app.config.keithley2182_channel.label(),
+                                                        )
+                                                        .width(150.0)
+                                                        .show_ui(ui, |ui| {
+                                                            for ch in [
+                                                                pandora_instruments::Keithley2182Channel::Ch1,
+                                                                pandora_instruments::Keithley2182Channel::Ch2,
+                                                            ] {
+                                                                ui.selectable_value(
+                                                                    &mut app.config.keithley2182_channel,
+                                                                    ch,
+                                                                    ch.label(),
+                                                                );
+                                                            }
+                                                        });
+                                                    ui.checkbox(
+                                                        &mut app.config.keithley2182_analog_filter,
+                                                        "Analog Filter (LPAS)",
+                                                    );
+                                                    ui.checkbox(
+                                                        &mut app.config.keithley2182_digital_filter,
+                                                        "Digital Filter (DFIL)",
+                                                    );
+                                                });
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.checkbox(
+                                                        &mut app.config.keithley2182_rel_enabled,
+                                                        "Zero-Point Null (REL)",
+                                                    );
+                                                    ui.checkbox(
+                                                        &mut app.config.keithley2182_polarity_reversal,
+                                                        "Thermal EMF Reversal (±V)",
+                                                    );
+                                                });
+                                            });
+                                            ui.end_row();
+                                        }
+                                        PrimaryReferenceDmm::SiglentSdm3065x => {
+                                            ui.label("SDM3065X Options:");
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.checkbox(
+                                                    &mut app.config.siglent_sdm3065x_autozero,
+                                                    "Auto-Zero (ZERO:AUTO ON)",
+                                                );
+                                                ui.checkbox(
+                                                    &mut app.config.siglent_sdm3065x_high_z_10g,
+                                                    "High-Z >10 GΩ (200 mV / 2 V)",
+                                                );
+                                            });
+                                            ui.end_row();
+                                        }
+                                        _ => {}
+                                    }
+
+                                    if matches!(
+                                        dmm_kind,
+                                        PrimaryReferenceDmm::Hp34420a
+                                            | PrimaryReferenceDmm::Keithley182
+                                            | PrimaryReferenceDmm::Keithley2182
+                                    ) || app.config.precision_divider.enabled
+                                    {
+                                        ui.label("Precision Divider:");
+                                        ui.vertical(|ui| {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.checkbox(
+                                                    &mut app.config.precision_divider.enabled,
+                                                    "External Divider (< 100 mV)",
+                                                );
+                                                if ui.small_button("Keithley 262").clicked() {
+                                                    let en = app.config.precision_divider.enabled;
+                                                    app.config.precision_divider =
+                                                        pandora_core::PrecisionDividerProfile::keithley_262_preset();
+                                                    app.config.precision_divider.enabled = en;
+                                                }
+                                                if ui.small_button("Custom DIY").clicked() {
+                                                    let en = app.config.precision_divider.enabled;
+                                                    app.config.precision_divider =
+                                                        pandora_core::PrecisionDividerProfile::custom_diy_preset(
+                                                            "DIY",
+                                                            "Precision Divider",
+                                                            100.0,
+                                                            100.0,
+                                                            15.0,
+                                                            10.0,
+                                                        );
+                                                    app.config.precision_divider.enabled = en;
+                                                }
+                                            });
+                                            if app.config.precision_divider.enabled {
+                                                if !app.config.precision_divider.taps.is_empty() {
+                                                    let idx = app
+                                                        .config
+                                                        .precision_divider
+                                                        .selected_tap_index
+                                                        .min(app.config.precision_divider.taps.len() - 1);
+                                                    app.config.precision_divider.selected_tap_index = idx;
+                                                    let tap_lbl =
+                                                        app.config.precision_divider.taps[idx].label.clone();
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        crate::theme::combo_box("seq_prec_div_tap")
+                                                            .selected_text(tap_lbl)
+                                                            .width(125.0)
+                                                            .show_ui(ui, |ui| {
+                                                                for (i, t) in app
+                                                                    .config
+                                                                    .precision_divider
+                                                                    .taps
+                                                                    .iter()
+                                                                    .enumerate()
+                                                                {
+                                                                    ui.selectable_value(
+                                                                        &mut app
+                                                                            .config
+                                                                            .precision_divider
+                                                                            .selected_tap_index,
+                                                                        i,
+                                                                        &t.label,
+                                                                    );
+                                                                }
+                                                            });
+                                                        let tap = &mut app.config.precision_divider.taps[idx];
+                                                        ui.label("K:");
+                                                        ui.add(
+                                                            egui::DragValue::new(&mut tap.actual_ratio)
+                                                                .range(1.0..=1_000_000.0)
+                                                                .speed(0.001),
+                                                        );
+                                                        ui.label("±ppm:");
+                                                        ui.add(
+                                                            egui::DragValue::new(
+                                                                &mut tap.ratio_uncertainty_ppm,
+                                                            )
+                                                            .range(0.0..=10_000.0)
+                                                            .speed(0.5),
+                                                        );
+                                                    });
+                                                }
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.checkbox(
+                                                        &mut app
+                                                            .config
+                                                            .precision_divider
+                                                            .polarity_reversal_enabled,
+                                                        "Polarity Reversal (±V)",
+                                                    );
+                                                    ui.checkbox(
+                                                        &mut app
+                                                            .config
+                                                            .precision_divider
+                                                            .zero_nulling_enabled,
+                                                        "Zero-Point Nulling",
+                                                    );
+                                                });
+                                            }
+                                        });
+                                        ui.end_row();
+                                    }
+                                }
+
+                                // MIL 6010B DCC Bridge Measurement Parameters (when enabled in Bench Connection -> Optional Configurations)
+                                if app.config.mil6010b_enabled {
+                                    ui.label(
+                                        RichText::new("MIL 6010B DCC Bridge:")
+                                            .strong()
+                                            .color(pal.accent_fg()),
+                                    );
+                                    ui.vertical(|ui| {
+                                        let cfg = &mut app.config.mil6010b_config;
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label("Rs (A):");
+                                            ui.add(
+                                                egui::DragValue::new(&mut cfg.rs_ohms)
+                                                    .speed(1e-4)
+                                                    .range(1e-4..=1e9)
+                                                    .fixed_decimals(6)
+                                                    .suffix(" Ω"),
+                                            );
+                                            ui.label("Rs Unc:");
+                                            ui.add(
+                                                egui::DragValue::new(&mut cfg.rs_uncert_ppm)
+                                                    .speed(0.01)
+                                                    .range(0.0..=1000.0)
+                                                    .fixed_decimals(3)
+                                                    .suffix(" ppm"),
+                                            );
+                                            ui.label("Nom Rx (B):");
+                                            ui.add(
+                                                egui::DragValue::new(&mut cfg.rx_nominal_ohms)
+                                                    .speed(1e-4)
+                                                    .range(1e-4..=1e9)
+                                                    .fixed_decimals(6)
+                                                    .suffix(" Ω"),
+                                            );
+                                        });
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label("Ix (I):");
+                                            ui.add(
+                                                egui::DragValue::new(&mut cfg.ix_ma)
+                                                    .speed(0.1)
+                                                    .range(
+                                                        pandora_instruments::MIL6010B_MIN_IX_MA
+                                                            ..=pandora_instruments::MIL6010B_MAX_IX_MA,
+                                                    )
+                                                    .fixed_decimals(3)
+                                                    .suffix(" mA"),
+                                            );
+                                            ui.label("Rev T:");
+                                            ui.add(
+                                                egui::DragValue::new(&mut cfg.reversal_time_secs)
+                                                    .range(2..=999)
+                                                    .suffix(" s"),
+                                            );
+                                            ui.label("Meas / Samples (M):");
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(&mut cfg.meas_count)
+                                                        .range(1..=100_000)
+                                                        .prefix("M="),
+                                                )
+                                                .on_hover_text(
+                                                    "Measurement count M (same as number of samples to acquire from the MIL 6010B).",
+                                                )
+                                                .changed()
+                                            {
+                                                app.mil6010b_target_samples =
+                                                    cfg.meas_count as usize;
+                                            }
+                                            ui.add(
+                                                egui::DragValue::new(&mut cfg.stat_count)
+                                                    .range(1..=100_000)
+                                                    .prefix("J="),
+                                            )
+                                            .on_hover_text("Statistics batch count J");
+                                        });
+                                        ui.checkbox(
+                                            &mut cfg.output_is_ratio,
+                                            "Bridge outputs Rx / Rs Ratio (uncheck for direct Rx Ω output)",
+                                        );
+                                        let ratio_val = cfg.ratio_rx_over_rs();
+                                        let validation_err =
+                                            cfg.validate().err().map(|e| e.to_string());
+                                        let (u_ppm, u_ohms) =
+                                            pandora_instruments::compute_measurand_uncertainty(
+                                                ratio_val,
+                                                cfg.rx_nominal_ohms,
+                                                cfg.rs_uncert_ppm,
+                                            );
+                                        if let Some(ref err_msg) = validation_err {
+                                            ui.label(
+                                                RichText::new(format!("⚠ {err_msg}"))
+                                                    .size(11.5)
+                                                    .strong()
+                                                    .color(pal.bad),
+                                            );
+                                        } else {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Ratio Rx/Rs = {} (max 1:14)  •  Est. u(Rx) = ±{} ppm (±{} Ω)",
+                                                    crate::formatting::format_compact_decimal(
+                                                        ratio_val, 6
+                                                    ),
+                                                    crate::formatting::format_compact_decimal(
+                                                        u_ppm, 3
+                                                    ),
+                                                    crate::formatting::format_compact_decimal(
+                                                        u_ohms, 9
+                                                    )
+                                                ))
+                                                .size(11.5)
+                                                .color(pal.good),
+                                            );
                                         }
                                     });
                                     ui.end_row();
@@ -2834,8 +3711,21 @@ impl SequencerPanel {
                                 );
                             }
                         });
+                        });
+                        right_col_natural_h = right_inner.response.rect.height();
+                        if prev_seq_pair_h > right_col_natural_h {
+                            ui.allocate_space(egui::vec2(
+                                0.0,
+                                prev_seq_pair_h - right_col_natural_h,
+                            ));
+                        }
                     });
                 });
+                if setup_columns == 2 {
+                    let target_h = left_col_natural_h.max(right_col_natural_h);
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(seq_pair_h_id, target_h));
+                }
 
                 ui.add_space(10.0);
 
@@ -2843,6 +3733,63 @@ impl SequencerPanel {
                 crate::panels::cal_specs::CalibrationSpecsPanel::show(app, ui, pal);
 
                 Self::show_inline_live_sample_strip(app, ui, pal);
+
+                ui.add_space(10.0);
+
+                // 4. Saved Procedures (placed under all items)
+                card_frame(pal).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Saved Procedures:").strong());
+                        if !app.profiles_store.workflow_presets.is_empty() {
+                            let names: Vec<String> = app
+                                .profiles_store
+                                .workflow_presets
+                                .iter()
+                                .map(|p| p.name.clone())
+                                .collect();
+                            for (idx, name) in names.iter().enumerate() {
+                                let is_active = app
+                                    .workflow_preset_name_input
+                                    .trim()
+                                    .eq_ignore_ascii_case(name);
+                                if ui.selectable_label(is_active, name).clicked() {
+                                    app.apply_saved_workflow_preset(idx);
+                                    if app.config.operation_mode.writes_nvm()
+                                        && !app.config.adjustments_unlocked
+                                    {
+                                        app.apply_operation_mode(OperationMode::BasicCalibration);
+                                    }
+                                }
+                            }
+                        }
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.workflow_preset_name_input)
+                                .hint_text("Save current procedure as...")
+                                .desired_width(195.0),
+                        );
+                        let can_save = !app.workflow_preset_name_input.trim().is_empty();
+                        if ui
+                            .add_enabled(can_save, egui::Button::new("Save Procedure"))
+                            .clicked()
+                        {
+                            app.save_current_workflow_preset();
+                        }
+                        let entered = app.workflow_preset_name_input.trim().to_string();
+                        let exists = !entered.is_empty()
+                            && app
+                                .profiles_store
+                                .workflow_presets
+                                .iter()
+                                .any(|p| p.name.trim().eq_ignore_ascii_case(&entered));
+                        if ui
+                            .add_enabled(exists, egui::Button::new("Delete"))
+                            .clicked()
+                        {
+                            app.delete_saved_workflow_preset(&entered);
+                        }
+                    });
+                });
             });
     }
 
@@ -3205,6 +4152,7 @@ impl SequencerPanel {
                                     wiring_group: None,
                                     parallel_triggers: Vec::new(),
                                     sense_mode: pandora_core::SenseModeChoice::Auto,
+                                    mil6010b_override: None,
                                 };
                                 let sel_id = egui::Id::new("proto_custom_last_selected_row");
                                 let sel_row: Option<usize> =
@@ -3711,8 +4659,8 @@ impl SequencerPanel {
                                             .width(66.0)
                                             .show_ui(ui, |ui| {
                                                 for f in [
-                                                    "DCV", "ACV", "OHM", "OHM2W", "DCI", "ACI",
-                                                    "GATE",
+                                                    "DCV", "ACV", "OHM", "OHM2W", "OHM-DCC", "DCI",
+                                                    "ACI", "GATE",
                                                 ] {
                                                     if ui
                                                         .selectable_label(pt.function == f, f)
@@ -3729,11 +4677,19 @@ impl SequencerPanel {
                                                             }
                                                         } else {
                                                             pt.unit = match f {
-                                                                "OHM" | "OHM2W" => "OHM",
+                                                                "OHM" | "OHM2W" | "OHM-DCC" => {
+                                                                    "OHM"
+                                                                }
                                                                 "DCI" | "ACI" => "A",
                                                                 _ => "V",
                                                             }
                                                             .to_string();
+                                                            if f == "OHM-DCC" {
+                                                                pt.detector_override =
+                                                                    PointDetectorChoice::Mil6010bDcc;
+                                                                pt.sense_mode =
+                                                                    pandora_core::SenseModeChoice::FourWire;
+                                                            }
                                                             if let Some(&(def_tok, _)) =
                                                                 custom_range_choices_for(
                                                                     f, is_datron,
@@ -3831,7 +4787,9 @@ impl SequencerPanel {
                                         let cal_fn = match pt.function.to_ascii_uppercase().as_str()
                                         {
                                             "ACV" => pandora_instruments::CalFunction::AcVolts,
-                                            "OHM" => pandora_instruments::CalFunction::Resistance4W,
+                                            "OHM" | "OHM-DCC" => {
+                                                pandora_instruments::CalFunction::Resistance4W
+                                            }
                                             "OHM2W" => {
                                                 pandora_instruments::CalFunction::Resistance2W
                                             }
@@ -3904,24 +4862,142 @@ impl SequencerPanel {
                                     attach_cell(&mut grid, &resp, 5);
 
                                     let resp = grid.column(&mut row, false, |ui| {
-                                        crate::theme::combo_box(("cust_pt_det", i))
-                                            .selected_text(pt.detector_override.label())
-                                            .width(118.0)
-                                            .show_ui(ui, |ui| {
-                                                for det in PointDetectorChoice::ALL {
-                                                    ui.selectable_value(
-                                                        &mut pt.detector_override,
-                                                        det,
-                                                        det.label(),
+                                        ui.horizontal(|ui| {
+                                            crate::theme::combo_box(("cust_pt_det", i))
+                                                .selected_text(pt.detector_override.label())
+                                                .width(118.0)
+                                                .show_ui(ui, |ui| {
+                                                    for det in PointDetectorChoice::ALL {
+                                                        ui.selectable_value(
+                                                            &mut pt.detector_override,
+                                                            det,
+                                                            det.label(),
+                                                        );
+                                                    }
+                                                })
+                                                .response
+                                                .on_hover_text(format!(
+                                                    "Detector: {} ({})",
+                                                    pt.detector_override.label(),
+                                                    pt.detector_override.short_code()
+                                                ));
+                                            if pt.detector_override
+                                                == PointDetectorChoice::Mil6010bDcc
+                                            {
+                                                let default_cfg = app.config.mil6010b_config.clone();
+                                                let pt_val = pt.value;
+                                                ui.menu_button("6010B ⚙", |ui| {
+                                                    ui.set_min_width(250.0);
+                                                    let cfg = pt.mil6010b_override.get_or_insert_with(
+                                                        || {
+                                                            let mut c = default_cfg;
+                                                            if pt_val > 0.0 {
+                                                                c.rx_nominal_ohms = pt_val;
+                                                            }
+                                                            c
+                                                        },
                                                     );
-                                                }
-                                            })
-                                            .response
-                                            .on_hover_text(format!(
-                                                "Detector: {} ({})",
-                                                pt.detector_override.label(),
-                                                pt.detector_override.short_code()
-                                            ));
+                                                    ui.label(
+                                                        RichText::new("MIL 6010B DCC Bridge Settings")
+                                                            .strong(),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                    egui::Grid::new(("pt_6010b_cfg", i))
+                                                        .num_columns(2)
+                                                        .spacing([8.0, 4.0])
+                                                        .show(ui, |ui| {
+                                                            ui.label("Ref Rs (Ω):");
+                                                            ui.add(
+                                                                egui::DragValue::new(&mut cfg.rs_ohms)
+                                                                    .speed(1e-3)
+                                                                    .range(1e-4..=1e9)
+                                                                    .fixed_decimals(6)
+                                                                    .suffix(" Ω"),
+                                                            );
+                                                            ui.end_row();
+                                                            ui.label("Rs Uncert (ppm):");
+                                                            ui.add(
+                                                                egui::DragValue::new(
+                                                                    &mut cfg.rs_uncert_ppm,
+                                                                )
+                                                                .speed(0.01)
+                                                                .range(0.0..=1000.0)
+                                                                .fixed_decimals(3)
+                                                                .suffix(" ppm"),
+                                                            );
+                                                            ui.end_row();
+                                                            ui.label("Test Ix (mA):");
+                                                            ui.add(
+                                                                egui::DragValue::new(&mut cfg.ix_ma)
+                                                                    .speed(0.5)
+                                                                    .range(
+                                                                        pandora_instruments::MIL6010B_MIN_IX_MA
+                                                                            ..=pandora_instruments::MIL6010B_MAX_IX_MA,
+                                                                    )
+                                                                    .fixed_decimals(3)
+                                                                    .suffix(" mA"),
+                                                            );
+                                                            ui.end_row();
+                                                            ui.label("Reversal T (s):");
+                                                            ui.add(
+                                                                egui::DragValue::new(
+                                                                    &mut cfg.reversal_time_secs,
+                                                                )
+                                                                .range(2..=999)
+                                                                .suffix(" s"),
+                                                            );
+                                                            ui.end_row();
+                                                            ui.label("Meas M / Stat J:");
+                                                            ui.horizontal(|ui| {
+                                                                ui.add(
+                                                                    egui::DragValue::new(
+                                                                        &mut cfg.meas_count,
+                                                                    )
+                                                                    .range(1..=100_000)
+                                                                    .prefix("M="),
+                                                                );
+                                                                ui.add(
+                                                                    egui::DragValue::new(
+                                                                        &mut cfg.stat_count,
+                                                                    )
+                                                                    .range(1..=100_000)
+                                                                    .prefix("J="),
+                                                                );
+                                                            });
+                                                            ui.end_row();
+                                                        });
+                                                    ui.checkbox(
+                                                        &mut cfg.output_is_ratio,
+                                                        "Bridge outputs Rx/Rs ratio",
+                                                    );
+                                                    let eff_rx = if pt_val > 0.0 {
+                                                        pt_val
+                                                    } else {
+                                                        cfg.rx_nominal_ohms
+                                                    };
+                                                    let ratio = if cfg.rs_ohms > 0.0 {
+                                                        eff_rx / cfg.rs_ohms
+                                                    } else {
+                                                        0.0
+                                                    };
+                                                    let ratio_ok = ((1.0
+                                                        / pandora_instruments::MIL6010B_MAX_RATIO)
+                                                        ..=pandora_instruments::MIL6010B_MAX_RATIO)
+                                                        .contains(&ratio);
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "Ratio Rx/Rs = {ratio:.4} (max 1:14)"
+                                                        ))
+                                                        .size(11.5)
+                                                        .color(if ratio_ok {
+                                                            pal.good
+                                                        } else {
+                                                            pal.bad
+                                                        }),
+                                                    );
+                                                });
+                                            }
+                                        });
                                     });
                                     attach_cell(&mut grid, &resp, 6);
 
@@ -3951,6 +5027,7 @@ impl SequencerPanel {
                                             && !matches!(
                                                 pt.detector_override,
                                                 PointDetectorChoice::Fluke5790A
+                                                    | PointDetectorChoice::Mil6010bDcc
                                             )
                                             && !(pt.detector_override == PointDetectorChoice::Auto
                                                 && app.config.use_5790a_for_acv
@@ -4077,7 +5154,7 @@ impl SequencerPanel {
                                             "OHM2W" | "RES2W" => {
                                                 pandora_instruments::CalFunction::Resistance2W
                                             }
-                                            "OHM" | "OHM4W" | "RES" => {
+                                            "OHM" | "OHM4W" | "OHM-DCC" | "OHMDCC" | "RES" => {
                                                 pandora_instruments::CalFunction::Resistance4W
                                             }
                                             _ => pandora_instruments::CalFunction::DcVolts,
@@ -4537,7 +5614,9 @@ impl SequencerPanel {
                                         let cal_fn = match pt.function.to_ascii_uppercase().as_str()
                                         {
                                             "ACV" => pandora_instruments::CalFunction::AcVolts,
-                                            "OHM" => pandora_instruments::CalFunction::Resistance4W,
+                                            "OHM" | "OHM-DCC" => {
+                                                pandora_instruments::CalFunction::Resistance4W
+                                            }
                                             "OHM2W" => {
                                                 pandora_instruments::CalFunction::Resistance2W
                                             }
@@ -5631,22 +6710,176 @@ impl SequencerPanel {
                                         });
                                 }
                                 other => {
+                                    let is_nvm = matches!(
+                                        other,
+                                        pandora_core::PrimaryReferenceDmm::Keithley2182
+                                            | pandora_core::PrimaryReferenceDmm::Keithley182
+                                    );
+                                    let supports_self_cal = matches!(
+                                        other,
+                                        pandora_core::PrimaryReferenceDmm::Datron1271
+                                            | pandora_core::PrimaryReferenceDmm::Fluke8508a
+                                            | pandora_core::PrimaryReferenceDmm::Keithley2002
+                                            | pandora_core::PrimaryReferenceDmm::Keithley2001
+                                    );
+                                    let supports_current_ac = !is_nvm
+                                        && other != pandora_core::PrimaryReferenceDmm::Hp34420a;
+
+                                    let (proto_note, sec_hint) = match other {
+                                        pandora_core::PrimaryReferenceDmm::Datron1271
+                                        | pandora_core::PrimaryReferenceDmm::Fluke8508a
+                                        | pandora_core::PrimaryReferenceDmm::Datron4950 => (
+                                            "IEEE-488.2 ENBCAL / *CAL? / CAL? / EXITCAL workflow (requires rear-panel CAL ENABLE switch = ENABLE).",
+                                            "Optional ENBCAL passnumber (0..999999)",
+                                        ),
+                                        pandora_core::PrimaryReferenceDmm::Keithley2002
+                                        | pandora_core::PrimaryReferenceDmm::Keithley2001 => (
+                                            "SCPI :CAL:PROT:INIT / :CAL:PROT:AC / :CAL:PROT:DC:STEPn / :CAL:PROT:SAVE / :CAL:PROT:LOCK (requires front-panel CAL switch unlocked).",
+                                            "Not required (hardware CAL switch)",
+                                        ),
+                                        pandora_core::PrimaryReferenceDmm::Keithley2182 => (
+                                            "SCPI :CAL:PROT:CODE / :CAL:PROT:INIT / :CAL:PROT:DC:STEPn / :CAL:PROT:SAVE / :CAL:PROT:LOCK.",
+                                            "Default: KI002182",
+                                        ),
+                                        pandora_core::PrimaryReferenceDmm::Keithley182 => (
+                                            "DDC C0X (Zero) / C1X (Gain) / L0X (Store NVM) workflow (requires front-panel CAL switch unlocked).",
+                                            "Not required (hardware CAL switch)",
+                                        ),
+                                        pandora_core::PrimaryReferenceDmm::Hp34420a => (
+                                            "SCPI CAL:SEC:STAT OFF / CAL:VAL / CAL? / CAL:STR / CAL:SEC:STAT ON.",
+                                            "Default: HP034420",
+                                        ),
+                                        pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => (
+                                            "SCPI CAL:SEC:STAT OFF / CAL:VAL / CAL? / CAL:STR / CAL:SEC:STAT ON.",
+                                            "Default: SDM3065X",
+                                        ),
+                                        _ => ("", ""),
+                                    };
+
                                     ui.label(
-                                        RichText::new(format!(
-                                            "{} Adjustment Setup",
-                                            other.label()
-                                        ))
-                                        .size(16.0)
-                                        .strong(),
+                                        RichText::new(format!("{} Adjustment Setup", other.label()))
+                                            .size(16.0)
+                                            .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(proto_note)
+                                            .size(12.2)
+                                            .color(pal.text_muted),
                                     );
                                     ui.add_space(6.0);
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Automated external DMM adjustment is currently implemented for HP 3458A and Datron 1281. {} can be used as a reference DMM for calibrator verification and adjustment, while its own external adjustment remains manual.",
-                                            other.label()
-                                        ))
-                                        .size(12.5)
-                                        .color(pal.text_secondary),
+
+                                    let g = &mut app.config.artifact_dmm;
+                                    egui::Grid::new("adj_generic_dmm_sec_grid")
+                                        .num_columns(2)
+                                        .spacing([10.0, 6.0])
+                                        .show(ui, |ui| {
+                                            ui.label("Security Code / Passnumber:");
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut g.security_code)
+                                                    .hint_text(sec_hint)
+                                                    .desired_width(210.0),
+                                            );
+                                            ui.end_row();
+                                            ui.label("Calibration Audit String:");
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut g.cal_string)
+                                                    .hint_text("e.g. 2026-12-29 Lab Ref Std")
+                                                    .desired_width(210.0),
+                                            );
+                                            ui.end_row();
+                                            ui.label("Cal Due / EXITCAL Date:");
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut g.cal_due_date)
+                                                    .hint_text("e.g. 122927 (optional)")
+                                                    .desired_width(140.0),
+                                            );
+                                            ui.end_row();
+                                        });
+
+                                    ui.add_space(6.0);
+                                    if supports_self_cal {
+                                        let self_lbl = match other {
+                                            pandora_core::PrimaryReferenceDmm::Keithley2002
+                                            | pandora_core::PrimaryReferenceDmm::Keithley2001 => {
+                                                "Run Internal AC Self-Calibration (:CAL:PROT:AC)"
+                                            }
+                                            _ => "Run Internal Selfcal (*CAL?) before external steps",
+                                        };
+                                        ui.checkbox(&mut g.run_self_cal, self_lbl);
+                                    }
+                                    ui.checkbox(
+                                        &mut g.run_zero_front,
+                                        "Front / Ch1 4-Wire Low-Thermal Short Zero Adjustment",
+                                    );
+
+                                    ui.add_space(6.0);
+                                    egui::Grid::new("adj_generic_dmm_pts_grid")
+                                        .num_columns(3)
+                                        .spacing([10.0, 6.0])
+                                        .show(ui, |ui| {
+                                            ui.checkbox(&mut g.run_dcv_gain, "DCV Reference:");
+                                            ui.add_enabled(
+                                                g.run_dcv_gain,
+                                                egui::DragValue::new(&mut g.exact_dcv_ref)
+                                                    .speed(1e-6)
+                                                    .range(0.001..=1000.0)
+                                                    .fixed_decimals(7)
+                                                    .suffix(" V"),
+                                            );
+                                            ui.label("Certified DCV standard");
+                                            ui.end_row();
+
+                                            if !is_nvm {
+                                                ui.checkbox(&mut g.run_ohm_gain, "4W OHM Reference:");
+                                                ui.add_enabled(
+                                                    g.run_ohm_gain,
+                                                    egui::DragValue::new(&mut g.exact_ohm_ref)
+                                                        .speed(1e-3)
+                                                        .range(1.0..=1e8)
+                                                        .fixed_decimals(4)
+                                                        .suffix(" Ω"),
+                                                );
+                                                ui.label("Certified 4-wire resistor");
+                                                ui.end_row();
+                                            }
+
+                                            if supports_current_ac {
+                                                ui.checkbox(&mut g.run_dci_gain, "DCI Reference:");
+                                                ui.add_enabled(
+                                                    g.run_dci_gain,
+                                                    egui::DragValue::new(&mut g.exact_dci_ref)
+                                                        .speed(1e-6)
+                                                        .range(1e-5..=2.0)
+                                                        .fixed_decimals(6)
+                                                        .suffix(" A"),
+                                                );
+                                                ui.label("Certified DC current");
+                                                ui.end_row();
+
+                                                ui.checkbox(&mut g.run_acv_gain, "ACV Reference:");
+                                                ui.add_enabled(
+                                                    g.run_acv_gain,
+                                                    egui::DragValue::new(&mut g.exact_acv_ref)
+                                                        .speed(1e-4)
+                                                        .range(0.01..=1000.0)
+                                                        .fixed_decimals(5)
+                                                        .suffix(" V"),
+                                                );
+                                                ui.add_enabled(
+                                                    g.run_acv_gain,
+                                                    egui::DragValue::new(&mut g.acv_freq_hz)
+                                                        .speed(10.0)
+                                                        .range(10.0..=100_000.0)
+                                                        .suffix(" Hz"),
+                                                );
+                                                ui.end_row();
+                                            }
+                                        });
+
+                                    ui.add_space(6.0);
+                                    ui.checkbox(
+                                        &mut g.store_and_lock,
+                                        "Commit adjustment constants to NVM & re-lock security on completion",
                                     );
                                 }
                             }
@@ -6513,7 +7746,9 @@ impl SequencerPanel {
                         .selected_text(&contrib.function_filter)
                         .width(64.0)
                         .show_ui(ui, |ui| {
-                            for f in ["ALL", "DCV", "ACV", "DCI", "ACI", "OHM", "OHM2W"] {
+                            for f in [
+                                "ALL", "DCV", "ACV", "DCI", "ACI", "OHM", "OHM2W", "OHM-DCC",
+                            ] {
                                 ui.selectable_value(
                                     &mut contrib.function_filter,
                                     f.to_string(),
@@ -6777,6 +8012,7 @@ mod test_point_context_menu_tests {
                 reject_override: None,
                 detector_override: PointDetectorChoice::Auto,
                 sense_mode: pandora_core::SenseModeChoice::Auto,
+                mil6010b_override: None,
                 custom_ref_uncert_ppm: None,
                 dmm_range_override: None,
                 range_lock_from: None,
@@ -6960,5 +8196,30 @@ mod test_point_context_menu_tests {
             "Gate TextEdit width ({}) must span from Range (col 2) through Gate (col 15) ({expected_span})",
             edit_rect.width()
         );
+    }
+
+    #[test]
+    fn resistance_range_dropdown_choices_match_human_labels_without_reverting() {
+        for func in ["OHM", "OHM2W", "OHM-DCC"] {
+            for &(tok, lbl) in custom_range_choices_for(func, true) {
+                let cal_fn = if func == "OHM2W" {
+                    pandora_instruments::CalFunction::Resistance2W
+                } else {
+                    pandora_instruments::CalFunction::Resistance4W
+                };
+                let disp = pandora_instruments::units::human_datron_range_label(cal_fn, tok);
+                assert!(
+                    lbl.starts_with(&disp),
+                    "Datron {func} token {tok} dropdown label '{lbl}' must match displayed '{disp}'"
+                );
+            }
+            for &(tok, lbl) in custom_range_choices_for(func, false) {
+                let disp = pandora_instruments::units::human_calibrator_range_label(tok);
+                assert!(
+                    lbl.starts_with(&disp),
+                    "Fluke {func} token {tok} dropdown label '{lbl}' must match displayed '{disp}'"
+                );
+            }
+        }
     }
 }

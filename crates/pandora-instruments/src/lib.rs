@@ -9,6 +9,7 @@ pub mod datron1281;
 pub mod datron4708;
 pub mod datron4950;
 pub mod dmm6500;
+pub mod fluke5450a;
 pub mod fluke5700;
 pub mod fluke5790a;
 pub mod fluke8508a;
@@ -55,6 +56,16 @@ pub use datron4950::{
     Datron4950Reading, Datron4950Resolution, Datron4950SelfTestResult, Datron4950Uncertainty,
     DATRON4950_ACI_RANGES_A, DATRON4950_ACV_RANGES_V, DATRON4950_DCI_RANGES_A,
     DATRON4950_DCV_RANGES_V, DATRON4950_OHM_RANGES, DATRON4950_TRUE_OHM_RANGES,
+};
+pub use fluke5450a::{
+    build_entry_cmd as build_5450a_entry_cmd, build_output_cmd as build_5450a_output_cmd,
+    build_personality_cmd as build_5450a_personality_cmd, fluke5450a_check_current_voltage_limits,
+    fluke5450a_spec_for_nominal, fluke5450a_uncertainty_ppm,
+    parse_value_reply as parse_5450a_value_reply, snap_to_5450a_cardinal, Fluke5450aCalSwitchState,
+    Fluke5450aCalWindow, Fluke5450aCardinalSpec, Fluke5450aDriver, Fluke5450aError,
+    Fluke5450aErrorUnits, Fluke5450aLiveState, Fluke5450aMode, Fluke5450aMultiplier,
+    Fluke5450aOutputState, Fluke5450aSpcalStepResult, Fluke5450aStatus,
+    Fluke5450aTwoWireEnhancementResult, FLUKE_5450A_CARDINAL_OHMS, FLUKE_5450A_SPECS,
 };
 pub use fluke5700::{
     append_cal_shifts_csv, build_calcheck_execution_from_text, parse_fluke_cal_report,
@@ -142,9 +153,13 @@ pub use keithley2182::{
     KEITHLEY2182_CH2_MAX_INPUT_V, KEITHLEY2182_DEFAULT_SECURITY_CODE,
 };
 pub use mil6010b::{
-    compute_bridge_values, is_status_standby_busy, parse_measurement_reply as parse_mil6010b_reply,
-    Mil6010bConfig, Mil6010bDriver, Mil6010bError, Mil6010bLiveState, Mil6010bReading,
-    MIL6010B_DEFAULT_GPIB_PAD, MIL6010B_MAX_IX_MA, MIL6010B_MIN_IX_MA,
+    compute_bridge_values, compute_measurand_uncertainty, is_status_standby_busy,
+    mil6010b_bridge_uncertainty_ppm, mil6010b_error_code_info,
+    parse_error_reply as parse_mil6010b_error_reply,
+    parse_measurement_reply as parse_mil6010b_reply,
+    parse_status_reply as parse_mil6010b_status_reply, Mil6010bBridgeError, Mil6010bConfig,
+    Mil6010bDriver, Mil6010bError, Mil6010bLiveState, Mil6010bReading, Mil6010bStatus,
+    MIL6010B_DEFAULT_GPIB_PAD, MIL6010B_MAX_IX_MA, MIL6010B_MAX_RATIO, MIL6010B_MIN_IX_MA,
 };
 pub use pandora_transport::TransportError;
 pub use probe::{
@@ -184,12 +199,13 @@ pub struct InstrumentReferenceDocs {
 }
 
 /// Embedded reference text for the meter and calibrator families, in a fixed order:
-/// HP 3458A, Fluke 5700A series, Datron 4708 / 4808, Fluke 5790A, Keithley 2002, Datron 1281,
-/// Datron 1271, Datron 4950, Fluke 8508A, Keithley 2001, HP / Agilent 34420A,
+/// HP 3458A, Fluke 5700A series, Fluke 5450A, Datron 4708 / 4808, Fluke 5790A, Keithley 2002,
+/// Datron 1281, Datron 1271, Datron 4950, Fluke 8508A, Keithley 2001, HP / Agilent 34420A,
 /// Keithley 182 / 182-M, Keithley 2182 / 2182A, Siglent SDM3065X.
-pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 14] {
+pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 15] {
     static HP3458A: InstrumentReferenceDocs = hp3458a::REFERENCE_DOCS;
     static FLUKE5700: InstrumentReferenceDocs = fluke5700::REFERENCE_DOCS;
+    static FLUKE5450A: InstrumentReferenceDocs = fluke5450a::REFERENCE_DOCS;
     static DATRON4708: InstrumentReferenceDocs = datron4708::REFERENCE_DOCS;
     static FLUKE5790A: InstrumentReferenceDocs = fluke5790a::REFERENCE_DOCS;
     static KEITHLEY2002: InstrumentReferenceDocs = keithley2002::REFERENCE_DOCS;
@@ -205,6 +221,7 @@ pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 14] {
     [
         &HP3458A,
         &FLUKE5700,
+        &FLUKE5450A,
         &DATRON4708,
         &FLUKE5790A,
         &KEITHLEY2002,
@@ -262,6 +279,7 @@ pub enum CalibratorModel {
     Fluke5700A,
     Fluke5720A,
     Fluke5730A,
+    Fluke5450A,
     Datron4808,
     Datron4708,
 }
@@ -431,7 +449,7 @@ mod reference_docs_tests {
     #[test]
     fn every_embedded_reference_text_is_non_empty_and_starts_with_a_title() {
         let all = all_reference_docs();
-        assert_eq!(all.len(), 14);
+        assert_eq!(all.len(), 15);
         for docs in all {
             assert!(!docs.family.trim().is_empty());
             for (name, text) in [

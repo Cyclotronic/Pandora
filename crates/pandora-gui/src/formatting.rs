@@ -121,6 +121,108 @@ pub fn format_metrology_reading(
     }
 }
 
+/// Strips meaningless trailing zeros (and any exposed grouping spaces or decimal point)
+/// from a formatted metrology readout or numeric value while preserving sign, exponent,
+/// and unit suffix.
+///
+/// Examples:
+/// - `"+10.000 000 0 V"` -> `"+10 V"`
+/// - `"+10.000 014 0 V"` -> `"+10.000 014 V"`
+/// - `"+0.000 000 V"` -> `"0 V"`
+/// - `"100.000 00 Ω"` -> `"100 Ω"`
+/// - `"+1.000000E+01 V"` -> `"+1E+01 V"`
+/// - `"+46.00 ppm"` -> `"+46 ppm"`
+pub fn trim_trailing_zeros_in_readout(s: &str) -> String {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let (lead_prefix, rest) = if let Some(r) = trimmed.strip_prefix('±') {
+        ("±", r)
+    } else if let Some(r) = trimmed.strip_prefix('+') {
+        ("+", r)
+    } else if let Some(r) = trimmed.strip_prefix('-') {
+        ("-", r)
+    } else {
+        ("", trimmed)
+    };
+    let mut split_at = rest.len();
+    let chars: Vec<(usize, char)> = rest.char_indices().collect();
+    for (pos, &(byte_idx, ch)) in chars.iter().enumerate() {
+        if ch == ' ' {
+            let next_non_space = chars[pos + 1..]
+                .iter()
+                .find(|&&(_, c)| c != ' ')
+                .map(|&(_, c)| c);
+            if !next_non_space.is_some_and(|c| c.is_ascii_digit()) {
+                split_at = byte_idx;
+                break;
+            }
+        } else if !ch.is_ascii_digit()
+            && ch != '.'
+            && ch != 'e'
+            && ch != 'E'
+            && ch != '+'
+            && ch != '-'
+        {
+            split_at = byte_idx;
+            break;
+        }
+    }
+    let num_part = &rest[..split_at];
+    let suffix_part = &rest[split_at..];
+
+    // Handle optional scientific exponent (`E+01` / `e-03`)
+    let (mantissa, exp_part) = if let Some(e_idx) = num_part.find(['e', 'E']) {
+        (&num_part[..e_idx], &num_part[e_idx..])
+    } else {
+        (num_part, "")
+    };
+
+    let clean_mantissa = if let Some((int_p, frac_p)) = mantissa.split_once('.') {
+        let mut frac = frac_p;
+        loop {
+            let next = frac.trim_end_matches('0').trim_end_matches(' ');
+            if next.len() == frac.len() {
+                break;
+            }
+            frac = next;
+        }
+        if frac.is_empty() {
+            int_p.to_string()
+        } else {
+            format!("{int_p}.{frac}")
+        }
+    } else {
+        mantissa.to_string()
+    };
+
+    // Normalize "+0" / "-0" to "0" (keep "±0")
+    let out_prefix =
+        if clean_mantissa == "0" && exp_part.is_empty() && matches!(lead_prefix, "+" | "-") {
+            ""
+        } else {
+            lead_prefix
+        };
+
+    format!("{out_prefix}{clean_mantissa}{exp_part}{suffix_part}")
+}
+
+/// Formats a finite value with at most `max_decimals` fractional digits and no meaningless trailing zeros.
+pub fn format_compact_decimal(value: f64, max_decimals: usize) -> String {
+    if !value.is_finite() {
+        return "—".to_string();
+    }
+    let v = if value == 0.0 { 0.0 } else { value };
+    let s = format!("{v:.max_decimals$}");
+    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    if trimmed == "-0" || trimmed == "-" || trimmed.is_empty() {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Formats a nominal setpoint concisely (`10 V`, `19 kΩ`, `100 µA`, `20 mV`).
 pub fn format_setpoint(value: f64, base_unit: &str) -> String {
     let u = pretty_unit(base_unit);
@@ -244,6 +346,28 @@ mod tests {
         assert!(!format_metrology_reading(-0.0, "V", 7, false, false).starts_with('-'));
         assert!(!format_metrology_reading(-1e-16, "V", 7, false, false).starts_with('-'));
         assert_eq!(format_setpoint(-1e-15, "V"), "0 µV");
+    }
+
+    #[test]
+    fn trim_trailing_zeros_in_readout_strips_meaningless_zeros() {
+        assert_eq!(trim_trailing_zeros_in_readout("+10.000 000 0 V"), "+10 V");
+        assert_eq!(
+            trim_trailing_zeros_in_readout("+10.000 014 0 V"),
+            "+10.000 014 V"
+        );
+        assert_eq!(
+            trim_trailing_zeros_in_readout("+10.000 014 2 V"),
+            "+10.000 014 2 V"
+        );
+        assert_eq!(trim_trailing_zeros_in_readout("+0.000 000 V"), "0 V");
+        assert_eq!(trim_trailing_zeros_in_readout("100.000 00 Ω"), "100 Ω");
+        assert_eq!(
+            trim_trailing_zeros_in_readout("+1.000000E+01 V"),
+            "+1E+01 V"
+        );
+        assert_eq!(trim_trailing_zeros_in_readout("+46.00 ppm"), "+46 ppm");
+        assert_eq!(trim_trailing_zeros_in_readout("±6.00 ppm"), "±6 ppm");
+        assert_eq!(trim_trailing_zeros_in_readout("±6.25 ppm"), "±6.25 ppm");
     }
 
     #[test]

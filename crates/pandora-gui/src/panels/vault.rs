@@ -209,9 +209,52 @@ impl VaultPanel {
                 }
 
                 ui.add_space(6.0);
+                let supports_cnftst = matches!(
+                    dmm_kind,
+                    pandora_core::PrimaryReferenceDmm::Datron1281
+                        | pandora_core::PrimaryReferenceDmm::Datron1271
+                        | pandora_core::PrimaryReferenceDmm::Fluke8508a
+                );
+                if supports_cnftst {
+                    let cnf_btn = egui::Button::new(
+                        RichText::new(format!(
+                            "Run {} Fast Confidence Test (CNFTST?, ~1 min)",
+                            dmm_kind.short_label()
+                        ))
+                        .strong()
+                        .color(Color32::WHITE),
+                    )
+                    .fill(pal.good)
+                    .min_size(egui::vec2(ui.available_width(), 32.0));
+                    if ui
+                        .add_enabled(app.config.meter_3458a_enabled, cnf_btn)
+                        .on_hover_text(
+                            "Runs rapid confidence check (CNFTST?, ~1 min) with MAV polling and drains EXQ? + DDQ? error queues.",
+                        )
+                        .clicked()
+                    {
+                        app.sync_config_from_forms();
+                        let _ = app
+                            .channels
+                            .cmd_tx
+                            .send(EngineCommand::RunDmmConfidenceTest {
+                                config: app.config.clone(),
+                            });
+                    }
+                    ui.add_space(4.0);
+                }
+
                 let dmm_tst_label = match dmm_kind {
                     pandora_core::PrimaryReferenceDmm::Hp3458A => {
                         "Run HP 3458A Self-Test (TEST)".to_string()
+                    }
+                    pandora_core::PrimaryReferenceDmm::Datron1281
+                    | pandora_core::PrimaryReferenceDmm::Datron1271 => format!(
+                        "Run {} Full Self-Test (*TST?, up to 15 min)",
+                        dmm_kind.short_label()
+                    ),
+                    pandora_core::PrimaryReferenceDmm::Fluke8508a => {
+                        "Run Fluke 8508A Full Self-Test (*TST?, up to 10 min)".to_string()
                     }
                     other => format!("Run {} Self-Test (*TST?)", other.short_label()),
                 };
@@ -220,12 +263,12 @@ impl VaultPanel {
                         .strong()
                         .color(Color32::WHITE),
                 )
-                .fill(pal.good)
+                .fill(if supports_cnftst { pal.accent } else { pal.good })
                 .min_size(egui::vec2(ui.available_width(), 32.0));
                 if ui
                     .add_enabled(app.config.meter_3458a_enabled, dmm_tst_btn)
                     .on_hover_text(
-                        "Runs the active Reference DMM's built-in self-test (TEST on HP 3458A; *TST? on Datron 1281/1271/4950, Fluke 8508A, Keithley 2001/2002/2182, HP 34420A, SDM3065X)",
+                        "Runs the active Reference DMM's full built-in self-test (TEST on HP 3458A; MAV-polled *TST? + EXQ?/DDQ? on Datron 1281/1271/4950 & Fluke 8508A; *TST? on SCPI meters)",
                     )
                     .clicked()
                 {

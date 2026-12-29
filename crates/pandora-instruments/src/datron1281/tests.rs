@@ -268,9 +268,37 @@ fn enforces_input_protection_limits() {
     assert!(validate_input_limits(Datron1281Function::DcVolts, 1000.0, None).is_ok());
     assert!(validate_input_limits(Datron1281Function::DcVolts, 1100.0, None).is_err());
     assert!(validate_input_limits(Datron1281Function::AcVolts, 1000.0, Some(1000.0)).is_ok());
-    // 1000 V * 50 kHz = 5e7 V*Hz > 2e7 V*Hz
+    // 1000 V * 50 kHz = 5e7 V*Hz > 3e7 V*Hz
     assert!(validate_input_limits(Datron1281Function::AcVolts, 1000.0, Some(50e3)).is_err());
-    assert!(validate_input_limits(Datron1281Function::DcCurrent, 1.5, None).is_err());
+    // Datron 1281 supports 199% nominal over-range on the 1 A range (up to 1.99 A)
+    assert!(validate_input_limits(Datron1281Function::DcCurrent, 1.9, None).is_ok());
+    assert!(validate_input_limits(Datron1281Function::AcCurrent, 1.9, Some(1000.0)).is_ok());
+    assert_eq!(
+        covering_1281_range(Datron1281Function::DcCurrent, 1.9),
+        Some(1.0)
+    );
+    assert_eq!(
+        covering_1281_range(Datron1281Function::AcCurrent, 1.9),
+        Some(1.0)
+    );
+    assert!(datron1281_uncertainty_for_value(
+        Datron1281Function::DcCurrent,
+        1.9,
+        None,
+        Datron1281CalWindow::Year1,
+        None
+    )
+    .is_some());
+    assert!(datron1281_uncertainty_for_value(
+        Datron1281Function::AcCurrent,
+        1.9,
+        Some(1000.0),
+        Datron1281CalWindow::Year1,
+        None
+    )
+    .is_some());
+    assert!(validate_input_limits(Datron1281Function::DcCurrent, 2.1, None).is_err());
+    assert!(validate_input_limits(Datron1281Function::AcCurrent, 2.1, Some(1000.0)).is_err());
 }
 
 #[test]
@@ -585,4 +613,33 @@ fn datron1281_selfcal_zero_and_external_standard_cal_sequence() {
     assert!(drv
         .enable_calibration(Datron1281CalScope::SelfCal, "1234567")
         .is_err());
+}
+
+#[test]
+fn simulator_confidence_test_and_full_self_test_pass() {
+    use pandora_transport::{EndpointConfig, TransportHub, WriteGateMode};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    let hub = TransportHub::new();
+    let ep = EndpointConfig::Simulated {
+        profile: "Datron 1281".to_string(),
+        pad: 16,
+    };
+    let sess = hub
+        .open_session_with_timeout(
+            "Datron 1281",
+            ep,
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: false,
+            },
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    let mut drv = Datron1281Driver::new(sess);
+    let cancel = AtomicBool::new(false);
+    let cnf = drv.run_confidence_test(&cancel).unwrap();
+    assert!(cnf.passed && cnf.code == 0 && cnf.errors.is_empty());
+    let full = drv.run_self_test_cancellable(&cancel).unwrap();
+    assert!(full.passed && full.code == 0 && full.errors.is_empty());
 }

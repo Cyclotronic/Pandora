@@ -518,6 +518,43 @@ pub fn evaluate_point_uncertainty(
         source_range_si,
         source_basis_label,
     ) = match cfg.calibrator_family {
+        CalibratorFamily::Fluke5450A => {
+            let win = match interval {
+                CalInterval::Hours24 => pandora_instruments::Fluke5450aCalWindow::Hours24,
+                CalInterval::Days90 | CalInterval::Days180 => {
+                    pandora_instruments::Fluke5450aCalWindow::Days90
+                }
+                CalInterval::Year1 | CalInterval::Years2 => {
+                    pandora_instruments::Fluke5450aCalWindow::Year1
+                }
+            };
+            let is_2w = fc.eq_ignore_ascii_case("OHM2W") || fc.eq_ignore_ascii_case("RES2W");
+            if let Some(ppm) =
+                pandora_instruments::fluke5450a_uncertainty_ppm(pt.value, win, is_2w, false)
+            {
+                (
+                    Some(ppm),
+                    Some(0.0),
+                    Some(ppm),
+                    None,
+                    pt.value.abs(),
+                    format!(
+                        "Fluke 5450A {} ({})",
+                        if is_2w { "2W Comp" } else { "4W" },
+                        interval.as_str()
+                    ),
+                )
+            } else {
+                (
+                    None,
+                    None,
+                    None,
+                    None,
+                    pt.value.abs(),
+                    "Fluke 5450A SHORT (0.1 mΩ floor)".to_string(),
+                )
+            }
+        }
         CalibratorFamily::Datron4708 | CalibratorFamily::Datron4808 => {
             let model = if cfg.calibrator_family == CalibratorFamily::Datron4708 {
                 DatronModel::Datron4708
@@ -1268,6 +1305,7 @@ mod tests {
             wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
+            mil6010b_override: None,
         }
     }
 

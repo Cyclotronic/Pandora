@@ -66,16 +66,18 @@ pub enum CalibratorFamily {
     #[serde(alias = "fluke57xx")]
     Fluke5720A,
     Fluke5730A,
+    Fluke5450A,
     Datron4808,
     Datron4708,
 }
 
 impl CalibratorFamily {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Fluke5700A,
         Self::Fluke5700Aep,
         Self::Fluke5720A,
         Self::Fluke5730A,
+        Self::Fluke5450A,
         Self::Datron4808,
         Self::Datron4708,
     ];
@@ -95,6 +97,7 @@ impl CalibratorFamily {
             Self::Fluke5700Aep => "Fluke 5700A/EP",
             Self::Fluke5720A => "Fluke 5720A",
             Self::Fluke5730A => "Fluke 5730A",
+            Self::Fluke5450A => "Fluke 5450A (Resistance)",
             Self::Datron4808 => "Datron / Wavetek 4808",
             Self::Datron4708 => "Datron / Wavetek 4708",
         }
@@ -106,6 +109,7 @@ impl CalibratorFamily {
             Self::Fluke5700Aep => "5700A/EP",
             Self::Fluke5720A => "5720A",
             Self::Fluke5730A => "5730A",
+            Self::Fluke5450A => "5450A",
             Self::Datron4808 => "Datron 4808",
             Self::Datron4708 => "Datron 4708",
         }
@@ -115,11 +119,23 @@ impl CalibratorFamily {
         matches!(self, Self::Datron4808 | Self::Datron4708)
     }
 
+    /// True for the Fluke 5700A / 5720A / 5730A SCPI multifunction calibrator family.
+    /// Intentionally `false` for `Fluke5450A` (IEEE-488.1 resistance-only calibrator).
     pub const fn is_fluke(self) -> bool {
         matches!(
             self,
             Self::Fluke5700A | Self::Fluke5700Aep | Self::Fluke5720A | Self::Fluke5730A
         )
+    }
+
+    /// True for the Fluke 5450A IEEE-488.1 Resistance Calibrator.
+    pub const fn is_fluke_5450a(self) -> bool {
+        matches!(self, Self::Fluke5450A)
+    }
+
+    /// True when this calibrator supports resistance outputs only (non-resistance functions disabled).
+    pub const fn is_resistance_only(self) -> bool {
+        matches!(self, Self::Fluke5450A)
     }
 
     pub const fn sub_profile_key(self) -> &'static str {
@@ -128,6 +144,7 @@ impl CalibratorFamily {
             Self::Fluke5700Aep => "fluke5700aep",
             Self::Fluke5720A => "fluke5720a",
             Self::Fluke5730A => "fluke5730a",
+            Self::Fluke5450A => "fluke5450a",
             Self::Datron4808 => "datron4808",
             Self::Datron4708 => "datron4708",
         }
@@ -291,7 +308,8 @@ impl PrimaryReferenceDmm {
             Self::Fluke8508a => 20.0,
             Self::SiglentSdm3065x => 10.0,
             Self::Keithley2002 | Self::Keithley2001 => 2.1,
-            Self::Hp3458A | Self::Datron1281 | Self::Datron1271 | Self::Datron4950 => 1.05,
+            Self::Datron1281 => 1.99,
+            Self::Hp3458A | Self::Datron1271 | Self::Datron4950 => 1.05,
             Self::Hp34420a | Self::Keithley182 | Self::Keithley2182 => 0.0,
         }
     }
@@ -529,10 +547,11 @@ pub enum PointDetectorChoice {
     Hp3458ADci,
     Hp3458AAci,
     Fluke5790A,
+    Mil6010bDcc,
 }
 
 impl PointDetectorChoice {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Auto,
         Self::Hp3458ADcv,
         Self::Hp3458AAcv,
@@ -541,6 +560,7 @@ impl PointDetectorChoice {
         Self::Hp3458ADci,
         Self::Hp3458AAci,
         Self::Fluke5790A,
+        Self::Mil6010bDcc,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -553,6 +573,7 @@ impl PointDetectorChoice {
             Self::Hp3458ADci => "3458A DCI",
             Self::Hp3458AAci => "3458A ACI",
             Self::Fluke5790A => "Fluke 5790A AC",
+            Self::Mil6010bDcc => "MIL 6010B DCC",
         }
     }
 
@@ -566,6 +587,7 @@ impl PointDetectorChoice {
             Self::Hp3458ADci => "3458a_dci",
             Self::Hp3458AAci => "3458a_aci",
             Self::Fluke5790A => "5790a",
+            Self::Mil6010bDcc => "mil6010b",
         }
     }
 
@@ -578,6 +600,7 @@ impl PointDetectorChoice {
             "3458a_dci" | "hp3458a_dci" | "dci" => Self::Hp3458ADci,
             "3458a_aci" | "hp3458a_aci" | "aci" => Self::Hp3458AAci,
             "5790a" | "fluke5790a" | "fluke_5790a" => Self::Fluke5790A,
+            "mil6010b" | "6010b" | "dcc" | "mil_6010b" | "mil6010b_dcc" => Self::Mil6010bDcc,
             _ => Self::Auto,
         }
     }
@@ -686,6 +709,9 @@ pub struct EditableTestPoint {
     /// Optional per-point 2W/4W remote sense override (`Auto` defaults ACV to 2W local sense).
     #[serde(default)]
     pub sense_mode: SenseModeChoice,
+    /// Optional per-point MIL 6010B DCC bridge settings override when `detector_override == Mil6010bDcc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mil6010b_override: Option<pandora_instruments::Mil6010bConfig>,
 }
 
 impl EditableTestPoint {
@@ -734,6 +760,7 @@ impl EditableTestPoint {
             wiring_group,
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
+            mil6010b_override: None,
         }
     }
 }
@@ -1025,6 +1052,7 @@ pub fn default_editable_points_for_profile(
         wiring_group: None,
         parallel_triggers: Vec::new(),
         sense_mode: SenseModeChoice::Auto,
+        mil6010b_override: None,
     };
     match profile {
         VerificationPointProfile::Fluke5790AAcv => {
@@ -1076,6 +1104,7 @@ pub fn default_editable_points_for_profile(
                     wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
+                    mil6010b_override: None,
                 });
             }
             out.extend(
@@ -1105,6 +1134,7 @@ pub fn default_editable_points_for_profile(
                     wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
+                    mil6010b_override: None,
                 });
             }
             out.extend(
@@ -1134,6 +1164,7 @@ pub fn default_editable_points_for_profile(
                     wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
+                    mil6010b_override: None,
                 });
             }
             for r in ACV_3_23 {
@@ -1158,6 +1189,7 @@ pub fn default_editable_points_for_profile(
                     wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
+                    mil6010b_override: None,
                 });
             }
             let dci_zeroes = crate::manual_specs::zero_verify_points_for_function("DCI");
@@ -1190,6 +1222,7 @@ pub fn default_editable_points_for_profile(
                     wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
+                    mil6010b_override: None,
                 });
             }
             for r in ACI_VERIFY {
@@ -1214,6 +1247,7 @@ pub fn default_editable_points_for_profile(
                     wiring_group: None,
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
+                    mil6010b_override: None,
                 });
             }
             insert_required_protocol_gates(out)
@@ -2304,6 +2338,65 @@ impl ArtifactDatron1281Config {
 }
 
 /// Bench connection & calibration procedure configuration sent from the UI to the engine.
+/// Generalized external adjustment parameters for supported Reference DMMs & Nanovoltmeters
+/// beyond HP 3458A (`Artifact3458AConfig`) and Datron 1281 (`ArtifactDatron1281Config`):
+/// Datron 1271, Fluke 8508A, Datron 4950, Keithley 2002 / 2001 / 2182A / 182, HP 34420A,
+/// and Siglent SDM3065X.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GenericDmmArtifactConfig {
+    /// Instrument security code / passnumber (e.g. `HP034420`, `KI002182`, `SDM3065X`, or Datron passnumber).
+    pub security_code: String,
+    /// Audit string / calibration note written via `CAL:STR` or `EXITCAL`.
+    pub cal_string: String,
+    /// Calibration due date stamp (`:CAL:PROT:NDUE` or `EXITCAL "<date>"`).
+    pub cal_due_date: String,
+    /// Execute Front / Channel 1 low-thermal short zero adjustment.
+    pub run_zero_front: bool,
+    /// Execute Rear / Channel 2 low-thermal short zero adjustment (where hardware supports Ch2/Rear).
+    pub run_zero_rear: bool,
+    /// Execute internal AC self-calibration (`:CAL:PROT:AC` on Keithley 2001/2002) or Selfcal (`*CAL?` on Datron 1271 / Fluke 8508A).
+    pub run_self_cal: bool,
+    /// Execute certified DC Voltage gain point (e.g. 10 V standard, or 10 mV / 10 V on nanovoltmeters).
+    pub run_dcv_gain: bool,
+    pub exact_dcv_ref: f64,
+    /// Execute certified 4-Wire Resistance gain point (e.g. 10 kΩ standard).
+    pub run_ohm_gain: bool,
+    pub exact_ohm_ref: f64,
+    /// Execute certified DC Current gain point (e.g. 10 mA / 1 A standard).
+    pub run_dci_gain: bool,
+    pub exact_dci_ref: f64,
+    /// Execute certified AC Voltage gain point (e.g. 10 V @ 1 kHz).
+    pub run_acv_gain: bool,
+    pub exact_acv_ref: f64,
+    pub acv_freq_hz: f64,
+    /// Commit constants to non-volatile memory and re-lock calibration security upon completion.
+    pub store_and_lock: bool,
+}
+
+impl Default for GenericDmmArtifactConfig {
+    fn default() -> Self {
+        Self {
+            security_code: String::new(),
+            cal_string: String::new(),
+            cal_due_date: String::new(),
+            run_zero_front: true,
+            run_zero_rear: false,
+            run_self_cal: true,
+            run_dcv_gain: true,
+            exact_dcv_ref: 10.0,
+            run_ohm_gain: true,
+            exact_ohm_ref: 10_000.0,
+            run_dci_gain: false,
+            exact_dci_ref: 0.01,
+            run_acv_gain: false,
+            exact_acv_ref: 10.0,
+            acv_freq_hz: 1_000.0,
+            store_and_lock: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunConfiguration {
     pub calibrator_endpoint: EndpointConfig,
@@ -2349,6 +2442,8 @@ pub struct RunConfiguration {
     pub artifact_3458a: Artifact3458AConfig,
     #[serde(default)]
     pub artifact_datron1281: ArtifactDatron1281Config,
+    #[serde(default)]
+    pub artifact_dmm: GenericDmmArtifactConfig,
     /// Functions enabled for Range Adjustment and Performance Verification:
     /// e.g. `["DCV", "ACV", "OHM", "DCI", "ACI"]`.
     pub enabled_functions: Vec<String>,
@@ -2654,6 +2749,9 @@ pub struct RunConfiguration {
     /// External Precision Low-Voltage Divider profile (Keithley Model 262 or Custom/DIY, < 100 mV Extended Calibration Mode).
     #[serde(default)]
     pub precision_divider: crate::divider::PrecisionDividerProfile,
+    /// Enable MIL 6010B Direct Current Comparator (DCC) Resistance Bridge (Bench Connection -> Optional Configurations).
+    #[serde(default)]
+    pub mil6010b_enabled: bool,
     /// Optional Measurements International Model 6010B DCC Resistance Bridge endpoint.
     #[serde(default)]
     pub mil6010b_endpoint: Option<EndpointConfig>,
@@ -2707,6 +2805,11 @@ impl RunConfiguration {
         if let Some(ref ep5790) = self.meter_5790a_endpoint {
             active.push(("AC Transfer Standard (Fluke 5790A)", ep5790));
         }
+        if self.mil6010b_enabled {
+            if let Some(ref ep6010) = self.mil6010b_endpoint {
+                active.push(("DCC Resistance Bridge (MIL 6010B)", ep6010));
+            }
+        }
         pandora_transport::detect_duplicate_endpoints(active)
     }
 
@@ -2752,6 +2855,7 @@ impl Default for RunConfiguration {
             extended_standards: ExtendedStandardsConfig::default(),
             artifact_3458a: Artifact3458AConfig::default(),
             artifact_datron1281: ArtifactDatron1281Config::default(),
+            artifact_dmm: GenericDmmArtifactConfig::default(),
             enabled_functions: vec!["DCV".to_string()],
             external_shunt_ohms: None,
             cable_harness: CableHarnessMode::IndividualLeads,
@@ -2865,6 +2969,7 @@ impl Default for RunConfiguration {
             siglent_sdm3065x_autozero: true,
             siglent_sdm3065x_high_z_10g: false,
             precision_divider: crate::divider::PrecisionDividerProfile::keithley_262_preset(),
+            mil6010b_enabled: false,
             mil6010b_endpoint: None,
             mil6010b_config: pandora_instruments::Mil6010bConfig::default(),
             mil6010b_in_main_sequencer: false,
@@ -3097,6 +3202,7 @@ pub fn import_editable_points_csv(path: &Path) -> Result<Vec<EditableTestPoint>,
             wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
+            mil6010b_override: None,
         });
     }
     Ok(pts)
@@ -4373,6 +4479,8 @@ impl LinearityPreAcal {
 pub struct LinearityAuxMeter {
     pub enabled: bool,
     pub label: String,
+    #[serde(default)]
+    pub meter_kind: PrimaryReferenceDmm,
     pub endpoint: EndpointConfig,
     pub nplc: f64,
     pub range_override: Option<f64>,
@@ -5618,6 +5726,10 @@ pub enum EngineCommand {
     RunDmmSelfTest {
         config: RunConfiguration,
     },
+    /// Runs the Fast Confidence Self-Test (`CNFTST?`, ~1 min) on Datron 1281 / 1271 / Fluke 8508A.
+    RunDmmConfidenceTest {
+        config: RunConfiguration,
+    },
     /// Read stored calibration report (`CAL_RPT? ACTIVE|STORED|CONSTS`) from Fluke 5790A / 5790B (extended timeout).
     Read5790ACalReport {
         config: RunConfiguration,
@@ -5680,6 +5792,33 @@ pub enum EngineCommand {
     /// Place MIL 6010B DCC Resistance Bridge into Standby (`S`).
     StandbyMil6010b {
         endpoint: EndpointConfig,
+    },
+    /// Poll Fluke 5450A `STAT;` and `VALUE;` live state.
+    Fluke5450aPollStatus {
+        config: Box<RunConfiguration>,
+    },
+    /// Toggle Fluke 5450A `2 WIRE COMP` and/or `EXT GUARD` directly.
+    Fluke5450aSetControl {
+        config: Box<RunConfiguration>,
+        two_wire_comp: Option<bool>,
+        ext_guard: Option<bool>,
+    },
+    /// Execute volatile 2-Wire Enhancement on a Fluke 5450A (requires rear-panel CAL switch DISABLED).
+    Fluke5450aRunTwoWireEnhancement {
+        config: Box<RunConfiguration>,
+        dmm_short_ohms: f64,
+    },
+    /// Program a single non-volatile EAROM resistance constant via SPCAL mode (requires rear-panel CAL switch ENABLED).
+    Fluke5450aSpcalAdjust {
+        config: Box<RunConfiguration>,
+        nominal_ohms: f64,
+        actual_ohms: f64,
+        two_wire: bool,
+    },
+    /// Program the 8-character power-up/status `PERSONALITY` string on a Fluke 5450A.
+    Fluke5450aSetPersonality {
+        config: Box<RunConfiguration>,
+        text: String,
     },
 }
 
@@ -5909,6 +6048,11 @@ pub enum EngineEvent {
     },
     Fluke5790ACalReportDone(Result<pandora_instruments::Fluke5790ACalReport, String>),
     Fluke5790ADcZeroDone(Result<pandora_instruments::Fluke5790ADcZeroResult, String>),
+    Fluke5450aState(pandora_instruments::Fluke5450aLiveState),
+    Fluke5450aTwoWireEnhancementDone(
+        Result<pandora_instruments::Fluke5450aTwoWireEnhancementResult, String>,
+    ),
+    Fluke5450aSpcalAdjustDone(Result<pandora_instruments::Fluke5450aSpcalStepResult, String>),
 }
 
 /// Asynchronous handle linking `pandora-gui` (or headless test harnesses) to the background engine thread.
@@ -6002,6 +6146,7 @@ pub fn model_display_str(model: CalibratorModel) -> &'static str {
         CalibratorModel::Fluke5730A => "Fluke 5730A",
         CalibratorModel::Datron4808 => "Datron 4808",
         CalibratorModel::Datron4708 => "Datron 4708",
+        CalibratorModel::Fluke5450A => "Fluke 5450A",
     }
 }
 
@@ -6055,9 +6200,72 @@ pub fn default_editable_points_for_datron_profile(
                 wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
+                mil6010b_override: None,
             })
             .collect(),
     )
+}
+
+/// Builds the default `OHM-DCC` (Alternate 4-Wire Resistance via MIL 6010B DCC Bridge)
+/// calibration test points covering `1 Ω ..= 19 kΩ` without short (`0 Ω`).
+pub fn default_editable_points_for_ohm_dcc(is_datron: bool) -> Vec<EditableTestPoint> {
+    let items: &[(&str, f64)] = if is_datron {
+        &[
+            ("R2", 10.0),
+            ("R3", 100.0),
+            ("R4", 1_000.0),
+            ("R5", 10_000.0),
+        ]
+    } else {
+        &[
+            ("OHM1", 1.0),
+            ("OHM1.9", 1.9),
+            ("OHM10", 10.0),
+            ("OHM19", 19.0),
+            ("OHM100", 100.0),
+            ("OHM190", 190.0),
+            ("OHM1K", 1_000.0),
+            ("OHM1.9K", 1_900.0),
+            ("OHM10K", 10_000.0),
+            ("OHM19K", 19_000.0),
+        ]
+    };
+    items
+        .iter()
+        .map(|&(range_token, value)| EditableTestPoint {
+            enabled: true,
+            function: "OHM-DCC".to_string(),
+            range_token: range_token.to_string(),
+            value,
+            unit: "OHM".to_string(),
+            freq_hz: 0.0,
+            range_lock_from: None,
+            custom_ref_uncert_ppm: None,
+            dmm_range_override: None,
+            samples_override: None,
+            reject_override: None,
+            nplc_override: None,
+            aper_override: None,
+            soak_delay_secs: None,
+            detector_override: PointDetectorChoice::Mil6010bDcc,
+            max_retries: default_point_retries(),
+            gate_before: None,
+            wiring_group: None,
+            parallel_triggers: Vec::new(),
+            sense_mode: SenseModeChoice::FourWire,
+            mil6010b_override: None,
+        })
+        .collect()
+}
+
+/// Appends default `OHM-DCC` (1 Ω .. 19 kΩ, no short) test points to `points` if none are present.
+pub fn backfill_ohm_dcc_points(points: &mut Vec<EditableTestPoint>, is_datron: bool) {
+    if !points
+        .iter()
+        .any(|p| p.function.eq_ignore_ascii_case("OHM-DCC"))
+    {
+        points.extend(default_editable_points_for_ohm_dcc(is_datron));
+    }
 }
 
 /// Expands resistance zero-ohm (`0 Ω`) test points so every resistance function present in
@@ -6195,6 +6403,56 @@ pub fn apply_optimal_dmm_ranges_to_points(
     }
 }
 
+/// Builds the complete Fluke 5450A resistance-only verification table (`SHORT` + all 17 cardinal
+/// resistances `1 Ω .. 100 MΩ`, excluding 190 MΩ) with published accuracy specifications.
+pub fn default_editable_points_for_fluke5450a(
+    _interval: CalInterval,
+    two_wire: bool,
+) -> Vec<EditableTestPoint> {
+    let mut out = Vec::with_capacity(18);
+    for spec in &pandora_instruments::FLUKE_5450A_SPECS {
+        let is_high_r = spec.nominal_ohms >= 10.0e6;
+        let row_fn = if two_wire || spec.nominal_ohms >= 100.0e6 {
+            "OHM2W"
+        } else {
+            "OHM"
+        };
+        let pt = EditableTestPoint {
+            enabled: true,
+            function: row_fn.to_string(),
+            range_token: spec.label.to_string(),
+            value: spec.nominal_ohms,
+            unit: "OHM".to_string(),
+            freq_hz: 0.0,
+            range_lock_from: None,
+            custom_ref_uncert_ppm: None,
+            dmm_range_override: if spec.nominal_ohms <= 0.0 {
+                Some(10.0)
+            } else {
+                None
+            },
+            samples_override: None,
+            reject_override: None,
+            nplc_override: None,
+            aper_override: None,
+            soak_delay_secs: Some(if is_high_r { 10.0 } else { 4.0 }),
+            detector_override: PointDetectorChoice::Auto,
+            max_retries: 2,
+            gate_before: None,
+            wiring_group: None,
+            parallel_triggers: Vec::new(),
+            sense_mode: if row_fn == "OHM2W" {
+                SenseModeChoice::TwoWire
+            } else {
+                SenseModeChoice::FourWire
+            },
+            mil6010b_override: None,
+        };
+        out.push(pt);
+    }
+    out
+}
+
 pub fn default_editable_points_for_datron(
     model: pandora_instruments::DatronModel,
     interval: crate::datron_specs::DatronSpecInterval,
@@ -6320,6 +6578,7 @@ pub fn datron_5790a_acv_points() -> Vec<EditableTestPoint> {
                 wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
+                mil6010b_override: None,
             });
         }
     }
@@ -6435,6 +6694,7 @@ pub fn fluke_5790a_alternate_acv_points(
                 wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
+                mil6010b_override: None,
             });
         }
     }
@@ -6666,6 +6926,7 @@ pub fn fluke_5790a_granular_acv_points(
                 wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
+                mil6010b_override: None,
             });
         }
     }
@@ -6737,6 +6998,7 @@ pub fn fluke_5790a_granular_aci_points(is_datron: bool) -> Vec<EditableTestPoint
                 wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
+                mil6010b_override: None,
             });
         }
     }
@@ -7015,6 +7277,245 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
     let io_to = (config.effective_io_timeout_ms() as u64 / 1_000).max(5);
 
     if config.operation_mode == OperationMode::ArtifactAdjustment3458A {
+        if !matches!(
+            config.primary_dmm,
+            PrimaryReferenceDmm::Hp3458A | PrimaryReferenceDmm::Datron1281
+        ) {
+            let dmm_lbl = config.primary_dmm.label();
+            let g = &config.artifact_dmm;
+            let (unlock_cmd, zero_cmd, selfcal_cmd, dcv_cmd, ohm_cmd, dci_cmd, acv_cmd, save_cmd) =
+                match config.primary_dmm {
+                    PrimaryReferenceDmm::Datron1271 | PrimaryReferenceDmm::Fluke8508a => (
+                        "ENBCAL EXTNL[,<PASS>]".to_string(),
+                        "DCV 0.1,RESL7; CAL?".to_string(),
+                        "ENBCAL SELF[,<PASS>]; *CAL?".to_string(),
+                        format!("DCV 10,RESL7; CAL? {:.9E}", g.exact_dcv_ref),
+                        format!("OHMS 10E3,RESL7,FOUR_WR; CAL? {:.9E}", g.exact_ohm_ref),
+                        format!("DCI 0.01,RESL7; CAL? {:.9E}", g.exact_dci_ref),
+                        format!("ACV 10,RESL6; CAL? {:.9E}", g.exact_acv_ref),
+                        "EXITCAL; SELFCORR ON".to_string(),
+                    ),
+                    PrimaryReferenceDmm::Datron4950 => (
+                        "ENBCAL EXTNL[,<PASS>]".to_string(),
+                        "DCV 0.1; CAL?".to_string(),
+                        "SELFCORR ON".to_string(),
+                        format!("DCV 10; CAL? {:.9E}", g.exact_dcv_ref),
+                        format!("OHMS 10E3,FOUR_WR; CAL? {:.9E}", g.exact_ohm_ref),
+                        format!("DCI 0.01; CAL? {:.9E}", g.exact_dci_ref),
+                        format!("ACV 10; CAL? {:.9E}", g.exact_acv_ref),
+                        "EXITCAL".to_string(),
+                    ),
+                    PrimaryReferenceDmm::Keithley2002 | PrimaryReferenceDmm::Keithley2001 => (
+                        ":CAL:PROT:INIT (requires front-panel CAL switch)".to_string(),
+                        ":CAL:PROT:DC:STEP0 (4-Wire Low-Thermal Short)".to_string(),
+                        ":CAL:PROT:AC".to_string(),
+                        format!(":CAL:PROT:DC:STEP1 {:.9E}", g.exact_dcv_ref),
+                        format!(":CAL:PROT:DC:STEP4 {:.9E}", g.exact_ohm_ref),
+                        format!(":CAL:PROT:DC:STEP10 {:.9E}", g.exact_dci_ref),
+                        format!(":CAL:PROT:AC:STEP1 {:.9E}", g.exact_acv_ref),
+                        ":CAL:PROT:SAVE; :CAL:PROT:LOCK".to_string(),
+                    ),
+                    PrimaryReferenceDmm::Keithley2182 => (
+                        ":CAL:PROT:CODE '<CODE>'; :CAL:PROT:INIT".to_string(),
+                        ":CAL:PROT:DC:STEP0 (Ch1 Low-Thermal Short)".to_string(),
+                        "(Not applicable on 2182A)".to_string(),
+                        format!(":CAL:PROT:DC:STEP1 {:.9E}", g.exact_dcv_ref),
+                        "(N/A — Nanovoltmeter)".to_string(),
+                        "(N/A — Nanovoltmeter)".to_string(),
+                        "(N/A — Nanovoltmeter)".to_string(),
+                        ":CAL:PROT:SAVE; :CAL:PROT:LOCK".to_string(),
+                    ),
+                    PrimaryReferenceDmm::Keithley182 => (
+                        "Enable front-panel CAL switch (DDC mode)".to_string(),
+                        "C0X (Low-Thermal Short Zero)".to_string(),
+                        "(Not applicable on Keithley 182)".to_string(),
+                        format!("C1X {:.9E}", g.exact_dcv_ref),
+                        "(N/A — Sensitive Digital Voltmeter)".to_string(),
+                        "(N/A — Sensitive Digital Voltmeter)".to_string(),
+                        "(N/A — Sensitive Digital Voltmeter)".to_string(),
+                        "L0X (Store constants to NVM)".to_string(),
+                    ),
+                    PrimaryReferenceDmm::Hp34420a => (
+                        "CAL:SEC:STAT OFF,<CODE>".to_string(),
+                        "CONF:VOLT:DC 0.1; CAL:VAL 0; CAL?".to_string(),
+                        "(Not applicable on HP 34420A)".to_string(),
+                        format!("CONF:VOLT:DC 10; CAL:VAL {:.9E}; CAL?", g.exact_dcv_ref),
+                        format!("CONF:FRES 10E3; CAL:VAL {:.9E}; CAL?", g.exact_ohm_ref),
+                        "(N/A — Nanovolt / Micro-Ohm Meter)".to_string(),
+                        "(N/A — Nanovolt / Micro-Ohm Meter)".to_string(),
+                        "CAL:STR '<NOTE>'; CAL:SEC:STAT ON,<CODE>".to_string(),
+                    ),
+                    PrimaryReferenceDmm::SiglentSdm3065x => (
+                        "CAL:SEC:STAT OFF,<CODE>".to_string(),
+                        "CONF:VOLT:DC 0.2; CAL:VAL 0; CAL?".to_string(),
+                        "(Not applicable on SDM3065X)".to_string(),
+                        format!("CONF:VOLT:DC 10; CAL:VAL {:.9E}; CAL?", g.exact_dcv_ref),
+                        format!("CONF:FRES 10E3; CAL:VAL {:.9E}; CAL?", g.exact_ohm_ref),
+                        format!("CONF:CURR:DC 0.01; CAL:VAL {:.9E}; CAL?", g.exact_dci_ref),
+                        format!("CONF:VOLT:AC 10; CAL:VAL {:.9E}; CAL?", g.exact_acv_ref),
+                        "CAL:STR '<NOTE>'; CAL:SEC:STAT ON,<CODE>".to_string(),
+                    ),
+                    _ => unreachable!(),
+                };
+
+            steps.push(SimulatedAdjustmentStep {
+                step_number: next_no,
+                group: format!("{dmm_lbl} Pre-Check"),
+                title: format!("Identify {dmm_lbl}, Save Pre-Adjustment Backup & Unlock NVM"),
+                standard: "Pre-adjustment archive + security unlock".to_string(),
+                wiring: "No external standard required yet — confirm rear/front CAL switch if applicable.".to_string(),
+                soak_secs: 2.0,
+                timeout_secs: io_to.max(30),
+                calibrator_commands: Vec::new(),
+                meter_commands: vec!["*IDN?".to_string(), unlock_cmd],
+                nvm_write_effect: format!("READ-ONLY backup, then unlocks {dmm_lbl} calibration NVM"),
+            });
+            next_no += 1;
+
+            if g.run_self_cal
+                && matches!(
+                    config.primary_dmm,
+                    PrimaryReferenceDmm::Datron1271
+                        | PrimaryReferenceDmm::Fluke8508a
+                        | PrimaryReferenceDmm::Keithley2002
+                        | PrimaryReferenceDmm::Keithley2001
+                )
+            {
+                steps.push(SimulatedAdjustmentStep {
+                    step_number: next_no,
+                    group: "Internal Self-Cal".to_string(),
+                    title: format!("{dmm_lbl} Internal Self-Calibration"),
+                    standard: "Internal Reference (Open / Shorted per manual)".to_string(),
+                    wiring: "Disconnect external sources from input terminals.".to_string(),
+                    soak_secs: 10.0,
+                    timeout_secs: 600,
+                    calibrator_commands: Vec::new(),
+                    meter_commands: vec![selfcal_cmd],
+                    nvm_write_effect: format!(
+                        "WRITES {dmm_lbl} internal self-calibration constants"
+                    ),
+                });
+                next_no += 1;
+            }
+
+            if g.run_zero_front {
+                steps.push(SimulatedAdjustmentStep {
+                    step_number: next_no,
+                    group: "Zero Offset".to_string(),
+                    title: format!("{dmm_lbl} Front / Ch1 Zero Short Adjustment"),
+                    standard: "Low-Thermal Copper 4-Wire Shorting Plug".to_string(),
+                    wiring: "Connect 4-wire low-thermal short to Front / Ch1 input terminals."
+                        .to_string(),
+                    soak_secs: 20.0,
+                    timeout_secs: 180,
+                    calibrator_commands: Vec::new(),
+                    meter_commands: vec![zero_cmd],
+                    nvm_write_effect: format!("WRITES {dmm_lbl} zero offset constants to NVM"),
+                });
+                next_no += 1;
+            }
+
+            if g.run_dcv_gain {
+                steps.push(SimulatedAdjustmentStep {
+                    step_number: next_no,
+                    group: "DCV Standard".to_string(),
+                    title: format!("{dmm_lbl} DCV Gain Adjustment ({:.7} V)", g.exact_dcv_ref),
+                    standard: format!("Certified DCV Reference ({:.7} V)", g.exact_dcv_ref),
+                    wiring: "Connect certified DCV reference to Front / Ch1 INPUT HI & LO."
+                        .to_string(),
+                    soak_secs: 20.0,
+                    timeout_secs: 180,
+                    calibrator_commands: Vec::new(),
+                    meter_commands: vec![dcv_cmd],
+                    nvm_write_effect: format!("WRITES {dmm_lbl} DCV gain constant to NVM"),
+                });
+                next_no += 1;
+            }
+
+            let is_nvm = matches!(
+                config.primary_dmm,
+                PrimaryReferenceDmm::Keithley2182 | PrimaryReferenceDmm::Keithley182
+            );
+            if g.run_ohm_gain && !is_nvm {
+                steps.push(SimulatedAdjustmentStep {
+                    step_number: next_no,
+                    group: "OHM Standard".to_string(),
+                    title: format!(
+                        "{dmm_lbl} 4-Wire Resistance Gain ({:.4} Ω)",
+                        g.exact_ohm_ref
+                    ),
+                    standard: format!("Certified 4-Wire Resistor ({:.4} Ω)", g.exact_ohm_ref),
+                    wiring: "Connect certified 4-wire Kelvin resistance standard.".to_string(),
+                    soak_secs: 20.0,
+                    timeout_secs: 180,
+                    calibrator_commands: Vec::new(),
+                    meter_commands: vec![ohm_cmd],
+                    nvm_write_effect: format!("WRITES {dmm_lbl} resistance gain constant to NVM"),
+                });
+                next_no += 1;
+            }
+
+            let supports_current_ac =
+                !is_nvm && config.primary_dmm != PrimaryReferenceDmm::Hp34420a;
+            if g.run_dci_gain && supports_current_ac {
+                steps.push(SimulatedAdjustmentStep {
+                    step_number: next_no,
+                    group: "DCI Standard".to_string(),
+                    title: format!("{dmm_lbl} DC Current Gain ({:.6} A)", g.exact_dci_ref),
+                    standard: format!("Certified DC Current Source ({:.6} A)", g.exact_dci_ref),
+                    wiring: "Connect certified DC current source to AMPS / LO terminals."
+                        .to_string(),
+                    soak_secs: 15.0,
+                    timeout_secs: 180,
+                    calibrator_commands: Vec::new(),
+                    meter_commands: vec![dci_cmd],
+                    nvm_write_effect: format!("WRITES {dmm_lbl} DCI gain constant to NVM"),
+                });
+                next_no += 1;
+            }
+
+            if g.run_acv_gain && supports_current_ac {
+                steps.push(SimulatedAdjustmentStep {
+                    step_number: next_no,
+                    group: "ACV Standard".to_string(),
+                    title: format!(
+                        "{dmm_lbl} ACV Gain ({:.5} V @ {:.1} Hz)",
+                        g.exact_acv_ref, g.acv_freq_hz
+                    ),
+                    standard: format!(
+                        "Certified ACV Source ({:.5} V @ {:.1} Hz)",
+                        g.exact_acv_ref, g.acv_freq_hz
+                    ),
+                    wiring: "Connect certified AC voltage source to INPUT HI & LO.".to_string(),
+                    soak_secs: 15.0,
+                    timeout_secs: 180,
+                    calibrator_commands: Vec::new(),
+                    meter_commands: vec![acv_cmd],
+                    nvm_write_effect: format!("WRITES {dmm_lbl} ACV gain constant to NVM"),
+                });
+                next_no += 1;
+            }
+
+            if g.store_and_lock {
+                steps.push(SimulatedAdjustmentStep {
+                    step_number: next_no,
+                    group: "Commit & Lock".to_string(),
+                    title: format!("Commit {dmm_lbl} NVM Constants & Re-Lock Security"),
+                    standard: "None (disconnect external standards)".to_string(),
+                    wiring: "Safe to disconnect external standards after save completes."
+                        .to_string(),
+                    soak_secs: 2.0,
+                    timeout_secs: 30,
+                    calibrator_commands: Vec::new(),
+                    meter_commands: vec![save_cmd],
+                    nvm_write_effect: format!(
+                        "COMMITS {dmm_lbl} calibration constants to NVM and re-locks"
+                    ),
+                });
+            }
+            return steps;
+        }
+
         if config.primary_dmm == PrimaryReferenceDmm::Datron1281 {
             let d = &config.artifact_datron1281;
             let pass_tok = if d.passnumber.trim().is_empty() {
@@ -8015,6 +8516,7 @@ mod tests {
             wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
+            mil6010b_override: None,
         }];
 
         let path = std::env::temp_dir().join("cal5700_test_editable_points_v066.csv");
@@ -8218,6 +8720,7 @@ mod tests {
             wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
+            mil6010b_override: None,
         }];
         backfill_missing_custom_point_functions(
             &mut partial,
@@ -9028,7 +9531,8 @@ mod tests {
     #[test]
     fn primary_dmm_direct_envelope_reflects_active_meter_capabilities() {
         use pandora_instruments::CalFunction;
-        // Datron 1281 supports 1000 V RMS ACV up to 2e7 V*Hz (20 kHz), but only 1 A direct current
+        // Datron 1281 supports 1000 V RMS ACV up to 2e7 V*Hz (20 kHz) and 199% nominal
+        // over-range on the 1 A DCI/ACI range (up to 1.99 A direct).
         assert!(PrimaryReferenceDmm::Datron1281.supports_direct_point(
             CalFunction::AcVolts,
             1000.0,
@@ -9039,7 +9543,22 @@ mod tests {
             1000.0,
             Some(50_000.0)
         ));
+        assert!(PrimaryReferenceDmm::Datron1281.supports_direct_point(
+            CalFunction::DcCurrent,
+            1.9,
+            None
+        ));
+        assert!(PrimaryReferenceDmm::Datron1281.supports_direct_point(
+            CalFunction::AcCurrent,
+            1.9,
+            Some(1_000.0)
+        ));
         assert!(!PrimaryReferenceDmm::Datron1281.supports_direct_point(
+            CalFunction::DcCurrent,
+            2.1,
+            None
+        ));
+        assert!(!PrimaryReferenceDmm::Hp3458A.supports_direct_point(
             CalFunction::DcCurrent,
             1.9,
             None
@@ -9109,10 +9628,51 @@ mod tests {
             .any(|s| s.meter_commands.iter().any(|c| c == "EXITCAL")));
         assert!(steps.iter().all(|s| !s.group.contains("3458A")));
 
-        // Unsupported DMM produces a clear non-3458A informational preview
-        cfg.primary_dmm = PrimaryReferenceDmm::Fluke8508a;
-        let unsupported = simulate_adjustment_plan(&cfg);
-        assert_eq!(unsupported.len(), 1);
-        assert!(unsupported[0].title.contains("Fluke 8508A"));
+        // All other supported Reference DMMs generate full instrument-specific multi-step plans
+        for dmm in PrimaryReferenceDmm::ALL {
+            if matches!(
+                dmm,
+                PrimaryReferenceDmm::Hp3458A | PrimaryReferenceDmm::Datron1281
+            ) {
+                continue;
+            }
+            cfg.primary_dmm = dmm;
+            let plan = simulate_adjustment_plan(&cfg);
+            assert!(
+                plan.len() >= 3,
+                "Expected multi-step adjustment plan for {}",
+                dmm.label()
+            );
+            assert!(plan[0].title.contains(dmm.label()));
+            assert!(plan.iter().all(|s| !s.group.contains("3458A")));
+        }
+    }
+
+    #[test]
+    fn ohm_dcc_default_points_cover_1_ohm_to_19_kohm_without_short() {
+        let fluke_pts = default_editable_points_for_ohm_dcc(false);
+        assert_eq!(fluke_pts.len(), 10);
+        assert_eq!(fluke_pts.first().unwrap().value, 1.0);
+        assert_eq!(fluke_pts.last().unwrap().value, 19_000.0);
+        for p in &fluke_pts {
+            assert_eq!(p.function, "OHM-DCC");
+            assert_eq!(p.unit, "OHM");
+            assert!(p.value >= 1.0 && p.value <= 19_000.0);
+            assert_eq!(p.detector_override, PointDetectorChoice::Mil6010bDcc);
+            assert_eq!(p.sense_mode, SenseModeChoice::FourWire);
+        }
+
+        let datron_pts = default_editable_points_for_ohm_dcc(true);
+        assert_eq!(datron_pts.len(), 4);
+        assert_eq!(datron_pts[0].range_token, "R2");
+        assert_eq!(datron_pts[0].value, 10.0);
+        assert_eq!(datron_pts[3].range_token, "R5");
+        assert_eq!(datron_pts[3].value, 10_000.0);
+
+        let mut combined = Vec::new();
+        backfill_ohm_dcc_points(&mut combined, false);
+        assert_eq!(combined.len(), 10);
+        backfill_ohm_dcc_points(&mut combined, false);
+        assert_eq!(combined.len(), 10, "backfill must be idempotent");
     }
 }

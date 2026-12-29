@@ -1,9 +1,10 @@
 //! Dedicated Measurements International Model 6010B Direct Current Comparator (DCC)
 //! Resistance Bridge Workspace Tab (`WorkspaceTab::DccBridge`).
 
-use crate::app::{Cal5700App, EndpointFormState};
+use crate::app::{Cal5700App, EndpointFormState, WorkspaceTab};
+use crate::formatting::format_compact_decimal;
 use crate::theme::{card_frame, draw_pill, Palette};
-use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
+use eframe::egui::{self, Color32, RichText};
 use pandora_core::EngineCommand;
 
 pub struct DccBridgePanel;
@@ -43,11 +44,19 @@ impl DccBridgePanel {
         );
         ui.add_space(10.0);
 
-        // Two-column top layout: Connection & Bridge Setup
+        // Two-column top layout: Connection & Bridge Setup (equalized card heights)
+        let dcc_pair_h_id = egui::Id::new("dcc_bridge_top_pair_h");
+        let prev_dcc_pair_h: f32 = ui
+            .ctx()
+            .data(|d| d.get_temp::<f32>(dcc_pair_h_id))
+            .unwrap_or(0.0);
+        let mut dcc_left_h = 0.0_f32;
+        let mut dcc_right_h = 0.0_f32;
         ui.columns(2, |cols| {
             // Card 1: MIL 6010B Endpoint & Quick Bus Actions
             card_frame(pal).show(&mut cols[0], |ui| {
                 ui.set_width(ui.available_width());
+                let inner = ui.vertical(|ui| {
                 ui.label(
                     RichText::new("1. MIL 6010B Connection (Default GPIB PAD 15)")
                         .size(14.5)
@@ -221,11 +230,17 @@ impl DccBridgePanel {
                     ui.add_space(2.0);
                     ui.label(RichText::new(msg).size(11.8).color(pal.text_muted));
                 }
+                });
+                dcc_left_h = inner.response.rect.height();
+                if prev_dcc_pair_h > dcc_left_h {
+                    ui.allocate_space(egui::vec2(0.0, prev_dcc_pair_h - dcc_left_h));
+                }
             });
 
             // Card 2: Bridge Measurement Parameters
             card_frame(pal).show(&mut cols[1], |ui| {
                 ui.set_width(ui.available_width());
+                let inner = ui.vertical(|ui| {
                 ui.label(
                     RichText::new("2. Bridge Measurement Parameters")
                         .size(14.5)
@@ -244,6 +259,16 @@ impl DccBridgePanel {
                                 .range(1e-4..=1e9)
                                 .fixed_decimals(6)
                                 .suffix(" Ω"),
+                        );
+                        ui.end_row();
+
+                        ui.label("Rs Uncertainty (Optional):");
+                        ui.add(
+                            egui::DragValue::new(&mut cfg.rs_uncert_ppm)
+                                .speed(0.01)
+                                .range(0.0..=1000.0)
+                                .fixed_decimals(3)
+                                .suffix(" ppm"),
                         );
                         ui.end_row();
 
@@ -278,26 +303,28 @@ impl DccBridgePanel {
                         );
                         ui.end_row();
 
-                        ui.label("Measurement / Stats Count (M / J):");
+                        ui.label("Measurement / Samples (M) & Stats (J):");
                         ui.horizontal(|ui| {
-                            ui.add(
-                                egui::DragValue::new(&mut cfg.meas_count)
-                                    .range(1..=100_000)
-                                    .prefix("M="),
-                            );
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut cfg.meas_count)
+                                        .range(1..=100_000)
+                                        .prefix("M="),
+                                )
+                                .on_hover_text(
+                                    "Measurement count M (same as number of samples to acquire from the MIL 6010B).",
+                                )
+                                .changed()
+                            {
+                                app.mil6010b_target_samples = cfg.meas_count as usize;
+                            }
                             ui.add(
                                 egui::DragValue::new(&mut cfg.stat_count)
                                     .range(1..=100_000)
                                     .prefix("J="),
-                            );
+                            )
+                            .on_hover_text("Statistics batch count J");
                         });
-                        ui.end_row();
-
-                        ui.label("Samples to Acquire:");
-                        ui.add(
-                            egui::DragValue::new(&mut app.mil6010b_target_samples)
-                                .range(1..=10_000),
-                        );
                         ui.end_row();
                     });
 
@@ -306,28 +333,66 @@ impl DccBridgePanel {
                     &mut cfg.output_is_ratio,
                     "Bridge outputs Rx / Rs Ratio (uncheck for direct Rx Ω output)",
                 );
+                let ratio_val = cfg.ratio_rx_over_rs();
+                let validation_err = cfg.validate().err().map(|e| e.to_string());
+                let (u_ppm, u_ohms) = pandora_instruments::compute_measurand_uncertainty(
+                    ratio_val,
+                    cfg.rx_nominal_ohms,
+                    cfg.rs_uncert_ppm,
+                );
+                ui.add_space(4.0);
+                if let Some(ref err_msg) = validation_err {
+                    ui.label(
+                        RichText::new(format!("⚠ {err_msg}"))
+                            .size(12.0)
+                            .strong()
+                            .color(pal.bad),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(format!(
+                            "Ratio Rx/Rs = {} (max 1:14)  •  Est. u(Rx) = ±{} ppm (±{} Ω)",
+                            format_compact_decimal(ratio_val, 6),
+                            format_compact_decimal(u_ppm, 3),
+                            format_compact_decimal(u_ohms, 9)
+                        ))
+                        .size(12.0)
+                        .color(pal.good),
+                    );
+                }
                 ui.add_space(8.0);
 
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let start_btn = egui::Button::new(
                         RichText::new("Start DCC Bridge Run")
                             .strong()
                             .color(Color32::WHITE),
                     )
-                    .fill(pal.accent)
+                    .fill(if validation_err.is_some() {
+                        pal.card_alt_bg
+                    } else {
+                        pal.accent
+                    })
                     .min_size(egui::vec2(170.0, 34.0));
                     if ui.add_enabled(!app.mil6010b_running, start_btn).clicked() {
-                        let ep = app.mil6010b_ep_form.to_endpoint();
-                        app.config.mil6010b_endpoint = Some(ep.clone());
-                        app.mil6010b_samples.clear();
-                        app.mil6010b_running = true;
-                        app.mil6010b_last_status =
-                            Some("Starting MIL 6010B measurement batch...".to_string());
-                        let _ = app.channels.cmd_tx.send(EngineCommand::StartMil6010bRun {
-                            endpoint: ep,
-                            bridge_config: app.config.mil6010b_config.clone(),
-                            target_samples: app.mil6010b_target_samples,
-                        });
+                        if let Err(err) = app.config.mil6010b_config.validate() {
+                            let msg = format!("Cannot start MIL 6010B run — {err}");
+                            app.mil6010b_last_status = Some(msg);
+                        } else {
+                            let ep = app.mil6010b_ep_form.to_endpoint();
+                            app.config.mil6010b_endpoint = Some(ep.clone());
+                            app.mil6010b_samples.clear();
+                            app.mil6010b_running = true;
+                            app.active_meter_bezel_mil6010b = true;
+                            app.active_meter_bezel_5790a = false;
+                            app.mil6010b_last_status =
+                                Some("Starting MIL 6010B measurement batch...".to_string());
+                            let _ = app.channels.cmd_tx.send(EngineCommand::StartMil6010bRun {
+                                endpoint: ep,
+                                bridge_config: app.config.mil6010b_config.clone(),
+                                target_samples: app.config.mil6010b_config.meas_count as usize,
+                            });
+                        }
                     }
                     let stop_btn = egui::Button::new(
                         RichText::new("Stop & Standby")
@@ -339,116 +404,36 @@ impl DccBridgePanel {
                     if ui.add_enabled(app.mil6010b_running, stop_btn).clicked() {
                         let _ = app.channels.cmd_tx.send(EngineCommand::EmergencyStandby);
                     }
+                    if ui
+                        .button("Open Results & Plots ->")
+                        .on_hover_text(
+                            "Bridge samples and completed points are automatically streamed into Results & Plots.",
+                        )
+                        .clicked()
+                    {
+                        app.active_workspace = WorkspaceTab::GraphAndResults;
+                    }
                 });
+                });
+                dcc_right_h = inner.response.rect.height();
+                if prev_dcc_pair_h > dcc_right_h {
+                    ui.allocate_space(egui::vec2(0.0, prev_dcc_pair_h - dcc_right_h));
+                }
             });
         });
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(dcc_pair_h_id, dcc_left_h.max(dcc_right_h)));
 
         ui.add_space(10.0);
 
-        // Live VFD-Style Readout & Rolling Statistics Card
-        Frame::NONE
-            .fill(if pal.is_dark {
-                Color32::from_rgb(12, 18, 28)
-            } else {
-                Color32::from_rgb(241, 245, 249)
-            })
-            .stroke(Stroke::new(1.2_f32, pal.border_strong))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(14, 12))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let st = &app.mil6010b_state;
-                ui.columns(2, |cols| {
-                    // Left: Primary Reading
-                    if let Some(ref rdg) = st.latest_reading {
-                        cols[0].label(
-                            RichText::new(format!("{:.8} Ω", rdg.rx_ohms))
-                                .size(28.0)
-                                .monospace()
-                                .strong()
-                                .color(pal.good),
-                        );
-                        cols[0].label(
-                            RichText::new(format!(
-                                "Ratio Rx/Rs: {:.9}   •   Dev: {:+.3} ppm   •   Sample #{}/{}",
-                                rdg.ratio,
-                                rdg.deviation_ppm,
-                                rdg.sample_index,
-                                app.mil6010b_target_samples
-                            ))
-                            .size(12.5)
-                            .monospace()
-                            .color(pal.text_secondary),
-                        );
-                    } else {
-                        cols[0].label(
-                            RichText::new("— . — — — — — —  Ω")
-                                .size(26.0)
-                                .monospace()
-                                .color(pal.text_muted),
-                        );
-                        cols[0].label(
-                            RichText::new("No MIL 6010B samples acquired yet")
-                                .size(12.0)
-                                .color(pal.text_muted),
-                        );
-                    }
-
-                    // Right: Rolling Statistics
-                    egui::Grid::new("mil6010b_stats_grid")
-                        .num_columns(3)
-                        .spacing([14.0, 4.0])
-                        .show(&mut cols[1], |ui| {
-                            let fmt_opt = |v: Option<f64>, dec: usize, unit: &str| match v {
-                                Some(x) => format!("{x:.dec$} {unit}"),
-                                None => "—".to_string(),
-                            };
-                            ui.label(RichText::new("MEAN").size(11.5).color(pal.text_muted));
-                            ui.label(
-                                RichText::new(fmt_opt(st.rolling_mean_ohms, 8, "Ω")).monospace(),
-                            );
-                            ui.label(
-                                RichText::new(fmt_opt(st.rolling_mean_ppm, 3, "ppm")).monospace(),
-                            );
-                            ui.end_row();
-
-                            ui.label(RichText::new("MEDIAN").size(11.5).color(pal.text_muted));
-                            ui.label(
-                                RichText::new(fmt_opt(st.rolling_median_ohms, 8, "Ω")).monospace(),
-                            );
-                            ui.label("");
-                            ui.end_row();
-
-                            ui.label(RichText::new("STDDEV").size(11.5).color(pal.text_muted));
-                            ui.label(
-                                RichText::new(fmt_opt(st.rolling_stdev_ohms, 9, "Ω")).monospace(),
-                            );
-                            ui.label(
-                                RichText::new(fmt_opt(st.rolling_stdev_ppm, 3, "ppm")).monospace(),
-                            );
-                            ui.end_row();
-
-                            ui.label(RichText::new("MIN / MAX").size(11.5).color(pal.text_muted));
-                            ui.label(
-                                RichText::new(fmt_opt(st.rolling_min_ohms, 8, "Ω")).monospace(),
-                            );
-                            ui.label(
-                                RichText::new(fmt_opt(st.rolling_max_ohms, 8, "Ω")).monospace(),
-                            );
-                            ui.end_row();
-                        });
-                });
-            });
-
-        ui.add_space(10.0);
-
-        // Sample Table & CSV Export
+        // Sample Table & CSV Export (live readout & statistics are in the top-right 6010B status tab;
+        // samples also stream directly into Results & Plots)
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "Acquired DCC Bridge Samples ({})",
+                        "Acquired DCC Bridge Samples ({}) — Also Streamed to Results & Plots",
                         app.mil6010b_samples.len()
                     ))
                     .size(14.0)
@@ -469,17 +454,19 @@ impl DccBridgePanel {
                             .join(format!("mil6010b_dcc_{ts}.csv"));
                         let _ = std::fs::create_dir_all(&app.config.output_dir);
                         let mut csv = String::from(
-                            "sample_index,timestamp_utc,raw_reply,ratio_rx_rs,rx_ohms,deviation_ppm\n",
+                            "sample_index,timestamp_utc,raw_reply,ratio_rx_rs,rx_ohms,deviation_ppm,uncertainty_ppm,uncertainty_ohms\n",
                         );
                         for s in &app.mil6010b_samples {
                             csv.push_str(&format!(
-                                "{},{},\"{}\",{:.10},{:.10},{:.4}\n",
+                                "{},{},\"{}\",{:.10},{:.10},{:.4},{:.4},{:.10}\n",
                                 s.sample_index,
                                 s.timestamp.to_rfc3339(),
                                 s.raw_reply,
                                 s.ratio,
                                 s.rx_ohms,
-                                s.deviation_ppm
+                                s.deviation_ppm,
+                                s.uncertainty_ppm,
+                                s.uncertainty_ohms
                             ));
                         }
                         match std::fs::write(&out_path, csv) {
@@ -505,11 +492,11 @@ impl DccBridgePanel {
             });
             ui.add_space(6.0);
             egui::ScrollArea::vertical()
-                .max_height(260.0)
+                .max_height(320.0)
                 .show(ui, |ui| {
                     egui::Grid::new("mil6010b_samples_table")
                         .striped(true)
-                        .num_columns(5)
+                        .num_columns(6)
                         .spacing([16.0, 4.0])
                         .show(ui, |ui| {
                             ui.label(RichText::new("#").strong());
@@ -517,6 +504,7 @@ impl DccBridgePanel {
                             ui.label(RichText::new("Ratio (Rx/Rs)").strong());
                             ui.label(RichText::new("Rx (Ω)").strong());
                             ui.label(RichText::new("Dev (ppm)").strong());
+                            ui.label(RichText::new("u(Rx)").strong());
                             ui.end_row();
                             for s in app.mil6010b_samples.iter().rev().take(200) {
                                 ui.label(RichText::new(s.sample_index.to_string()).monospace());
@@ -524,10 +512,26 @@ impl DccBridgePanel {
                                     RichText::new(s.timestamp.format("%H:%M:%S").to_string())
                                         .monospace(),
                                 );
-                                ui.label(RichText::new(format!("{:.9}", s.ratio)).monospace());
-                                ui.label(RichText::new(format!("{:.8}", s.rx_ohms)).monospace());
                                 ui.label(
-                                    RichText::new(format!("{:+.3}", s.deviation_ppm)).monospace(),
+                                    RichText::new(format_compact_decimal(s.ratio, 9)).monospace(),
+                                );
+                                ui.label(
+                                    RichText::new(format_compact_decimal(s.rx_ohms, 8)).monospace(),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}{}",
+                                        if s.deviation_ppm >= 0.0 { "+" } else { "" },
+                                        format_compact_decimal(s.deviation_ppm, 3)
+                                    ))
+                                    .monospace(),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "±{} ppm",
+                                        format_compact_decimal(s.uncertainty_ppm, 3)
+                                    ))
+                                    .monospace(),
                                 );
                                 ui.end_row();
                             }

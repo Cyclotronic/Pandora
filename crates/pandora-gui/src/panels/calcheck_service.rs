@@ -2772,7 +2772,9 @@ impl LinearitySweepPanel {
                     );
                 }
 
-                if self.sweep.ref_meter == LinearityRefMeter::Hp3458A {
+                if self.sweep.ref_meter == LinearityRefMeter::Hp3458A
+                    && config.primary_dmm == pandora_core::PrimaryReferenceDmm::Hp3458A
+                {
                     ui.separator();
                     ui.label("Pre-ACAL:");
                     crate::theme::combo_box("lin_pre_acal")
@@ -2787,18 +2789,19 @@ impl LinearitySweepPanel {
                                 ui.selectable_value(&mut self.sweep.pre_acal, mode, mode.label());
                             }
                         });
+                }
 
-                    let aux_en = self.sweep.aux_meters.iter().filter(|m| m.enabled).count();
-                    let fleet_lbl = format!("Meters ({} active) v", 1 + aux_en);
-                    if ui
-                        .selectable_label(self.show_aux_meters_drawer, fleet_lbl)
-                        .on_hover_text(
-                            "Configure up to 8 HP 3458A DMMs in parallel (1 Primary + up to 7 Auxiliary meters)",
-                        )
-                        .clicked()
-                    {
-                        self.show_aux_meters_drawer = !self.show_aux_meters_drawer;
-                    }
+                ui.separator();
+                let aux_en = self.sweep.aux_meters.iter().filter(|m| m.enabled).count();
+                let fleet_lbl = format!("Instruments ({} active) v", 1 + aux_en);
+                if ui
+                    .selectable_label(self.show_aux_meters_drawer, fleet_lbl)
+                    .on_hover_text(
+                        "Configure up to 8 instruments in parallel (1 Primary Reference + up to 7 Auxiliary DMMs of any supported model)",
+                    )
+                    .clicked()
+                {
+                    self.show_aux_meters_drawer = !self.show_aux_meters_drawer;
                 }
             });
 
@@ -3278,9 +3281,14 @@ impl LinearitySweepPanel {
                     self.aux_forms.push(EndpointFormState::from_endpoint(ep));
                 }
                 ui.horizontal_wrapped(|ui| {
+                    let primary_lbl = if self.sweep.ref_meter == LinearityRefMeter::Fluke5790A {
+                        "Fluke 5790A"
+                    } else {
+                        config.primary_dmm.short_label()
+                    };
                     ui.label(
                         RichText::new(format!(
-                            "Parallel Multi-Meter Fleet: Primary 3458A [{}] + up to 7 Auxiliary 3458As",
+                            "Parallel Multi-Instrument Fleet: Primary {primary_lbl} [{}] + up to 7 Auxiliary Instruments",
                             config.meter_endpoint.bus_summary()
                         ))
                         .size(12.2)
@@ -3288,17 +3296,19 @@ impl LinearitySweepPanel {
                         .color(pal.text_secondary),
                     );
                     if self.sweep.aux_meters.len() < 7
-                        && ui.small_button("+ Add Auxiliary 3458A").clicked()
+                        && ui.small_button("+ Add Auxiliary Instrument").clicked()
                     {
                         let idx = self.sweep.aux_meters.len() + 2;
                         let mut form = EndpointFormState::from_endpoint(&config.meter_endpoint);
                         form.prologix_pad = (21 + idx as u8).min(30);
                         form.vxi11_pad = (21 + idx as u8).min(30);
                         let ep = form.to_endpoint();
+                        let default_kind = config.primary_dmm;
                         self.aux_forms.push(form);
                         self.sweep.aux_meters.push(LinearityAuxMeter {
                             enabled: true,
-                            label: format!("3458A #{idx}"),
+                            label: format!("{} #{idx}", default_kind.short_label()),
+                            meter_kind: default_kind,
                             endpoint: ep,
                             nplc: self.sweep.nplc,
                             range_override: None,
@@ -3314,6 +3324,14 @@ impl LinearitySweepPanel {
                     ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut m.enabled, "");
                         ui.add(egui::TextEdit::singleline(&mut m.label).desired_width(95.0));
+                        crate::theme::combo_box(format!("aux_m_kind_{i}"))
+                            .selected_text(m.meter_kind.short_label())
+                            .width(120.0)
+                            .show_ui(ui, |ui| {
+                                for k in pandora_core::PrimaryReferenceDmm::ALL {
+                                    ui.selectable_value(&mut m.meter_kind, k, k.short_label());
+                                }
+                            });
                         let cur_b = f.backend_idx.min(4);
                         crate::theme::combo_box(format!("aux_m_bk_{i}"))
                             .selected_text(b_names[cur_b])

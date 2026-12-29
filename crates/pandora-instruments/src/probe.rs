@@ -19,6 +19,7 @@ use std::time::Duration;
 #[serde(rename_all = "snake_case")]
 pub enum InstrumentProbeKind {
     Fluke57xx,
+    Fluke5450A,
     Datron4708,
     Hp3458A,
     Hp34420a,
@@ -39,6 +40,7 @@ impl InstrumentProbeKind {
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Fluke57xx => "Fluke 5700A / 5720A / 5730A",
+            Self::Fluke5450A => "Fluke 5450A Resistance Calibrator",
             Self::Datron4708 => "Datron 4708 / 4808",
             Self::Hp3458A => "HP / Agilent / Keysight 3458A",
             Self::Hp34420a => "HP / Agilent / Keysight 34420A",
@@ -63,6 +65,13 @@ impl InstrumentProbeKind {
                 id_query: "*IDN?",
                 supports_serial: true,
                 supports_cal_date: true,
+                supports_display_text: false,
+                max_display_chars: 0,
+            },
+            Self::Fluke5450A => InstrumentProbeCapabilities {
+                id_query: "STAT;",
+                supports_serial: false,
+                supports_cal_date: false,
                 supports_display_text: false,
                 max_display_chars: 0,
             },
@@ -581,6 +590,36 @@ pub fn validate_instrument_endpoint(
                 }
             }
         }
+        InstrumentProbeKind::Fluke5450A => match session.query("STAT;", t) {
+            Ok(raw) => {
+                out.raw_id = raw.trim().to_string();
+                match crate::fluke5450a::Fluke5450aStatus::parse(&raw) {
+                    Ok(st) => {
+                        out.ok = true;
+                        let pers = if st.personality.is_empty() {
+                            "5450A"
+                        } else {
+                            st.personality.as_str()
+                        };
+                        out.model = Some(format!("Fluke 5450A ({pers})"));
+                        out.firmware = Some(format!(
+                            "CalSwitch={} 2WComp={} ExtGuard={}",
+                            st.cal_switch.label(),
+                            if st.two_wire_comp { "ON" } else { "OFF" },
+                            if st.ext_guard { "ON" } else { "OFF" }
+                        ));
+                    }
+                    Err(e) => {
+                        out.error = Some(format!("Fluke 5450A STAT; parse failed: {e}"));
+                        return out;
+                    }
+                }
+            }
+            Err(e) => {
+                out.error = Some(format!("Fluke 5450A STAT; query failed: {e}"));
+                return out;
+            }
+        },
         InstrumentProbeKind::Datron4708 => {
             let is_sim = matches!(endpoint, EndpointConfig::Simulated { .. });
             let _ = session.clear();

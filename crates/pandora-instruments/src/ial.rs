@@ -655,6 +655,22 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             protection_envelope: InputProtectionEnvelope::default(),
             default_gpib_pad: Some(16),
         },
+        InstrumentDriverMeta {
+            driver_id: "fluke_5450a".into(),
+            manufacturer: "Fluke".into(),
+            model: "5450A".into(),
+            family: InstrumentFamily::Calibrator,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![Resistance4W, Resistance2W],
+            terminals: standard_calibrator_terminals(),
+            spec_intervals: vec![
+                DriverSpecInterval::new("90d", "90 Days"),
+                DriverSpecInterval::new("6m", "6 Months"),
+                DriverSpecInterval::new("1y", "1 Year"),
+            ],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: Some(14),
+        },
         // Reference Multimeters & AC Standards
         InstrumentDriverMeta {
             driver_id: "hp_3458a".into(),

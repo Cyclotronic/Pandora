@@ -26,6 +26,7 @@ fn family_to_pps_code(family: CalibratorFamily) -> &'static str {
         CalibratorFamily::Fluke5700Aep => "fluke_5700aep",
         CalibratorFamily::Fluke5720A => "fluke_5720a",
         CalibratorFamily::Fluke5730A => "fluke_5730a",
+        CalibratorFamily::Fluke5450A => "fluke_5450a",
         CalibratorFamily::Datron4808 => "datron_4808",
         CalibratorFamily::Datron4708 => "datron_4708",
     }
@@ -43,6 +44,7 @@ fn parse_family_code(raw: &str) -> Result<Option<CalibratorFamily>, String> {
             Ok(Some(CalibratorFamily::Fluke5720A))
         }
         "fluke_5730a" | "fluke5730a" | "5730a" => Ok(Some(CalibratorFamily::Fluke5730A)),
+        "fluke_5450a" | "fluke5450a" | "5450a" => Ok(Some(CalibratorFamily::Fluke5450A)),
         "datron_4808" | "datron4808" | "4808" => Ok(Some(CalibratorFamily::Datron4808)),
         "datron_4708" | "datron4708" | "4708" => Ok(Some(CalibratorFamily::Datron4708)),
         other => Err(format!("Unknown calibrator family `{other}`")),
@@ -191,7 +193,7 @@ fn tokenize_step_fields(rest: &str) -> Result<Vec<String>, String> {
 
 fn infer_unit_for_func(func: &str) -> &'static str {
     match func.trim().to_ascii_uppercase().as_str() {
-        "OHM" | "OHMF" | "OHM2W" | "RES4W" | "RES2W" => "OHM",
+        "OHM" | "OHMF" | "OHM2W" | "OHM-DCC" | "OHMDCC" | "RES4W" | "RES2W" => "OHM",
         "DCI" | "ACI" => "A",
         _ => "V",
     }
@@ -342,6 +344,7 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
             wiring_group: None,
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
+            mil6010b_override: None,
         });
     }
 
@@ -495,6 +498,7 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
         wiring_group: None,
         parallel_triggers,
         sense_mode,
+        mil6010b_override: None,
     })
 }
 
@@ -1081,6 +1085,7 @@ mod tests {
                 wiring_group: None,
                 parallel_triggers: vec!["3458A".to_string(), "5790A".to_string()],
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
+                mil6010b_override: None,
             },
             EditableTestPoint {
                 enabled: false,
@@ -1103,6 +1108,7 @@ mod tests {
                 wiring_group: None,
                 parallel_triggers: Vec::new(),
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
+                mil6010b_override: None,
             },
         ];
 

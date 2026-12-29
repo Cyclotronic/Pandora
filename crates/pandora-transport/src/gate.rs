@@ -234,6 +234,8 @@ pub fn is_emergency_safe_command(cmd: &str) -> bool {
     }
     let uc = trimmed.to_ascii_uppercase();
     uc == "STBY"
+        || uc == "OPEN"
+        || uc == "OPEN;"
         || uc == "O0="
         || uc == "O0"
         || is_smu_emergency_off(&uc)
@@ -251,6 +253,9 @@ fn check_single_subcommand(
     mode: WriteGateMode,
 ) -> Result<(), TransportError> {
     let trimmed_sub = sub.trim();
+    if mode == WriteGateMode::BridgeMeasurement {
+        return check_bridge_measurement_command(trimmed_sub, full_cmd, mode);
+    }
     if is_datron_r2d2_candidate(trimmed_sub) {
         return check_datron_r2d2_command(trimmed_sub, full_cmd, mode);
     }
@@ -342,9 +347,10 @@ fn check_single_subcommand(
         });
     }
 
-    // Pure `STBY` (with no other tokens), SMU emergency output-off commands, and dialect-specific
+    // Pure `STBY` / `OPEN` (with no other tokens), SMU emergency output-off commands, and dialect-specific
     // safe reset commands are always permitted as emergency safe-state actions in every gate mode.
-    if uc == "STBY" || is_smu_emergency_off(&uc) || is_emergency_reset_command(&uc) {
+    if uc == "STBY" || uc == "OPEN" || is_smu_emergency_off(&uc) || is_emergency_reset_command(&uc)
+    {
         return Ok(());
     }
 
@@ -372,6 +378,7 @@ fn check_single_subcommand(
                 "*OPC?",
                 "*WAI",
                 "*TST?",
+                "CNFTST?",
                 "ISR?",
                 "RCOMP?",
                 "ISCR0?",
@@ -495,7 +502,8 @@ fn check_single_subcommand(
                 || is_safe_hp34420a_readonly(&uc)
                 || is_safe_keithley182_readonly(&uc)
                 || is_safe_keithley2182_readonly(&uc)
-                || is_safe_mil6010b_readonly(&uc);
+                || is_safe_mil6010b_readonly(&uc)
+                || is_safe_fluke5450a_readonly(&uc);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -596,6 +604,7 @@ fn check_single_subcommand(
                 "*OPC?",
                 "*WAI",
                 "*TST?",
+                "CNFTST?",
                 "ISR?",
                 "RCOMP?",
                 "ISCR0?",
@@ -724,7 +733,9 @@ fn check_single_subcommand(
                 || is_safe_keithley2182_readonly(&uc)
                 || is_safe_keithley2182_config(&uc, base)
                 || is_safe_mil6010b_readonly(&uc)
-                || is_safe_mil6010b_config(&uc);
+                || is_safe_mil6010b_config(&uc)
+                || is_safe_fluke5450a_readonly(&uc)
+                || is_safe_fluke5450a_output(&uc, &tokens);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -832,6 +843,7 @@ fn check_single_subcommand(
                 "*OPC?",
                 "*WAI",
                 "*TST?",
+                "CNFTST?",
                 "ISR?",
                 "RCOMP?",
                 "ISCR0?",
@@ -960,7 +972,9 @@ fn check_single_subcommand(
                 || is_safe_keithley2182_readonly(&uc)
                 || is_safe_keithley2182_config(&uc, base)
                 || is_safe_mil6010b_readonly(&uc)
-                || is_safe_mil6010b_config(&uc);
+                || is_safe_mil6010b_config(&uc)
+                || is_safe_fluke5450a_readonly(&uc)
+                || is_safe_fluke5450a_output(&uc, &tokens);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -1043,6 +1057,7 @@ fn check_single_subcommand(
                 "*IDN?",
                 "*OPT?",
                 "*TST?",
+                "CNFTST?",
                 "*STB?",
                 "*OPC?",
                 "*ESR?",
@@ -1188,6 +1203,7 @@ fn check_single_subcommand(
                 "*OPC?",
                 "*WAI",
                 "*TST?",
+                "CNFTST?",
                 "ISR?",
                 "RCOMP?",
                 "ISCR0?",
@@ -1300,7 +1316,10 @@ fn check_single_subcommand(
                 || is_keithley182_cal_unlocked(&uc)
                 || is_safe_keithley2182_readonly(&uc)
                 || is_safe_keithley2182_config(&uc, base)
-                || is_keithley2182_cal_unlocked(&uc, base);
+                || is_keithley2182_cal_unlocked(&uc, base)
+                || is_safe_fluke5450a_readonly(&uc)
+                || is_safe_fluke5450a_output(&uc, &tokens)
+                || is_fluke5450a_cal_unlocked(&uc, &tokens);
             if !ok {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -1319,7 +1338,14 @@ fn check_single_subcommand(
         WriteGateMode::InteractiveConsole {
             allow_hv_above_100v,
         } => {
-            let blocked_console = ["CAL_STORE", "FORMAT"];
+            let blocked_console = [
+                "CAL_STORE",
+                "FORMAT",
+                "ENTRY",
+                "ENTER",
+                "DELETE",
+                "PERSONALITY",
+            ];
             if blocked_console.contains(&base) {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -1334,6 +1360,9 @@ fn check_single_subcommand(
                     reason: "Voltage > 100 V requires explicit high-voltage unlock".into(),
                 });
             }
+        }
+        WriteGateMode::BridgeMeasurement => {
+            return check_bridge_measurement_command(trimmed_sub, full_cmd, mode);
         }
         WriteGateMode::SmuCharacterization {
             allow_hv_above_100v,
@@ -2962,9 +2991,93 @@ pub fn check_datron_r2d2_command(
         WriteGateMode::SmuCharacterization { .. } => {
             return refuse("Datron R2D2 commands are blocked in SmuCharacterization mode".into());
         }
+        WriteGateMode::BridgeMeasurement => {
+            return refuse("Datron R2D2 commands are blocked in BridgeMeasurement mode".into());
+        }
     }
 
     Ok(())
+}
+
+/// Validates independent low-voltage DCC resistance bridge commands (MIL 6010B IEEE-488 dialect).
+///
+/// Bridge sessions are independent of calibrator high-voltage and reference DMM interlocks, so
+/// bridge commands such as `M64` (measurement count) or `A1.000000` (Rs value) are validated
+/// strictly against the bridge command set without invoking Datron R2D2 calibrator rules.
+fn check_bridge_measurement_command(
+    sub: &str,
+    full_cmd: &str,
+    mode: WriteGateMode,
+) -> Result<(), TransportError> {
+    let refuse = |reason: String| {
+        Err(TransportError::GateRefused {
+            cmd: full_cmd.to_string(),
+            mode,
+            reason,
+        })
+    };
+    let s = sub.trim();
+    if s.is_empty() {
+        return Ok(());
+    }
+    if s.chars().any(char::is_whitespace) || s.ends_with('=') {
+        return refuse(format!(
+            "`{s}` is not a valid MIL 6010B bridge command in BridgeMeasurement mode"
+        ));
+    }
+    let bytes = s.as_bytes();
+    let head = (bytes[0] as char).to_ascii_uppercase();
+    let rest = &s[1..];
+    if rest.is_empty() {
+        // Single-character MIL 6010B control / query commands:
+        // Q (Query), S (Standby), L (Local), R (Remote), K (Local Lockout), U (Local Unlock),
+        // H (Bridge Alone), E (Extender 6011), W (Stop Waiting), V (1/10 rough current),
+        // Z (Ix * sqrt(2)), X (Ix / sqrt(2)), O (OK to instruction report).
+        if matches!(
+            head,
+            'Q' | 'S' | 'L' | 'R' | 'K' | 'U' | 'H' | 'E' | 'W' | 'V' | 'Z' | 'X' | 'O'
+        ) {
+            return Ok(());
+        }
+        return refuse(format!(
+            "Single-character command `{s}` is not permitted in BridgeMeasurement mode"
+        ));
+    }
+    match head {
+        // Floating-point parameters: I<mA> (test current), A<Rs>, B<Rx>
+        'I' | 'A' | 'B' => {
+            let val = rest
+                .parse::<f64>()
+                .map_err(|_| TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: format!("Bridge parameter `{s}` is not a valid number"),
+                })?;
+            if !val.is_finite() || val < 0.0 {
+                return refuse(format!("Bridge parameter `{s}` must be finite and >= 0"));
+            }
+            Ok(())
+        }
+        // Positive integer parameters: T<secs>, M<meas_count>, J<stat_count>, Y<stat_count>
+        'T' | 'M' | 'J' | 'Y' => {
+            let val = rest
+                .parse::<u64>()
+                .map_err(|_| TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: format!(
+                        "Bridge integer parameter `{s}` is not a valid unsigned integer"
+                    ),
+                })?;
+            if val == 0 {
+                return refuse(format!("Bridge integer parameter `{s}` must be >= 1"));
+            }
+            Ok(())
+        }
+        _ => refuse(format!(
+            "`{s}` is not a permitted bridge command in BridgeMeasurement mode"
+        )),
+    }
 }
 
 fn enforce_datron_hv_and_3458a_limits<F>(
@@ -3232,6 +3345,69 @@ fn is_safe_mil6010b_config(uc: &str) -> bool {
         'T' | 'M' | 'J' => rest.parse::<u32>().is_ok_and(|v| v > 0),
         _ => false,
     }
+}
+
+/// Read-only status and characterized value queries for the Fluke 5450A Resistance Calibrator.
+fn is_safe_fluke5450a_readonly(uc: &str) -> bool {
+    matches!(uc, "STAT" | "STATUS" | "VALUE" | "?")
+}
+
+/// Non-EAROM resistance output and terminal configuration commands for the Fluke 5450A.
+/// Explicitly excludes `ENTRY`, `ENTRY MODE`, `ENTER`, `DELETE`, and `PERSONALITY`.
+fn is_safe_fluke5450a_output(uc: &str, tokens: &[&str]) -> bool {
+    if matches!(
+        uc,
+        "OPEN"
+            | "SHORT"
+            | "CLEAR"
+            | "PPM"
+            | "%"
+            | "PCT"
+            | "PPM/%"
+            | "ERR"
+            | "ERROR"
+            | "X1"
+            | "X1.9"
+            | "X1/X1.9"
+            | "UP"
+            | "DN"
+            | "DOWN"
+            | "2 WIRE COMP"
+            | "2 WIRE COMP ON"
+            | "2 WIRE COMP OFF"
+            | "2WIRECOMPON"
+            | "2WIRECOMPOFF"
+            | "EXT GUARD"
+            | "EXT GUARD ON"
+            | "EXT GUARD OFF"
+            | "EXTGUARDON"
+            | "EXTGUARDOFF"
+    ) {
+        return true;
+    }
+    if tokens.first().copied() == Some("OUTPUT") && tokens.len() == 2 {
+        return tokens[1]
+            .parse::<f64>()
+            .is_ok_and(|v| v.is_finite() && (0.0..=1.0e9).contains(&v));
+    }
+    false
+}
+
+/// Calibration-unlocked Fluke 5450A commands that can write EAROM when the rear-panel
+/// CALIBRATION switch is enabled (or update volatile 2-wire offset when disabled).
+fn is_fluke5450a_cal_unlocked(uc: &str, tokens: &[&str]) -> bool {
+    if matches!(uc, "ENTRY MODE" | "ENTER" | "DELETE") {
+        return true;
+    }
+    if tokens.first().copied() == Some("ENTRY") && tokens.len() == 2 {
+        return tokens[1]
+            .parse::<f64>()
+            .is_ok_and(|v| v.is_finite() && (0.0..=1.0e12).contains(&v));
+    }
+    if tokens.first().copied() == Some("PERSONALITY") && tokens.len() == 2 {
+        return !tokens[1].is_empty() && tokens[1].len() <= 8;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -4060,5 +4236,109 @@ mod tests {
         assert!(
             check_gate_with_envelope("STBY", WriteGateMode::ReadOnly, Some(&d1281_env)).is_ok()
         );
+    }
+
+    #[test]
+    fn fluke5450a_gate_protects_earom_entry_commands() {
+        let ro = WriteGateMode::ReadOnly;
+        let verif = WriteGateMode::VerificationOutput {
+            allow_hv_above_100v: false,
+        };
+        let ext = WriteGateMode::ExtendedStandardOutput {
+            allow_hv_above_100v: false,
+        };
+        let console = WriteGateMode::InteractiveConsole {
+            allow_hv_above_100v: false,
+        };
+        let cal = WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_100v: false,
+        };
+
+        // ReadOnly permits STAT;, VALUE;, ?;, and emergency OPEN;
+        for cmd in ["STAT;", "STATUS;", "VALUE;", "?;", "OPEN;"] {
+            assert!(check_gate(cmd, ro).is_ok(), "`{cmd}` must pass ReadOnly");
+        }
+        assert!(is_emergency_safe_command("OPEN;"));
+        assert!(is_emergency_safe_command("OPEN"));
+
+        // VerificationOutput & ExtendedStandardOutput allow resistance output & terminal controls
+        for cmd in [
+            "OUTPUT 1.000000E+04;",
+            "SHORT;",
+            "OPEN;",
+            "CLEAR;",
+            "2 WIRE COMP ON;",
+            "2 WIRE COMP OFF;",
+            "EXT GUARD ON;",
+            "EXT GUARD OFF;",
+            "STAT;",
+            "VALUE;",
+        ] {
+            assert!(check_gate(cmd, verif).is_ok(), "`{cmd}` must pass Verif");
+            assert!(check_gate(cmd, ext).is_ok(), "`{cmd}` must pass Ext");
+        }
+
+        // EAROM-capable ENTRY / ENTER / DELETE / PERSONALITY MUST be blocked everywhere except CalibrationUnlocked
+        for cmd in [
+            "ENTRY MODE;",
+            "ENTRY 10000.05;",
+            "ENTER;",
+            "DELETE;",
+            "PERSONALITY 5450A;",
+        ] {
+            assert!(check_gate(cmd, ro).is_err(), "`{cmd}` must fail ReadOnly");
+            assert!(check_gate(cmd, verif).is_err(), "`{cmd}` must fail Verif");
+            assert!(check_gate(cmd, ext).is_err(), "`{cmd}` must fail Ext");
+            assert!(
+                check_gate(cmd, console).is_err(),
+                "`{cmd}` must fail InteractiveConsole"
+            );
+            assert!(
+                check_gate(cmd, cal).is_ok(),
+                "`{cmd}` must pass CalibrationUnlocked"
+            );
+        }
+    }
+
+    #[test]
+    fn bridge_measurement_mode_allows_mil6010b_without_datron_interlock() {
+        let bm = WriteGateMode::BridgeMeasurement;
+        for cmd in [
+            "Q",
+            "S",
+            "L",
+            "R",
+            "I5.000",
+            "I200.000",
+            "T8",
+            "A1.000000",
+            "B10.000000",
+            "M64",
+            "M10",
+            "J10",
+            "Y10",
+            "Z",
+            "X",
+            "O",
+        ] {
+            assert!(
+                check_gate(cmd, bm).is_ok(),
+                "`{cmd}` must pass BridgeMeasurement mode"
+            );
+        }
+        for blocked in [
+            "C",
+            "FORMAT ALL",
+            "CAL_STORE",
+            "OUT 1000 V, 0 HZ",
+            "O1F0R8M1000=",
+            "M0",
+            "I-5.0",
+        ] {
+            assert!(
+                check_gate(blocked, bm).is_err(),
+                "`{blocked}` must be blocked in BridgeMeasurement mode"
+            );
+        }
     }
 }

@@ -27,6 +27,108 @@ use pandora_instruments::{
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+/// Operator overrides on an instrument footprint preserved across automatic bench resyncs.
+#[derive(Debug, Clone, Default)]
+pub struct FootprintUserOverride {
+    pub display_tag: Option<String>,
+    pub serial_number: Option<String>,
+    pub enabled: Option<bool>,
+    pub instrument_type: Option<InstrumentType>,
+}
+
+/// Target hit by a right-click on the Block Diagram canvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockDiagramContextTarget {
+    Canvas,
+    Instrument(FootprintId),
+    Wire(String),
+}
+
+/// Small inline popup modal triggered from an instrument right-click menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FootprintEditModal {
+    Rename {
+        footprint_id: FootprintId,
+        buffer: String,
+    },
+    Serial {
+        footprint_id: FootprintId,
+        buffer: String,
+    },
+}
+
+/// Test functions enabled by the active wired netlist and enabled bench instruments.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NetlistEnabledTests {
+    pub dcv: bool,
+    pub acv: bool,
+    pub dci: bool,
+    pub aci: bool,
+    pub ohm_4w: bool,
+    pub ohm_2w: bool,
+    pub ohm_dcc: bool,
+    pub wbv: bool,
+}
+
+impl NetlistEnabledTests {
+    pub fn active_badges(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.dcv {
+            out.push("DCV");
+        }
+        if self.acv {
+            out.push("ACV");
+        }
+        if self.dci {
+            out.push("DCI");
+        }
+        if self.aci {
+            out.push("ACI");
+        }
+        if self.ohm_4w {
+            out.push("OHM 4W");
+        }
+        if self.ohm_2w {
+            out.push("OHM 2W");
+        }
+        if self.ohm_dcc {
+            out.push("OHM-DCC");
+        }
+        if self.wbv {
+            out.push("WBV");
+        }
+        out
+    }
+}
+
+/// Infers the most appropriate `SignalRole` when wiring two terminal pins manually with the mouse.
+pub fn infer_signal_role(from_term: &str, to_term: &str) -> SignalRole {
+    let f = from_term.to_ascii_uppercase();
+    let t = to_term.to_ascii_uppercase();
+    let any = |k: &str| f.contains(k) || t.contains(k);
+    if any("WB") || any("RF") || any("COAX") || any("N_TYPE") {
+        SignalRole::Coax
+    } else if any("GUARD") || any("GRD") {
+        SignalRole::Guard
+    } else if any("SENSE_HI") || any("S_HI") || (any("SENSE") && any("HI")) {
+        SignalRole::SenseHi
+    } else if any("SENSE_LO") || any("S_LO") || (any("SENSE") && any("LO")) {
+        SignalRole::SenseLo
+    } else if any("CURRENT") || any("I_HI") || any("I_IN") || any("AMPS") || any("SHUNT") {
+        if any("LO") {
+            SignalRole::CurrentLo
+        } else {
+            SignalRole::CurrentHi
+        }
+    } else if any("I_LO") {
+        SignalRole::CurrentLo
+    } else if any("LO") || any("COM") {
+        SignalRole::ForceLo
+    } else {
+        SignalRole::ForceHi
+    }
+}
+
 /// Persistent UI state for the full-page Block Diagram workspace.
 #[derive(Debug, Clone)]
 pub struct BlockDiagramState {
@@ -46,6 +148,16 @@ pub struct BlockDiagramState {
     pub selected_edge_id: Option<String>,
     /// Footprint currently being dragged on the canvas.
     dragging_footprint: Option<FootprintId>,
+    /// Active manual mouse-wiring origin `(footprint_id, terminal_name)` while dragging from a pin.
+    pub wiring_from: Option<(FootprintId, String)>,
+    /// Most recent right-click target on the canvas.
+    pub context_menu_target: Option<BlockDiagramContextTarget>,
+    /// Active small edit popup (Rename / Assign Serial) opened from an instrument right-click menu.
+    pub edit_modal: Option<FootprintEditModal>,
+    /// Whether the small "Add Interconnect" popup opened from the diagram right-click menu is open.
+    pub add_interconnect_popup: bool,
+    /// User-edited footprint overrides preserved across automatic bench resyncs.
+    pub user_overrides: BTreeMap<FootprintId, FootprintUserOverride>,
     /// Canvas zoom factor (`0.6..=1.8`).
     pub zoom: f32,
     /// Whether the right-hand Inspector / Netlist & Interconnects side panel is open.
@@ -84,6 +196,11 @@ impl Default for BlockDiagramState {
             selected_footprint: None,
             selected_edge_id: None,
             dragging_footprint: None,
+            wiring_from: None,
+            context_menu_target: None,
+            edit_modal: None,
+            add_interconnect_popup: false,
+            user_overrides: BTreeMap::new(),
             zoom: 1.0,
             show_inspector: true,
             new_wire_from_fp: String::new(),
@@ -121,6 +238,7 @@ fn calibrator_footprint_meta(
         CalibratorFamily::Datron4708 => {
             ("FP_CAL_4708_A", "Datron / Wavetek", "4708", "datron_4708")
         }
+        CalibratorFamily::Fluke5450A => ("FP_CAL_5450A_A", "Fluke", "5450A", "fluke_5450a"),
     }
 }
 
@@ -428,6 +546,26 @@ impl BlockDiagramState {
             instances,
         };
 
+        // Re-apply user overrides (custom tag, serial, enabled state, role) across automatic syncs.
+        for inst in &mut self.bench_setup.instances {
+            if let Some(ov) = self.user_overrides.get(&inst.footprint_id) {
+                if let Some(en) = ov.enabled {
+                    inst.enabled = en;
+                }
+                if let Some(role) = ov.instrument_type {
+                    inst.instrument_type = role;
+                }
+                if let Some(fp) = self.inventory.footprints.get_mut(&inst.footprint_id) {
+                    if let Some(ref tag) = ov.display_tag {
+                        fp.display_tag = tag.clone();
+                    }
+                    if let Some(ref sn) = ov.serial_number {
+                        fp.serial_number = sn.clone();
+                    }
+                }
+            }
+        }
+
         if force || !self.user_customized {
             let default_group = if config.meter_3458a_enabled {
                 WiringGroup::DmmVoltageLeads
@@ -520,6 +658,235 @@ impl BlockDiagramState {
     /// Resets block coordinates to the clean column layout.
     pub fn auto_arrange(&mut self) {
         self.active_netlist.nodes = default_layout_for_bench(&self.bench_setup, &self.inventory);
+    }
+
+    /// Renames a footprint's display tag and persists it across automatic bench resyncs.
+    pub fn rename_footprint(&mut self, fp_id: &FootprintId, new_tag: String) {
+        let trimmed = new_tag.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(fp) = self.inventory.footprints.get_mut(fp_id) {
+            fp.display_tag = trimmed.clone();
+        }
+        self.user_overrides
+            .entry(fp_id.clone())
+            .or_default()
+            .display_tag = Some(trimmed);
+        self.user_customized = true;
+    }
+
+    /// Assigns a serial number to a footprint and persists it across automatic bench resyncs.
+    pub fn set_footprint_serial(&mut self, fp_id: &FootprintId, serial: String) {
+        let trimmed = serial.trim().to_string();
+        if let Some(fp) = self.inventory.footprints.get_mut(fp_id) {
+            fp.serial_number = trimmed.clone();
+        }
+        self.user_overrides
+            .entry(fp_id.clone())
+            .or_default()
+            .serial_number = Some(trimmed);
+        self.user_customized = true;
+    }
+
+    /// Toggles an instrument's enabled/disabled status and persists it across automatic resyncs.
+    pub fn set_footprint_enabled(&mut self, fp_id: &FootprintId, enabled: bool) {
+        if let Some(inst) = self
+            .bench_setup
+            .instances
+            .iter_mut()
+            .find(|i| &i.footprint_id == fp_id)
+        {
+            inst.enabled = enabled;
+        }
+        self.user_overrides
+            .entry(fp_id.clone())
+            .or_default()
+            .enabled = Some(enabled);
+        self.user_customized = true;
+    }
+
+    /// Changes an instrument's role/type (DUT, Reference, Standard, Auxiliary).
+    pub fn set_footprint_type(&mut self, fp_id: &FootprintId, role: InstrumentType) {
+        if let Some(inst) = self
+            .bench_setup
+            .instances
+            .iter_mut()
+            .find(|i| &i.footprint_id == fp_id)
+        {
+            inst.instrument_type = role;
+        }
+        self.user_overrides
+            .entry(fp_id.clone())
+            .or_default()
+            .instrument_type = Some(role);
+        self.user_customized = true;
+    }
+
+    /// Manually wires two terminal pins, validating both endpoints and avoiding duplicate edges.
+    pub fn connect_ports(
+        &mut self,
+        from_fp: FootprintId,
+        from_term: String,
+        to_fp: FootprintId,
+        to_term: String,
+    ) -> Result<String, String> {
+        if from_fp == to_fp && from_term.eq_ignore_ascii_case(&to_term) {
+            return Err("Cannot connect a terminal pin to itself.".to_string());
+        }
+        let is_enabled = |id: &FootprintId| {
+            self.bench_setup
+                .instances
+                .iter()
+                .any(|i| &i.footprint_id == id && i.enabled)
+        };
+        if !is_enabled(&from_fp) || !is_enabled(&to_fp) {
+            return Err("Both instruments must be enabled before wiring their ports.".to_string());
+        }
+        let duplicate = self.active_netlist.edges.iter().any(|e| {
+            (e.from.footprint_id == from_fp
+                && e.from.terminal.eq_ignore_ascii_case(&from_term)
+                && e.to.footprint_id == to_fp
+                && e.to.terminal.eq_ignore_ascii_case(&to_term))
+                || (e.from.footprint_id == to_fp
+                    && e.from.terminal.eq_ignore_ascii_case(&to_term)
+                    && e.to.footprint_id == from_fp
+                    && e.to.terminal.eq_ignore_ascii_case(&from_term))
+        });
+        if duplicate {
+            return Err(format!(
+                "Connection {from_fp}:{from_term} <-> {to_fp}:{to_term} already exists."
+            ));
+        }
+
+        let role = infer_signal_role(&from_term, &to_term);
+        let mut next_num = self.active_netlist.edges.len() + 1;
+        while self
+            .active_netlist
+            .edges
+            .iter()
+            .any(|e| e.id == format!("W{next_num}"))
+        {
+            next_num += 1;
+        }
+        let id = format!("W{next_num}");
+        let from_ref = TerminalRef::new(from_fp.clone(), &from_term)
+            .map_err(|e| format!("Invalid source terminal: {e}"))?;
+        let to_ref = TerminalRef::new(to_fp.clone(), &to_term)
+            .map_err(|e| format!("Invalid target terminal: {e}"))?;
+        self.active_netlist.edges.push(NetlistEdge {
+            id: id.clone(),
+            from: from_ref,
+            to: to_ref,
+            via_interconnect: None,
+            signal_role: role.clone(),
+            label: None,
+        });
+        self.selected_edge_id = Some(id.clone());
+        self.user_customized = true;
+        Ok(format!(
+            "Wired {id}: {from_fp}:{from_term} -> {to_fp}:{to_term} ({})",
+            role.pps_code()
+        ))
+    }
+
+    /// Evaluates valid wired connections between enabled instruments and derives which calibration
+    /// test functions are physically supported by the current Block Diagram netlist.
+    pub fn derive_enabled_tests(&self, is_fluke_5450a: bool) -> NetlistEnabledTests {
+        let mut out = NetlistEnabledTests::default();
+        let enabled_ids: std::collections::BTreeSet<&FootprintId> = self
+            .bench_setup
+            .instances
+            .iter()
+            .filter(|i| i.enabled)
+            .map(|i| &i.footprint_id)
+            .collect();
+
+        let mut has_force_hi = false;
+        let mut has_force_lo = false;
+        let mut has_sense_hi = false;
+        let mut has_sense_lo = false;
+        let mut has_current = false;
+        let mut has_coax = false;
+        let mut has_dcc_wired = false;
+        let mut has_dmm_wired = false;
+        let mut has_5790_wired = false;
+
+        for edge in &self.active_netlist.edges {
+            if !enabled_ids.contains(&edge.from.footprint_id)
+                || !enabled_ids.contains(&edge.to.footprint_id)
+            {
+                continue;
+            }
+            if edge.from.footprint_id == edge.to.footprint_id {
+                continue;
+            }
+            let from_drv = self
+                .inventory
+                .get(&edge.from.footprint_id)
+                .map(|f| f.driver_id.as_str())
+                .unwrap_or("");
+            let to_drv = self
+                .inventory
+                .get(&edge.to.footprint_id)
+                .map(|f| f.driver_id.as_str())
+                .unwrap_or("");
+            if from_drv == "mil_6010b" || to_drv == "mil_6010b" {
+                has_dcc_wired = true;
+            }
+            if from_drv == "fluke_5790a" || to_drv == "fluke_5790a" {
+                has_5790_wired = true;
+            }
+            let is_dmm = |drv: &str| {
+                matches!(
+                    drv,
+                    "hp_3458a"
+                        | "datron_1281"
+                        | "datron_1271"
+                        | "datron_4950"
+                        | "fluke_8508a"
+                        | "keithley_2002"
+                        | "keithley_2001"
+                        | "keithley_2182"
+                        | "keithley_2182a"
+                        | "keithley_182"
+                        | "hp_34420a"
+                        | "siglent_sdm3065x"
+                )
+            };
+            if is_dmm(from_drv) || is_dmm(to_drv) {
+                has_dmm_wired = true;
+            }
+
+            match edge.signal_role {
+                SignalRole::ForceHi => has_force_hi = true,
+                SignalRole::ForceLo => has_force_lo = true,
+                SignalRole::SenseHi => has_sense_hi = true,
+                SignalRole::SenseLo => has_sense_lo = true,
+                SignalRole::CurrentHi | SignalRole::CurrentLo => has_current = true,
+                SignalRole::Coax => has_coax = true,
+                _ => {}
+            }
+        }
+
+        let voltage_pair = has_force_hi && has_force_lo;
+        let kelvin_4w = voltage_pair && has_sense_hi && has_sense_lo;
+
+        if is_fluke_5450a {
+            out.ohm_2w = has_dmm_wired && voltage_pair;
+            out.ohm_4w = has_dmm_wired && kelvin_4w;
+            out.ohm_dcc = has_dcc_wired && voltage_pair;
+        } else {
+            out.dcv = (has_dmm_wired || has_5790_wired) && voltage_pair;
+            out.acv = (has_dmm_wired || has_5790_wired) && (voltage_pair || has_coax);
+            out.dci = (has_dmm_wired || has_5790_wired) && has_current;
+            out.aci = (has_dmm_wired || has_5790_wired) && has_current;
+            out.ohm_2w = has_dmm_wired && voltage_pair;
+            out.ohm_4w = has_dmm_wired && kelvin_4w;
+            out.ohm_dcc = has_dcc_wired && voltage_pair;
+            out.wbv = has_coax;
+        }
+        out
     }
 
     /// Exports the active Block Diagram to uncompressed draw.io XML (`<mxfile>`).
@@ -1037,17 +1404,24 @@ impl BlockDiagramPanel {
 
                     ui.separator();
 
-                    if ui
-                        .button("Sync from Bench")
-                        .on_hover_text("Rebuild instrument blocks and default leads from current Bench Connection setup")
-                        .clicked()
-                    {
-                        app.sync_block_diagram(true);
-                        app.block_diagram.status_banner = Some((
-                            false,
-                            "Block Diagram synced from active Bench Connection setup.".to_string(),
-                        ));
+                    draw_pill(ui, "LIVE SYNC", Color32::WHITE, pal.good);
+                    let enabled_tests = app
+                        .block_diagram
+                        .derive_enabled_tests(app.is_fluke_5450a_active());
+                    let badges = enabled_tests.active_badges();
+                    if badges.is_empty() {
+                        ui.label(
+                            RichText::new("No wired test paths")
+                                .size(11.5)
+                                .color(pal.text_muted),
+                        );
+                    } else {
+                        for b in badges {
+                            draw_pill(ui, b, Color32::WHITE, pal.accent);
+                        }
                     }
+
+                    ui.separator();
 
                     if ui
                         .button("Auto-Arrange")
@@ -1284,12 +1658,13 @@ impl BlockDiagramPanel {
                     gy += step;
                 }
 
-                // Ensure every active non-interconnect instrument has a layout entry.
+                // Render all non-interconnect instances (including disabled ones, shown dimmed so
+                // right-click can re-enable them).
                 let active_non_ic: Vec<InstrumentInstance> = app
                     .block_diagram
                     .bench_setup
-                    .active_instances()
-                    .into_iter()
+                    .instances
+                    .iter()
                     .filter(|i| {
                         app.block_diagram
                             .inventory
@@ -1320,66 +1695,8 @@ impl BlockDiagramPanel {
                     }
                 }
 
-                // Handle pointer drag on instrument blocks.
-                if response.drag_started() {
-                    if let Some(pos) = response.interact_pointer_pos() {
-                        app.block_diagram.dragging_footprint = None;
-                        for node in app.block_diagram.active_netlist.nodes.iter().rev() {
-                            let r = Rect::from_min_size(
-                                origin + Vec2::new(node.x as f32 * zoom, node.y as f32 * zoom),
-                                Vec2::new(node.width as f32 * zoom, node.height as f32 * zoom),
-                            );
-                            if r.contains(pos) {
-                                app.block_diagram.dragging_footprint =
-                                    Some(node.footprint_id.clone());
-                                app.block_diagram.selected_footprint =
-                                    Some(node.footprint_id.clone());
-                                app.block_diagram.selected_edge_id = None;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if response.dragged() {
-                    if let Some(ref drag_fp) = app.block_diagram.dragging_footprint {
-                        let delta = response.drag_delta() / zoom;
-                        if let Some(node) = app
-                            .block_diagram
-                            .active_netlist
-                            .nodes
-                            .iter_mut()
-                            .find(|n| &n.footprint_id == drag_fp)
-                        {
-                            node.x = (node.x + delta.x as f64).max(12.0);
-                            node.y = (node.y + delta.y as f64).max(12.0);
-                            app.block_diagram.user_customized = true;
-                        }
-                    }
-                }
-                if response.drag_stopped() {
-                    app.block_diagram.dragging_footprint = None;
-                }
-                if response.clicked() {
-                    if let Some(pos) = response.interact_pointer_pos() {
-                        let mut hit = None;
-                        for node in app.block_diagram.active_netlist.nodes.iter().rev() {
-                            let r = Rect::from_min_size(
-                                origin + Vec2::new(node.x as f32 * zoom, node.y as f32 * zoom),
-                                Vec2::new(node.width as f32 * zoom, node.height as f32 * zoom),
-                            );
-                            if r.contains(pos) {
-                                hit = Some(node.footprint_id.clone());
-                                break;
-                            }
-                        }
-                        if hit.is_some() {
-                            app.block_diagram.selected_footprint = hit;
-                            app.block_diagram.selected_edge_id = None;
-                        }
-                    }
-                }
-
-                // Compute screen-space terminal anchor positions for every block.
+                // Compute screen-space block rects and terminal pin anchor positions first so
+                // manual mouse wiring, block dragging, and right-click hit-testing share exact geometry.
                 let mut block_rects: BTreeMap<FootprintId, Rect> = BTreeMap::new();
                 let mut terminal_pos: BTreeMap<(FootprintId, String), Pos2> = BTreeMap::new();
 
@@ -1417,6 +1734,142 @@ impl BlockDiagramPanel {
                         let py = r.top() + top_pad + (t_idx as f32 + 0.5) * spacing;
                         terminal_pos
                             .insert((inst.footprint_id.clone(), term.clone()), Pos2::new(pin_x, py));
+                    }
+                }
+
+                let find_pin_near = |pos: Pos2, radius: f32| -> Option<(FootprintId, String, Pos2)> {
+                    terminal_pos
+                        .iter()
+                        .filter_map(|((fp, term), &p)| {
+                            let d = p.distance(pos);
+                            (d <= radius).then_some((d, fp.clone(), term.clone(), p))
+                        })
+                        .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+                        .map(|(_, fp, term, p)| (fp, term, p))
+                };
+
+                let find_block_at = |pos: Pos2| -> Option<FootprintId> {
+                    for (fp_id, &r) in block_rects.iter().rev() {
+                        if r.contains(pos) {
+                            return Some(fp_id.clone());
+                        }
+                    }
+                    None
+                };
+
+                let mut netlist_or_bench_changed = false;
+
+                // Handle pointer drag: pin drag => manual mouse wiring; body drag => move block.
+                if response.drag_started_by(egui::PointerButton::Primary) {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        app.block_diagram.dragging_footprint = None;
+                        app.block_diagram.wiring_from = None;
+                        if let Some((pin_fp, pin_term, _)) = find_pin_near(pos, 12.0 * zoom) {
+                            app.block_diagram.wiring_from = Some((pin_fp.clone(), pin_term));
+                            app.block_diagram.selected_footprint = Some(pin_fp);
+                            app.block_diagram.selected_edge_id = None;
+                        } else if let Some(fp_id) = find_block_at(pos) {
+                            app.block_diagram.dragging_footprint = Some(fp_id.clone());
+                            app.block_diagram.selected_footprint = Some(fp_id);
+                            app.block_diagram.selected_edge_id = None;
+                        }
+                    }
+                }
+                if response.dragged_by(egui::PointerButton::Primary)
+                    && app.block_diagram.wiring_from.is_none()
+                {
+                    if let Some(ref drag_fp) = app.block_diagram.dragging_footprint {
+                        let delta = response.drag_delta() / zoom;
+                        if let Some(node) = app
+                            .block_diagram
+                            .active_netlist
+                            .nodes
+                            .iter_mut()
+                            .find(|n| &n.footprint_id == drag_fp)
+                        {
+                            node.x = (node.x + delta.x as f64).max(12.0);
+                            node.y = (node.y + delta.y as f64).max(12.0);
+                            app.block_diagram.user_customized = true;
+                        }
+                    }
+                }
+                if response.drag_stopped_by(egui::PointerButton::Primary) {
+                    if let Some((from_fp, from_term)) = app.block_diagram.wiring_from.take() {
+                        if let Some(pos) = response
+                            .interact_pointer_pos()
+                            .or_else(|| ui.ctx().pointer_latest_pos())
+                        {
+                            if let Some((to_fp, to_term, _)) = find_pin_near(pos, 16.0 * zoom) {
+                                match app
+                                    .block_diagram
+                                    .connect_ports(from_fp, from_term, to_fp, to_term)
+                                {
+                                    Ok(msg) => {
+                                        app.block_diagram.status_banner = Some((false, msg));
+                                        netlist_or_bench_changed = true;
+                                    }
+                                    Err(err) => {
+                                        app.block_diagram.status_banner = Some((true, err));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    app.block_diagram.dragging_footprint = None;
+                }
+                if response.clicked() {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        if let Some(hit) = find_block_at(pos) {
+                            app.block_diagram.selected_footprint = Some(hit);
+                            app.block_diagram.selected_edge_id = None;
+                        }
+                    }
+                }
+                if response.secondary_clicked() {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        if let Some(fp_id) = find_block_at(pos) {
+                            app.block_diagram.selected_footprint = Some(fp_id.clone());
+                            app.block_diagram.selected_edge_id = None;
+                            app.block_diagram.context_menu_target =
+                                Some(BlockDiagramContextTarget::Instrument(fp_id));
+                        } else {
+                            // Check if right-clicked near an active wire midpoint
+                            let mut hit_edge = None;
+                            for (idx, edge) in
+                                app.block_diagram.active_netlist.edges.iter().enumerate()
+                            {
+                                if let (Some(&p1), Some(&p2)) = (
+                                    terminal_pos
+                                        .get(&(edge.from.footprint_id.clone(), edge.from.terminal.clone())),
+                                    terminal_pos
+                                        .get(&(edge.to.footprint_id.clone(), edge.to.terminal.clone())),
+                                ) {
+                                    let mid_x = if edge.from.footprint_id == edge.to.footprint_id {
+                                        p1.x - 36.0 * zoom
+                                    } else {
+                                        let spread = (idx as f32
+                                            - (app.block_diagram.active_netlist.edges.len() as f32 - 1.0)
+                                                * 0.5)
+                                            * 16.0
+                                            * zoom;
+                                        (p1.x + p2.x) * 0.5 + spread
+                                    };
+                                    let mid = Pos2::new(mid_x, (p1.y + p2.y) * 0.5);
+                                    if mid.distance(pos) <= 22.0 * zoom {
+                                        hit_edge = Some(edge.id.clone());
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some(eid) = hit_edge {
+                                app.block_diagram.selected_edge_id = Some(eid.clone());
+                                app.block_diagram.context_menu_target =
+                                    Some(BlockDiagramContextTarget::Wire(eid));
+                            } else {
+                                app.block_diagram.context_menu_target =
+                                    Some(BlockDiagramContextTarget::Canvas);
+                            }
+                        }
                     }
                 }
 
@@ -1526,8 +1979,13 @@ impl BlockDiagramPanel {
                         continue;
                     };
                     let fp = app.block_diagram.inventory.get(&inst.footprint_id);
-                    let (fill, stroke_col, badge_col) =
+                    let (mut fill, mut stroke_col, mut badge_col) =
                         instrument_type_colors(inst.instrument_type, pal.is_dark);
+                    if !inst.enabled {
+                        fill = fill.gamma_multiply(0.45);
+                        stroke_col = Color32::from_rgb(100, 116, 139);
+                        badge_col = Color32::from_rgb(71, 85, 105);
+                    }
                     let is_selected = app.block_diagram.selected_footprint.as_ref()
                         == Some(&inst.footprint_id);
 
@@ -1542,11 +2000,19 @@ impl BlockDiagramPanel {
                     // Top role header bar
                     let hdr_rect = Rect::from_min_size(r.min, Vec2::new(r.width(), 24.0 * zoom));
                     painter.rect_filled(hdr_rect, CornerRadius::same(6), badge_col);
-                    let role_txt = format!(
-                        "{} • {}",
-                        inst.instrument_type.label(),
-                        fp.map(|f| f.family.label()).unwrap_or("Instrument")
-                    );
+                    let role_txt = if inst.enabled {
+                        format!(
+                            "{} • {}",
+                            inst.instrument_type.label(),
+                            fp.map(|f| f.family.label()).unwrap_or("Instrument")
+                        )
+                    } else {
+                        format!(
+                            "DISABLED • {} • {}",
+                            inst.instrument_type.label(),
+                            fp.map(|f| f.family.label()).unwrap_or("Instrument")
+                        )
+                    };
                     painter.text(
                         Pos2::new(hdr_rect.left() + 8.0 * zoom, hdr_rect.center().y),
                         Align2::LEFT_CENTER,
@@ -1609,15 +2075,33 @@ impl BlockDiagramPanel {
                                     || (e.to.footprint_id == inst.footprint_id
                                         && &e.to.terminal == term)
                             });
-                            let pin_col = if connected {
+                            let hovered_pin = ui
+                                .ctx()
+                                .pointer_latest_pos()
+                                .is_some_and(|p| p.distance(pin_pos) <= 13.0 * zoom);
+                            let is_wire_origin = app
+                                .block_diagram
+                                .wiring_from
+                                .as_ref()
+                                .is_some_and(|(fp, t)| fp == &inst.footprint_id && t == term);
+                            let pin_radius = if hovered_pin || is_wire_origin {
+                                7.0 * zoom
+                            } else {
+                                5.0 * zoom
+                            };
+                            let pin_col = if is_wire_origin || (hovered_pin && app.block_diagram.wiring_from.is_some()) {
+                                pal.good
+                            } else if hovered_pin {
+                                pal.accent
+                            } else if connected {
                                 stroke_col
                             } else {
                                 Color32::from_rgb(100, 116, 139)
                             };
-                            painter.circle_filled(pin_pos, 5.0 * zoom, pin_col);
+                            painter.circle_filled(pin_pos, pin_radius, pin_col);
                             painter.circle_stroke(
                                 pin_pos,
-                                5.0 * zoom,
+                                pin_radius,
                                 Stroke::new(1.2_f32, Color32::from_rgb(15, 23, 42)),
                             );
                             let lbl_pos = if on_right {
@@ -1644,15 +2128,336 @@ impl BlockDiagramPanel {
                     }
                 }
 
-                // Helpful watermark for 1-instrument open-terminal standalone setups
-                if active_non_ic.len() <= 1 && app.block_diagram.active_netlist.edges.is_empty() {
-                    painter.text(
-                        Pos2::new(rect.center().x, rect.bottom() - 24.0),
-                        Align2::CENTER_CENTER,
-                        "Standalone / Open-Terminals Configuration — drag blocks or add point-to-point wires in Inspector",
-                        FontId::proportional(12.0),
-                        pal.text_secondary,
-                    );
+                // Draw live rubber-band wire preview while dragging from a terminal pin.
+                if let Some((ref from_fp, ref from_term)) = app.block_diagram.wiring_from {
+                    if let (Some(&p1), Some(cursor)) = (
+                        terminal_pos.get(&(from_fp.clone(), from_term.clone())),
+                        ui.ctx().pointer_latest_pos(),
+                    ) {
+                        let snapped = find_pin_near(cursor, 16.0 * zoom);
+                        let p2 = snapped.as_ref().map(|(_, _, p)| *p).unwrap_or(cursor);
+                        let mid_x = (p1.x + p2.x) * 0.5;
+                        let wire_col = if snapped.is_some() {
+                            pal.good
+                        } else {
+                            pal.accent
+                        };
+                        draw_routed_wire(&painter, p1, p2, mid_x, wire_col, 3.0, false);
+                        if let Some((ref to_fp, ref to_term, _)) = snapped {
+                            painter.text(
+                                Pos2::new(mid_x, (p1.y + p2.y) * 0.5 - 10.0 * zoom),
+                                Align2::CENTER_CENTER,
+                                format!("Connect {from_term} -> {to_fp}:{to_term}"),
+                                FontId::monospace(11.0 * zoom),
+                                pal.good,
+                            );
+                        }
+                    }
+                }
+
+                // Subtle interaction hint along the bottom edge of the canvas
+                painter.text(
+                    Pos2::new(rect.center().x, rect.bottom() - 16.0),
+                    Align2::CENTER_CENTER,
+                    "Drag from any terminal pin to another pin to wire • Drag blocks to move • Right-click any instrument, wire, or canvas to edit",
+                    FontId::proportional(11.5),
+                    pal.text_secondary,
+                );
+
+                // Right-click context menu on Instrument / Wire / Canvas
+                let ctx_target = app
+                    .block_diagram
+                    .context_menu_target
+                    .clone()
+                    .unwrap_or(BlockDiagramContextTarget::Canvas);
+                response.context_menu(|ui| match ctx_target {
+                    BlockDiagramContextTarget::Instrument(ref fp_id) => {
+                        let fp_tag = app
+                            .block_diagram
+                            .inventory
+                            .get(fp_id)
+                            .map(|f| f.display_tag.clone())
+                            .unwrap_or_else(|| fp_id.as_str().to_string());
+                        let fp_sn = app
+                            .block_diagram
+                            .inventory
+                            .get(fp_id)
+                            .map(|f| f.serial_number.clone())
+                            .unwrap_or_default();
+                        let (is_enabled, cur_role) = app
+                            .block_diagram
+                            .bench_setup
+                            .instances
+                            .iter()
+                            .find(|i| &i.footprint_id == fp_id)
+                            .map(|i| (i.enabled, i.instrument_type))
+                            .unwrap_or((true, InstrumentType::Auxiliary));
+
+                        ui.label(RichText::new(format!("{fp_tag} ({fp_id})")).strong());
+                        ui.separator();
+
+                        if ui.button("Rename Footprint…").clicked() {
+                            app.block_diagram.edit_modal = Some(FootprintEditModal::Rename {
+                                footprint_id: fp_id.clone(),
+                                buffer: fp_tag,
+                            });
+                            ui.close_menu();
+                        }
+                        if ui.button("Assign Serial Number…").clicked() {
+                            app.block_diagram.edit_modal = Some(FootprintEditModal::Serial {
+                                footprint_id: fp_id.clone(),
+                                buffer: fp_sn,
+                            });
+                            ui.close_menu();
+                        }
+                        let toggle_lbl = if is_enabled {
+                            "Disable Instrument"
+                        } else {
+                            "Enable Instrument"
+                        };
+                        if ui.button(toggle_lbl).clicked() {
+                            app.block_diagram.set_footprint_enabled(fp_id, !is_enabled);
+                            netlist_or_bench_changed = true;
+                            ui.close_menu();
+                        }
+                        ui.menu_button(
+                            format!("Instrument Type ({})", cur_role.label()),
+                            |ui| {
+                                for role in [
+                                    InstrumentType::Dut,
+                                    InstrumentType::MeasurementReference,
+                                    InstrumentType::Standard,
+                                    InstrumentType::Auxiliary,
+                                ] {
+                                    if ui
+                                        .selectable_label(cur_role == role, role.label())
+                                        .clicked()
+                                    {
+                                        app.block_diagram.set_footprint_type(fp_id, role);
+                                        netlist_or_bench_changed = true;
+                                        ui.close_menu();
+                                    }
+                                }
+                            },
+                        );
+                        ui.separator();
+                        if ui.button("Disconnect All Wires on This Instrument").clicked() {
+                            let before = app.block_diagram.active_netlist.edges.len();
+                            app.block_diagram.active_netlist.edges.retain(|e| {
+                                &e.from.footprint_id != fp_id && &e.to.footprint_id != fp_id
+                            });
+                            if app.block_diagram.active_netlist.edges.len() != before {
+                                app.block_diagram.user_customized = true;
+                                netlist_or_bench_changed = true;
+                            }
+                            ui.close_menu();
+                        }
+                    }
+                    BlockDiagramContextTarget::Wire(ref edge_id) => {
+                        ui.label(RichText::new(format!("Wire {edge_id}")).strong());
+                        ui.separator();
+                        if ui.button("Delete Wire").clicked() {
+                            app.block_diagram
+                                .active_netlist
+                                .edges
+                                .retain(|e| &e.id != edge_id);
+                            app.block_diagram.selected_edge_id = None;
+                            app.block_diagram.user_customized = true;
+                            netlist_or_bench_changed = true;
+                            ui.close_menu();
+                        }
+                    }
+                    BlockDiagramContextTarget::Canvas => {
+                        ui.label(RichText::new("Block Diagram").strong());
+                        ui.separator();
+                        if ui.button("Add Interconnect / Cable Footprint…").clicked() {
+                            app.block_diagram.add_interconnect_popup = true;
+                            ui.close_menu();
+                        }
+                        if ui.button("Auto-Arrange Blocks").clicked() {
+                            app.block_diagram.auto_arrange();
+                            ui.close_menu();
+                        }
+                        if ui.button("Reset Zoom (100%)").clicked() {
+                            app.block_diagram.zoom = 1.0;
+                            ui.close_menu();
+                        }
+                        if ui.button("Clear All Wires").clicked() {
+                            app.block_diagram.active_netlist.edges.clear();
+                            app.block_diagram.selected_edge_id = None;
+                            app.block_diagram.user_customized = true;
+                            netlist_or_bench_changed = true;
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        let insp_lbl = if app.block_diagram.show_inspector {
+                            "Hide Inspector Panel"
+                        } else {
+                            "Show Inspector Panel"
+                        };
+                        if ui.button(insp_lbl).clicked() {
+                            app.block_diagram.show_inspector = !app.block_diagram.show_inspector;
+                            ui.close_menu();
+                        }
+                        if ui.button("Export / Import .drawio XML…").clicked() {
+                            app.block_diagram.show_path_bar = true;
+                            ui.close_menu();
+                        }
+                    }
+                });
+
+                // Render small inline edit modals opened from right-click menu.
+                let mut modal_done = false;
+                if let Some(ref mut modal) = app.block_diagram.edit_modal.clone() {
+                    let title = match modal {
+                        FootprintEditModal::Rename { .. } => "Rename Footprint",
+                        FootprintEditModal::Serial { .. } => "Assign Serial Number",
+                    };
+                    let mut open = true;
+                    egui::Window::new(title)
+                        .collapsible(false)
+                        .resizable(false)
+                        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                        .open(&mut open)
+                        .show(ui.ctx(), |ui| match modal {
+                            FootprintEditModal::Rename {
+                                footprint_id,
+                                buffer,
+                            } => {
+                                ui.label(format!("Display tag for {footprint_id}:"));
+                                let resp = ui.text_edit_singleline(buffer);
+                                let enter = resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                ui.horizontal(|ui| {
+                                    if ui.button("Save").clicked() || enter {
+                                        app.block_diagram
+                                            .rename_footprint(footprint_id, buffer.clone());
+                                        netlist_or_bench_changed = true;
+                                        modal_done = true;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        modal_done = true;
+                                    }
+                                });
+                            }
+                            FootprintEditModal::Serial {
+                                footprint_id,
+                                buffer,
+                            } => {
+                                ui.label(format!("Serial number for {footprint_id}:"));
+                                let resp = ui.text_edit_singleline(buffer);
+                                let enter = resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                ui.horizontal(|ui| {
+                                    if ui.button("Save").clicked() || enter {
+                                        app.block_diagram
+                                            .set_footprint_serial(footprint_id, buffer.clone());
+                                        netlist_or_bench_changed = true;
+                                        modal_done = true;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        modal_done = true;
+                                    }
+                                });
+                            }
+                        });
+                    if !open || modal_done {
+                        app.block_diagram.edit_modal = None;
+                    } else {
+                        app.block_diagram.edit_modal = Some(modal.clone());
+                    }
+                }
+
+                if app.block_diagram.add_interconnect_popup {
+                    let mut open = true;
+                    egui::Window::new("Add Interconnect / Cable Footprint")
+                        .collapsible(false)
+                        .resizable(false)
+                        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                        .open(&mut open)
+                        .show(ui.ctx(), |ui| {
+                            ui.label("Footprint ID:");
+                            ui.text_edit_singleline(&mut app.block_diagram.new_ic_id);
+                            ui.label("Display Tag:");
+                            ui.text_edit_singleline(&mut app.block_diagram.new_ic_tag);
+                            ui.label("Wire / Cable Type:");
+                            ui.text_edit_singleline(&mut app.block_diagram.new_ic_wire_type);
+                            ui.label("Length (m):");
+                            ui.text_edit_singleline(&mut app.block_diagram.new_ic_length);
+                            ui.horizontal(|ui| {
+                                if ui.button("Add Interconnect").clicked() {
+                                    if let Ok(fp_id) =
+                                        FootprintId::new(&app.block_diagram.new_ic_id)
+                                    {
+                                        let len_m = app
+                                            .block_diagram
+                                            .new_ic_length
+                                            .trim()
+                                            .parse::<f64>()
+                                            .ok();
+                                        app.block_diagram.inventory.upsert(InstrumentFootprint {
+                                            footprint_id: fp_id.clone(),
+                                            display_tag: app.block_diagram.new_ic_tag.clone(),
+                                            serial_number: app
+                                                .block_diagram
+                                                .new_ic_serial
+                                                .clone(),
+                                            manufacturer: "Bench".to_string(),
+                                            model: "Interconnect".to_string(),
+                                            family: InstrumentFamily::Interconnect,
+                                            driver_id: "interconnect_generic".to_string(),
+                                            user_notes: app.block_diagram.new_ic_notes.clone(),
+                                            pdf_report_path: None,
+                                            pdf_report_sha256: None,
+                                            cal_report_id: None,
+                                            interconnect: Some(InterconnectMetadata {
+                                                wire_type: app
+                                                    .block_diagram
+                                                    .new_ic_wire_type
+                                                    .clone(),
+                                                length_m: len_m,
+                                                connector_type: String::new(),
+                                                thermal_emf_uv: None,
+                                                lead_resistance_ohm: None,
+                                            }),
+                                        });
+                                        if !app
+                                            .block_diagram
+                                            .bench_setup
+                                            .instances
+                                            .iter()
+                                            .any(|i| i.footprint_id == fp_id)
+                                        {
+                                            app.block_diagram.bench_setup.instances.push(
+                                                InstrumentInstance {
+                                                    footprint_id: fp_id,
+                                                    instrument_type: InstrumentType::Auxiliary,
+                                                    enabled: true,
+                                                    selected_spec_interval: None,
+                                                    pre_commands: None,
+                                                    endpoint_override: None,
+                                                },
+                                            );
+                                        }
+                                        app.block_diagram.status_banner = Some((
+                                            false,
+                                            "Added interconnect footprint.".to_string(),
+                                        ));
+                                        app.block_diagram.add_interconnect_popup = false;
+                                    }
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    app.block_diagram.add_interconnect_popup = false;
+                                }
+                            });
+                        });
+                    if !open {
+                        app.block_diagram.add_interconnect_popup = false;
+                    }
+                }
+
+                if netlist_or_bench_changed {
+                    app.propagate_diagram_to_bench_and_params();
                 }
             });
     }
@@ -1743,6 +2548,7 @@ impl BlockDiagramPanel {
                         if let Some(idx) = remove_idx {
                             app.block_diagram.active_netlist.edges.remove(idx);
                             app.block_diagram.user_customized = true;
+                            app.propagate_diagram_to_bench_and_params();
                         }
 
                         // Quick Add Wire
@@ -1854,6 +2660,7 @@ impl BlockDiagramPanel {
                                                 label: None,
                                             });
                                             app.block_diagram.user_customized = true;
+                                            app.propagate_diagram_to_bench_and_params();
                                         }
                                     }
                                 }
@@ -2084,5 +2891,103 @@ mod tests {
             app.last_modal_rects.contains_key("safety_gate"),
             "ConfirmHighVoltage safety interlock must remain a modal dialog"
         );
+    }
+
+    #[test]
+    fn manual_wiring_and_footprint_overrides_sync_and_derive_tests() {
+        let mut state = BlockDiagramState::default();
+        let cfg = pandora_core::RunConfiguration {
+            calibrator_family: CalibratorFamily::Datron4808,
+            primary_dmm: PrimaryReferenceDmm::Datron1281,
+            meter_3458a_enabled: true,
+            ..Default::default()
+        };
+
+        state.sync_from_config(&cfg, Some("4808-SIM"), false, None, false, true);
+        let cal_fp = FootprintId::new("FP_CAL_4808_A").unwrap();
+        let dmm_fp = FootprintId::new("FP_DMM_1281_A").unwrap();
+
+        // Rename, assign serial, change role, and verify overrides survive automatic resync.
+        state.rename_footprint(&dmm_fp, "Lab 1281 Primary".to_string());
+        state.set_footprint_serial(&dmm_fp, "00001281".to_string());
+        state.set_footprint_type(&dmm_fp, InstrumentType::Standard);
+        state.sync_from_config(&cfg, Some("4808-SIM"), false, None, false, true);
+
+        let fp = state.inventory.get(&dmm_fp).unwrap();
+        assert_eq!(fp.display_tag, "Lab 1281 Primary");
+        assert_eq!(fp.serial_number, "00001281");
+        let inst = state
+            .bench_setup
+            .instances
+            .iter()
+            .find(|i| i.footprint_id == dmm_fp)
+            .unwrap();
+        assert_eq!(inst.instrument_type, InstrumentType::Standard);
+
+        // Clear wires -> no cross-instrument tests enabled; wire HI/LO -> DCV/ACV/OHM 2W enabled;
+        // wire SENSE_HI/SENSE_LO -> OHM 4W enabled; wire AUX_CURRENT -> DCI/ACI enabled.
+        state.active_netlist.edges.clear();
+        let t0 = state.derive_enabled_tests(false);
+        assert!(!t0.dcv && !t0.ohm_4w && !t0.dci);
+
+        state
+            .connect_ports(
+                cal_fp.clone(),
+                "HI".into(),
+                dmm_fp.clone(),
+                "INPUT_HI".into(),
+            )
+            .unwrap();
+        state
+            .connect_ports(
+                cal_fp.clone(),
+                "LO".into(),
+                dmm_fp.clone(),
+                "INPUT_LO".into(),
+            )
+            .unwrap();
+        let t1 = state.derive_enabled_tests(false);
+        assert!(t1.dcv && t1.acv && t1.ohm_2w && !t1.ohm_4w && !t1.dci);
+
+        // Duplicate wire must be rejected cleanly
+        assert!(state
+            .connect_ports(
+                cal_fp.clone(),
+                "HI".into(),
+                dmm_fp.clone(),
+                "INPUT_HI".into()
+            )
+            .is_err());
+
+        state
+            .connect_ports(
+                cal_fp.clone(),
+                "SENSE_HI".into(),
+                dmm_fp.clone(),
+                "SENSE_HI".into(),
+            )
+            .unwrap();
+        state
+            .connect_ports(
+                cal_fp.clone(),
+                "SENSE_LO".into(),
+                dmm_fp.clone(),
+                "SENSE_LO".into(),
+            )
+            .unwrap();
+        state
+            .connect_ports(
+                cal_fp.clone(),
+                "AUX_CURRENT".into(),
+                dmm_fp.clone(),
+                "I_IN".into(),
+            )
+            .unwrap();
+        let t2 = state.derive_enabled_tests(false);
+        assert!(t2.ohm_4w && t2.dci && t2.aci);
+
+        // Disabling DMM prevents wiring and disables cross-instrument tests
+        state.set_footprint_enabled(&dmm_fp, false);
+        assert!(!state.derive_enabled_tests(false).dcv);
     }
 }

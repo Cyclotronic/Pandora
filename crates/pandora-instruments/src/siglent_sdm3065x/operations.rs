@@ -85,9 +85,11 @@ impl SiglentSdm3065xDriver {
         Ok(errors)
     }
 
-    /// Runs the built-in self-test (`*TST?`) with an extended timeout.
+    /// Runs the built-in self-test (`*TST?`) with `*CLS` pre-clear and an extended 60s timeout.
     pub fn run_self_test(&mut self) -> Result<SiglentSdm3065xSelfTestResult, SiglentSdm3065xError> {
-        let raw = self.query_line_with_timeout("*TST?", Duration::from_secs(30))?;
+        let _ = self.write_cmd("*CLS");
+        let _ = self.drain_errors();
+        let raw = self.query_line_with_timeout("*TST?", Duration::from_secs(60))?;
         let code = raw.trim().parse::<i32>().unwrap_or(-1);
         let errors = self.drain_errors().unwrap_or_default();
         Ok(SiglentSdm3065xSelfTestResult {
@@ -96,6 +98,52 @@ impl SiglentSdm3065xDriver {
             raw_reply: raw,
             errors,
         })
+    }
+
+    /// Queries SCPI calibration security status (`CAL:SEC:STAT?`).
+    pub fn query_cal_secured(&mut self) -> Result<bool, SiglentSdm3065xError> {
+        let raw = self.query_line("CAL:SEC:STAT?")?;
+        let up = raw.trim().to_ascii_uppercase();
+        Ok(up == "1" || up == "ON")
+    }
+
+    /// Unsecures calibration NVM (`CAL:SEC:STAT OFF,<code>`).
+    pub fn unsecure_cal(&mut self, code: &str) -> Result<(), SiglentSdm3065xError> {
+        let c = code.trim();
+        let cmd = if c.is_empty() {
+            "CAL:SEC:STAT OFF,SDM3065X".to_string()
+        } else {
+            format!("CAL:SEC:STAT OFF,{c}")
+        };
+        self.write_cmd(&cmd)
+    }
+
+    /// Re-secures calibration NVM (`CAL:SEC:STAT ON,<code>`).
+    pub fn secure_cal(&mut self, code: &str) -> Result<(), SiglentSdm3065xError> {
+        let c = code.trim();
+        let cmd = if c.is_empty() {
+            "CAL:SEC:STAT ON,SDM3065X".to_string()
+        } else {
+            format!("CAL:SEC:STAT ON,{c}")
+        };
+        self.write_cmd(&cmd)
+    }
+
+    /// Writes the stored calibration audit string (`CAL:STR "<note>"`).
+    pub fn set_cal_string(&mut self, note: &str) -> Result<(), SiglentSdm3065xError> {
+        let clean: String = note
+            .chars()
+            .filter(|&c| c != '"' && c != '\n' && c != '\r')
+            .take(40)
+            .collect();
+        self.write_cmd(&format!("CAL:STR \"{clean}\""))
+    }
+
+    /// Sets the certified reference value (`CAL:VAL <value>`) and executes calibration (`CAL?`).
+    pub fn execute_cal_value(&mut self, value: f64) -> Result<i32, SiglentSdm3065xError> {
+        self.write_cmd(&format!("CAL:VAL {value:.9E}"))?;
+        let raw = self.query_line_with_timeout("CAL?", Duration::from_secs(60))?;
+        Ok(raw.trim().parse::<i32>().unwrap_or(-1))
     }
 
     /// Configures function, fixed/auto range, NPLC, auto-zero, DCV input impedance, and immediate trigger.

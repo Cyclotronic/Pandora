@@ -34,9 +34,13 @@ pub struct Hp34420aAdjustmentStatus {
 }
 
 impl Hp34420aDriver {
-    /// Runs the internal hardware self-test (`*TST?`) and drains `SYST:ERR?`.
+    /// Runs the internal hardware self-test (`*TST?`) with `*CLS` pre-clear and 60s timeout,
+    /// then drains `SYST:ERR?`.
     pub fn self_test(&mut self) -> Result<Hp34420aSelfTestResult, Hp34420aError> {
-        let raw = self.query_str("*TST?")?;
+        let _ = self.link.write("*CLS", self.io_timeout);
+        let _ = self.drain_errors();
+        let tmo = self.io_timeout.max(std::time::Duration::from_secs(60));
+        let raw = self.link.query("*TST?", tmo)?;
         let code = raw
             .trim()
             .parse::<i32>()

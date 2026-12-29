@@ -9,7 +9,6 @@ use crate::panels::{
     calcheck_service::CalCheckAndLinearityWorkspace,
     config_modal::ConfigModal,
     connection::ConnectionPanel,
-    dcc_bridge::DccBridgePanel,
     gpib_monitor::GpibMonitor,
     header::HeaderPanel,
     modals::Modals,
@@ -617,6 +616,7 @@ pub struct Cal5700App {
     pub fn_acv: bool,
     pub fn_ohm: bool,
     pub fn_ohm_2w: bool,
+    pub fn_ohm_dcc: bool,
     pub fn_dci: bool,
     pub fn_aci: bool,
     pub shunt_enabled: bool,
@@ -647,6 +647,7 @@ pub struct Cal5700App {
     pub meter_sdm3065x_state: Option<pandora_instruments::SiglentSdm3065xLiveState>,
     pub detector_5790a_last_fault: Option<String>,
     pub active_meter_bezel_5790a: bool,
+    pub active_meter_bezel_mil6010b: bool,
     pub latest_measured_freq_hz: Option<f64>,
     pub calibrator_unknown_reason: Option<String>,
     pub aborted_banner: Option<(String, Option<PathBuf>)>,
@@ -754,6 +755,15 @@ pub struct Cal5700App {
     pub last_meter_backup_path: Option<PathBuf>,
     pub last_dmm_self_test: Option<(String, bool, String)>,
     pub last_d1281_selfcal_status: Option<(bool, String)>,
+    // Fluke 5450A Resistance Calibrator state & workflows
+    pub fluke5450a_state: Option<pandora_instruments::Fluke5450aLiveState>,
+    pub fluke5450a_2w_short_input: String,
+    pub fluke5450a_spcal_cardinal_idx: usize,
+    pub fluke5450a_spcal_actual_input: String,
+    pub fluke5450a_spcal_two_wire: bool,
+    pub fluke5450a_spcal_armed: bool,
+    pub fluke5450a_personality_input: String,
+    pub fluke5450a_last_action_msg: Option<(bool, String)>,
     // MIL 6010B DCC Resistance Bridge state
     pub mil6010b_ep_form: EndpointFormState,
     pub mil6010b_state: pandora_instruments::Mil6010bLiveState,
@@ -1022,8 +1032,19 @@ impl Cal5700App {
         self.confirm_reset_tw_armed = false;
         self.calibrator_state = None;
         self.calibrator_unknown_reason = None;
+        self.fluke5450a_state = None;
+        self.fluke5450a_spcal_armed = false;
         self.active_meter_bezel_5790a = false;
         self.config.calibrator_family = new_family;
+        if new_family.is_resistance_only() {
+            self.fn_dcv = false;
+            self.fn_acv = false;
+            self.fn_dci = false;
+            self.fn_aci = false;
+            self.fn_ohm = self.config.meter_3458a_enabled;
+            self.fn_ohm_2w = false;
+            self.fn_ohm_dcc = false;
+        }
         if self.config.operation_mode.writes_nvm() {
             self.config.operation_mode = OperationMode::BasicCalibration;
         }
@@ -1055,6 +1076,8 @@ impl Cal5700App {
             } else {
                 self.console_query = if new_family.is_datron() {
                     "V3=".to_string()
+                } else if new_family.is_fluke_5450a() {
+                    "STAT;".to_string()
                 } else {
                     "*IDN?".to_string()
                 };
@@ -1069,12 +1092,21 @@ impl Cal5700App {
                 self.cal_ep_form.sim_profile = "4708".to_string();
             } else if new_family == CalibratorFamily::Datron4808 {
                 self.cal_ep_form.sim_profile = "4808".to_string();
+            } else if new_family == CalibratorFamily::Fluke5450A {
+                self.cal_ep_form.sim_profile = "Fluke5450A".to_string();
+                self.cal_ep_form.sim_pad = 11;
+                self.cal_ep_form.prologix_pad = 11;
+                self.cal_ep_form.vxi11_pad = 11;
+                self.cal_ep_form.usb_pad = 11;
+                self.cal_ep_form.visa_resource = "GPIB0::11::INSTR".to_string();
             } else {
                 self.cal_ep_form.sim_profile = new_family.sub_profile_key().to_string();
             }
             self.config.current_post = pandora_core::CurrentPostChoice::Aux;
             self.console_query = if new_family.is_datron() {
                 "V3=".to_string()
+            } else if new_family.is_fluke_5450a() {
+                "STAT;".to_string()
             } else {
                 "*IDN?".to_string()
             };
@@ -1094,8 +1126,18 @@ impl Cal5700App {
         true
     }
 
+    pub fn is_fluke_5450a_active(&self) -> bool {
+        self.config.calibrator_family.is_fluke_5450a()
+    }
+
     fn reset_default_points_for_active_family(&mut self) {
-        if self.config.calibrator_family.is_datron() {
+        if self.config.calibrator_family.is_fluke_5450a() {
+            self.config.custom_points =
+                pandora_core::protocol::default_editable_points_for_fluke5450a(
+                    self.config.cal_spec_interval,
+                    false,
+                );
+        } else if self.config.calibrator_family.is_datron() {
             let dm = if self.config.calibrator_family == CalibratorFamily::Datron4708 {
                 pandora_instruments::DatronModel::Datron4708
             } else {
@@ -1424,6 +1466,7 @@ impl Cal5700App {
             fn_acv: false,
             fn_ohm: true,
             fn_ohm_2w: false,
+            fn_ohm_dcc: false,
             fn_dci: false,
             fn_aci: false,
             shunt_enabled: false,
@@ -1452,6 +1495,7 @@ impl Cal5700App {
             meter_sdm3065x_state: None,
             detector_5790a_last_fault: None,
             active_meter_bezel_5790a: false,
+            active_meter_bezel_mil6010b: false,
             latest_measured_freq_hz: None,
             calibrator_unknown_reason: None,
             aborted_banner: None,
@@ -1541,6 +1585,14 @@ impl Cal5700App {
             last_meter_backup_path: None,
             last_dmm_self_test: None,
             last_d1281_selfcal_status: None,
+            fluke5450a_state: None,
+            fluke5450a_2w_short_input: "0.025".to_string(),
+            fluke5450a_spcal_cardinal_idx: 9,
+            fluke5450a_spcal_actual_input: "10000.000".to_string(),
+            fluke5450a_spcal_two_wire: false,
+            fluke5450a_spcal_armed: false,
+            fluke5450a_personality_input: "5450A".to_string(),
+            fluke5450a_last_action_msg: None,
             mil6010b_ep_form: EndpointFormState::default_mil6010b(true),
             mil6010b_state: pandora_instruments::Mil6010bLiveState::default(),
             mil6010b_samples: Vec::new(),
@@ -1685,7 +1737,9 @@ impl Cal5700App {
     pub fn sync_block_diagram(&mut self, force: bool) {
         let cal_ser = self.calibrator_state.as_ref().map(|c| c.serial.as_str());
         let ac_ser = self.meter_5790a_state.as_ref().map(|m| m.serial.as_str());
-        let mil_active = self.mil6010b_running || !self.mil6010b_samples.is_empty();
+        let mil_active = self.config.mil6010b_enabled
+            || self.mil6010b_running
+            || !self.mil6010b_samples.is_empty();
         self.block_diagram.sync_from_config(
             &self.config,
             cal_ser,
@@ -1694,6 +1748,54 @@ impl Cal5700App {
             mil_active,
             force,
         );
+    }
+
+    /// Propagates Block Diagram edits (manual port wiring, instrument enable/disable, type/role,
+    /// rename, serial number) back into `Bench Connection` (`self.config`) and
+    /// `Calibration Parameters` (enabled test functions & `EvaluationProfile`) so all three
+    /// workspaces remain continuously synchronized without any manual sync button.
+    pub fn propagate_diagram_to_bench_and_params(&mut self) {
+        // 1. Propagate instrument enable/disable toggles back to Bench Connection config.
+        for inst in &self.block_diagram.bench_setup.instances {
+            let drv = self
+                .block_diagram
+                .inventory
+                .get(&inst.footprint_id)
+                .map(|f| f.driver_id.as_str())
+                .unwrap_or("");
+            match drv {
+                "fluke_5790a" => {
+                    self.meter_5790a_enabled = inst.enabled;
+                }
+                "mil_6010b" => {
+                    self.config.mil6010b_enabled = inst.enabled;
+                }
+                "hp_3458a" | "datron_1281" | "datron_1271" | "datron_4950" | "fluke_8508a"
+                | "keithley_2002" | "keithley_2001" | "keithley_2182" | "keithley_2182a"
+                | "keithley_182" | "hp_34420a" | "siglent_sdm3065x" => {
+                    self.config.meter_3458a_enabled = inst.enabled;
+                }
+                _ => {}
+            }
+        }
+
+        // 2. Propagate valid wired connections to enabled test functions in Calibration Parameters.
+        let tests = self
+            .block_diagram
+            .derive_enabled_tests(self.is_fluke_5450a_active());
+        self.fn_dcv = tests.dcv;
+        self.fn_acv = tests.acv;
+        self.fn_dci = tests.dci;
+        self.fn_aci = tests.aci;
+        self.fn_ohm = tests.ohm_4w;
+        self.fn_ohm_2w = tests.ohm_2w;
+        self.fn_ohm_dcc = tests.ohm_dcc;
+
+        // 3. Refresh EvaluationProfile & RunConfiguration IAL context immediately.
+        self.sync_evaluation_profile_from_bench();
+        self.config.bench_setup = Some(self.block_diagram.bench_setup.clone());
+        self.config.footprint_inventory = Some(self.block_diagram.inventory.clone());
+        self.config.evaluation_profile = Some(self.evaluation_profile.clone());
     }
 
     /// Synchronizes `evaluation_profile.footprint_profiles` so every active non-interconnect
@@ -2386,6 +2488,7 @@ impl Cal5700App {
             fn_acv: self.fn_acv,
             fn_ohm: self.fn_ohm,
             fn_ohm_2w: self.fn_ohm_2w,
+            fn_ohm_dcc: self.fn_ohm_dcc,
             fn_dci: self.fn_dci,
             fn_aci: self.fn_aci,
             nplc: self.config.nplc,
@@ -2541,6 +2644,10 @@ impl Cal5700App {
                 .enabled_functions
                 .iter()
                 .any(|f| f.eq_ignore_ascii_case("OHM2W"));
+            self.fn_ohm_dcc = mcp_cfg
+                .enabled_functions
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case("OHM-DCC"));
             self.fn_dci = mcp_cfg
                 .enabled_functions
                 .iter()
@@ -2805,6 +2912,7 @@ impl Cal5700App {
             self.fn_acv = snap.fn_acv;
             self.fn_ohm = snap.fn_ohm;
             self.fn_ohm_2w = snap.fn_ohm_2w;
+            self.fn_ohm_dcc = snap.fn_ohm_dcc;
             self.fn_dci = snap.fn_dci;
             self.fn_aci = snap.fn_aci;
             self.config.nplc = crate::limits::bound_nplc(snap.nplc);
@@ -3322,6 +3430,7 @@ impl Cal5700App {
             fn_acv: self.fn_acv,
             fn_ohm: self.fn_ohm,
             fn_ohm_2w: self.fn_ohm_2w,
+            fn_ohm_dcc: self.fn_ohm_dcc,
             fn_dci: self.fn_dci,
             fn_aci: self.fn_aci,
             use_5790a_for_acv: self.config.use_5790a_for_acv,
@@ -3368,6 +3477,7 @@ impl Cal5700App {
             self.fn_acv = p.fn_acv;
             self.fn_ohm = p.fn_ohm;
             self.fn_ohm_2w = p.fn_ohm_2w;
+            self.fn_ohm_dcc = p.fn_ohm_dcc;
             self.fn_dci = p.fn_dci;
             self.fn_aci = p.fn_aci;
             self.config.use_5790a_for_acv = p.use_5790a_for_acv;
@@ -3499,6 +3609,9 @@ impl Cal5700App {
             self.fn_ohm = false;
             self.fn_ohm_2w = false;
         }
+        if !self.config.mil6010b_enabled {
+            self.fn_ohm_dcc = false;
+        }
         // Only populate `meter_5790a_endpoint` when 5790A is explicitly enabled in Bench Connection
         // or selected for Alternate ACV/ACI. When both HP 3458A and Fluke 5790A are disabled, keep
         // `meter_5790a_endpoint` as `None` so calibrator-only checks & backups never probe 5790A.
@@ -3506,6 +3619,16 @@ impl Cal5700App {
             || self.config.use_5790a_for_acv
             || self.config.use_5790a_for_aci)
             .then(|| self.meter_5790a_form.to_endpoint());
+        self.config.mil6010b_endpoint = self
+            .config
+            .mil6010b_enabled
+            .then(|| self.mil6010b_ep_form.to_endpoint());
+        if self.config.mil6010b_enabled {
+            pandora_core::protocol::backfill_ohm_dcc_points(
+                &mut self.config.custom_points,
+                self.config.calibrator_family.is_datron(),
+            );
+        }
         self.config.io_timeout_secs = self.config.io_timeout_secs.clamp(1, 4_294_967);
         if let Some(ref mut ms) = self.config.io_timeout_ms {
             *ms = (*ms).max(1_000);
@@ -3537,6 +3660,9 @@ impl Cal5700App {
         if self.fn_ohm_2w {
             fns.push("OHM2W".to_string());
         }
+        if self.fn_ohm_dcc && self.config.mil6010b_enabled {
+            fns.push("OHM-DCC".to_string());
+        }
         if self.fn_dci {
             fns.push("DCI".to_string());
         }
@@ -3546,6 +3672,8 @@ impl Cal5700App {
         self.config.enabled_functions = fns;
         self.config.external_shunt_ohms = self.shunt_enabled.then_some(self.shunt_ohms_val);
         self.config.output_dir = PathBuf::from(self.output_dir_text.trim());
+        self.sync_block_diagram(false);
+        self.sync_evaluation_profile_from_bench();
     }
 
     pub fn selected_phases(&self) -> Vec<CalibrationPhase> {
@@ -5940,7 +6068,7 @@ impl Cal5700App {
             .pending_gate
             .as_ref()
             .is_some_and(|(_, g)| g.is_connection_gate());
-        let nav_items: [(WorkspaceTab, &str, Option<String>); 13] = [
+        let nav_items: [(WorkspaceTab, &str, Option<String>); 12] = [
             (
                 WorkspaceTab::Connect,
                 "Bench Connection",
@@ -6030,17 +6158,6 @@ impl Cal5700App {
                 } else {
                     format!("{} S/N", self.deep_cal_analyzer.discovered_stores.len())
                 }),
-            ),
-            (
-                WorkspaceTab::DccBridge,
-                "DCC Bridge (6010B)",
-                if self.mil6010b_running {
-                    Some("RUN".to_string())
-                } else if !self.mil6010b_samples.is_empty() {
-                    Some(format!("{} pts", self.mil6010b_samples.len()))
-                } else {
-                    Some("DCC".to_string())
-                },
             ),
             (
                 WorkspaceTab::GpibMonitor,
@@ -6901,7 +7018,10 @@ impl Cal5700App {
                                     &active_serial,
                                 );
                             }
-                            WorkspaceTab::DccBridge => DccBridgePanel::show(self, ui, &pal),
+                            WorkspaceTab::DccBridge => {
+                                self.active_workspace = WorkspaceTab::Workflow;
+                                SequencerPanel::show_calibration_settings(self, ui, &pal);
+                            }
                             WorkspaceTab::GpibMonitor => GpibMonitor::show(self, ui, &pal),
                         }
                     }
@@ -7128,6 +7248,8 @@ impl Cal5700App {
             }
             EngineEvent::Mil6010bSample(rdg) => {
                 self.mil6010b_samples.push(rdg);
+                self.active_meter_bezel_mil6010b = true;
+                self.active_meter_bezel_5790a = false;
             }
             EngineEvent::Mil6010bRunFinished {
                 sample_count: _,
@@ -7737,6 +7859,49 @@ impl Cal5700App {
                         Some((false, format!("5790A/B DC Zero failed: {e}"), None));
                 }
             },
+            EngineEvent::Fluke5450aState(st) => {
+                self.fluke5450a_state = Some(st);
+            }
+            EngineEvent::Fluke5450aTwoWireEnhancementDone(res) => match res {
+                Ok(r) => {
+                    let msg = format!(
+                        "2-Wire Enhancement stored ({:.6} Ω; verified {:?} Ω — valid 24 h)",
+                        r.entered_short_ohms, r.verified_short_ohms
+                    );
+                    self.fluke5450a_last_action_msg = Some((true, msg.clone()));
+                    self.push_log(LogLevel::Success, format!("Fluke 5450A: {msg}"));
+                }
+                Err(e) => {
+                    self.fluke5450a_last_action_msg = Some((false, e.clone()));
+                    self.push_log(
+                        LogLevel::Error,
+                        format!("Fluke 5450A 2-Wire Enhancement failed: {e}"),
+                    );
+                }
+            },
+            EngineEvent::Fluke5450aSpcalAdjustDone(res) => {
+                self.fluke5450a_spcal_armed = false;
+                match res {
+                    Ok(r) => {
+                        let msg = format!(
+                            "SPCAL EAROM updated ({} Ω {}): verified {:?} Ω (shift {})",
+                            r.nominal_ohms,
+                            if r.two_wire { "2W" } else { "4W" },
+                            r.verified_ohms,
+                            r.change_display
+                        );
+                        self.fluke5450a_last_action_msg = Some((true, msg.clone()));
+                        self.push_log(LogLevel::Success, format!("Fluke 5450A: {msg}"));
+                    }
+                    Err(e) => {
+                        self.fluke5450a_last_action_msg = Some((false, e.clone()));
+                        self.push_log(
+                            LogLevel::Error,
+                            format!("Fluke 5450A SPCAL EAROM failed: {e}"),
+                        );
+                    }
+                }
+            }
             EngineEvent::PausedStateChanged { paused } => {
                 self.campaign_paused = paused;
             }

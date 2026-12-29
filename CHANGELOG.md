@@ -4,6 +4,28 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.5] - 2026-12-29
+
+### Added
+- **Ported `0.7.26`–`0.7.31` Hardware-Verified Fixes & Drivers onto `release/0.8.x` (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added full **Fluke 5450A Resistance Calibrator** support (`fluke5450a` driver, published specs, `WriteGateMode` EAROM protection, simulator, 2-Wire Enhancement, SPCAL workflows, and IAL `DriverRegistry` / Block Diagram registration).
+  - Ported MIL 6010B DCC Bridge execution fixes across Datron 4708/4808, Fluke 5450A, and Fluke 57xx (bridge guard, error/status parsing, unified M-count, 200 mA & 1:14 ratio guard, `OHM-DCC` suite, 3-column meter status with 6010B tab & trimmed readouts).
+  - Ported Datron 1281 direct `1.9 A` DCI/ACI measurement support (199% 1 A over-range), consolidated Source/Multimeter & Saved Procedures layout, VXI-11 scanner timeout hardening, range dropdown, and meter bezel improvements.
+- **Interactive Block Diagram Right-Click Menus, Manual Mouse Wiring & Automatic Live Sync (`pandora-gui`)**:
+  - Added manual point-to-point mouse wiring directly between instrument terminal pins with live rubber-band wire preview, target-pin snap highlighting, automatic `SignalRole` inference, duplicate/disabled-endpoint validation, and automatic propagation to enabled test functions in **Calibration Parameters**.
+  - Added right-click context menus on instrument blocks (**Rename Footprint…**, **Assign Serial Number…**, **Enable / Disable Instrument**, **Set Instrument Type / Role** across DUT / Measurement Reference / Standard / Auxiliary, and **Disconnect All Wires**), on wires (**Delete Wire**), and on the diagram canvas (**Add Interconnect / Cable Footprint…**, **Auto-Arrange Blocks**, **Reset Zoom**, **Clear All Wires**, **Toggle Inspector**, and **Export / Import `.drawio` XML**).
+  - Implemented continuous bidirectional live synchronization across **Bench Connection**, **Block Diagram**, and **Calibration Parameters** (preserving user-renamed tags, serial numbers, roles, and custom wires across updates) and removed the manual **Sync from Bench** button.
+- **Full External Adjustment Workflows Across All Supported Reference DMMs (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added `GenericDmmArtifactConfig`, full instrument-tailored **Adjustments** UI, dry-run command previews (`simulate_adjustment_plan`), and pre-backed-up, operator-gated execution across **Datron 1271**, **Fluke 8508A**, **Datron 4950**, **Keithley 2002 / 2001 / 2182A / 182**, **HP 34420A**, and **Siglent SDM3065X** (alongside existing HP 3458A and Datron 1281 workflows).
+
+### Fixed
+- **Datron 1281 / 1271 / 4950 & Fluke 8508A Self-Test & Diagnostics (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Fixed Datron 1281/1271/4950 and Fluke 8508A self-tests by pre-clearing `*CLS` + draining stale `EXQ?`/`DDQ?` queues, replacing short blocking `60 s` queries with non-blocking IEEE-488.2 STB MAV (`0x10`) polling supporting full self-test durations (up to 15 min on 1281/1271, 10 min on 8508A/4950) with operator cancellation, and reporting decoded error-queue entries in the summary.
+  - Added **Fast Confidence Test (`CNFTST?`, ~1 min)** alongside **Full Self-Test (`*TST?`)** in **Service & Backups** for Datron 1281, Datron 1271, and Fluke 8508A (with `WriteGateMode` and simulator support).
+  - Hardened **HP 34420A**, **Keithley 2182/2182A**, and **Siglent SDM3065X** `*TST?` self-tests with `*CLS` pre-clear and 60 s timeouts.
+- **Linearity Multi-Instrument Fleet Controls (`pandora-core`, `pandora-gui`)**:
+  - Restored the parallel multi-instrument fleet button (**Instruments (N active)** / **+ Add Auxiliary Instrument**) for all primary reference meters (previously hidden whenever a non-HP-3458A meter was selected) and added per-instrument `PrimaryReferenceDmm` model selection backed by `PrimaryDmmSession` so up to 7 auxiliary instruments of any supported DMM model can run in parallel.
+
 ## [0.8.4] - 2026-12-29
 
 ### Added

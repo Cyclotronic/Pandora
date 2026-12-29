@@ -695,6 +695,7 @@ impl McpEngineSession {
                                 "fluke5700a" | "5700a" => CalibratorFamily::Fluke5700A,
                                 "fluke5720a" | "5720a" => CalibratorFamily::Fluke5720A,
                                 "fluke5730a" | "5730a" => CalibratorFamily::Fluke5730A,
+                                "fluke5450a" | "5450a" => CalibratorFamily::Fluke5450A,
                                 "datron4708" | "4708" => CalibratorFamily::Datron4708,
                                 "datron4808" | "4808" => CalibratorFamily::Datron4808,
                                 other => {
