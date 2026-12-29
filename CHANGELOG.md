@@ -4,6 +4,12 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.29] - 2026-12-29
+
+### Fixed
+- **Clippy Compatibility with Rust 1.101+ (`pandora-gui`)**:
+  - Replaced `(n > 0).then(|| sum / (n as f64))` with `(n > 0).then_some(sum / (n as f64))` in `HeaderPanel::compute_live_burst_mean` (`crates/pandora-gui/src/panels/header.rs`) to resolve the `clippy::unnecessary_lazy_evaluations` error under `-D warnings` in CI, and added unit test coverage for `compute_live_burst_mean`.
+
 ## [0.7.28] - 2026-12-29
 
 ### Fixed

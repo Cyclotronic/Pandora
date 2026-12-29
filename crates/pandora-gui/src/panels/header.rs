@@ -1204,7 +1204,7 @@ impl HeaderPanel {
                 n += 1;
             }
         }
-        (n > 0).then(|| sum / (n as f64))
+        (n > 0).then_some(sum / (n as f64))
     }
 
     /// Formats a burst statistic (`MEAN`, `MIN`, `MAX`, `MEDIAN`) in both absolute SI units and ppm
@@ -4439,6 +4439,15 @@ mod tests {
             mk(2, pandora_core::SampleStage::Pre, 100.0046),
             mk(3, pandora_core::SampleStage::Pre, 100.0052),
         ];
+        assert_eq!(HeaderPanel::compute_live_burst_mean(&[]), None);
+        assert_eq!(
+            HeaderPanel::compute_live_burst_mean(&samples[..1]),
+            None,
+            "settling-only samples must yield None"
+        );
+        let mean_v = HeaderPanel::compute_live_burst_mean(&samples).expect("mean for n=3");
+        assert!((mean_v - 100.0046).abs() < 1e-12);
+
         let (n, min_v, max_v, med_v, sd_opt) =
             HeaderPanel::compute_live_burst_stats(&samples).expect("3 kept samples");
         assert_eq!(n, 3);
