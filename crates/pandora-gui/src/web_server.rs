@@ -416,6 +416,64 @@ impl SharedWebSnapshot {
         source_has_wb || meter_has_wb
     }
 
+    /// Applies a `calibrator_family` change if permitted by `self.app_flavor`.
+    /// When the family changes, updates `run_config.custom_points` to the incoming
+    /// family's default test-point table (mirroring desktop `switch_calibrator_family`),
+    /// updates simulated endpoint profile if applicable, and disarms write-gates / HV unlock.
+    pub fn apply_calibrator_family_change(&mut self, new_fam: pandora_core::CalibratorFamily) {
+        let allowed = match self.app_flavor {
+            AppFlavor::Calibration => true,
+            AppFlavor::Datron4708 => new_fam.is_datron(),
+            AppFlavor::Cal57xx => !new_fam.is_datron(),
+            AppFlavor::Study3458a => true,
+        };
+        if !allowed || self.run_config.calibrator_family == new_fam {
+            return;
+        }
+        let old_fam = self.run_config.calibrator_family;
+        self.run_config.calibrator_family = new_fam;
+        if new_fam.is_datron() {
+            let dm = if new_fam == pandora_core::CalibratorFamily::Datron4708 {
+                pandora_instruments::DatronModel::Datron4708
+            } else {
+                pandora_instruments::DatronModel::Datron4808
+            };
+            self.run_config.custom_points = default_editable_points_for_datron(
+                dm,
+                pandora_core::datron_specs::DatronSpecInterval::Year1,
+                false,
+            );
+            if let EndpointConfig::Simulated {
+                ref mut profile, ..
+            } = self.run_config.calibrator_endpoint
+            {
+                *profile = if new_fam == pandora_core::CalibratorFamily::Datron4708 {
+                    "4708".to_string()
+                } else {
+                    "4808".to_string()
+                };
+            }
+        } else if old_fam.is_datron() {
+            self.run_config.custom_points =
+                default_editable_points_for_profile(self.run_config.point_profile);
+            pandora_core::backfill_missing_custom_point_functions(
+                &mut self.run_config.custom_points,
+                self.run_config.point_profile,
+            );
+            if let EndpointConfig::Simulated {
+                ref mut profile, ..
+            } = self.run_config.calibrator_endpoint
+            {
+                *profile = new_fam.sub_profile_key().to_string();
+            }
+        }
+        self.run_config.perform_adjustment = false;
+        self.run_config.allow_hv_above_100v = false;
+        if self.run_config.operation_mode.writes_nvm() {
+            self.run_config.operation_mode = OperationMode::BasicCalibration;
+        }
+    }
+
     pub fn apply_engine_event(&mut self, ev: &EngineEvent) {
         match ev {
             EngineEvent::Bus(b) => {
@@ -1115,15 +1173,7 @@ pub(crate) fn prepare_headless_engine_snapshot(
                 guard.run_config.meter_endpoint = snap.meter.to_endpoint();
             }
             if let Some(saved_fam) = snap.calibrator_family {
-                let fam_ok = match flavor {
-                    AppFlavor::Calibration => true,
-                    AppFlavor::Datron4708 => saved_fam.is_datron(),
-                    AppFlavor::Cal57xx => !saved_fam.is_datron(),
-                    AppFlavor::Study3458a => true,
-                };
-                if fam_ok {
-                    guard.run_config.calibrator_family = saved_fam;
-                }
+                guard.apply_calibrator_family_change(saved_fam);
             }
             guard.run_config.datron_opt_20_acv = snap.datron_opt_20_acv;
             guard.run_config.datron_opt_30_hv_1000v = snap.datron_opt_30_hv_1000v;
@@ -2497,15 +2547,7 @@ fn handle_http_connection(
             {
                 let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
                 if let Some(fam) = req.calibrator_family {
-                    let allowed = match g.app_flavor {
-                        AppFlavor::Calibration => true,
-                        AppFlavor::Datron4708 => fam.is_datron(),
-                        AppFlavor::Cal57xx => !fam.is_datron(),
-                        AppFlavor::Study3458a => true,
-                    };
-                    if allowed {
-                        g.run_config.calibrator_family = fam;
-                    }
+                    g.apply_calibrator_family_change(fam);
                 }
                 if let Some(ep) = req.calibrator_endpoint {
                     g.run_config.calibrator_endpoint = ep;
@@ -3030,15 +3072,7 @@ fn handle_http_connection(
                     g.run_config.perform_adjustment = mode.writes_nvm();
                 }
                 if let Some(fam) = req.calibrator_family {
-                    let allowed = match g.app_flavor {
-                        AppFlavor::Calibration => true,
-                        AppFlavor::Datron4708 => fam.is_datron(),
-                        AppFlavor::Cal57xx => !fam.is_datron(),
-                        AppFlavor::Study3458a => true,
-                    };
-                    if allowed {
-                        g.run_config.calibrator_family = fam;
-                    }
+                    g.apply_calibrator_family_change(fam);
                 }
                 if let Some(iv) = req.cal_spec_interval {
                     g.run_config.cal_spec_interval = iv;
@@ -7720,7 +7754,7 @@ mod tests {
     fn web_ui_table_columns_and_captions_match_desktop_parity() {
         // 1. Desktop-matching table headers in web_ui.html
         for expected in [
-            "<th>Function</th><th>Test Point</th><th>Cal Range</th><th>Error</th><th>DMM Uncert.</th><th>UUT Spec</th><th>Verdict</th><th>% Total</th><th>Total Uncertainty</th><th>TUR</th><th>Calibrator Output</th><th>Standard Reading</th><th>Temp (°C)</th><th>RH (%)</th><th>Press (hPa)</th><th>Flags / Notes</th><th>Annotation</th>",
+            "<th>Function</th><th>Test Point</th><th>Calibrator Output</th><th>Cal Range</th><th>DMM Range</th><th>Standard Reading</th><th>Error</th><th>DMM Uncert.</th><th>UUT Spec</th><th>% Total</th><th>Total Uncertainty</th><th>TUR</th><th>Temp (°C)</th><th>RH (%)</th><th>Press (hPa)</th><th>Verdict</th><th>Flags / Notes</th><th>Annotation</th>",
             "<th>Value</th><th>Unit</th><th>Freq (Hz)</th><th>Detector</th><th>Sense</th><th>NPLC / APER(s)</th><th>Soak (s)</th><th>Ref Unc (ppm)</th><th>DMM Range</th><th>Samples</th><th>Reject</th><th>Retries</th><th>Gate</th><th>Action</th>",
             "<th>Seq #</th><th>Timestamp</th><th>Instrument</th><th>Gateway / Host</th><th>Interface / Bus</th><th>PAD</th><th>Direction</th><th>Duration</th><th>Payload</th>",
             "<th>UTC Timestamp</th><th>Hours</th><th>Event</th><th>TEMP?</th><th>Lab THP</th><th>CAL? 72</th><th>Δ (ppm)</th><th>CAL? 1,1 (40kΩ)</th><th>CAL? 2,1 (7V)</th><th>Noise RMS</th><th>NPLC 1-100</th><th>CALSTR?</th><th>Errors</th><th>Annotation</th>",
@@ -7882,6 +7916,86 @@ mod tests {
         assert!(WEB_UI_HTML.contains("function isDatronMode(st)"));
         assert!(WEB_UI_HTML.contains("function hvThresholdV(st)"));
         assert!(!WEB_UI_HTML.contains("HIGH VOLTAGE SAFETY INTERLOCK (&gt; 100 V)"));
+
+        srv.stop();
+    }
+
+    #[test]
+    fn switching_calibrator_family_via_web_routes_updates_custom_points_table() {
+        let (mut srv, shared, _cmd_rx) = spawn_unlocked_test_server();
+        let addr = srv.bound_addr.clone();
+        {
+            let mut g = shared.write().unwrap();
+            g.app_flavor = AppFlavor::Calibration;
+            g.run_config.calibrator_family = pandora_core::CalibratorFamily::Fluke5720A;
+            g.run_config.custom_points =
+                default_editable_points_for_profile(VerificationPointProfile::ServiceManual);
+            g.run_config.allow_hv_above_100v = true;
+        }
+
+        // Switch to Datron4808 via POST /api/bench/config
+        let (code, body) = raw_http_call_seq(
+            &addr,
+            "/api/bench/config",
+            None,
+            Some(1),
+            r#"{"calibrator_family":"datron4808"}"#,
+        );
+        assert_eq!(code, 200, "bench/config body: {body}");
+        {
+            let g = shared.read().unwrap();
+            assert_eq!(
+                g.run_config.calibrator_family,
+                pandora_core::CalibratorFamily::Datron4808
+            );
+            assert!(
+                !g.run_config.allow_hv_above_100v,
+                "HV unlock must be disarmed when switching calibrator family"
+            );
+            assert!(
+                g.run_config
+                    .custom_points
+                    .iter()
+                    .filter(|p| !p.is_gate_row())
+                    .all(|p| p.range_token.starts_with('R')),
+                "Switching to Datron4808 via /api/bench/config must load Datron R1..R8 table"
+            );
+            assert!(
+                g.run_config
+                    .custom_points
+                    .iter()
+                    .any(|p| p.function == "DCV"
+                        && p.range_token == "R6"
+                        && (p.value - 10.0).abs() < 1e-9),
+                "Datron4808 table must include 10 V DCV on R6"
+            );
+        }
+
+        // Switch back to Fluke5720A via POST /api/config/update
+        let (code2, body2) = raw_http_call_seq(
+            &addr,
+            "/api/config/update",
+            None,
+            Some(2),
+            r#"{"calibrator_family":"fluke5720_a"}"#,
+        );
+        assert_eq!(code2, 200, "config/update body: {body2}");
+        {
+            let g = shared.read().unwrap();
+            assert_eq!(
+                g.run_config.calibrator_family,
+                pandora_core::CalibratorFamily::Fluke5720A
+            );
+            assert!(
+                g.run_config
+                    .custom_points
+                    .iter()
+                    .any(|p| p.function == "DCV"
+                        && !p.range_token.starts_with('R')
+                        && (p.value - 10.0).abs() < 1e-9),
+                "Switching back to Fluke5720A via /api/config/update must restore Fluke table"
+            );
+        }
 
         srv.stop();
     }

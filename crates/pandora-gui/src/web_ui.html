@@ -3455,19 +3455,20 @@ function renderCalArea(main, st) {
       <td>${r.index + 1}</td>
       <td class="mono">${esc(r.function || '—')}</td>
       <td><strong>${esc(r.point_label)}</strong></td>
+      <td class="mono">—</td>
       <td class="mono">${esc(r.range_token || '—')}</td>
+      <td class="mono">${esc(r.dmm_range_label || '—')}</td>
+      <td class="mono">—</td>
       <td class="mono">—</td>
       <td class="mono">${refUnc != null ? '±'+refUnc.toFixed(2)+' ppm' : '—'}</td>
       <td class="mono">±${specPpm.toFixed(2)} ppm</td>
-      <td><span class="chip chip-muted">SKIP</span></td>
       <td class="mono">—</td>
       <td class="mono">±${totalUnc.toFixed(2)} ppm</td>
       <td class="mono">${turTxt}</td>
-      <td class="mono">—</td>
-      <td class="mono">—</td>
       <td class="mono">${envT}</td>
       <td class="mono">${envRh}</td>
       <td class="mono">${envP}</td>
+      <td><span class="chip chip-muted">SKIP</span></td>
       <td>${esc(reason)}</td>
       <td>${esc(r.annotation || '')}</td>
     </tr>`;
@@ -3495,19 +3496,20 @@ function renderCalArea(main, st) {
       <td>${r.index + 1}</td>
       <td class="mono">${esc(r.function || '—')}</td>
       <td><strong>${esc(r.point_label)}</strong></td>
+      <td class="mono">${calOut}</td>
       <td class="mono">${esc(r.range_token || '—')}</td>
+      <td class="mono">${esc(r.dmm_range_label || '—')}</td>
+      <td class="mono">${stdRead}</td>
       <td class="mono">${fmtSigned(errPpm, 2)} ppm</td>
       <td class="mono">${refUnc != null ? '±'+refUnc.toFixed(2)+' ppm' : '—'}</td>
       <td class="mono">±${specPpm.toFixed(2)} ppm</td>
-      <td><span class="chip ${verdictChip}">${esc(verdictLabelTxt)}</span></td>
       <td><span class="chip ${verdictChip}">${pctTotal != null ? pctTotal.toFixed(1)+'%' : '—'}</span></td>
       <td class="mono">±${totalUnc.toFixed(2)} ppm</td>
       <td class="mono">${turTxt}</td>
-      <td class="mono">${calOut}</td>
-      <td class="mono">${stdRead}</td>
       <td class="mono">${envT}</td>
       <td class="mono">${envRh}</td>
       <td class="mono">${envP}</td>
+      <td><span class="chip ${verdictChip}">${esc(verdictLabelTxt)}</span></td>
       <td>${esc(r.notes || '')}</td>
       <td>${esc(r.annotation || '')}</td>
     </tr>`;
@@ -3521,7 +3523,7 @@ function renderCalArea(main, st) {
           <button class="pill-btn copy-tsv-btn" onclick="copyTableWithHeadersTSV(this.closest('.card').querySelector('table'), this)">Copy TSV</button>
         </div>
       </div>
-      <div class="tbl-wrap"><table id="tbl-cal-results"><thead><tr><th>#</th><th>Function</th><th>Test Point</th><th>Cal Range</th><th>Error</th><th>DMM Uncert.</th><th>UUT Spec</th><th>Verdict</th><th>% Total</th><th>Total Uncertainty</th><th>TUR</th><th>Calibrator Output</th><th>Standard Reading</th><th>Temp (°C)</th><th>RH (%)</th><th>Press (hPa)</th><th>Flags / Notes</th><th>Annotation</th></tr></thead><tbody id="tbl-cal-results-body">${newRowsHtml}</tbody></table></div></div>`;
+      <div class="tbl-wrap"><table id="tbl-cal-results"><thead><tr><th>#</th><th>Function</th><th>Test Point</th><th>Calibrator Output</th><th>Cal Range</th><th>DMM Range</th><th>Standard Reading</th><th>Error</th><th>DMM Uncert.</th><th>UUT Spec</th><th>% Total</th><th>Total Uncertainty</th><th>TUR</th><th>Temp (°C)</th><th>RH (%)</th><th>Press (hPa)</th><th>Verdict</th><th>Flags / Notes</th><th>Annotation</th></tr></thead><tbody id="tbl-cal-results-body">${newRowsHtml}</tbody></table></div></div>`;
   } else if (S.calSub === 'io_log') {
     activeTableId = 'tbl-cal-iolog';
     activeBodyId = 'tbl-cal-iolog-body';

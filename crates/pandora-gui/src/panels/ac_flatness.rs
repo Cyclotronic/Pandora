@@ -1104,7 +1104,7 @@ impl AcFlatnessPanel {
                 ui.separator();
                 ui.checkbox(&mut self.sweep.keep_source_live, "Keep source live")
                     .on_hover_text(
-                        "Keep calibrator output live (skip Standby between sweep points) when consecutive steps stay on the same range. Range changes, HV >100 V transitions, start, completion, abort, and faults still use Standby.",
+                        "Keep calibrator output live (skip Standby between sweep points) when consecutive steps stay on the same range. Range changes, HV >42 V transitions, start, completion, abort, and faults still use Standby.",
                     );
                 ui.checkbox(&mut self.sweep.keep_data_on_reruns, "Keep data on reruns")
                     .on_hover_text(

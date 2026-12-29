@@ -4,6 +4,19 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.25] - 2026-12-28
+
+### Fixed
+- **Datron 4708 / 4808 Web Calibrator Family Switching & Range Selection (`pandora-gui`, `pandora-core`)**:
+  - Updated `POST /api/bench/config`, `POST /api/config/update`, and persisted session restore in `Pandora-Calibration` so switching the active calibrator family between Fluke and Datron automatically swaps the active test-point table to the incoming family's default table (`R1..R8` for Datron 4708 / 4808), updates simulated endpoint profiles, and disarms write-gates / HV unlock to match desktop behavior.
+  - Hardened Datron custom-point range resolution in the campaign engine so non-`R*` fallback range tokens infer the minimum valid Datron range for the requested amplitude instead of falling back to `R5` (`1 V`).
+- **Pause & Resume Activity Log Recording (`pandora-core`)**:
+  - Fixed a regression where pausing or resuming a campaign via `EngineChannels::set_paused()` (used by desktop, TUI, and web interfaces) updated the atomic pause flag before the command router inspected it, causing both `"Campaign paused by operator"` and `"Campaign resumed by operator"` activity-log lines to be skipped.
+  - Added explicit router-side transition tracking (also reset on Emergency Standby) and updated the regression test to exercise `set_paused(true)` / `set_paused(false)` directly.
+- **Web Results Table Desktop Parity & HV Tooltip Alignment (`pandora-gui`)**:
+  - Updated the `Pandora-Calibration` web results table (`#tbl-cal-results`) to match the desktop 19-column layout verbatim, adding the **DMM Range** column (`dmm_range_label`) and aligning **Calibrator Output**, **Standard Reading**, and **Verdict** (column 17) with the desktop table.
+  - Updated the remaining `"HV >100 V transitions"` tooltip on the AC Flatness panel to `"HV >42 V transitions"` to match the 42 V high-voltage safety interlock threshold.
+
 ## [0.7.24] - 2026-12-28
 
 ### Added
