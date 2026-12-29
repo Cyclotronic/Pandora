@@ -4,6 +4,13 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.31] - 2026-12-29
+
+### Fixed
+- **MIL 6010B DCC Point Execution Across All Calibrator Families (`pandora-core`, `pandora-instruments`)**:
+  - Added full `OHM-DCC` / `PointDetectorChoice::Mil6010bDcc` execution support to **Datron 4708 / 4808** and **Fluke 5450A** verification campaigns (matching the Fluke 57xx path), so adding or enabling resistance test points with the **MIL 6010B DCC** detector connects to the bridge, checks status (`Q`) and brings it into Standby (`S`) only if not already in Standby (`Mil6010bDriver::ensure_standby`), configures bridge parameters (`I`, `T`, `A`, `B`, `M`), acquires and streams live DCC samples into **Results & Plots**, and returns both bridge and calibrator safely to Standby.
+  - Fixed `OHM-DCC` custom points on Datron 4708/4808 falling through to `DcVolts` in `build_datron_point_from_editable`, and ensured `OHM` points with `Detector = MIL 6010B DCC` are not dropped when only `OHM-DCC` is checked or when the primary Reference DMM is disabled.
+
 ## [0.7.30] - 2026-12-29
 
 ### Added

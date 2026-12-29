@@ -615,6 +615,21 @@ impl Mil6010bDriver {
         Ok(status)
     }
 
+    /// Queries the MIL 6010B status (`Q`) and places the bridge into Standby (`S`) only if it is
+    /// not already in Standby.
+    pub fn ensure_standby(&mut self) -> Result<String, Mil6010bError> {
+        let status = self.query_status()?;
+        if let Ok(parsed) = parse_status_reply(&status) {
+            if parsed.standby_on {
+                self.live_state.standby = true;
+                self.live_state.measuring = false;
+                self.live_state.updated_at = Utc::now();
+                return Ok(status);
+            }
+        }
+        self.standby()
+    }
+
     /// Configures `Ix`, `T`, `Rs`, `Rx`, and `M` on the MIL 6010B while in Standby.
     pub fn configure(&mut self, cfg: &Mil6010bConfig) -> Result<(), Mil6010bError> {
         let cmds = cfg.build_config_commands()?;
@@ -876,5 +891,74 @@ mod tests {
         assert!((ratio - 1.000_002_5).abs() < 1e-12);
         assert!((rx - 100.000_25).abs() < 1e-9);
         assert!((ppm - 2.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ensure_standby_only_sends_s_when_not_already_in_standby() {
+        use pandora_transport::{EndpointConfig, GpibSession, TransportError, WriteGateMode};
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+
+        struct ScriptedBridgeSession {
+            ep: EndpointConfig,
+            writes: Arc<Mutex<Vec<String>>>,
+            replies: VecDeque<String>,
+        }
+        impl GpibSession for ScriptedBridgeSession {
+            fn target_name(&self) -> &str {
+                "MIL 6010B (sim)"
+            }
+            fn endpoint(&self) -> &EndpointConfig {
+                &self.ep
+            }
+            fn gate_mode(&self) -> WriteGateMode {
+                WriteGateMode::BridgeMeasurement
+            }
+            fn set_gate_mode(&mut self, _mode: WriteGateMode) {}
+            fn is_desync_suspected(&self) -> bool {
+                false
+            }
+            fn write(&mut self, cmd: &str, _timeout: Duration) -> Result<(), TransportError> {
+                self.writes.lock().unwrap().push(cmd.to_string());
+                Ok(())
+            }
+            fn read_to_eoi(&mut self, _timeout: Duration) -> Result<String, TransportError> {
+                Ok(self.replies.pop_front().unwrap_or_else(|| "RSq".into()))
+            }
+            fn query(&mut self, cmd: &str, _timeout: Duration) -> Result<String, TransportError> {
+                self.writes.lock().unwrap().push(cmd.to_string());
+                Ok(self.replies.pop_front().unwrap_or_else(|| "RSq".into()))
+            }
+            fn read_stb(&mut self) -> Result<u8, TransportError> {
+                Ok(0)
+            }
+            fn clear(&mut self) -> Result<(), TransportError> {
+                Ok(())
+            }
+        }
+
+        // Case 1: Bridge already in Standby (`RSq`) -> should query `Q` only, not send `S`.
+        let writes1 = Arc::new(Mutex::new(Vec::new()));
+        let mut drv_ready = Mil6010bDriver::new(Box::new(ScriptedBridgeSession {
+            ep: EndpointConfig::default_calibrator_visa(),
+            writes: writes1.clone(),
+            replies: VecDeque::from(["RSq".to_string()]),
+        }));
+        let st1 = drv_ready.ensure_standby().unwrap();
+        assert_eq!(st1, "RSq");
+        assert!(drv_ready.live_state().standby);
+        assert_eq!(*writes1.lock().unwrap(), vec!["Q"]);
+
+        // Case 2: Bridge measuring (`Rsq`) -> should query `Q`, send `S`, then poll `Q` until `RSq`.
+        let writes2 = Arc::new(Mutex::new(Vec::new()));
+        let mut drv_busy = Mil6010bDriver::new(Box::new(ScriptedBridgeSession {
+            ep: EndpointConfig::default_calibrator_visa(),
+            writes: writes2.clone(),
+            replies: VecDeque::from(["Rsq".to_string(), "RSq".to_string()]),
+        }));
+        let st2 = drv_busy.ensure_standby().unwrap();
+        assert_eq!(st2, "RSq");
+        assert!(drv_busy.live_state().standby);
+        assert_eq!(*writes2.lock().unwrap(), vec!["Q", "S", "Q"]);
     }
 }
