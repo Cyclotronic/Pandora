@@ -373,7 +373,7 @@ impl DccBridgePanel {
                     } else {
                         pal.accent
                     })
-                    .min_size(egui::vec2(170.0, 34.0));
+                    .min_size(egui::vec2(170.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                     if ui.add_enabled(!app.mil6010b_running, start_btn).clicked() {
                         if let Err(err) = app.config.mil6010b_config.validate() {
                             let msg = format!("Cannot start MIL 6010B run — {err}");
@@ -400,7 +400,7 @@ impl DccBridgePanel {
                             .color(Color32::WHITE),
                     )
                     .fill(pal.hv_danger)
-                    .min_size(egui::vec2(130.0, 34.0));
+                    .min_size(egui::vec2(130.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                     if ui.add_enabled(app.mil6010b_running, stop_btn).clicked() {
                         let _ = app.channels.cmd_tx.send(EngineCommand::EmergencyStandby);
                     }

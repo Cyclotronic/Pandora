@@ -71,7 +71,7 @@ impl GpibMonitor {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.accent)
-                        .min_size(egui::vec2(230.0, 32.0));
+                        .min_size(egui::vec2(230.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(back_btn).clicked() {
                             app.return_from_gpib_scanner();
                         }

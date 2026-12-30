@@ -74,7 +74,7 @@ impl VaultPanel {
                     .color(Color32::WHITE),
                 )
                 .fill(pal.accent)
-                .min_size(egui::vec2(ui.available_width(), 36.0));
+                .min_size(egui::vec2(ui.available_width(), crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui.add(bkp_btn).clicked() {
                     app.sync_config_from_forms();
                     let _ = app
@@ -94,7 +94,7 @@ impl VaultPanel {
                     })
                     .strong(),
                 )
-                .min_size(egui::vec2(ui.available_width(), 32.0));
+                .min_size(egui::vec2(ui.available_width(), crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add(cal_tst_btn)
                     .on_hover_text(if is_datron {
@@ -196,7 +196,7 @@ impl VaultPanel {
                 ui.add_space(6.0);
 
                 let dmm_btn = egui::Button::new(RichText::new(btn_label).strong())
-                    .min_size(egui::vec2(ui.available_width(), 36.0));
+                    .min_size(egui::vec2(ui.available_width(), crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui.add(dmm_btn).clicked() {
                     app.sync_config_from_forms();
                     let _ = app
@@ -225,7 +225,7 @@ impl VaultPanel {
                         .color(Color32::WHITE),
                     )
                     .fill(pal.good)
-                    .min_size(egui::vec2(ui.available_width(), 32.0));
+                    .min_size(egui::vec2(ui.available_width(), crate::theme::UNIFORM_CONTROL_HEIGHT));
                     if ui
                         .add_enabled(app.config.meter_3458a_enabled, cnf_btn)
                         .on_hover_text(
@@ -264,7 +264,7 @@ impl VaultPanel {
                         .color(Color32::WHITE),
                 )
                 .fill(if supports_cnftst { pal.accent } else { pal.good })
-                .min_size(egui::vec2(ui.available_width(), 32.0));
+                .min_size(egui::vec2(ui.available_width(), crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(app.config.meter_3458a_enabled, dmm_tst_btn)
                     .on_hover_text(

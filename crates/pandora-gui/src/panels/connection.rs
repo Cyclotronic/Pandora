@@ -1934,7 +1934,7 @@ impl ConnectionPanel {
                         } else {
                             pal.accent
                         })
-                        .min_size(egui::vec2(280.0, 42.0));
+                        .min_size(egui::vec2(280.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
 
                         if ui
                             .add_enabled(!has_endpoint_conflict, connect_btn)
@@ -1953,7 +1953,7 @@ impl ConnectionPanel {
                         let precheck_btn = egui::Button::new(
                             RichText::new("Pre-Check Handshake & Bus Latency").size(14.5),
                         )
-                        .min_size(egui::vec2(255.0, 42.0));
+                        .min_size(egui::vec2(255.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui
                             .add_enabled(!has_endpoint_conflict, precheck_btn)
                             .on_disabled_hover_text(
@@ -1970,7 +1970,7 @@ impl ConnectionPanel {
                         let scanner_btn = egui::Button::new(
                             RichText::new("Scan GPIB Bus...").size(14.5).strong(),
                         )
-                        .min_size(egui::vec2(175.0, 42.0));
+                        .min_size(egui::vec2(175.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui
                             .add(scanner_btn)
                             .on_hover_text(
@@ -2006,7 +2006,7 @@ impl ConnectionPanel {
                                     .color(Color32::WHITE),
                             )
                             .fill(pal.good)
-                            .min_size(egui::vec2(280.0, 42.0));
+                            .min_size(egui::vec2(280.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                             if ui.add(next_btn).clicked() {
                                 app.active_workspace = WorkspaceTab::Workflow;
                             }

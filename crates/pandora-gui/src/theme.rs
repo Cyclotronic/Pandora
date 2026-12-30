@@ -39,6 +39,10 @@ pub fn combo_box(id_salt: impl std::hash::Hash) -> egui::ComboBox {
     egui::ComboBox::from_id_salt(id_salt).icon(paint_downward_combo_icon)
 }
 
+/// Canonical uniform height (in logical points) for all interactive buttons and user value
+/// controls (`Button`, `ComboBox`, `DragValue`, `TextEdit`) across all Pandora applications.
+pub const UNIFORM_CONTROL_HEIGHT: f32 = 29.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
     Dark,
@@ -379,8 +383,8 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, zoom: f32) {
     style.spacing.scroll.interact_handle_opacity = 1.0;
 
     style.spacing.item_spacing = egui::vec2(9.0, 7.0);
-    style.spacing.button_padding = egui::vec2(11.0, 6.0);
-    style.spacing.interact_size = egui::vec2(42.0, 29.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.interact_size = egui::vec2(42.0, UNIFORM_CONTROL_HEIGHT);
     style.spacing.window_margin = Margin::same(16);
     style.spacing.menu_margin = Margin::same(8);
 

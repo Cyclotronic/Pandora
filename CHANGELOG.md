@@ -4,6 +4,12 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.35] - 2026-12-29
+
+### Changed
+- **Global Uniform GUI Control Heights (`pandora-gui`)**:
+  - Introduced `theme::UNIFORM_CONTROL_HEIGHT` (`29.0` pt) in `apply_theme` and standardized all buttons and interactive user value controls (`Button`, `ComboBox`, `DragValue`, `TextEdit`) across all panels to the same uniform height.
+
 ## [0.7.34] - 2026-12-29
 
 ### Fixed

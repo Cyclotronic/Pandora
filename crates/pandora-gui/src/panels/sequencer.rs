@@ -598,7 +598,7 @@ impl SequencerPanel {
                 let btn = egui::Button::new(RichText::new(stage.label()).size(12.8).strong().color(fg))
                     .fill(bg)
                     .stroke(stroke)
-                    .min_size(egui::vec2(106.0, 28.0));
+                    .min_size(egui::vec2(106.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add(btn)
                     .on_hover_text(match stage {
@@ -702,7 +702,7 @@ impl SequencerPanel {
                         .color(Color32::WHITE),
                 )
                 .fill(start_fill)
-                .min_size(egui::vec2(240.0, 40.0));
+                .min_size(egui::vec2(240.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
 
                 let start_resp = ui.add_enabled(can_start, start_btn).on_disabled_hover_text(
                     if for_adjustments && !app.config.adjustments_unlocked {
@@ -779,7 +779,7 @@ impl SequencerPanel {
                 )
                 .fill(pause_fill)
                 .stroke(pause_stroke)
-                .min_size(egui::vec2(172.0, 40.0));
+                .min_size(egui::vec2(172.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(can_pause_or_resume, pause_btn)
                     .on_hover_text(
@@ -803,7 +803,7 @@ impl SequencerPanel {
                     .color(Color32::WHITE),
                 )
                 .fill(pal.hv_danger)
-                .min_size(egui::vec2(172.0, 40.0));
+                .min_size(egui::vec2(172.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui.add(stop_btn).clicked() {
                     app.channels.trigger_emergency_standby();
                 }
@@ -816,7 +816,7 @@ impl SequencerPanel {
                             .strong()
                             .color(pal.accent_fg()),
                     )
-                    .min_size(egui::vec2(210.0, 40.0));
+                    .min_size(egui::vec2(210.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                     if ui.add(proto_btn).clicked() {
                         app.active_workspace = WorkspaceTab::TestPointProtocol;
                     }
@@ -829,7 +829,7 @@ impl SequencerPanel {
                             .strong()
                             .color(pal.accent_fg()),
                     )
-                    .min_size(egui::vec2(168.0, 40.0));
+                    .min_size(egui::vec2(168.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                     if ui
                         .add(log_btn)
                         .on_hover_text(
@@ -850,7 +850,7 @@ impl SequencerPanel {
                     .strong()
                     .color(pal.accent_fg()),
                 )
-                .min_size(egui::vec2(205.0, 40.0));
+                .min_size(egui::vec2(205.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui.add(view_btn).clicked() {
                     app.active_workspace = WorkspaceTab::GraphAndResults;
                 }
@@ -7066,7 +7066,7 @@ impl SequencerPanel {
                         .color(Color32::WHITE),
                 )
                 .fill(pal.accent)
-                .min_size(egui::vec2(246.0, 32.0));
+                .min_size(egui::vec2(246.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui.add(gen_btn).clicked() {
                     app.sync_config_from_forms();
                     app.simulated_adjustment_steps = simulate_adjustment_plan(&app.config);
@@ -7089,7 +7089,7 @@ impl SequencerPanel {
                     .add_enabled(
                         has_steps,
                         egui::Button::new(RichText::new("Copy Protocol Listing").strong())
-                            .min_size(egui::vec2(165.0, 32.0)),
+                            .min_size(egui::vec2(165.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                     )
                     .clicked()
                 {
@@ -7112,7 +7112,7 @@ impl SequencerPanel {
                     .add_enabled(
                         has_steps,
                         egui::Button::new(RichText::new("Export Dry-Run (.txt)").strong())
-                            .min_size(egui::vec2(165.0, 32.0)),
+                            .min_size(egui::vec2(165.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                     )
                     .clicked()
                 {
