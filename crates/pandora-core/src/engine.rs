@@ -18799,52 +18799,32 @@ mod tests {
         }
         assert!(got_zero, "Expected RunZeroAdjustment (CAL_ZERO) to succeed");
 
-        // 3. InteractiveConsole allows arbitrary commands (e.g. EXTSENSE OFF) while blocking CAL_STORE
-        ch.cmd_tx
-            .send(EngineCommand::ManualBusCommand {
-                endpoint: cfg.calibrator_endpoint.clone(),
-                label: "Fluke 5720A".into(),
-                is_3458a: false,
-                op: crate::protocol::ManualBusOp::Write,
-                payload: "EXTSENSE OFF".into(),
-                allow_hv_above_100v: false,
-            })
-            .unwrap();
-        let mut ok_write = false;
-        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(2)) {
-            if let EngineEvent::ManualQueryReply { reply, .. } = ev {
-                assert!(
-                    reply.is_ok(),
-                    "InteractiveConsole should allow EXTSENSE OFF: {reply:?}"
-                );
-                ok_write = true;
-                break;
+        // 3. InteractiveConsole is ungated: sends arbitrary user debug input verbatim
+        //    (including non-SI vendor syntax like `OUT 22000 MV, 0 HZ` and NVM commands)
+        for cmd in ["EXTSENSE OFF", "OUT 22000 MV, 0 HZ", "CAL_STORE"] {
+            ch.cmd_tx
+                .send(EngineCommand::ManualBusCommand {
+                    endpoint: cfg.calibrator_endpoint.clone(),
+                    label: "Fluke 5720A".into(),
+                    is_3458a: false,
+                    op: crate::protocol::ManualBusOp::Write,
+                    payload: cmd.into(),
+                    allow_hv_above_100v: false,
+                })
+                .unwrap();
+            let mut ok_write = false;
+            while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(2)) {
+                if let EngineEvent::ManualQueryReply { reply, .. } = ev {
+                    assert!(
+                        reply.is_ok(),
+                        "InteractiveConsole should send `{cmd}` verbatim without gate refusal: {reply:?}"
+                    );
+                    ok_write = true;
+                    break;
+                }
             }
+            assert!(ok_write, "Expected ManualQueryReply for `{cmd}`");
         }
-        assert!(ok_write);
-
-        ch.cmd_tx
-            .send(EngineCommand::ManualBusCommand {
-                endpoint: cfg.calibrator_endpoint.clone(),
-                label: "Fluke 5720A".into(),
-                is_3458a: false,
-                op: crate::protocol::ManualBusOp::Write,
-                payload: "CAL_STORE".into(),
-                allow_hv_above_100v: false,
-            })
-            .unwrap();
-        let mut blocked_nvm = false;
-        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(2)) {
-            if let EngineEvent::ManualQueryReply { reply, .. } = ev {
-                assert!(
-                    reply.is_err(),
-                    "InteractiveConsole must still block CAL_STORE"
-                );
-                blocked_nvm = true;
-                break;
-            }
-        }
-        assert!(blocked_nvm);
 
         // 4. OHM2W verification campaign runs 0 Ohm 2W short + 17 cardinal 2W points (= 18 points)
         //    (disable independent Alternate 5790A ACV so only OHM2W executes in this step)

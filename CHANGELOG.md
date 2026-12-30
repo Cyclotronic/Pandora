@@ -4,6 +4,16 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.155] - 2026-12-30
+
+### Changed
+- **Ungated Interactive I/O Debug Console (`pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Made `WriteGateMode::InteractiveConsole` intentionally ungated across `check_gate`, `check_datron_r2d2_command`, and `check_datron_r2d2_stateful` so manual commands typed into the operator I/O debug console (e.g., `GPIB Command & Query Console` and `Pandora-PPA` `Manual GPIB Console`) are transmitted verbatim regardless of automated command, unit-prefix, HV, or NVM gates.
+  - Updated `Pandora-PPA` `ViTracerCommand::ManualBusOp` to use `WriteGateMode::InteractiveConsole` so manual console commands in `Pandora-PPA` follow the same ungated debug-toolkit policy.
+  - Added an `(Ungated Debug I/O)` indicator badge and tooltip to both the `GPIB Command & Query Console` and `Pandora-PPA` `Manual GPIB Console` headers.
+  - Preserved strict SI-compliant unit handling (`MV` = megavolts, `mV` = millivolts), `> 100 V` HV interlocks, and NVM/calibration write guards across every automated/programmatic `WriteGateMode` (`ReadOnly`, `VerificationOutput`, `ExtendedStandardOutput`, `CalibrationUnlocked`, `SmuCharacterization`, and 3458A calibration modes).
+  - Added unit tests `gate::tests::interactive_debug_console_is_ungated_while_automated_modes_stay_strict` and `vi_tracer::tests::ppa_manual_console_is_ungated_while_smu_characterization_blocks_cal_save`.
+
 ## [0.6.154] - 2026-12-29
 
 ### Changed

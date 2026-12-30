@@ -680,9 +680,11 @@ pub enum WriteGateMode {
     /// Unlocked exclusively for password-authorized HP 3458A `U132` CalRAM restore
     /// (`MREAD`, `MWRITE`, `JSR`) via the staged Settings-RAM + Level-7 NMI procedure.
     Meter3458ACalRamWriteUnlocked,
-    /// Interactive operator bus console (`6. I/O Stream Log`): permits arbitrary SCPI / IEEE-488
-    /// commands to any instrument on the bus while still blocking destructive EEPROM format/store
-    /// commands and enforcing high-voltage / 3458A input ceilings.
+    /// Interactive operator I/O debug console (`6. I/O Stream Log` / PPA Manual GPIB Console):
+    /// intentionally ungated so operators can transmit arbitrary manual SCPI / IEEE-488 / vendor
+    /// debug commands verbatim without command, unit-prefix, HV, or NVM gates. This exception
+    /// applies exclusively to the interactive debug console toolkit; all automated/programmatic
+    /// workflows remain strictly gated and SI-compliant.
     InteractiveConsole { allow_hv_above_100v: bool },
     /// SMU characterization & VI-Tracer sweep mode (Keithley 2400, HP 4142B, Keithley 2602/2635A,
     /// Keysight U2722A): permits SMU sourcing, compliance, sensing, and sweep commands while

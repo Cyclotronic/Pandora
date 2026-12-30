@@ -4148,6 +4148,14 @@ impl CharacterizationApp {
                             .strong()
                             .color(pal.cyan),
                     );
+                    ui.label(
+                        RichText::new("(Ungated Debug I/O)")
+                            .size(11.5)
+                            .color(pal.weak),
+                    )
+                    .on_hover_text(
+                        "Ungated manual I/O debug toolkit: sends whatever you type verbatim without automated safety, HV, or SI-prefix gates. Automated sweeps remain strictly gated.",
+                    );
                     ui.label("Target:");
                     let mut targets: Vec<(String, EndpointConfig)> = vec![(
                         format!("Primary: {}", self.config.active_instrument_summary()),

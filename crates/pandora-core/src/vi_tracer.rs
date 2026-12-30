@@ -2731,8 +2731,8 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
                         let t0 = Instant::now();
                         let timeout = Duration::from_millis(timeout_ms.clamp(200, 30_000));
                         let op_name = format!("{op:?}");
-                        let gate = WriteGateMode::SmuCharacterization {
-                            allow_hv_above_100v: false,
+                        let gate = WriteGateMode::InteractiveConsole {
+                            allow_hv_above_100v: true,
                         };
                         if matches!(endpoint, EndpointConfig::Simulated { .. }) {
                             let reply = match op {
@@ -4501,7 +4501,17 @@ mod tests {
     }
 
     #[test]
-    fn ppa_manual_console_refuses_cal_save_without_emitting_tx() {
+    fn ppa_manual_console_is_ungated_while_smu_characterization_blocks_cal_save() {
+        // Automated SmuCharacterization mode must still block calibration/NVM writes.
+        assert!(pandora_transport::gate::check_gate(
+            "smua.cal.save()",
+            WriteGateMode::SmuCharacterization {
+                allow_hv_above_100v: false,
+            }
+        )
+        .is_err());
+
+        // Interactive manual debug console transmits user input verbatim.
         let channels = spawn_vi_tracer_worker();
         channels
             .cmd_tx
@@ -4519,26 +4529,29 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut bus_dirs = Vec::new();
-        let mut got_err = false;
+        let mut got_ok = false;
         while Instant::now() < deadline {
             match channels.ev_rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(ViTracerEvent::Bus(ev)) => bus_dirs.push(ev.direction),
                 Ok(ViTracerEvent::ManualBusResult { reply, .. }) => {
-                    assert!(reply.is_err(), "smua.cal.save() must be refused: {reply:?}");
-                    got_err = true;
+                    assert!(
+                        reply.is_ok(),
+                        "Manual debug console must transmit verbatim: {reply:?}"
+                    );
+                    got_ok = true;
                     break;
                 }
                 _ => {}
             }
         }
-        assert!(got_err, "expected ManualBusResult error");
+        assert!(got_ok, "expected ManualBusResult ok");
         assert!(
-            !bus_dirs.contains(&BusDirection::Tx),
-            "refused command must never be emitted as Tx: {bus_dirs:?}"
+            bus_dirs.contains(&BusDirection::Tx),
+            "ungated manual console command must be emitted as Tx: {bus_dirs:?}"
         );
         assert!(
-            bus_dirs.contains(&BusDirection::GateRefused),
-            "refused command must be emitted as GateRefused: {bus_dirs:?}"
+            !bus_dirs.contains(&BusDirection::GateRefused),
+            "ungated manual console must not emit GateRefused: {bus_dirs:?}"
         );
     }
 

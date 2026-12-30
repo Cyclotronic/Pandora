@@ -7,6 +7,11 @@ pub fn check_gate(cmd: &str, mode: WriteGateMode) -> Result<(), TransportError> 
     if trimmed.is_empty() {
         return Ok(());
     }
+    // Interactive debug console is intentionally ungated: transmit whatever the operator
+    // manually typed verbatim, regardless of automated safety/HV/SI/NVM gates elsewhere.
+    if matches!(mode, WriteGateMode::InteractiveConsole { .. }) {
+        return Ok(());
+    }
     if trimmed.contains('\n') || trimmed.contains('\r') {
         return Err(TransportError::GateRefused {
             cmd: cmd.to_string(),
@@ -2392,6 +2397,9 @@ pub fn check_datron_r2d2_stateful(
     mode: WriteGateMode,
     state: &mut DatronSessionGateState,
 ) -> Result<(), TransportError> {
+    if matches!(mode, WriteGateMode::InteractiveConsole { .. }) {
+        return Ok(());
+    }
     let mut next = state.clone();
     let mut saw_datron = false;
 
@@ -2538,6 +2546,9 @@ pub fn check_datron_r2d2_command(
     full_cmd: &str,
     mode: WriteGateMode,
 ) -> Result<(), TransportError> {
+    if matches!(mode, WriteGateMode::InteractiveConsole { .. }) {
+        return Ok(());
+    }
     let make_err = |reason: String| -> TransportError {
         TransportError::GateRefused {
             cmd: full_cmd.to_string(),
@@ -2930,9 +2941,6 @@ mod tests {
                 allow_hv_above_100v: false,
             },
             WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_100v: false,
-            },
-            WriteGateMode::InteractiveConsole {
                 allow_hv_above_100v: false,
             },
         ];
@@ -3393,9 +3401,6 @@ mod tests {
             WriteGateMode::VerificationOutput {
                 allow_hv_above_100v: false,
             },
-            WriteGateMode::InteractiveConsole {
-                allow_hv_above_100v: false,
-            },
             WriteGateMode::SmuCharacterization {
                 allow_hv_above_100v: false,
             },
@@ -3554,5 +3559,62 @@ mod tests {
         assert!(check_gate("O0F2R6M+11.0=", ext).is_err());
         assert!(check_gate("O0F3R6M+11.0H1000.0=", ext).is_err());
         assert!(check_gate("O0F2R5M+3.0=", ext).is_err());
+    }
+
+    #[test]
+    fn interactive_debug_console_is_ungated_while_automated_modes_stay_strict() {
+        let console = WriteGateMode::InteractiveConsole {
+            allow_hv_above_100v: false,
+        };
+        let mut r2d2_state = DatronSessionGateState::default();
+
+        // Manual debug console sends whatever the user typed verbatim (including non-SI vendor
+        // prefixes like `MV`, high voltage, NVM/calibration commands, and Datron R2D2 writes).
+        for raw_cmd in [
+            "OUT 22000 MV, 0 HZ",
+            "OUT 1000 V, 0 HZ",
+            "CAL_STORE",
+            "FORMAT ALL",
+            "smua.cal.save()",
+            "O1F1R7M+1000.0=",
+            "O1F2R6M+15.0=",
+            "X0=",
+            "ARBITRARY_VENDOR_DIAG 1,2,3",
+        ] {
+            assert!(
+                check_gate(raw_cmd, console).is_ok(),
+                "InteractiveConsole must allow `{raw_cmd}` verbatim"
+            );
+            assert!(
+                check_datron_r2d2_stateful(raw_cmd, console, &mut r2d2_state).is_ok(),
+                "InteractiveConsole stateful Datron check must allow `{raw_cmd}` verbatim"
+            );
+        }
+
+        // Automated modes remain strictly gated and SI-compliant (`MV` = Megavolts).
+        for automated in [
+            WriteGateMode::ReadOnly,
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_100v: false,
+            },
+            WriteGateMode::ExtendedStandardOutput {
+                allow_hv_above_100v: false,
+            },
+            WriteGateMode::CalibrationUnlocked {
+                allow_hv_above_100v: false,
+            },
+            WriteGateMode::SmuCharacterization {
+                allow_hv_above_100v: false,
+            },
+        ] {
+            assert!(
+                check_gate("OUT 22000 MV, 0 HZ", automated).is_err(),
+                "Automated mode {automated:?} must refuse uppercase MV as Megavolts"
+            );
+            assert!(
+                check_gate("FORMAT ALL", automated).is_err(),
+                "Automated mode {automated:?} must refuse FORMAT ALL"
+            );
+        }
     }
 }

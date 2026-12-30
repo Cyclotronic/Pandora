@@ -300,6 +300,14 @@ impl GpibMonitor {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("GPIB Command & Query Console").strong());
+                ui.label(
+                    RichText::new("(Ungated Debug I/O)")
+                        .size(11.5)
+                        .color(pal.weak),
+                )
+                .on_hover_text(
+                    "Ungated manual I/O debug toolkit: sends whatever you type verbatim without automated safety, HV, or SI-prefix gates. Automated runs remain strictly gated.",
+                );
 
                 ui.label(RichText::new("Quick Presets:").size(12.3).color(pal.text_muted));
                 let is_3458a_mode = app.flavor == AppFlavor::Study3458a
