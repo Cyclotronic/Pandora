@@ -1990,7 +1990,7 @@ impl CharacterizationApp {
                                 .size(13.5)
                                 .color(if can_remove { pal.fail } else { pal.text_muted }),
                         )
-                        .min_size(egui::vec2(26.0, 24.0));
+                        .min_size(egui::vec2(26.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui
                             .add_enabled(can_remove, del_btn)
                             .on_hover_text(if can_remove {

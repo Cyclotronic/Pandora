@@ -527,7 +527,7 @@ impl ServiceFunctionsPanel {
                             .color(Color32::WHITE),
                     )
                     .fill(pal.good)
-                    .min_size(egui::vec2(290.0, 38.0));
+                    .min_size(egui::vec2(290.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                     if ui
                         .add_enabled(!is_busy, diag_btn)
                         .on_hover_text(
@@ -545,7 +545,7 @@ impl ServiceFunctionsPanel {
                             .size(13.4)
                             .strong(),
                     )
-                    .min_size(egui::vec2(310.0, 38.0));
+                    .min_size(egui::vec2(310.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                     if ui
                         .add_enabled(!is_busy, local_btn)
                         .on_hover_text(
@@ -621,7 +621,7 @@ impl ServiceFunctionsPanel {
                         .color(Color32::WHITE),
                 )
                 .fill(pal.accent)
-                .min_size(egui::vec2(205.0, 38.0));
+                .min_size(egui::vec2(205.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(!is_busy, chk_btn)
                     .on_hover_text(
@@ -641,7 +641,7 @@ impl ServiceFunctionsPanel {
                         .color(Color32::WHITE),
                 )
                 .fill(pal.good)
-                .min_size(egui::vec2(280.0, 38.0));
+                .min_size(egui::vec2(280.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(!is_busy, tst_btn)
                     .on_hover_text(
@@ -660,7 +660,7 @@ impl ServiceFunctionsPanel {
                         .size(12.8)
                         .strong(),
                 )
-                .min_size(egui::vec2(210.0, 38.0));
+                .min_size(egui::vec2(210.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(!is_busy && has_5725a, dv5725_btn)
                     .on_hover_text(
@@ -684,7 +684,7 @@ impl ServiceFunctionsPanel {
                         .size(12.8)
                         .strong(),
                 )
-                .min_size(egui::vec2(205.0, 38.0));
+                .min_size(egui::vec2(205.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(!is_busy && has_5725a, di5725_btn)
                     .on_hover_text(
@@ -708,7 +708,7 @@ impl ServiceFunctionsPanel {
                         .size(13.2)
                         .strong(),
                 )
-                .min_size(egui::vec2(162.0, 38.0));
+                .min_size(egui::vec2(162.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(!is_busy, rpt_chk_btn)
                     .on_hover_text(
@@ -727,7 +727,7 @@ impl ServiceFunctionsPanel {
                         .size(13.2)
                         .strong(),
                 )
-                .min_size(egui::vec2(150.0, 38.0));
+                .min_size(egui::vec2(150.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(!is_busy, rpt_cal_btn)
                     .on_hover_text(
@@ -744,7 +744,7 @@ impl ServiceFunctionsPanel {
                 let load_rpt_btn = egui::Button::new(
                     RichText::new("Load Report .txt").size(13.0).strong(),
                 )
-                .min_size(egui::vec2(142.0, 38.0));
+                .min_size(egui::vec2(142.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(!is_busy, load_rpt_btn)
                     .on_hover_text(
@@ -767,7 +767,7 @@ impl ServiceFunctionsPanel {
                         .color(Color32::WHITE),
                 )
                 .fill(pal.weak)
-                .min_size(egui::vec2(198.0, 38.0));
+                .min_size(egui::vec2(198.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(!is_busy, zero_btn)
                     .on_hover_text(
@@ -815,7 +815,7 @@ impl ServiceFunctionsPanel {
                         .color(Color32::WHITE),
                 )
                 .fill(pal.pass)
-                .min_size(egui::vec2(170.0, 38.0));
+                .min_size(egui::vec2(170.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui.add_enabled(can_pdf, pdf_btn).clicked() {
                     let (active_sum_opt, active_hist_slice, active_csv_opt) = if is_cal_mode {
                         (
@@ -894,7 +894,7 @@ impl ServiceFunctionsPanel {
                     RichText::new("ABORT (STBY)").strong().color(Color32::WHITE),
                 )
                 .fill(pal.hv_danger)
-                .min_size(egui::vec2(125.0, 38.0));
+                .min_size(egui::vec2(125.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui.add(stby_btn).clicked() {
                     channels.trigger_emergency_standby();
                 }
@@ -929,7 +929,7 @@ impl ServiceFunctionsPanel {
                         .size(12.6)
                         .strong(),
                 )
-                .min_size(egui::vec2(195.0, 34.0));
+                .min_size(egui::vec2(195.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(!is_busy && has_5790_ep, st_btn)
                     .on_hover_text(
@@ -962,7 +962,7 @@ impl ServiceFunctionsPanel {
                     ),
                 ] {
                     let rpt_btn = egui::Button::new(RichText::new(btn_lbl).size(12.4).strong())
-                        .min_size(egui::vec2(205.0, 34.0));
+                        .min_size(egui::vec2(205.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                     if ui
                         .add_enabled(!is_busy && has_5790_ep, rpt_btn)
                         .on_hover_text(tip)
@@ -983,7 +983,7 @@ impl ServiceFunctionsPanel {
                         .size(12.6)
                         .strong(),
                 )
-                .min_size(egui::vec2(195.0, 34.0));
+                .min_size(egui::vec2(195.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(!is_busy && has_5790_ep, zero_btn)
                     .on_hover_text(
@@ -2889,7 +2889,7 @@ impl LinearitySweepPanel {
                 if ui
                     .add_enabled(
                         !self.records.is_empty() && !is_busy && !self.running,
-                        egui::Button::new("Clear Data").min_size(egui::vec2(86.0, 28.0)),
+                        egui::Button::new("Clear Data").min_size(egui::vec2(86.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                     )
                     .on_hover_text("Clear all captured linearity records from the plot and table")
                     .clicked()
@@ -2912,7 +2912,7 @@ impl LinearitySweepPanel {
                         .color(Color32::WHITE),
                 )
                 .fill(pal.good)
-                .min_size(egui::vec2(178.0, 40.0));
+                .min_size(egui::vec2(178.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(!is_busy && !self.running, start_btn)
                     .clicked()
@@ -2976,7 +2976,7 @@ impl LinearitySweepPanel {
                 )
                 .fill(p_fill)
                 .stroke(p_stroke)
-                .min_size(egui::vec2(148.0, 40.0));
+                .min_size(egui::vec2(148.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(can_pause_or_resume, pause_btn)
                     .on_hover_text(
@@ -3003,7 +3003,7 @@ impl LinearitySweepPanel {
                 } else {
                     pal.card_alt_bg
                 })
-                .min_size(egui::vec2(160.0, 40.0));
+                .min_size(egui::vec2(160.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(is_sweep_running, stby_btn)
                     .on_hover_text("Aborts the active linearity sweep and places the calibrator in Standby")
@@ -3018,7 +3018,7 @@ impl LinearitySweepPanel {
                 if ui
                     .add_enabled(
                         !self.records.is_empty(),
-                        egui::Button::new("Export RAW data").min_size(egui::vec2(118.0, 38.0)),
+                        egui::Button::new("Export RAW data").min_size(egui::vec2(118.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                     )
                     .on_hover_text(
                         "Export ALL captured individual raw samples (primary + auxiliary meters, kept + discarded) to a portable .raw.json file",
@@ -3079,7 +3079,7 @@ impl LinearitySweepPanel {
                 if ui
                     .add_enabled(
                         !is_sweep_running,
-                        egui::Button::new("Import RAW data").min_size(egui::vec2(118.0, 38.0)),
+                        egui::Button::new("Import RAW data").min_size(egui::vec2(118.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                     )
                     .on_hover_text(
                         "Import a Pandora Linearity .raw.json file with all captured raw samples and recompute INL",
@@ -3131,7 +3131,7 @@ impl LinearitySweepPanel {
                 if ui
                     .add_enabled(
                         !self.records.is_empty(),
-                        egui::Button::new("Export CSV").min_size(egui::vec2(92.0, 38.0)),
+                        egui::Button::new("Export CSV").min_size(egui::vec2(92.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                     )
                     .clicked()
                 {
@@ -3158,7 +3158,7 @@ impl LinearitySweepPanel {
                 if ui
                     .add_enabled(
                         !self.records.is_empty(),
-                        egui::Button::new("Export DSV").min_size(egui::vec2(92.0, 38.0)),
+                        egui::Button::new("Export DSV").min_size(egui::vec2(92.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                     )
                     .clicked()
                 {
@@ -3186,7 +3186,7 @@ impl LinearitySweepPanel {
                     .add_enabled(
                         !self.records.is_empty(),
                         egui::Button::new(RichText::new("Export PDF").strong())
-                            .min_size(egui::vec2(106.0, 38.0)),
+                            .min_size(egui::vec2(106.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                     )
                     .on_hover_text(
                         "Generate Landscape A4 PDF with full-page light-theme vector INL chart, ±1σ error bars, user tags, and recorded table",

@@ -5352,7 +5352,7 @@ impl Cal5700App {
         .fill(pal.hv_danger)
         .stroke(Stroke::new(1.2_f32, Color32::from_rgb(252, 165, 165)))
         .corner_radius(CornerRadius::same(7))
-        .min_size(egui::vec2(rail_w, 40.0));
+        .min_size(egui::vec2(rail_w, crate::theme::UNIFORM_CONTROL_HEIGHT));
         if ui
             .add(stby_btn)
             .on_hover_text(
@@ -5380,7 +5380,7 @@ impl Cal5700App {
         )
         .wrap_mode(egui::TextWrapMode::Wrap)
         .corner_radius(CornerRadius::same(7))
-        .min_size(egui::vec2(rail_w, 36.0));
+        .min_size(egui::vec2(rail_w, crate::theme::UNIFORM_CONTROL_HEIGHT));
         if ui
             .add_enabled(any_connected && !is_locked, rel_btn)
             .on_hover_text(
@@ -5549,8 +5549,9 @@ impl Cal5700App {
             if ui
                 .add_enabled(
                     !hw_busy,
-                    egui::Button::new(RichText::new("Poll Bench Status").strong())
-                        .min_size(egui::vec2(ui.available_width(), 36.0)),
+                    egui::Button::new(RichText::new("Poll Bench Status").strong()).min_size(
+                        egui::vec2(ui.available_width(), crate::theme::UNIFORM_CONTROL_HEIGHT),
+                    ),
                 )
                 .clicked()
             {
@@ -6358,7 +6359,7 @@ impl Cal5700App {
                                     .color(Color32::WHITE),
                             )
                             .fill(pal.accent)
-                            .min_size(egui::vec2(128.0, 32.0)),
+                            .min_size(egui::vec2(128.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                         )
                         .clicked()
                     {
@@ -6367,7 +6368,7 @@ impl Cal5700App {
                     if ui
                         .add(
                             egui::Button::new(RichText::new("Cancel").size(13.0))
-                                .min_size(egui::vec2(96.0, 32.0)),
+                                .min_size(egui::vec2(96.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                         )
                         .clicked()
                     {

@@ -69,7 +69,7 @@ impl VaultPanel {
                     .color(Color32::WHITE),
                 )
                 .fill(pal.accent)
-                .min_size(egui::vec2(ui.available_width(), 36.0));
+                .min_size(egui::vec2(ui.available_width(), crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui.add(bkp_btn).clicked() {
                     app.sync_config_from_forms();
                     let _ = app
@@ -152,7 +152,7 @@ impl VaultPanel {
                 ui.add_space(6.0);
 
                 let dmm_btn = egui::Button::new(RichText::new("Backup HP 3458A Now").strong())
-                    .min_size(egui::vec2(ui.available_width(), 36.0));
+                    .min_size(egui::vec2(ui.available_width(), crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui.add(dmm_btn).clicked() {
                     app.sync_config_from_forms();
                     let _ = app

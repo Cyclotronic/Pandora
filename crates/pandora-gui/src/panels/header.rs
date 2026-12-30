@@ -675,7 +675,7 @@ impl HeaderPanel {
                             Color32::from_rgb(217, 119, 6)
                         },
                     ))
-                    .min_size(egui::vec2(142.0, 24.0));
+                    .min_size(egui::vec2(142.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                     let fs_r = ui
                         .add(exit_fs_btn)
                         .on_hover_text(
