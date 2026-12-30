@@ -1560,7 +1560,7 @@ impl BlockDiagramPanel {
                             pal.text_primary
                         }));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Dismiss").clicked() {
+                            if ui.button("Dismiss").clicked() {
                                 app.block_diagram.status_banner = None;
                             }
                         });
@@ -2123,7 +2123,7 @@ impl BlockDiagramPanel {
                         app.block_diagram.show_ial_audit = !app.block_diagram.show_ial_audit;
                     }
 
-                    if ui.small_button("−").clicked() {
+                    if ui.button("−").clicked() {
                         app.block_diagram.zoom = (app.block_diagram.zoom - 0.1).clamp(0.6, 1.8);
                     }
                     ui.label(
@@ -2131,7 +2131,7 @@ impl BlockDiagramPanel {
                             .monospace()
                             .size(12.0),
                     );
-                    if ui.small_button("+").clicked() {
+                    if ui.button("+").clicked() {
                         app.block_diagram.zoom = (app.block_diagram.zoom + 0.1).clamp(0.6, 1.8);
                     }
 
@@ -2262,7 +2262,7 @@ impl BlockDiagramPanel {
                         .color(pal.text_primary),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Close").clicked() {
+                        if ui.button("Close").clicked() {
                             app.block_diagram.show_ial_audit = false;
                         }
                     });
@@ -2396,7 +2396,7 @@ impl BlockDiagramPanel {
                             }
                         }
                     }
-                    if ui.small_button("Close").clicked() {
+                    if ui.button("Close").clicked() {
                         app.block_diagram.show_path_bar = false;
                     }
                 });
@@ -3636,7 +3636,7 @@ impl BlockDiagramPanel {
                                     }
                                 }
                                 ui.add_space(4.0);
-                                if ui.small_button("Remove Block").clicked() {
+                                if ui.button("Remove Block").clicked() {
                                     app.block_diagram.remove_footprint(&sel_fp);
                                     app.propagate_diagram_to_bench_and_params();
                                 }
@@ -3679,7 +3679,7 @@ impl BlockDiagramPanel {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.small_button("✕").clicked() {
+                                        if ui.button("✕").clicked() {
                                             remove_idx = Some(idx);
                                         }
                                     },

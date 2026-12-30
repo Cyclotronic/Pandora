@@ -36,7 +36,7 @@ impl GpibSession for Mock3458Session {
     }
     fn gate_mode(&self) -> WriteGateMode {
         WriteGateMode::VerificationOutput {
-            allow_hv_above_100v: false,
+            allow_hv_above_42v: false,
         }
     }
     fn set_gate_mode(&mut self, _mode: WriteGateMode) {}
@@ -401,7 +401,7 @@ fn configure_measurement_with_range_supports_all_dci_100na_to_1a_ranges() {
             pad: 22,
         },
         WriteGateMode::VerificationOutput {
-            allow_hv_above_100v: true,
+            allow_hv_above_42v: true,
         },
         bench,
         22,
@@ -442,7 +442,7 @@ fn ocomp_ceiling_enforced_at_100kohm_on_both_2w_and_4w_ohms_against_sim3458a() {
     let monitor = BusMonitor::new();
     let rx = monitor.subscribe();
     let gate = WriteGateMode::VerificationOutput {
-        allow_hv_above_100v: false,
+        allow_hv_above_42v: false,
     };
     let t = Duration::from_secs(2);
 
@@ -656,7 +656,7 @@ fn service_footprint_selftest_and_calram_write_verify_roundtrip() {
             pad: 22,
         },
         WriteGateMode::VerificationOutput {
-            allow_hv_above_100v: false,
+            allow_hv_above_42v: false,
         },
         bench.clone(),
         22,
@@ -1042,7 +1042,7 @@ fn acal_supports_security_code_and_reports_immediate_refusal() {
         }
         fn gate_mode(&self) -> WriteGateMode {
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             }
         }
         fn set_gate_mode(&mut self, _mode: WriteGateMode) {}

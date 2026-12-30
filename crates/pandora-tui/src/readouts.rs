@@ -36,7 +36,7 @@ pub struct ReadoutCard {
     pub secondary_line: String,
     pub badge_label: String,
     pub badge_kind: HardwareBadgeKind,
-    /// Optional high-voltage (`HV >100 V`) or compliance limit indicator.
+    /// Optional high-voltage (`HV >42 V`) or compliance limit indicator.
     pub indicator: Option<String>,
 }
 
@@ -304,7 +304,7 @@ mod tests {
             ReadoutCard::new(ReadoutRole::Source, "Fluke 5720A")
                 .with_reading("+1000.000 0", "V", "Range: 1100V | 4W Sense")
                 .with_badge(HardwareBadgeKind::HighVoltage, "OPERATE")
-                .with_indicator("HV >100 V"),
+                .with_indicator("HV >42 V"),
             ReadoutCard::new(ReadoutRole::Reference, "HP 3458A")
                 .with_reading("+999.999 81", "V", "Mean: +999.9998V | NPLC 100")
                 .with_badge(HardwareBadgeKind::Measuring, "MEASURING"),
@@ -319,7 +319,7 @@ mod tests {
         let text = buffer_text(&buf);
         assert!(text.contains("Fluke 5720A"));
         assert!(text.contains("+1000.000 0 V"));
-        assert!(text.contains("HV >100 V"));
+        assert!(text.contains("HV >42 V"));
         assert!(text.contains("HP 3458A"));
         assert!(text.contains("+999.999 81 V"));
         assert!(text.contains("Verification"));

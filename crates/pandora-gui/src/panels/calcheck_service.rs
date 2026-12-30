@@ -464,11 +464,11 @@ impl ServiceFunctionsPanel {
                         );
                         ui.label(RichText::new(msg).strong().color(pal.text_primary));
                         if let Some(ref p) = opt_path {
-                            if p.exists() && ui.small_button("Open File").clicked() {
+                            if p.exists() && ui.button("Open File").clicked() {
                                 open_file_in_os(p);
                             }
                         }
-                        if ui.small_button("Dismiss").clicked() {
+                        if ui.button("Dismiss").clicked() {
                             dismiss_banner = true;
                         }
                     });
@@ -1909,7 +1909,7 @@ impl ServiceFunctionsPanel {
                     );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !self.fault_queue_log.is_empty() && ui.small_button("Clear").clicked() {
+                    if !self.fault_queue_log.is_empty() && ui.button("Clear").clicked() {
                         self.fault_queue_log.clear();
                     }
                 });
@@ -2014,7 +2014,7 @@ impl ServiceFunctionsPanel {
                             if let Some(ref tp) = cc.report_txt_path {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.monospace(tp.display().to_string());
-                                    if tp.exists() && ui.small_button("Open .txt").clicked() {
+                                    if tp.exists() && ui.button("Open .txt").clicked() {
                                         open_file_in_os(tp);
                                     }
                                 });
@@ -2473,11 +2473,11 @@ impl LinearitySweepPanel {
                         draw_pill(ui, "LINEARITY SWEEP", Color32::WHITE, border);
                         ui.label(RichText::new(msg).strong().color(pal.text_primary));
                         if let Some(ref p) = opt_path {
-                            if p.exists() && ui.small_button("Open File").clicked() {
+                            if p.exists() && ui.button("Open File").clicked() {
                                 open_file_in_os(p);
                             }
                         }
-                        if ui.small_button("Dismiss").clicked() {
+                        if ui.button("Dismiss").clicked() {
                             clear_banner = true;
                         }
                     });
@@ -3379,7 +3379,7 @@ impl LinearitySweepPanel {
                         .color(pal.text_secondary),
                     );
                     if self.sweep.aux_meters.len() < 7
-                        && ui.small_button("+ Add Auxiliary Instrument").clicked()
+                        && ui.button("+ Add Auxiliary Instrument").clicked()
                     {
                         let idx = self.sweep.aux_meters.len() + 2;
                         let mut form = EndpointFormState::from_endpoint(&config.meter_endpoint);
@@ -3516,7 +3516,7 @@ impl LinearitySweepPanel {
                         } else {
                             m.pre_acal = LinearityPreAcal::Off;
                         }
-                        if ui.small_button("Remove").clicked() {
+                        if ui.button("Remove").clicked() {
                             remove_idx = Some(i);
                         }
                         m.endpoint = f.to_endpoint();
@@ -3677,7 +3677,7 @@ impl LinearitySweepPanel {
                     }
                 }
                 if ui
-                    .small_button("Auto-Fit")
+                    .button("Auto-Fit")
                     .on_hover_text("Reset plot zoom to tight [min, max] bounds (Wheel = Y zoom, Shift+Wheel = X zoom)")
                     .clicked()
                 {
@@ -4142,7 +4142,7 @@ impl LinearitySweepPanel {
                 );
                 if self.link.is_pinned()
                     && ui
-                        .small_button("Follow live")
+                        .button("Follow live")
                         .on_hover_text(
                             "Release the selected row; the Suncal buttons go back to the newest step",
                         )
@@ -4170,7 +4170,7 @@ impl LinearitySweepPanel {
                     )
                     .unwrap_or(1.0);
                     if ui
-                        .small_button(format!("Suncal (.yaml, Step #{})", sel_rec.step_index + 1))
+                        .button(format!("Suncal (.yaml, Step #{})", sel_rec.step_index + 1))
                         .on_hover_text("Export this captured INL step to a Sandia Suncal .yaml project file")
                         .clicked()
                     {
@@ -4202,8 +4202,7 @@ impl LinearitySweepPanel {
                             egui::Button::new(format!(
                                 "Run Suncal PDF (Step #{})",
                                 sel_rec.step_index + 1
-                            ))
-                            .small(),
+                            )),
                         )
                         .on_hover_text("Save .yaml, run host Sandia 'suncal', and link the PDF report for this INL step")
                         .clicked()

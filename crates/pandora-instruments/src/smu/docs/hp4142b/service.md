@@ -11,4 +11,4 @@
 
 ## Recovery
 - Issue `CL` followed by `DZ` (zero output) to return all channels to a known open-circuit safe state.
-- Calibration writes are blocked in `SmuCharacterization` mode.
+- Calibration writes are blocked in `VerificationOutput` mode.

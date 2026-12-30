@@ -163,10 +163,10 @@ impl GpibMonitor {
                 draw_pill(ui, "LOG SAVED", Color32::WHITE, pal.good);
                 let full_p = saved_path.display().to_string();
                 ui.monospace(&full_p);
-                if ui.small_button("Copy Path").clicked() {
+                if ui.button("Copy Path").clicked() {
                     ui.ctx().copy_text(full_p.clone());
                 }
-                if ui.small_button("Open Folder").clicked() {
+                if ui.button("Open Folder").clicked() {
                     if let Some(dir) = saved_path.parent() {
                         #[cfg(target_os = "windows")]
                         {
@@ -307,6 +307,14 @@ impl GpibMonitor {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("GPIB Command & Query Console").strong());
+                ui.label(
+                    RichText::new("(Ungated Debug I/O)")
+                        .size(11.5)
+                        .color(pal.weak),
+                )
+                .on_hover_text(
+                    "Ungated manual I/O debug toolkit: sends whatever you type verbatim without automated safety, HV, or SI-prefix gates. Automated runs remain strictly gated.",
+                );
 
                 ui.label(RichText::new("Quick Presets:").size(12.3).color(pal.text_muted));
                 let is_3458a_mode = app.flavor == AppFlavor::Study3458a
@@ -454,7 +462,7 @@ impl GpibMonitor {
                     &[]
                 };
                 for &(lbl, cmd, op) in generic_presets.iter().chain(inst_presets.iter()) {
-                    if ui.small_button(lbl).clicked() {
+                    if ui.button(lbl).clicked() {
                         app.console_query = cmd.to_string();
                         Self::dispatch_console_op(app, op);
                     }
@@ -511,7 +519,7 @@ impl GpibMonitor {
 
                         if app.console_study_slot_idx < app.cal72_slots.len()
                             && ui
-                                .small_button("Edit Addresses")
+                                .button("Edit Addresses")
                                 .on_hover_text("Open 'Meters & Schedule' to edit slot gateways and PADs")
                                 .clicked()
                         {
@@ -982,7 +990,7 @@ impl GpibMonitor {
                     pal.weak,
                 );
                 if ui
-                    .small_button("Jump to Latest (Resume Autoscroll)")
+                    .button("Jump to Latest (Resume Autoscroll)")
                     .clicked()
                 {
                     locked_max_seq = None;
@@ -1577,7 +1585,7 @@ impl GpibMonitor {
                 }
             }
             if ui
-                .small_button("Copy Active Gateway")
+                .button("Copy Active Gateway")
                 .on_hover_text(
                     "Copies the gateway/interface settings from your primary configured instrument",
                 )
@@ -1837,7 +1845,7 @@ impl GpibMonitor {
                                 }
 
                                 if ui
-                                    .small_button("Console")
+                                    .button("Console")
                                     .on_hover_text("Select this GPIB device in the GPIB Command & Query Console below")
                                     .clicked()
                                 {

@@ -5533,7 +5533,7 @@ mod tests {
         )
         .unwrap();
         sess.set_gate_mode(WriteGateMode::VerificationOutput {
-            allow_hv_above_100v: false,
+            allow_hv_above_42v: false,
         });
 
         // Initial O1= times out -> desync_suspected = true (writes_seen == 1).

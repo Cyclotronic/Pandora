@@ -11,5 +11,5 @@
 - `:OUTP:STAT?` — verify confirmed hardware output relay state (`0` = OFF, `1` = ON).
 
 ## Persistent Write Boundaries
-- Calibration commands (`:CAL:*`) are unconditionally blocked by Pandora's `SmuCharacterization` transport safety gate.
+- Calibration commands (`:CAL:*`) are unconditionally blocked by Pandora's `VerificationOutput` transport safety gate.
 - If communication is lost mid-sweep, Pandora marks hardware `STATE UNKNOWN` and requires operator verification before re-enabling output.

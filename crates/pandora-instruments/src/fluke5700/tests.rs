@@ -44,7 +44,7 @@ impl GpibSession for MockSession {
     }
     fn gate_mode(&self) -> WriteGateMode {
         WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_100v: true,
+            allow_hv_above_42v: true,
         }
     }
     fn set_gate_mode(&mut self, _mode: WriteGateMode) {}
@@ -547,7 +547,7 @@ fn full_diagnostics_monitored_clean_pass_and_interactive_fault_halt_cont_and_abo
         pad: 9,
     };
     let gate = WriteGateMode::VerificationOutput {
-        allow_hv_above_100v: false,
+        allow_hv_above_42v: false,
     };
 
     // 0. Verify `identify()` sends `clear()` first and supports `u32::MAX` ms `io_timeout` without overflow
@@ -704,7 +704,7 @@ fn rcomp_clears_off_before_100kohm_preventing_fault_836_and_restores_idle() {
         pad: 9,
     };
     let gate = WriteGateMode::VerificationOutput {
-        allow_hv_above_100v: false,
+        allow_hv_above_42v: false,
     };
     let t = Duration::from_secs(2);
 
@@ -805,7 +805,7 @@ fn rcomp_clears_off_before_100kohm_preventing_fault_836_and_restores_idle() {
         "fluke5720a",
         ep.clone(),
         WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_100v: false,
+            allow_hv_above_42v: false,
         },
         bench.clone(),
         9,
@@ -1174,7 +1174,7 @@ fn cal_check_monitored_arms_diagflt_cont_drains_mid_run_faults_and_restores_diag
         pad: 9,
     };
     let gate = WriteGateMode::VerificationOutput {
-        allow_hv_above_100v: false,
+        allow_hv_above_42v: false,
     };
     let sess = SimSession::with_monitor("fluke5720a", ep, gate, bench.clone(), 9, monitor.clone());
     let mut drv = Fluke5700Driver::new(Box::new(sess));
@@ -1218,7 +1218,7 @@ fn fluke_arms_and_consumes_4s_delay_only_on_range_switch() {
         pad: 9,
     };
     let gate = WriteGateMode::VerificationOutput {
-        allow_hv_above_100v: false,
+        allow_hv_above_42v: false,
     };
     let sess = SimSession::with_monitor("fluke5720a", ep, gate, bench, 9, monitor);
     let mut drv = Fluke5700Driver::new(Box::new(sess));

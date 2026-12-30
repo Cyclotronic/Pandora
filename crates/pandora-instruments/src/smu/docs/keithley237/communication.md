@@ -11,7 +11,7 @@ The Keithley 236 / 237 / 238 family uses native IEEE-488.1 **Device-Dependent Co
 | Operate (Output ON) | `N1X` | Requires closed hardware interlock for HV |
 | Source & Function | `F0,0X` / `F1,0X` | `F0,0` = DC V-src/I-meas; `F1,0` = DC I-src/V-meas; `,1` = Sweep |
 | Sense Mode | `O0X` / `O1X` | `O0X` = Local (2-wire); `O1X` = Remote (4-wire Kelvin) |
-| 1100 V Range Control | `V0X` / `V1X` | `V0X` disables 1100 V range; `V1X` enables 1100 V (HV-gated) |
+| 142 V Range Control | `V0X` / `V1X` | `V0X` disables 142 V range; `V1X` enables 142 V (HV-gated) |
 | Compliance & Meas Range | `L<level>,<range>X` | `range=0` selects autorange |
 | Bias Level & Delay | `B<level>,<range>,<delay_ms>X` | `range=0` selects autorange; delay in ms |
 | Integration Time | `S0X`..`S3X` | `S0`=416 µs (4-dig), `S1`=4 ms, `S2`=16.67 ms (60 Hz), `S3`=20 ms (50 Hz) |

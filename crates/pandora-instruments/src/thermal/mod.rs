@@ -1501,8 +1501,8 @@ mod tests {
     #[test]
     fn keithley2510_enforces_safety_limits_and_passes_write_gate() {
         let mut sess = MockThermalSession::new(
-            WriteGateMode::SmuCharacterization {
-                allow_hv_above_100v: false,
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_42v: false,
             },
             &["1.25", "24.850", "3.10"],
         );
@@ -1528,8 +1528,8 @@ mod tests {
     #[test]
     fn arroyo5300_initializes_sets_temp_and_emergency_off_passes_readonly() {
         let mut sess = MockThermalSession::new(
-            WriteGateMode::SmuCharacterization {
-                allow_hv_above_100v: false,
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_42v: false,
             },
             &["25.125", "0.840", "2.05"],
         );

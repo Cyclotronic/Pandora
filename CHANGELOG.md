@@ -4,6 +4,34 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.14] - 2026-12-30
+
+### Added
+- **Global Network Connection Lost Recovery Modal (`pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - OS-level network/socket errors (`ECONNRESET`, `ETIMEDOUT`, Winsock `10050`–`10065`, broken pipe, unexpected EOF, etc.) during active hardware operations no longer silently abort the measurement sequence.
+  - Opens a global **"Network connection lost"** modal with three recovery actions: **Reconnect and resume** (drops stale pooled sockets, reconnects, polls instrument bench status, and resumes to the next pending operation), **Reset everything** (reconnects and brings hardware to safe steady state: 0 V / STANDBY / safe meter range), and **Abort operations** (returns immediately to idle/ready state with zero hardware I/O).
+- **Capture-State Restoration & Configuration Diff on RAW / Results Import (`pandora-core`, `pandora-gui`)**:
+  - `Export RAW data` (`.raw.json`) and `Save Data` (`.json`) now persist the full capture-time `RunConfiguration` (settings, instrument configurations, endpoints, intervals, spec grades, and parameters).
+  - Importing RAW data or loading a results dataset restores the capture-time configuration into temporary app memory so live recalculation and PDF report generation match the exact capture conditions, displays a structured **Imported State** diff table highlighting every setting/instrument that differs from previous controls, and provides one-click **Restore Previous App Config** or **Keep Imported State (Dismiss)**.
+- **Per-Instrument Interval & Specification Grade Configuration + Zero-Point Engineering Tolerances (`pandora-core`, `pandora-gui`)**:
+  - Replaced global interval / global contributor controls in **Test Points Uncertainty Editor** with a **Per-Instrument Specification Interval & Grade Configuration** table covering every enabled instrument in the bench setup (Source/Calibrator, Reference Meter, optional AC Standard, and active IAL footprints). Any interval or grade change immediately triggers live recalculation of all collected data points and pass/fail limits across Main Results, Linearity, AC Flatness, and WBV.
+  - Formatted Uncertainty Editor nominals and frequencies in engineering SI units (`format_engineering_si`), auto-formatted relative uncertainty columns in `ppm` (up to `±1000 ppm`) or `%` (above `±1000 ppm`), and added an **Abs. Tol.** engineering-unit column populated for both non-zero and exact zero points (`0 V`, `0 A`, `0 Ω` short) across Fluke 57xx, Fluke 5450A, Datron 4708/4808, and all supported reference DMMs.
+
+### Changed
+- **Unified ±42 V High-Voltage Protection Threshold & Gate Simplification (`pandora-transport`, `pandora-core`, `pandora-instruments`, `pandora-tui`, `pandora-gui`)**:
+  - Lowered all transport-level high-voltage interlocks (`HV_PROTECTION_THRESHOLD_VOLTS`) from `100 V` (and `75 V` Datron ACV) to a unified `±42 V` DC / RMS AC across Fluke `OUT`, Datron R2D2, and SMU commands (`WriteGateMode::allow_hv_above_42v` with serde alias for backward compatibility).
+  - Removed `WriteGateMode::SmuCharacterization`; SMU and thermal sourcing/measurement commands now share `WriteGateMode::VerificationOutput { allow_hv_above_42v }`, keeping calibration/NVM service commands strictly isolated to dedicated service gate modes.
+  - Made **GPIB Command & Query Console** (`WriteGateMode::InteractiveConsole`) completely ungated for manual debug I/O while keeping all automated workflows strictly gated.
+- **Test Points Editor Toolbar & Action Bar Consolidation (`pandora-gui`)**:
+  - Removed redundant `+ Add Point`, `+ Add Gate`, and right-click hint text from the Test Points Editor toolbar (now handled via the row right-click context menu).
+  - Removed the duplicate **Unlock High Voltage** checkbox next to the Capture Stage selector and consolidated **Start Calibration**, **Pause**, **Stop**, and **Results & Plots** onto the same horizontal line as the **Capture Stage** selector buttons.
+
+### Fixed
+- **Touchscreen Multitouch Zoom Oscillation (`pandora-gui`)**:
+  - Added `UiZoomController` with feedback-ratio cancellation (eliminating `egui` logical-coordinate pinch rescaling oscillation when `set_zoom_factor` runs mid-gesture), a finger-jitter deadzone (`1.5%`), per-frame step clamping, EMA smoothing, and deferred disk persistence until pinch release.
+- **Uniform Control & Button Heights Across All Panels (`pandora-gui`)**:
+  - Replaced all remaining `ui.small_button(...)` and `egui::Button::small()` calls (which bypassed `style.spacing.interact_size.y = UNIFORM_CONTROL_HEIGHT` by resetting `min_size` to zero — including `Open File`, `Open Folder`, and `Dismiss` buttons) and sub-height `ON`/`OFF` buttons across 18 GUI files with full-height uniform buttons.
+
 ## [0.8.13] - 2026-12-30
 
 ### Fixed

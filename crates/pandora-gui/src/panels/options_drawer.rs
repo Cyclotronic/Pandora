@@ -632,7 +632,7 @@ impl OptionsDrawerPanel {
                         };
                         draw_pill(ui, badge, st_fg, st_bg);
                         if ui
-                            .add_enabled(!busy, egui::Button::new("↻ Refresh").small())
+                            .add_enabled(!busy, egui::Button::new("↻ Refresh"))
                             .on_hover_text("Query live OS service registration & run state now")
                             .clicked()
                         {

@@ -112,7 +112,7 @@ fn backup_file_name_keeps_stored_extension() {
                 pad: 9,
             },
             WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
         )
         .unwrap();

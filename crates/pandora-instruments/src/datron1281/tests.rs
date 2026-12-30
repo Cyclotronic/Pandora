@@ -41,7 +41,7 @@ impl GpibSession for MockSession {
 
     fn gate_mode(&self) -> WriteGateMode {
         WriteGateMode::VerificationOutput {
-            allow_hv_above_100v: false,
+            allow_hv_above_42v: false,
         }
     }
 
@@ -403,7 +403,7 @@ fn simulated_bench_datron1281_high_res_acv_and_rear_ratio() {
             "sim_datron1281",
             ep,
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
         )
         .expect("open simulated Datron 1281 session");
@@ -631,7 +631,7 @@ fn simulator_confidence_test_and_full_self_test_pass() {
             "Datron 1281",
             ep,
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             Duration::from_secs(5),
         )

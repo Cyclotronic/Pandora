@@ -893,7 +893,7 @@ mod tests {
     fn all_46_documented_3458a_commands_format_and_dispatch() {
         let (sess, tx) = RecordingSession::new(
             WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             false,
             vec![
@@ -1007,7 +1007,7 @@ mod tests {
     fn parameter_validation_rejects_out_of_range_values() {
         let (sess, _tx) = RecordingSession::new(
             WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             false,
             vec![],

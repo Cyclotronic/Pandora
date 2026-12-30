@@ -589,7 +589,7 @@ impl Datalogger3458aPanel {
                 } else {
                     "Show"
                 };
-                if ui.small_button(toggle_lbl).clicked() {
+                if ui.button(toggle_lbl).clicked() {
                     app.datalogger_3458a.config_pane_expanded =
                         !app.datalogger_3458a.config_pane_expanded;
                 }
@@ -911,7 +911,7 @@ impl Datalogger3458aPanel {
                     );
                 });
 
-                if ui.small_button("Auto-Fit").clicked() {
+                if ui.button("Auto-Fit").clicked() {
                     app.datalogger_3458a.summary_force_y = false;
                     app.datalogger_3458a.summary_force_x = false;
                 }

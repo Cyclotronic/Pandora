@@ -402,7 +402,7 @@ impl ConfigModal {
                             ctx.open_url(egui::OpenUrl::new_tab(app.clickable_local_web_url()));
                         }
                     }
-                    if ui.small_button("OS Service Manager ->").clicked() {
+                    if ui.button("OS Service Manager ->").clicked() {
                         app.open_web_and_service_tab();
                         save_and_close = true;
                     }

@@ -14,6 +14,6 @@
 - `J2X`: Front-panel display test.
 
 ## Calibration & Safety Protection
-- Calibration commands (`C<step>[,<value>]X`) are **blocked** by Pandora's `WriteGateMode::SmuCharacterization` transport gate to prevent accidental calibration constant corruption.
+- Calibration commands (`C<step>[,<value>]X`) are **blocked** by Pandora's `WriteGateMode::VerificationOutput` transport gate to prevent accidental calibration constant corruption.
 - Allow **1 hour warm-up** for rated 1-year accuracy (`18–28 °C`).
-- Always verify triax cable insulation and test-fixture lid interlock closure before enabling `V1X` (`> 110 V` up to `1100 V`).
+- Always verify triax cable insulation and test-fixture lid interlock closure before enabling `V1X` (`> 110 V` up to `142 V`).

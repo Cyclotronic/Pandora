@@ -231,11 +231,11 @@ impl Cal72AnalyzerPanel {
                 }
 
                 if slot_count > 1 {
-                    if ui.small_button("< Prev Unit").clicked() {
+                    if ui.button("< Prev Unit").clicked() {
                         let prv = (slot_idx + slot_count - 1) % slot_count;
                         app.open_deep_analyzer(prv);
                     }
-                    if ui.small_button("Next Unit >").clicked() {
+                    if ui.button("Next Unit >").clicked() {
                         let nxt = (slot_idx + 1) % slot_count;
                         app.open_deep_analyzer(nxt);
                     }
@@ -308,7 +308,7 @@ impl Cal72AnalyzerPanel {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if app.cal72_slots[slot_idx].confirm_reset_armed {
                             if ui
-                                .small_button(
+                                .button(
                                     RichText::new("Confirm Archive & Reset Unit")
                                         .strong()
                                         .color(pal.bad),
@@ -318,11 +318,11 @@ impl Cal72AnalyzerPanel {
                                 app.cal72_slots[slot_idx].confirm_reset_armed = false;
                                 reset_this_slot = true;
                             }
-                            if ui.small_button("Cancel").clicked() {
+                            if ui.button("Cancel").clicked() {
                                 app.cal72_slots[slot_idx].confirm_reset_armed = false;
                             }
                         } else if ui
-                            .small_button("Reset Unit Baseline...")
+                            .button("Reset Unit Baseline...")
                             .on_hover_text(
                                 "Renames this meter's CSV to a timestamped .bak.csv backup and resets it to Day 0",
                             )
@@ -418,7 +418,7 @@ impl Cal72AnalyzerPanel {
                                     .desired_width(160.0),
                             );
                             if !app.cal72_const_search_filter.is_empty()
-                                && ui.small_button("x").clicked()
+                                && ui.button("x").clicked()
                             {
                                 app.cal72_const_search_filter.clear();
                             }
@@ -814,7 +814,7 @@ impl Cal72AnalyzerPanel {
                     }
                 }
 
-                if ui.small_button("Reset Zoom").clicked() {
+                if ui.button("Reset Zoom").clicked() {
                     y_mode.fixed_span_enabled = false;
                     app.reset_plot_zoom();
                 }
@@ -828,7 +828,7 @@ impl Cal72AnalyzerPanel {
                         .get(slot_idx)
                         .is_some_and(|s| s.has_custom_epoch()))
                     && ui
-                        .small_button(
+                        .button(
                             RichText::new("Reset Epoch / Origin to Start").color(pal.weak),
                         )
                         .clicked()
@@ -4077,7 +4077,7 @@ impl Cal72AnalyzerPanel {
                 let dir_cache_id = egui::Id::new("cal72_file_browser_dir_cache");
                 let mut force_refresh = false;
                 ui.horizontal(|ui| {
-                    if ui.small_button("Refresh Folder").clicked() {
+                    if ui.button("Refresh Folder").clicked() {
                         force_refresh = true;
                     }
                 });
@@ -4264,7 +4264,7 @@ impl Cal72AnalyzerPanel {
                     .hint_text("Index (1..253), name, ACAL DCV/OHMS/AC, SCAL...")
                     .desired_width(250.0),
             );
-            if !app.cal72_const_search_filter.is_empty() && ui.small_button("Clear").clicked() {
+            if !app.cal72_const_search_filter.is_empty() && ui.button("Clear").clicked() {
                 app.cal72_const_search_filter.clear();
             }
             ui.checkbox(&mut app.cal72_const_populated_only, "Recorded only");
@@ -4434,7 +4434,7 @@ impl Cal72AnalyzerPanel {
                                 ui.monospace(r.cnt.to_string());
                             });
                             row.col(|ui| {
-                                if ui.small_button("Plot in Analyzer ->").clicked() {
+                                if ui.button("Plot in Analyzer ->").clicked() {
                                     pick_key = Some(r.canon_key.clone());
                                 }
                             });

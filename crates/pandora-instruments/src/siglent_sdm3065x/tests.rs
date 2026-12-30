@@ -107,7 +107,7 @@ fn end_to_end_simulated_sdm3065x_session() {
             "Siglent SDM3065X",
             ep,
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             Duration::from_secs(5),
         )

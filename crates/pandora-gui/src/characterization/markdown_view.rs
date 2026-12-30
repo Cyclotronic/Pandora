@@ -197,7 +197,7 @@ pub fn render_markdown(ui: &mut egui::Ui, markdown: &str, pal: &Palette) {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui.small_button("Copy").clicked() {
+                                    if ui.button("Copy").clicked() {
                                         ui.ctx().copy_text(code.clone());
                                     }
                                 },

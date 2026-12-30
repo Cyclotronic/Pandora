@@ -842,16 +842,16 @@ impl ResultsPanel {
                                     .color(pal.text_primary),
                             );
                             if let Some(first) = paths.first() {
-                                if first.exists() && ui.small_button("Open File").clicked() {
+                                if first.exists() && ui.button("Open File").clicked() {
                                     open_path_in_os(first);
                                 }
                                 if let Some(parent) = first.parent() {
-                                    if ui.small_button("Open Folder").clicked() {
+                                    if ui.button("Open Folder").clicked() {
                                         open_path_in_os(parent);
                                     }
                                 }
                             }
-                            if ui.small_button("Dismiss").clicked() {
+                            if ui.button("Dismiss").clicked() {
                                 clear_banner = true;
                             }
                         });
@@ -860,6 +860,78 @@ impl ResultsPanel {
             }
             if clear_banner {
                 app.last_export_banner = None;
+            }
+
+            if let Some((ref src_label, ref diffs)) = app.imported_config_diff.clone() {
+                let mut dismiss_diff = false;
+                let mut restore_prev = false;
+                Frame::NONE
+                    .fill(if pal.is_dark {
+                        Color32::from_rgb(35, 30, 18)
+                    } else {
+                        Color32::from_rgb(255, 251, 235)
+                    })
+                    .stroke(Stroke::new(1.2_f32, pal.weak))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            draw_pill(ui, "IMPORTED STATE", Color32::WHITE, pal.weak);
+                            let summary = if diffs.is_empty() {
+                                format!(
+                                    "Loaded capture state from {src_label} — all settings & instrument configs match current app controls."
+                                )
+                            } else {
+                                format!(
+                                    "Loaded capture state from {src_label} into temporary app memory ({} setting/instrument difference(s) vs previous controls — PDF reports will match captured data):",
+                                    diffs.len()
+                                )
+                            };
+                            ui.label(RichText::new(summary).strong().size(12.5));
+                            if app.pre_import_config_backup.is_some()
+                                && ui.button("Restore Previous App Config").clicked()
+                            {
+                                restore_prev = true;
+                            }
+                            if ui.button("Keep Imported State (Dismiss)").clicked() {
+                                dismiss_diff = true;
+                            }
+                        });
+                        if !diffs.is_empty() {
+                            ui.add_space(4.0);
+                            egui::Grid::new("imported_config_diff_grid")
+                                .striped(true)
+                                .min_col_width(120.0)
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new("Setting / Parameter").strong().size(11.8));
+                                    ui.label(RichText::new("Previous App Value").strong().size(11.8));
+                                    ui.label(RichText::new("Imported Capture Value").strong().size(11.8));
+                                    ui.end_row();
+                                    for d in diffs {
+                                        ui.label(RichText::new(&d.field).strong().size(11.8));
+                                        ui.label(
+                                            RichText::new(&d.previous_value)
+                                                .size(11.8)
+                                                .color(pal.text_secondary),
+                                        );
+                                        ui.label(
+                                            RichText::new(&d.imported_value)
+                                                .size(11.8)
+                                                .color(pal.accent_fg())
+                                                .strong(),
+                                        );
+                                        ui.end_row();
+                                    }
+                                });
+                        }
+                    });
+                ui.add_space(6.0);
+                if restore_prev {
+                    app.restore_pre_import_config();
+                } else if dismiss_diff {
+                    app.imported_config_diff = None;
+                }
             }
 
             ui.add_space(4.0);

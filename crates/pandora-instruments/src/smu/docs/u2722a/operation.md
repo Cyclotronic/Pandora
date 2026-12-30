@@ -8,7 +8,7 @@
   - Power SOA: `2.4 W` per channel.
 - **Sensing**: 2-Wire local or 4-Wire Kelvin remote sense per channel.
 - **Integration**: `0.1` to `255` NPLC.
-- **No High-Voltage Hazard**: Maximum output is `±20 V` (below SELV / 100 V HV threshold).
+- **No High-Voltage Hazard**: Maximum output is `±20 V` (below SELV / 42 V HV threshold).
 
 ## Safety & Safe-State
 - Always configure `SOUR:CURR:LIM` / `SOUR:VOLT:LIM` before `OUTP ON, (@<ch>)`.

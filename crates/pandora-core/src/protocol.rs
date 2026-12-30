@@ -7007,7 +7007,151 @@ pub struct CalibrationDatasetFile {
     /// Optional post-capture evaluation profile (per-footprint spec selections and overrides).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluation_profile: Option<crate::live_eval::EvaluationProfile>,
+    /// Full capture-time `RunConfiguration` (settings, instrument configs, endpoints, intervals,
+    /// spec grades, and parameters) so importing results restores the exact capture state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_config: Option<Box<RunConfiguration>>,
     pub results: Vec<RangePointResult>,
+}
+
+/// One differing setting/instrument/parameter between current app state and an imported dataset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedConfigDiffItem {
+    pub field: String,
+    pub previous_value: String,
+    pub imported_value: String,
+}
+
+/// Computes a human-readable diff between the current live `RunConfiguration` and an imported
+/// capture-time `RunConfiguration` so the operator sees every changed setting/instrument/parameter.
+pub fn diff_run_configurations(
+    current: &RunConfiguration,
+    imported: &RunConfiguration,
+) -> Vec<ImportedConfigDiffItem> {
+    let mut diffs = Vec::new();
+    let mut push_if = |field: &str, prev: String, next: String| {
+        if prev != next {
+            diffs.push(ImportedConfigDiffItem {
+                field: field.to_string(),
+                previous_value: prev,
+                imported_value: next,
+            });
+        }
+    };
+    push_if(
+        "Calibrator Family",
+        current.calibrator_family.label().to_string(),
+        imported.calibrator_family.label().to_string(),
+    );
+    push_if(
+        "Calibrator Endpoint",
+        current.calibrator_endpoint.bus_summary(),
+        imported.calibrator_endpoint.bus_summary(),
+    );
+    push_if(
+        "Reference Meter",
+        current.primary_dmm.label().to_string(),
+        imported.primary_dmm.label().to_string(),
+    );
+    push_if(
+        "Reference Meter Enabled",
+        current.meter_3458a_enabled.to_string(),
+        imported.meter_3458a_enabled.to_string(),
+    );
+    push_if(
+        "Reference Meter Endpoint",
+        current.meter_endpoint.bus_summary(),
+        imported.meter_endpoint.bus_summary(),
+    );
+    push_if(
+        "Capture Stage",
+        format!("{:?}", current.capture_stage),
+        format!("{:?}", imported.capture_stage),
+    );
+    push_if(
+        "Operation Mode",
+        format!("{:?}", current.operation_mode),
+        format!("{:?}", imported.operation_mode),
+    );
+    push_if(
+        "Calibrator Spec Interval",
+        format!("{:?}", current.cal_spec_interval),
+        format!("{:?}", imported.cal_spec_interval),
+    );
+    push_if(
+        "Reference Spec Interval",
+        format!("{:?}", current.ref_spec_interval),
+        format!("{:?}", imported.ref_spec_interval),
+    );
+    push_if(
+        "Spec Confidence",
+        current
+            .uncertainty_budget
+            .spec_confidence
+            .label()
+            .to_string(),
+        imported
+            .uncertainty_budget
+            .spec_confidence
+            .label()
+            .to_string(),
+    );
+    push_if(
+        "Ambient Temperature (°C)",
+        format!("{:.2}", current.ambient_temp_c),
+        format!("{:.2}", imported.ambient_temp_c),
+    );
+    push_if(
+        "NPLC / Readings / Discard",
+        format!(
+            "{} / {} / {}",
+            current.nplc, current.readings_per_point, current.discard_first_readings
+        ),
+        format!(
+            "{} / {} / {}",
+            imported.nplc, imported.readings_per_point, imported.discard_first_readings
+        ),
+    );
+    push_if(
+        "User Tags (Calibrator / Meter / 5790A)",
+        format!(
+            "{} | {} | {}",
+            current.user_tags.calibrator,
+            current.user_tags.meter_3458a,
+            current.user_tags.meter_5790a
+        ),
+        format!(
+            "{} | {} | {}",
+            imported.user_tags.calibrator,
+            imported.user_tags.meter_3458a,
+            imported.user_tags.meter_5790a
+        ),
+    );
+    push_if(
+        "Bench Setup Instruments",
+        format!(
+            "{} instrument(s)",
+            current
+                .bench_setup
+                .as_ref()
+                .map(|b| b.instances.len())
+                .unwrap_or(0)
+        ),
+        format!(
+            "{} instrument(s)",
+            imported
+                .bench_setup
+                .as_ref()
+                .map(|b| b.instances.len())
+                .unwrap_or(0)
+        ),
+    );
+    push_if(
+        "Test Points Table Count",
+        format!("{} row(s)", current.custom_points.len()),
+        format!("{} row(s)", imported.custom_points.len()),
+    );
+    diffs
 }
 
 fn default_dataset_schema_version() -> u32 {
@@ -7080,6 +7224,50 @@ pub fn save_calibration_results_file_full(
         bench_setup: bench_setup.cloned(),
         footprint_inventory: footprint_inventory.cloned(),
         evaluation_profile: evaluation_profile.cloned(),
+        run_config: None,
+        results: results.to_vec(),
+    };
+    let file =
+        std::fs::File::create(&actual_path).map_err(|e| format!("Failed to create file: {e}"))?;
+    serde_json::to_writer_pretty(BufWriter::new(file), &payload)
+        .map_err(|e| format!("Failed to write JSON dataset: {e}"))?;
+    Ok(actual_path)
+}
+
+/// Saves captured `RangePointResult` records with resolved plans, IAL context, and full
+/// capture-time `RunConfiguration`.
+#[allow(clippy::too_many_arguments)]
+pub fn save_calibration_results_file_with_config(
+    results: &[RangePointResult],
+    calibrator_id: &str,
+    meter_id: &str,
+    user_tags: &InstrumentUserTags,
+    resolved_plans: &[crate::resolved_plan::ResolvedTestPlan],
+    bench_setup: Option<&pandora_instruments::ial::BenchSetup>,
+    footprint_inventory: Option<&pandora_instruments::ial::FootprintInventory>,
+    evaluation_profile: Option<&crate::live_eval::EvaluationProfile>,
+    run_config: Option<&RunConfiguration>,
+    path: &Path,
+) -> Result<PathBuf, String> {
+    let actual_path = pandora_transport::resolve_app_path(path);
+    if let Some(parent) = actual_path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create directory: {e}"))?;
+        }
+    }
+    let payload = CalibrationDatasetFile {
+        schema_version: crate::record_upgrade::DATASET_SCHEMA_VERSION,
+        saved_at_utc: Utc::now(),
+        calibrator_id: calibrator_id.to_string(),
+        meter_id: meter_id.to_string(),
+        user_tags: user_tags.clone(),
+        lab_env_summary: LabEnvSummary::from_results(results),
+        resolved_plans: resolved_plans.to_vec(),
+        bench_setup: bench_setup.cloned(),
+        footprint_inventory: footprint_inventory.cloned(),
+        evaluation_profile: evaluation_profile.cloned(),
+        run_config: run_config.map(|c| Box::new(c.clone())),
         results: results.to_vec(),
     };
     let file =
@@ -7453,6 +7641,21 @@ pub enum EngineCommand {
         config: Box<RunConfiguration>,
         text: String,
     },
+    /// Operator response to the global "Network connection lost" recovery modal.
+    ResolveNetworkRecovery {
+        action: NetworkRecoveryAction,
+    },
+}
+
+/// Operator action chosen in the global "Network connection lost" modal.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum NetworkRecoveryAction {
+    /// Drop stale sockets, reconnect to instruments, poll bench status, and resume pending run.
+    ReconnectAndResume,
+    /// Reconnect to network/instruments and bring all hardware to safe steady state (0 V / standby / safe meter range).
+    ResetEverything,
+    /// Abort all pending operations and return to idle/ready state with zero hardware I/O.
+    AbortOperations,
 }
 
 /// Asynchronous telemetry, progress, and result events streamed from the Engine worker to the UI.
@@ -7686,7 +7889,26 @@ pub enum EngineEvent {
         Result<pandora_instruments::Fluke5450aTwoWireEnhancementResult, String>,
     ),
     Fluke5450aSpcalAdjustDone(Result<pandora_instruments::Fluke5450aSpcalStepResult, String>),
+    /// Emitted globally when an OS network error interrupts an active hardware operation.
+    /// The engine pauses and awaits [`NetworkRecoveryAction`] instead of aborting.
+    NetworkConnectionLost {
+        context: String,
+        error: String,
+    },
+    /// Emitted once a global network recovery action (`ReconnectAndResume`, `ResetEverything`,
+    /// or `AbortOperations`) completes.
+    NetworkRecoveryResolved {
+        action: NetworkRecoveryAction,
+        message: String,
+    },
 }
+
+/// Shared synchronization slot for blocking an active engine worker on the global
+/// "Network connection lost" recovery modal.
+pub type NetworkRecoverySlot = std::sync::Arc<(
+    std::sync::Mutex<Option<NetworkRecoveryAction>>,
+    std::sync::Condvar,
+)>;
 
 /// Asynchronous handle linking `pandora-gui` (or headless test harnesses) to the background engine thread.
 #[derive(Clone)]
@@ -7695,6 +7917,7 @@ pub struct EngineChannels {
     pub event_rx: crossbeam_channel::Receiver<EngineEvent>,
     pub emergency_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub network_recovery: NetworkRecoverySlot,
 }
 
 impl EngineChannels {
@@ -7727,6 +7950,10 @@ impl EngineChannels {
                 event_rx,
                 emergency_stop,
                 paused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                network_recovery: std::sync::Arc::new((
+                    std::sync::Mutex::new(None),
+                    std::sync::Condvar::new(),
+                )),
             },
             cmd_rx,
             ev_tx,
@@ -7747,6 +7974,25 @@ impl EngineChannels {
         self.paused
             .store(paused, std::sync::atomic::Ordering::SeqCst);
         let _ = self.cmd_tx.send(EngineCommand::SetPaused { paused });
+    }
+
+    /// Delivers the operator's choice from the global "Network connection lost" modal to any
+    /// paused worker thread AND enqueues `EngineCommand::ResolveNetworkRecovery` for idle/async ops.
+    pub fn resolve_network_recovery(&self, action: NetworkRecoveryAction) {
+        if action == NetworkRecoveryAction::AbortOperations {
+            self.emergency_stop
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.paused
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        let (lock, cvar) = &*self.network_recovery;
+        if let Ok(mut guard) = lock.lock() {
+            *guard = Some(action);
+            cvar.notify_all();
+        }
+        let _ = self
+            .cmd_tx
+            .send(EngineCommand::ResolveNetworkRecovery { action });
     }
 }
 

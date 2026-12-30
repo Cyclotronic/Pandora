@@ -66,16 +66,16 @@ const THP_REAL_POLL_MIN_INTERVAL: Duration = Duration::from_millis(250);
 fn upgrade_gate_mode_allow_hv(mode: WriteGateMode) -> WriteGateMode {
     match mode {
         WriteGateMode::VerificationOutput { .. } => WriteGateMode::VerificationOutput {
-            allow_hv_above_100v: true,
+            allow_hv_above_42v: true,
         },
         WriteGateMode::ExtendedStandardOutput { .. } => WriteGateMode::ExtendedStandardOutput {
-            allow_hv_above_100v: true,
+            allow_hv_above_42v: true,
         },
         WriteGateMode::CalibrationUnlocked { .. } => WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_100v: true,
+            allow_hv_above_42v: true,
         },
         WriteGateMode::InteractiveConsole { .. } => WriteGateMode::InteractiveConsole {
-            allow_hv_above_100v: true,
+            allow_hv_above_42v: true,
         },
         other => other,
     }
@@ -585,6 +585,8 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
     let (ev_tx, event_rx) = crossbeam_channel::unbounded();
     let emergency_stop = Arc::new(AtomicBool::new(false));
     let reset_epoch = Arc::new(AtomicU64::new(0));
+    let network_recovery: crate::protocol::NetworkRecoverySlot =
+        Arc::new((std::sync::Mutex::new(None), std::sync::Condvar::new()));
 
     // Forward all live GPIB BusEvents immediately even while the main worker is inside a campaign.
     let bus_rx = hub.monitor.subscribe();
@@ -792,7 +794,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                                         &tgt5790,
                                         ep5790,
                                         WriteGateMode::VerificationOutput {
-                                            allow_hv_above_100v: false,
+                                            allow_hv_above_42v: false,
                                         },
                                         Duration::from_secs(4),
                                     ) {
@@ -815,7 +817,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                                         WriteGateMode::ReadOnly
                                     } else {
                                         WriteGateMode::VerificationOutput {
-                                            allow_hv_above_100v: false,
+                                            allow_hv_above_42v: false,
                                         }
                                     };
                                     if let Ok(sess3458) = hub_stby.open_session_with_timeout(
@@ -992,6 +994,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         meter_blank_display_flag,
         deferred_cmds: std::collections::VecDeque::new(),
         bench_coordinator: crate::bench_coordinator::BenchCoordinator::default(),
+        network_recovery: network_recovery.clone(),
     };
 
     thread::Builder::new()
@@ -1039,6 +1042,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         event_rx,
         emergency_stop,
         paused,
+        network_recovery,
     }
 }
 
@@ -1119,6 +1123,7 @@ struct EngineWorker {
     deferred_cmds: std::collections::VecDeque<EngineCommand>,
     /// Multi-instrument (1..8+) IAL bench coordinator active for the current campaign.
     bench_coordinator: crate::bench_coordinator::BenchCoordinator,
+    network_recovery: crate::protocol::NetworkRecoverySlot,
 }
 
 /// Maximum number of `Cal72Sample` entries held in RAM per 3458A stability slot.
@@ -1163,6 +1168,9 @@ struct Cal72MonitorWorker {
 enum CampaignAbort {
     EmergencyStop,
     GateAborted,
+    /// Operator clicked "Abort operations" in the global Network Connection Lost modal:
+    /// return to idle/ready immediately with ZERO hardware I/O.
+    NetworkAbortedWithoutIo,
     Error(String),
 }
 
@@ -1725,7 +1733,7 @@ impl EngineWorker {
                         &d1271_tgt,
                         config.meter_endpoint.clone(),
                         WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
+                            allow_hv_above_42v: false,
                         },
                         tmo,
                     ) {
@@ -1786,7 +1794,7 @@ impl EngineWorker {
                         &d4950_tgt,
                         config.meter_endpoint.clone(),
                         WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
+                            allow_hv_above_42v: false,
                         },
                         tmo,
                     ) {
@@ -1848,7 +1856,7 @@ impl EngineWorker {
                         &f8508_tgt,
                         config.meter_endpoint.clone(),
                         WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
+                            allow_hv_above_42v: false,
                         },
                         tmo,
                     ) {
@@ -1908,7 +1916,7 @@ impl EngineWorker {
                         &d1281_tgt,
                         config.meter_endpoint.clone(),
                         WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
+                            allow_hv_above_42v: false,
                         },
                         tmo,
                     ) {
@@ -1969,7 +1977,7 @@ impl EngineWorker {
                         &k2001_tgt,
                         config.meter_endpoint.clone(),
                         WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
+                            allow_hv_above_42v: false,
                         },
                         tmo,
                     ) {
@@ -2044,7 +2052,7 @@ impl EngineWorker {
                         &k2002_tgt,
                         config.meter_endpoint.clone(),
                         WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
+                            allow_hv_above_42v: false,
                         },
                         tmo,
                     ) {
@@ -2099,7 +2107,7 @@ impl EngineWorker {
                         &nvm_tgt,
                         config.meter_endpoint.clone(),
                         WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
+                            allow_hv_above_42v: false,
                         },
                         tmo,
                     ) {
@@ -2156,7 +2164,7 @@ impl EngineWorker {
                         &k182_tgt,
                         config.meter_endpoint.clone(),
                         WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
+                            allow_hv_above_42v: false,
                         },
                         tmo,
                     ) {
@@ -2213,7 +2221,7 @@ impl EngineWorker {
                         &k2182_tgt,
                         config.meter_endpoint.clone(),
                         WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
+                            allow_hv_above_42v: false,
                         },
                         tmo,
                     ) {
@@ -2270,7 +2278,7 @@ impl EngineWorker {
                         &sdm_tgt,
                         config.meter_endpoint.clone(),
                         WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
+                            allow_hv_above_42v: false,
                         },
                         tmo,
                     ) {
@@ -2411,7 +2419,7 @@ impl EngineWorker {
                         &tgt5790,
                         ep5790.clone(),
                         WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
+                            allow_hv_above_42v: false,
                         },
                         tmo,
                     ) {
@@ -2506,7 +2514,7 @@ impl EngineWorker {
                     WriteGateMode::ReadOnly
                 } else {
                     WriteGateMode::VerificationOutput {
-                        allow_hv_above_100v: false,
+                        allow_hv_above_42v: false,
                     }
                 };
                 let sess = match self
@@ -2565,7 +2573,7 @@ impl EngineWorker {
                     &cal_tgt,
                     config.calibrator_endpoint.clone(),
                     WriteGateMode::VerificationOutput {
-                        allow_hv_above_100v: false,
+                        allow_hv_above_42v: false,
                     },
                     tmo,
                 ) {
@@ -2609,7 +2617,7 @@ impl EngineWorker {
                         &tgt5790,
                         ep5790.clone(),
                         WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
+                            allow_hv_above_42v: false,
                         },
                         Duration::from_secs(4),
                     ) {
@@ -2689,7 +2697,7 @@ impl EngineWorker {
                     op,
                     payload,
                     WriteGateMode::InteractiveConsole {
-                        allow_hv_above_100v,
+                        allow_hv_above_42v: allow_hv_above_100v,
                     },
                 );
             }
@@ -2710,7 +2718,7 @@ impl EngineWorker {
                         &cal_tgt,
                         config.calibrator_endpoint.clone(),
                         WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
+                            allow_hv_above_42v: false,
                         },
                         tmo,
                     ) {
@@ -2822,7 +2830,7 @@ impl EngineWorker {
                     WriteGateMode::ReadOnly
                 } else {
                     WriteGateMode::VerificationOutput {
-                        allow_hv_above_100v: false,
+                        allow_hv_above_42v: false,
                     }
                 };
                 match self.hub.open_session_with_timeout(
@@ -2921,7 +2929,7 @@ impl EngineWorker {
                     "fluke5700",
                     config.calibrator_endpoint.clone(),
                     WriteGateMode::CalibrationUnlocked {
-                        allow_hv_above_100v: false,
+                        allow_hv_above_42v: false,
                     },
                 ) {
                     Ok(sess) => {
@@ -3185,11 +3193,35 @@ impl EngineWorker {
                     }
                 }
                 self.failed_link_target = None;
-                let res = self.run_campaign(config.clone(), phases);
+                let mut res;
+                loop {
+                    res = self.run_campaign(config.clone(), phases.clone());
+                    if let Err(CampaignAbort::Error(ref e)) = res {
+                        if pandora_transport::is_network_os_error_message(e) {
+                            match self.handle_active_network_loss(&config, "Active measurement", e)
+                            {
+                                crate::protocol::NetworkRecoveryAction::ReconnectAndResume => {
+                                    self.failed_link_target = None;
+                                    continue;
+                                }
+                                crate::protocol::NetworkRecoveryAction::ResetEverything => {
+                                    res = Err(CampaignAbort::EmergencyStop);
+                                    break;
+                                }
+                                crate::protocol::NetworkRecoveryAction::AbortOperations => {
+                                    res = Err(CampaignAbort::NetworkAbortedWithoutIo);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
                 if let Ok(mut lease) = self.leased_campaign_meter.lock() {
                     *lease = None;
                 }
                 if res.is_err()
+                    && !matches!(res, Err(CampaignAbort::NetworkAbortedWithoutIo))
                     && !self.parked_5790a_in_run
                     && config.meter_5790a_endpoint.is_some()
                 {
@@ -3212,6 +3244,12 @@ impl EngineWorker {
                         true,
                         "Campaign aborted by operator at confirmation gate (STBY)".to_string(),
                         Some("Gate Aborted".to_string()),
+                    ),
+                    Err(CampaignAbort::NetworkAbortedWithoutIo) => (
+                        true,
+                        "Operations aborted by operator after network loss (idle, no hardware I/O)"
+                            .to_string(),
+                        Some("Network Connection Lost — Aborted".to_string()),
                     ),
                     Err(CampaignAbort::Error(e)) => {
                         let failed = self.failed_link_target.take();
@@ -3304,7 +3342,7 @@ impl EngineWorker {
                     &cal_tgt,
                     config.calibrator_endpoint.clone(),
                     WriteGateMode::VerificationOutput {
-                        allow_hv_above_100v: false,
+                        allow_hv_above_42v: false,
                     },
                     tmo,
                 ) {
@@ -3484,7 +3522,7 @@ impl EngineWorker {
                     &cal_tgt,
                     config.calibrator_endpoint.clone(),
                     WriteGateMode::VerificationOutput {
-                        allow_hv_above_100v: false,
+                        allow_hv_above_42v: false,
                     },
                     tmo,
                 ) {
@@ -3692,7 +3730,7 @@ impl EngineWorker {
                 let label = config.fluke_5790_model.display_name();
                 self.emit_phase(None, &format!("Running {label} Self-Test..."), 0.15, true);
                 let gate = WriteGateMode::ExtendedStandardOutput {
-                    allow_hv_above_100v: false,
+                    allow_hv_above_42v: false,
                 };
                 let res = self
                     .open_and_init_5790a(&config, None, gate)
@@ -3745,7 +3783,7 @@ impl EngineWorker {
                 let bus_lock = self.hub.bus_lock_for(&config.meter_endpoint);
                 let _bus_guard = bus_lock.lock();
                 let gate = WriteGateMode::VerificationOutput {
-                    allow_hv_above_100v: false,
+                    allow_hv_above_42v: false,
                 };
                 let (passed, summary) = match self.hub.open_session_with_timeout(
                     &dmm_tgt,
@@ -3795,7 +3833,7 @@ impl EngineWorker {
                 let bus_lock = self.hub.bus_lock_for(&config.meter_endpoint);
                 let _bus_guard = bus_lock.lock();
                 let gate = WriteGateMode::VerificationOutput {
-                    allow_hv_above_100v: false,
+                    allow_hv_above_42v: false,
                 };
                 let (passed, summary) = match self.hub.open_session_with_timeout(
                     &dmm_tgt,
@@ -3844,7 +3882,7 @@ impl EngineWorker {
                     true,
                 );
                 let gate = WriteGateMode::ExtendedStandardOutput {
-                    allow_hv_above_100v: false,
+                    allow_hv_above_42v: false,
                 };
                 let res = self
                     .open_and_init_5790a(&config, None, gate)
@@ -3930,7 +3968,7 @@ impl EngineWorker {
                     true,
                 );
                 let gate = WriteGateMode::ExtendedStandardOutput {
-                    allow_hv_above_100v: false,
+                    allow_hv_above_42v: false,
                 };
                 let res = self
                     .open_and_init_5790a(&config, None, gate)
@@ -4051,6 +4089,48 @@ impl EngineWorker {
             }
             EngineCommand::Fluke5450aSetPersonality { config, text } => {
                 self.handle_fluke5450a_set_personality(&config, &text);
+            }
+            EngineCommand::ResolveNetworkRecovery { action } => {
+                let cfg = self.last_config.clone();
+                match action {
+                    crate::protocol::NetworkRecoveryAction::ReconnectAndResume => {
+                        match self.reconnect_and_poll_bench(&cfg) {
+                            Ok(summary) => {
+                                self.log(LogLevel::Success, summary.clone());
+                                let _ = self.ev_tx.send(EngineEvent::NetworkRecoveryResolved {
+                                    action,
+                                    message: summary,
+                                });
+                            }
+                            Err(err) => {
+                                self.log(LogLevel::Warn, format!("Reconnect failed: {err}"));
+                                let _ = self.ev_tx.send(EngineEvent::NetworkConnectionLost {
+                                    context: "Reconnect and resume".to_string(),
+                                    error: err,
+                                });
+                            }
+                        }
+                    }
+                    crate::protocol::NetworkRecoveryAction::ResetEverything => {
+                        let summary = self.reset_everything_safe_steady_state(&cfg);
+                        self.log(LogLevel::Warn, summary.clone());
+                        let _ = self.ev_tx.send(EngineEvent::NetworkRecoveryResolved {
+                            action,
+                            message: summary,
+                        });
+                    }
+                    crate::protocol::NetworkRecoveryAction::AbortOperations => {
+                        self.emergency_stop.store(false, Ordering::SeqCst);
+                        self.paused.store(false, Ordering::SeqCst);
+                        self.emit_phase(None, "Idle (aborted without hardware I/O)", 0.0, false);
+                        let msg = "All pending operations aborted — returned to idle without hardware I/O".to_string();
+                        self.log(LogLevel::Warn, msg.clone());
+                        let _ = self.ev_tx.send(EngineEvent::NetworkRecoveryResolved {
+                            action,
+                            message: msg,
+                        });
+                    }
+                }
             }
             EngineCommand::ScanGpibBus {
                 template_endpoint,
@@ -4317,7 +4397,7 @@ impl EngineWorker {
                         &tgt5790,
                         ep5790.clone(),
                         WriteGateMode::VerificationOutput {
-                            allow_hv_above_100v: false,
+                            allow_hv_above_42v: false,
                         },
                         tmo,
                     ) {
@@ -4485,7 +4565,7 @@ impl EngineWorker {
             &tgt,
             ep,
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             Duration::from_secs(3),
         ) {
@@ -4536,7 +4616,7 @@ impl EngineWorker {
                 &tgt,
                 ep5790.clone(),
                 WriteGateMode::VerificationOutput {
-                    allow_hv_above_100v: false,
+                    allow_hv_above_42v: false,
                 },
                 Duration::from_secs(6),
             ) {
@@ -4673,7 +4753,7 @@ impl EngineWorker {
                 &tgt,
                 ep.clone(),
                 WriteGateMode::VerificationOutput {
-                    allow_hv_above_100v: false,
+                    allow_hv_above_42v: false,
                 },
                 Duration::from_secs(8),
             ) {
@@ -4867,7 +4947,7 @@ impl EngineWorker {
                 &cal_tgt,
                 config.calibrator_endpoint.clone(),
                 WriteGateMode::VerificationOutput {
-                    allow_hv_above_100v: false,
+                    allow_hv_above_42v: false,
                 },
                 tmo,
             ) {
@@ -4915,7 +4995,7 @@ impl EngineWorker {
             &cal_tgt,
             config.calibrator_endpoint.clone(),
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             tmo,
         ) {
@@ -5208,7 +5288,7 @@ impl EngineWorker {
                                 &dmm_1271_tgt,
                                 config.meter_endpoint.clone(),
                                 WriteGateMode::CalibrationUnlocked {
-                                    allow_hv_above_100v: config.allow_hv_above_100v,
+                                    allow_hv_above_42v: config.allow_hv_above_100v,
                                 },
                                 tmo,
                             )
@@ -5233,7 +5313,7 @@ impl EngineWorker {
                                 &dmm_4950_tgt,
                                 config.meter_endpoint.clone(),
                                 WriteGateMode::CalibrationUnlocked {
-                                    allow_hv_above_100v: config.allow_hv_above_100v,
+                                    allow_hv_above_42v: config.allow_hv_above_100v,
                                 },
                                 tmo,
                             )
@@ -5309,15 +5389,15 @@ impl EngineWorker {
         });
         let cal_gate = if needs_unlock {
             WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_100v: config.allow_hv_above_100v,
+                allow_hv_above_42v: config.allow_hv_above_100v,
             }
         } else if is_extended {
             WriteGateMode::ExtendedStandardOutput {
-                allow_hv_above_100v: config.allow_hv_above_100v,
+                allow_hv_above_42v: config.allow_hv_above_100v,
             }
         } else {
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: config.allow_hv_above_100v,
+                allow_hv_above_42v: config.allow_hv_above_100v,
             }
         };
 
@@ -5375,7 +5455,7 @@ impl EngineWorker {
                     &config,
                     None,
                     WriteGateMode::VerificationOutput {
-                        allow_hv_above_100v: true,
+                        allow_hv_above_42v: true,
                     },
                 )
                 .map_err(|msg| {
@@ -5420,7 +5500,7 @@ impl EngineWorker {
                     &dmm_tgt,
                     config.meter_endpoint.clone(),
                     WriteGateMode::VerificationOutput {
-                        allow_hv_above_100v: config.allow_hv_above_100v,
+                        allow_hv_above_42v: config.allow_hv_above_100v,
                     },
                     tmo,
                 )
@@ -9493,7 +9573,7 @@ impl EngineWorker {
             .meter_endpoint
             .format_bus_target(dmm_kind.short_label(), false);
         let gate = WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_100v: config.allow_hv_above_100v,
+            allow_hv_above_42v: config.allow_hv_above_100v,
         };
 
         self.emit_phase(
@@ -10365,7 +10445,7 @@ impl EngineWorker {
         {
             let cal_tmo = config.io_timeout();
             let cal_gate = WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: config.allow_hv_above_100v,
+                allow_hv_above_42v: config.allow_hv_above_100v,
             };
             let cal_label = config.calibrator_family.short_label();
             let cal_tgt = config
@@ -10843,7 +10923,7 @@ impl EngineWorker {
         let dmm_tgt = config.meter_endpoint.format_bus_target(lbl, true);
         let gate = if is_1271 {
             WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_100v: config.allow_hv_above_100v,
+                allow_hv_above_42v: config.allow_hv_above_100v,
             }
         } else {
             WriteGateMode::MeterDatron1281CalUnlocked
@@ -11395,7 +11475,7 @@ impl EngineWorker {
             &dmm_tgt,
             config.meter_endpoint.clone(),
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             tmo,
         ) {
@@ -11577,7 +11657,7 @@ impl EngineWorker {
             &tgt,
             config.calibrator_endpoint.clone(),
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             tmo,
         ) {
@@ -11628,7 +11708,7 @@ impl EngineWorker {
             &tgt,
             config.calibrator_endpoint.clone(),
             WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             tmo,
         ) {
@@ -11687,7 +11767,7 @@ impl EngineWorker {
             &tgt,
             config.calibrator_endpoint.clone(),
             WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             tmo,
         ) {
@@ -11740,7 +11820,7 @@ impl EngineWorker {
             &tgt,
             config.calibrator_endpoint.clone(),
             WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             tmo,
         ) {
@@ -11781,7 +11861,7 @@ impl EngineWorker {
                 &cal_tgt,
                 config.calibrator_endpoint.clone(),
                 WriteGateMode::VerificationOutput {
-                    allow_hv_above_100v: false,
+                    allow_hv_above_42v: false,
                 },
                 tmo,
             )
@@ -11857,7 +11937,7 @@ impl EngineWorker {
                     &dmm_tgt,
                     config.meter_endpoint.clone(),
                     WriteGateMode::VerificationOutput {
-                        allow_hv_above_100v: false,
+                        allow_hv_above_42v: false,
                     },
                     tmo,
                 )
@@ -13786,11 +13866,11 @@ impl EngineWorker {
             || config.primary_dmm.max_direct_current_amps() > 1.05
         {
             WriteGateMode::ExtendedStandardOutput {
-                allow_hv_above_100v: config.allow_hv_above_100v,
+                allow_hv_above_42v: config.allow_hv_above_100v,
             }
         } else {
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: config.allow_hv_above_100v,
+                allow_hv_above_42v: config.allow_hv_above_100v,
             }
         };
 
@@ -14013,7 +14093,7 @@ impl EngineWorker {
                     &aux_tgt,
                     aux_cfg.endpoint.clone(),
                     WriteGateMode::VerificationOutput {
-                        allow_hv_above_100v: config.allow_hv_above_100v,
+                        allow_hv_above_42v: config.allow_hv_above_100v,
                     },
                     tmo,
                 )
@@ -15230,11 +15310,11 @@ impl EngineWorker {
             || config.primary_dmm.max_direct_current_amps() > 1.05
         {
             WriteGateMode::ExtendedStandardOutput {
-                allow_hv_above_100v: hv_allowed,
+                allow_hv_above_42v: hv_allowed,
             }
         } else {
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: hv_allowed,
+                allow_hv_above_42v: hv_allowed,
             }
         };
         let cal_tgt = config
@@ -16565,18 +16645,18 @@ impl EngineWorker {
         });
         let cal_gate = if needs_unlock {
             WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_100v: config.allow_hv_above_100v,
+                allow_hv_above_42v: config.allow_hv_above_100v,
             }
         } else if config.operation_mode == crate::OperationMode::ExtendedCalibration
             || config.primary_dmm.max_direct_acv_rms() > 750.0
             || config.primary_dmm.max_direct_current_amps() > 1.05
         {
             WriteGateMode::ExtendedStandardOutput {
-                allow_hv_above_100v: config.allow_hv_above_100v,
+                allow_hv_above_42v: config.allow_hv_above_100v,
             }
         } else {
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: config.allow_hv_above_100v,
+                allow_hv_above_42v: config.allow_hv_above_100v,
             }
         };
 
@@ -16679,7 +16759,7 @@ impl EngineWorker {
                     config,
                     None,
                     WriteGateMode::VerificationOutput {
-                        allow_hv_above_100v: true,
+                        allow_hv_above_42v: true,
                     },
                 )
                 .map_err(CampaignAbort::Error)?;
@@ -16699,7 +16779,7 @@ impl EngineWorker {
                     &dmm_tgt,
                     config.meter_endpoint.clone(),
                     WriteGateMode::VerificationOutput {
-                        allow_hv_above_100v: config.allow_hv_above_100v,
+                        allow_hv_above_42v: config.allow_hv_above_100v,
                     },
                     tmo,
                 )
@@ -19219,6 +19299,12 @@ impl EngineWorker {
         });
 
         let l_msg = message.to_ascii_lowercase();
+        if pandora_transport::is_network_os_error_message(&message) {
+            let _ = self.ev_tx.send(EngineEvent::NetworkConnectionLost {
+                context: context.to_string(),
+                error: message.clone(),
+            });
+        }
         if l_msg.contains("timeout") || l_msg.contains("desync") || l_msg.contains("failed stby") {
             let target = if let Some(t) = failed_target {
                 t
@@ -19234,6 +19320,247 @@ impl EngineWorker {
                 reason: message,
             });
         }
+    }
+
+    /// Blocks an active measurement sequence when a network OS error occurs until the operator
+    /// chooses `ReconnectAndResume`, `ResetEverything`, or `AbortOperations` in the global modal.
+    fn handle_active_network_loss(
+        &mut self,
+        config: &RunConfiguration,
+        context: &str,
+        initial_error: &str,
+    ) -> crate::protocol::NetworkRecoveryAction {
+        let mut current_err = initial_error.to_string();
+        loop {
+            {
+                let (lock, _) = &*self.network_recovery;
+                if let Ok(mut g) = lock.lock() {
+                    *g = None;
+                }
+            }
+            self.emit_phase(
+                None,
+                "NETWORK CONNECTION LOST — awaiting operator recovery choice",
+                0.5,
+                false,
+            );
+            self.log(
+                LogLevel::Error,
+                format!("Network connection lost during {context}: {current_err}"),
+            );
+            let _ = self.ev_tx.send(EngineEvent::NetworkConnectionLost {
+                context: context.to_string(),
+                error: current_err.clone(),
+            });
+
+            let action = {
+                let (lock, cvar) = &*self.network_recovery;
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                while guard.is_none() {
+                    if self.is_aborted_flag_or_epoch() {
+                        break;
+                    }
+                    let (g, _) = cvar
+                        .wait_timeout(guard, Duration::from_millis(100))
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard = g;
+                }
+                guard
+                    .take()
+                    .unwrap_or(crate::protocol::NetworkRecoveryAction::AbortOperations)
+            };
+
+            match action {
+                crate::protocol::NetworkRecoveryAction::ReconnectAndResume => {
+                    self.emit_phase(
+                        None,
+                        "Reconnecting to instruments and polling bench status...",
+                        0.5,
+                        true,
+                    );
+                    match self.reconnect_and_poll_bench(config) {
+                        Ok(summary) => {
+                            self.log(LogLevel::Success, summary.clone());
+                            let _ = self.ev_tx.send(EngineEvent::NetworkRecoveryResolved {
+                                action,
+                                message: summary,
+                            });
+                            return action;
+                        }
+                        Err(e) => {
+                            current_err = format!("Reconnect & status poll failed: {e}");
+                            continue;
+                        }
+                    }
+                }
+                crate::protocol::NetworkRecoveryAction::ResetEverything => {
+                    self.emit_phase(
+                        None,
+                        "Reconnecting to instruments and setting safe steady state (0 V / STBY)...",
+                        0.5,
+                        true,
+                    );
+                    let summary = self.reset_everything_safe_steady_state(config);
+                    self.log(LogLevel::Warn, summary.clone());
+                    let _ = self.ev_tx.send(EngineEvent::NetworkRecoveryResolved {
+                        action,
+                        message: summary,
+                    });
+                    return action;
+                }
+                crate::protocol::NetworkRecoveryAction::AbortOperations => {
+                    let msg =
+                        "Operations aborted by operator after network loss (idle, no hardware I/O)"
+                            .to_string();
+                    self.log(LogLevel::Warn, msg.clone());
+                    let _ = self.ev_tx.send(EngineEvent::NetworkRecoveryResolved {
+                        action,
+                        message: msg,
+                    });
+                    return action;
+                }
+            }
+        }
+    }
+
+    /// Drops stale pooled network sockets, reconnects to active bench instruments, and polls
+    /// their identity/status so the sequence can resume cleanly if instruments are valid.
+    fn reconnect_and_poll_bench(&mut self, config: &RunConfiguration) -> Result<String, String> {
+        self.hub.close_pooled_connections();
+        let tmo = config.io_timeout();
+        let mut verified = Vec::new();
+
+        {
+            let cal_tgt = config
+                .calibrator_endpoint
+                .format_bus_target(config.calibrator_family.label(), false);
+            let mut sess = self
+                .hub
+                .open_session_with_timeout(
+                    &cal_tgt,
+                    config.calibrator_endpoint.clone(),
+                    WriteGateMode::ReadOnly,
+                    tmo,
+                )
+                .map_err(|e| format!("Calibrator reconnect failed: {e}"))?;
+            let id_cmd = if config.calibrator_family.is_datron() {
+                "V0="
+            } else {
+                "*IDN?"
+            };
+            let reply = sess
+                .query(id_cmd, tmo)
+                .map_err(|e| format!("Calibrator status poll failed: {e}"))?;
+            verified.push(format!("Calibrator OK ({})", reply.trim()));
+        }
+
+        if config.meter_3458a_enabled {
+            let is_3458a = config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A;
+            let dmm_tgt = config
+                .meter_endpoint
+                .format_bus_target(config.primary_dmm.label(), is_3458a);
+            let mut sess = self
+                .hub
+                .open_session_with_timeout(
+                    &dmm_tgt,
+                    config.meter_endpoint.clone(),
+                    WriteGateMode::ReadOnly,
+                    tmo,
+                )
+                .map_err(|e| format!("Reference meter reconnect failed: {e}"))?;
+            let id_cmd = if is_3458a { "ID?" } else { "*IDN?" };
+            let reply = sess
+                .query(id_cmd, tmo)
+                .map_err(|e| format!("Reference meter status poll failed: {e}"))?;
+            verified.push(format!("Reference Meter OK ({})", reply.trim()));
+        }
+
+        Ok(format!(
+            "Reconnected and verified bench status — resuming run ({})",
+            if verified.is_empty() {
+                "no active endpoints".to_string()
+            } else {
+                verified.join("; ")
+            }
+        ))
+    }
+
+    /// Drops stale network sockets, reconnects to active instruments, and places all hardware
+    /// into a safe steady state (0 V / STANDBY, safe meter range).
+    fn reset_everything_safe_steady_state(&mut self, config: &RunConfiguration) -> String {
+        self.hub.close_pooled_connections();
+        let tmo = config.io_timeout();
+        let mut notes = Vec::new();
+
+        {
+            let cal_tgt = config
+                .calibrator_endpoint
+                .format_bus_target(config.calibrator_family.label(), false);
+            match self.hub.open_session_with_timeout(
+                &cal_tgt,
+                config.calibrator_endpoint.clone(),
+                WriteGateMode::ReadOnly,
+                tmo,
+            ) {
+                Ok(mut sess) => {
+                    let stby_cmd = if config.calibrator_family.is_datron() {
+                        "O0="
+                    } else {
+                        "STBY"
+                    };
+                    match sess.write(stby_cmd, tmo) {
+                        Ok(()) => {
+                            self.last_fault_standby_confirmed = true;
+                            notes.push(format!("Calibrator placed in STANDBY ({stby_cmd})"));
+                        }
+                        Err(e) => {
+                            self.last_fault_standby_confirmed = false;
+                            notes.push(format!("Calibrator STANDBY failed: {e}"));
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.last_fault_standby_confirmed = false;
+                    notes.push(format!("Calibrator reconnect failed: {e}"));
+                }
+            }
+        }
+
+        if config.meter_3458a_enabled {
+            let is_3458a = config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A;
+            let dmm_tgt = config
+                .meter_endpoint
+                .format_bus_target(config.primary_dmm.label(), is_3458a);
+            match self.hub.open_session_with_timeout(
+                &dmm_tgt,
+                config.meter_endpoint.clone(),
+                WriteGateMode::VerificationOutput {
+                    allow_hv_above_42v: false,
+                },
+                tmo,
+            ) {
+                Ok(mut sess) => {
+                    let safe_cmd = if is_3458a {
+                        "DCV 1000; TARM HOLD"
+                    } else {
+                        "DCV 1000"
+                    };
+                    match sess.write(safe_cmd, tmo) {
+                        Ok(()) => notes.push("Reference meter set to safe DCV 1000 V range".into()),
+                        Err(e) => notes.push(format!("Reference meter safe-range failed: {e}")),
+                    }
+                }
+                Err(e) => notes.push(format!("Reference meter reconnect failed: {e}")),
+            }
+        }
+
+        self.emit_phase(
+            None,
+            "Idle — hardware reset to safe steady state",
+            0.0,
+            false,
+        );
+        format!("Reset everything complete: {}", notes.join("; "))
     }
 
     fn log(&self, level: LogLevel, message: String) {
@@ -19528,6 +19855,12 @@ impl Cal72MonitorWorker {
         });
 
         let l_msg = message.to_ascii_lowercase();
+        if pandora_transport::is_network_os_error_message(&message) {
+            let _ = self.ev_tx.send(EngineEvent::NetworkConnectionLost {
+                context: context.to_string(),
+                error: message.clone(),
+            });
+        }
         if l_msg.contains("timeout") || l_msg.contains("desync") || l_msg.contains("failed stby") {
             let target = if context.contains("3458A") {
                 "meter_3458a"
@@ -19736,7 +20069,7 @@ impl Cal72MonitorWorker {
         };
         let io_timeout = Duration::from_secs(u64::from(cfg.io_timeout_secs.max(3)));
         let gate_mode = WriteGateMode::VerificationOutput {
-            allow_hv_above_100v: false,
+            allow_hv_above_42v: false,
         };
         let leased = self
             .leased_campaign_meter
@@ -21246,7 +21579,7 @@ impl Cal72MonitorWorker {
 
         let gate_mode = if poll_mode.runs_acal() || run_noise {
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             }
         } else {
             WriteGateMode::ReadOnly
@@ -24828,6 +25161,7 @@ mod tests {
             meter_blank_display_flag: Arc::new(AtomicBool::new(false)),
             deferred_cmds: std::collections::VecDeque::new(),
             bench_coordinator: crate::bench_coordinator::BenchCoordinator::default(),
+            network_recovery: Arc::new((std::sync::Mutex::new(None), std::sync::Condvar::new())),
         };
 
         let make_pt = |index: usize, nominal: f64| RangePointResult {

@@ -138,7 +138,7 @@ fn simulated_34420a_roundtrip_nulling_and_write_gated_adjustment() {
             "hp34420a_armed",
             ep,
             WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
         )
         .unwrap();

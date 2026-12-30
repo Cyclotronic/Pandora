@@ -879,13 +879,13 @@ impl Service3458aPanel {
                                     .size(12.5)
                                     .strong(),
                                 );
-                                if ui.small_button("Select All SCAL").clicked() {
+                                if ui.button("Select All SCAL").clicked() {
                                     app.config.artifact_3458a.scal_freq_1e5_enabled = true;
                                     app.config.artifact_3458a.scal_10v_enabled = true;
                                     app.config.artifact_3458a.scal_1v_enabled = true;
                                     app.config.artifact_3458a.scal_100mv_enabled = true;
                                 }
-                                if ui.small_button("Clear SCAL").clicked() {
+                                if ui.button("Clear SCAL").clicked() {
                                     app.config.artifact_3458a.scal_freq_1e5_enabled = false;
                                     app.config.artifact_3458a.scal_10v_enabled = false;
                                     app.config.artifact_3458a.scal_1v_enabled = false;
@@ -1493,7 +1493,7 @@ impl Service3458aPanel {
                                 .hint_text("Path to 2048-byte HP 3458A CalRAM .bin file")
                                 .desired_width(310.0),
                         );
-                        if ui.small_button("Refresh").clicked() {
+                        if ui.button("Refresh").clicked() {
                             ui.ctx()
                                 .data_mut(|d| d.remove::<CachedCalramBins>(bins_cache_id));
                         }
@@ -1761,7 +1761,7 @@ impl Service3458aPanel {
                                 "Cleared Self-Test & Fault / Condition History.".to_string(),
                             ));
                         }
-                        if ui.small_button("Cancel").clicked() {
+                        if ui.button("Cancel").clicked() {
                             app.service_3458a.confirm_clear_history = false;
                         }
                     }
@@ -1770,7 +1770,7 @@ impl Service3458aPanel {
 
                     // Export history JSON for sharing with another Pandora station
                     if ui
-                        .small_button("Export...")
+                        .button("Export...")
                         .on_hover_text(
                             "Export Self-Test & Fault / Condition History to a portable JSON report file",
                         )
@@ -1805,7 +1805,7 @@ impl Service3458aPanel {
 
                     // Import history JSON from another Pandora station
                     if ui
-                        .small_button("Import...")
+                        .button("Import...")
                         .on_hover_text(
                             "Import and merge Self-Test & Fault / Condition History from another Pandora station",
                         )
@@ -1858,7 +1858,7 @@ impl Service3458aPanel {
                                     .desired_width(175.0)
                                     .hint_text("YYYY-MM-DD HH:MM:SS UTC"),
                                 );
-                                if ui.small_button("Now").clicked() {
+                                if ui.button("Now").clicked() {
                                     app.service_3458a.add_note_timestamp =
                                         Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
                                 }
@@ -1920,7 +1920,7 @@ impl Service3458aPanel {
                                         "Saved custom condition history entry.".to_string(),
                                     ));
                                 }
-                                if ui.small_button("Cancel").clicked() {
+                                if ui.button("Cancel").clicked() {
                                     app.service_3458a.add_note_open = false;
                                 }
                             });
@@ -2112,7 +2112,7 @@ impl Service3458aPanel {
                 &tgt,
                 ep,
                 WriteGateMode::VerificationOutput {
-                    allow_hv_above_100v: false,
+                    allow_hv_above_42v: false,
                 },
                 tmo,
             ) {
@@ -2275,7 +2275,7 @@ impl Service3458aPanel {
                 &tgt,
                 ep,
                 WriteGateMode::VerificationOutput {
-                    allow_hv_above_100v: false,
+                    allow_hv_above_42v: false,
                 },
                 tmo,
             ) {
@@ -2329,7 +2329,7 @@ impl Service3458aPanel {
                 &tgt,
                 ep,
                 WriteGateMode::VerificationOutput {
-                    allow_hv_above_100v: false,
+                    allow_hv_above_42v: false,
                 },
                 tmo,
             ) {
@@ -2384,7 +2384,7 @@ impl Service3458aPanel {
                 &tgt,
                 ep,
                 WriteGateMode::VerificationOutput {
-                    allow_hv_above_100v: false,
+                    allow_hv_above_42v: false,
                 },
                 tmo,
             ) {

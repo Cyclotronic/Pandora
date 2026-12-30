@@ -124,7 +124,7 @@ fn simulated_keithley182_roundtrip_and_readonly_gate() {
             "k182_test",
             ep.clone(),
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             Duration::from_secs(2),
         )
@@ -163,7 +163,7 @@ fn simulated_keithley182_roundtrip_and_readonly_gate() {
             "k182_cal",
             ep,
             WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             Duration::from_secs(2),
         )

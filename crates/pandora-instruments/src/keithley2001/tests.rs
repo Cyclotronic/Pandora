@@ -108,7 +108,7 @@ fn b_firmware_sim_supports_1801_preamp_and_adjustment() {
     let mut drv = open_sim_2001(
         "keithley2001",
         WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_100v: false,
+            allow_hv_above_42v: false,
         },
     );
     let st = drv.identify().expect("identify B-firmware sim");
@@ -154,7 +154,7 @@ fn a_firmware_sim_blocks_1801_preamp_and_adjustment() {
     let mut drv = open_sim_2001(
         "keithley2001_afw",
         WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_100v: false,
+            allow_hv_above_42v: false,
         },
     );
     let st = drv.identify().expect("identify A-firmware sim");

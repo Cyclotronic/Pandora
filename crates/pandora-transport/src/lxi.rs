@@ -1041,7 +1041,7 @@ mod tests {
         assert_eq!(ev.direction, BusDirection::GateRefused);
 
         sess.set_gate_mode(WriteGateMode::VerificationOutput {
-            allow_hv_above_100v: false,
+            allow_hv_above_42v: false,
         });
         sess.write("OUT 10V", Duration::from_millis(200)).unwrap();
         assert_eq!(sess.read_to_eoi(Duration::from_millis(500)).unwrap(), "OK");

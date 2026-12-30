@@ -523,8 +523,8 @@ mod tests {
             pulse_mode: false,
             pulse_width_ms: 1.0,
         };
-        let gate_lv = WriteGateMode::SmuCharacterization {
-            allow_hv_above_100v: false,
+        let gate_lv = WriteGateMode::VerificationOutput {
+            allow_hv_above_42v: false,
         };
 
         for mode in Keithley2450CommandSet::ALL {
@@ -558,8 +558,8 @@ mod tests {
             );
             assert!(check_gate(
                 &hv_cmd,
-                WriteGateMode::SmuCharacterization {
-                    allow_hv_above_100v: true
+                WriteGateMode::VerificationOutput {
+                    allow_hv_above_42v: true
                 }
             )
             .is_ok());

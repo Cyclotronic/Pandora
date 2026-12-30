@@ -23,7 +23,7 @@ fn identify_and_detect_resistance_base_on_4808_and_4708_never_send_idn() {
     let monitor = BusMonitor::new();
     let rx = monitor.subscribe();
     let verify = WriteGateMode::VerificationOutput {
-        allow_hv_above_100v: false,
+        allow_hv_above_42v: false,
     };
 
     // 1. Test 4808 with standard R2..R9 resistance mapping
@@ -96,10 +96,10 @@ fn program_hv_two_step_cardinal_ohms_backup_and_autocal_against_sim3458a() {
     let t = Duration::from_millis(200);
     let bench = Arc::new(Mutex::new(SimBench::new()));
     let cal_hv = WriteGateMode::CalibrationUnlocked {
-        allow_hv_above_100v: true,
+        allow_hv_above_42v: true,
     };
     let verify_hv = WriteGateMode::VerificationOutput {
-        allow_hv_above_100v: true,
+        allow_hv_above_42v: true,
     };
 
     let mut dat_sess = SimSession::new(
@@ -264,7 +264,7 @@ fn dcv_linearity_m_bcd_quantization_no_redundant_f0_and_v0_mismatch_guard() {
     let monitor = BusMonitor::new();
     let rx = monitor.subscribe();
     let gate = WriteGateMode::VerificationOutput {
-        allow_hv_above_100v: false,
+        allow_hv_above_42v: false,
     };
     let mut sess = SimSession::with_monitor(
         "datron4808",
@@ -340,7 +340,7 @@ fn dcv_linearity_m_bcd_quantization_no_redundant_f0_and_v0_mismatch_guard() {
         }
         fn gate_mode(&self) -> WriteGateMode {
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             }
         }
         fn set_gate_mode(&mut self, _mode: WriteGateMode) {}
@@ -390,7 +390,7 @@ fn hv_acv_100v_1000v_forces_s0_before_r_and_missing_option40_returns_clear_error
     let monitor = BusMonitor::new();
     let rx = monitor.subscribe();
     let gate = WriteGateMode::VerificationOutput {
-        allow_hv_above_100v: true,
+        allow_hv_above_42v: true,
     };
     let mut sess = SimSession::with_monitor(
         "datron4808",
@@ -490,7 +490,7 @@ fn autocal_preselectors_c2_c3_c0_ohms_without_c1_and_standby_self_diagnostics() 
     let monitor = BusMonitor::new();
     let rx = monitor.subscribe();
     let cal_hv = WriteGateMode::CalibrationUnlocked {
-        allow_hv_above_100v: true,
+        allow_hv_above_42v: true,
     };
     let mut sess = SimSession::with_monitor(
         "datron4808",
@@ -645,7 +645,7 @@ impl GpibSession for WriteLogSession {
     }
     fn gate_mode(&self) -> WriteGateMode {
         WriteGateMode::VerificationOutput {
-            allow_hv_above_100v: false,
+            allow_hv_above_42v: false,
         }
     }
     fn set_gate_mode(&mut self, _mode: WriteGateMode) {}
@@ -713,7 +713,7 @@ fn datron_acv_r2_1mv_keep_alive_and_freq_only_stay_live_without_o0() {
             pad: 16,
         },
         WriteGateMode::VerificationOutput {
-            allow_hv_above_100v: false,
+            allow_hv_above_42v: false,
         },
         bench,
         16,
@@ -830,7 +830,7 @@ fn datron_enforces_manual_limits_resolution_readback_guards_and_all_34_missing_c
 
     // 4. WriteGate enforces the same Datron limits outside VerificationOutput (ExtendedStandardOutput)
     let ext_hv = WriteGateMode::ExtendedStandardOutput {
-        allow_hv_above_100v: true,
+        allow_hv_above_42v: true,
     };
     assert!(pandora_transport::gate::check_gate("O0F1R7M100.0H1000000.0=", ext_hv).is_err());
     assert!(pandora_transport::gate::check_gate("O0F1R7M101.0H200000.0=", ext_hv).is_err());
@@ -848,7 +848,7 @@ fn datron_enforces_manual_limits_resolution_readback_guards_and_all_34_missing_c
             pad: 16,
         },
         WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_100v: true,
+            allow_hv_above_42v: true,
         },
         bench,
         16,
@@ -1005,7 +1005,7 @@ fn datron_r8_dcv_blocks_s1_and_arms_4s_delay_only_on_range_or_func_change() {
             pad: 16,
         },
         WriteGateMode::ExtendedStandardOutput {
-            allow_hv_above_100v: true,
+            allow_hv_above_42v: true,
         },
         bench,
         16,
@@ -1054,7 +1054,7 @@ fn datron_standby_restores_q2_after_dcl_and_verify_stb_recovers_0x60() {
         }
         fn gate_mode(&self) -> WriteGateMode {
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             }
         }
         fn set_gate_mode(&mut self, _mode: WriteGateMode) {}

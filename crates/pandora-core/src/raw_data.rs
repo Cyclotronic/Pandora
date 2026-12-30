@@ -8,6 +8,7 @@ use crate::cal72_monitor::Cal72Sample;
 use crate::datalogger::DatalogSample;
 use crate::protocol::{
     AcFlatnessPointRecord, CalibrationDatasetFile, LinearityPointRecord, RangePointResult,
+    RunConfiguration,
 };
 use crate::vi_tracer::ViCurveTrace;
 use chrono::{DateTime, Utc};
@@ -61,6 +62,10 @@ pub struct PandoraRawDataFile {
     pub app: String,
     #[serde(default)]
     pub total_raw_samples: usize,
+    /// Full capture-time `RunConfiguration` (settings, instrument configs, endpoints,
+    /// intervals, spec grades, and parameters) so importing RAW data restores exact capture state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_config: Option<Box<RunConfiguration>>,
     pub payload: PandoraRawDataPayload,
 }
 
@@ -128,8 +133,14 @@ impl PandoraRawDataFile {
             exported_at_utc: Utc::now(),
             app: app.into(),
             total_raw_samples,
+            run_config: None,
             payload,
         }
+    }
+
+    pub fn with_run_config(mut self, config: RunConfiguration) -> Self {
+        self.run_config = Some(Box::new(config));
+        self
     }
 }
 

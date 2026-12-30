@@ -175,7 +175,7 @@ fn simulator_end_to_end_sync_configure_read_and_self_test() {
             "Datron 4950",
             ep,
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             Duration::from_secs(5),
         )

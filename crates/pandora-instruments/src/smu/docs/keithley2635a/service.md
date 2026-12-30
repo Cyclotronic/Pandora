@@ -10,4 +10,4 @@
 - Verify low-current zero offset with open triax fixture before guarded leakage sweeps.
 
 ## Persistent Write Boundaries
-- `smua.cal.*` commands are blocked by Pandora's `SmuCharacterization` safety gate.
+- `smua.cal.*` commands are blocked by Pandora's `VerificationOutput` safety gate.

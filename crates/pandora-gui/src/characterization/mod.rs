@@ -124,6 +124,7 @@ pub struct CharacterizationApp {
     pub show_panels: bool,
     pub theme_mode: ThemeMode,
     pub ui_zoom: f32,
+    pub zoom_controller: theme::UiZoomController,
     pub fullscreen_mode: bool,
     pub options_drawer_open: bool,
     pub style_dirty: bool,
@@ -250,6 +251,7 @@ impl CharacterizationApp {
             show_panels: true,
             theme_mode: initial_theme,
             ui_zoom: initial_zoom,
+            zoom_controller: theme::UiZoomController::default(),
             fullscreen_mode: false,
             options_drawer_open: false,
             style_dirty: true,
@@ -810,24 +812,12 @@ impl CharacterizationApp {
         }
         self.datalogger_ui.poll_events(ctx);
 
-        // Global shortcuts matching 57xx / 3458A: Ctrl+Wheel UI Scale, F11 Full-Screen, Ctrl+B Panels
-        let mut wheel_zoom_delta = 0.0_f32;
-        ctx.input_mut(|i| {
-            let z = i.zoom_delta();
-            if (z - 1.0).abs() > 0.001 {
-                wheel_zoom_delta = z - 1.0;
-                i.smooth_scroll_delta.y = 0.0;
-                i.raw_scroll_delta.y = 0.0;
-            } else if (i.modifiers.ctrl || i.modifiers.command) && i.raw_scroll_delta.y.abs() > 0.1
-            {
-                wheel_zoom_delta = (i.raw_scroll_delta.y / 480.0).clamp(-0.15, 0.15);
-                i.smooth_scroll_delta.y = 0.0;
-                i.raw_scroll_delta.y = 0.0;
-            }
-        });
-        if wheel_zoom_delta.abs() > 0.001 {
-            self.ui_zoom = (self.ui_zoom + wheel_zoom_delta).clamp(0.75, 2.25);
+        // Global shortcuts matching 57xx / 3458A: smooth multitouch pinch & Ctrl+Wheel UI Scale, F11 Full-Screen, Ctrl+B Panels
+        let (zoom_dirty, zoom_persist) = self.zoom_controller.update(ctx, &mut self.ui_zoom);
+        if zoom_dirty {
             self.style_dirty = true;
+        }
+        if zoom_persist {
             self.save_local_config();
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
@@ -1326,7 +1316,7 @@ impl CharacterizationApp {
                     );
                     ui.add_space(4.0);
                     for topo in ViTestTopology::ALL {
-                        if ui.small_button(topo.label()).clicked() {
+                        if ui.button(topo.label()).clicked() {
                             let fam = self.config.family;
                             let ep = self.config.endpoint.clone();
                             let slots = self.config.hp4142_slots.clone();
@@ -1998,7 +1988,7 @@ impl CharacterizationApp {
                                             {
                                                 select_idx = Some(idx);
                                             }
-                                            if can_remove && ui.small_button("Remove").clicked() {
+                                            if can_remove && ui.button("Remove").clicked() {
                                                 remove_idx = Some(idx);
                                             }
                                         });
@@ -2623,7 +2613,7 @@ impl CharacterizationApp {
                                 .color(pal.cyan),
                             );
                             if self.config.k2400_series.units.len() < 4
-                                && ui.small_button("+ Add 2400-Series Unit").clicked()
+                                && ui.button("+ Add 2400-Series Unit").clicked()
                             {
                                 let next_idx = (self.config.k2400_series.units.len() + 1) as u8;
                                 self.config.k2400_series.units.push(Keithley2400UnitConfig {
@@ -2673,7 +2663,7 @@ impl CharacterizationApp {
                                     {
                                         changed = true;
                                     }
-                                    if can_remove && ui.small_button("Remove").clicked() {
+                                    if can_remove && ui.button("Remove").clicked() {
                                         remove_idx = Some(i);
                                     } else {
                                         ui.label("");
@@ -2709,7 +2699,7 @@ impl CharacterizationApp {
                                 .color(pal.cyan),
                             );
                             if self.config.k2600_series.nodes.len() < 4
-                                && ui.small_button("+ Add 2600-Series Node").clicked()
+                                && ui.button("+ Add 2600-Series Node").clicked()
                             {
                                 let next_node = (self.config.k2600_series.nodes.len() + 1) as u8;
                                 self.config.k2600_series.nodes.push(Keithley2600NodeConfig {
@@ -2765,7 +2755,7 @@ impl CharacterizationApp {
                                     {
                                         changed = true;
                                     }
-                                    if can_remove && ui.small_button("Remove").clicked() {
+                                    if can_remove && ui.button("Remove").clicked() {
                                         remove_idx = Some(i);
                                     } else {
                                         ui.label("");
@@ -3891,10 +3881,10 @@ impl CharacterizationApp {
                                     ui.label(RichText::new(&hit.id_string).monospace());
                                     ui.label(format!("{} ms", hit.response_ms));
                                     ui.horizontal(|ui| {
-                                        if ui.small_button("Use as Primary").clicked() {
+                                        if ui.button("Use as Primary").clicked() {
                                             assign_primary = Some(hit.endpoint.clone());
                                         }
-                                        if ui.small_button("Use as Detector").clicked() {
+                                        if ui.button("Use as Detector").clicked() {
                                             assign_detector = Some(hit.endpoint.clone());
                                         }
                                     });
@@ -4055,7 +4045,7 @@ impl CharacterizationApp {
                         "U0X",
                         "print(localnode.model)",
                     ] {
-                        if ui.small_button(preset).clicked() {
+                        if ui.button(preset).clicked() {
                             self.manual_cmd_input = preset.to_string();
                         }
                     }

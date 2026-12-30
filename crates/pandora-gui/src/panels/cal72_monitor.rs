@@ -814,7 +814,7 @@ impl Cal72MonitorPanel {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.cal72_log_dir_text).desired_width(135.0),
                 );
-                if ui.small_button("Reload CSVs").clicked() {
+                if ui.button("Reload CSVs").clicked() {
                     let _ = app
                         .channels
                         .cmd_tx
@@ -957,7 +957,7 @@ impl Cal72MonitorPanel {
                         .color(pal.text_muted),
                 );
                 if ui
-                    .small_button("Configure in Lab Configuration...")
+                    .button("Configure in Lab Configuration...")
                     .on_hover_text(
                         "Configure Lab Details, T/RH/P Sensors, Optional Weather, and Graph/Report Inclusion in the unified Lab Configuration panel",
                     )
@@ -980,7 +980,7 @@ impl Cal72MonitorPanel {
                     ))
                     .strong(),
                 );
-                if ui.small_button("+ Add 3458A Slot").clicked() {
+                if ui.button("+ Add 3458A Slot").clicked() {
                     let next_num = app.cal72_slots.len() + 1;
                     let pad = (21 + next_num as u8).min(30);
                     let use_sim = app
@@ -1016,11 +1016,11 @@ impl Cal72MonitorPanel {
                         last_fault: None,
                     });
                 }
-                if ui.small_button("Scan VISA").clicked() {
+                if ui.button("Scan VISA").clicked() {
                     let _ = app.channels.cmd_tx.send(EngineCommand::ScanVisaResources);
                 }
                 if ui
-                    .small_button("+ Scan GPIB Bus (ID? / *IDN?)...")
+                    .button("+ Scan GPIB Bus (ID? / *IDN?)...")
                     .on_hover_text("Open the non-invasive GPIB Bus Scanner (PAD 1..30) to discover 3458A units even with dark/dead displays")
                     .clicked()
                 {
@@ -1235,29 +1235,29 @@ impl Cal72MonitorPanel {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .small_button(RichText::new("Analyze ->").strong())
+                            .button(RichText::new("Analyze ->").strong())
                             .on_hover_text("Open per-unit Deep Stability & U180 Analyzer (windowing, same-TEMP? matching, projections, Allan dev)")
                             .clicked()
                         {
                             *open_deep_idx = Some(idx);
                         }
-                        if can_remove && ui.small_button("Remove").clicked() {
+                        if can_remove && ui.button("Remove").clicked() {
                             *remove_idx = Some(idx);
                         }
                         if !slot.samples.is_empty() {
                             if slot.confirm_reset_armed {
                                 if ui
-                                    .small_button(RichText::new("Confirm Archive").color(pal.bad))
+                                    .button(RichText::new("Confirm Archive").color(pal.bad))
                                     .clicked()
                                 {
                                     slot.confirm_reset_armed = false;
                                     *reset_idx = Some(idx);
                                 }
-                                if ui.small_button("Cancel").clicked() {
+                                if ui.button("Cancel").clicked() {
                                     slot.confirm_reset_armed = false;
                                 }
                             } else if ui
-                                .small_button("Archive & Reset")
+                                .button("Archive & Reset")
                                 .on_hover_text(
                                     "Renames current CSV to .bak.csv and starts a fresh baseline",
                                 )
@@ -1549,7 +1549,7 @@ impl Cal72MonitorPanel {
                 }
                 if total_samples > 0
                     && ui
-                        .small_button("Tempco & Tables ->")
+                        .button("Tempco & Tables ->")
                         .on_hover_text("Open multi-unit Tempco regressions, projections, and constant tables")
                         .clicked()
                 {
@@ -1625,7 +1625,7 @@ impl Cal72MonitorPanel {
                             if let (Some(tc), Some(r2)) = (a.tempco_ppm_per_c, a.bivariate_r2) {
                                 ui.weak(format!("• β = {tc:+.2} ppm/°C (R² = {r2:.2})"));
                             }
-                            if ui.small_button(RichText::new("Deep Analyze ->").strong()).clicked() {
+                            if ui.button(RichText::new("Deep Analyze ->").strong()).clicked() {
                                 open_attn = true;
                             }
                         });
@@ -1851,7 +1851,7 @@ impl Cal72MonitorPanel {
                             RichText::new(&slot.label).strong().color(sc),
                         );
                         if ui
-                            .small_button("Performance Metrics ->")
+                            .button("Performance Metrics ->")
                             .on_hover_text("Open per-unit Performance Metrics & Tempco Analyzer")
                             .clicked()
                         {
@@ -1885,7 +1885,7 @@ impl Cal72MonitorPanel {
                                     .desired_width(155.0),
                             );
                             if !app.cal72_const_search_filter.is_empty()
-                                && ui.small_button("x").clicked()
+                                && ui.button("x").clicked()
                             {
                                 app.cal72_const_search_filter.clear();
                             }
@@ -2084,7 +2084,7 @@ impl Cal72MonitorPanel {
                 }
 
                 if ui
-                    .small_button("Reset Zoom")
+                    .button("Reset Zoom")
                     .on_hover_text(
                         "Wheel: Y-Axis Zoom • Shift+Wheel: X-Axis Zoom • Drag: Pan • Right-Drag: Box Zoom",
                     )
@@ -2113,7 +2113,7 @@ impl Cal72MonitorPanel {
                 let enter_apply =
                     ep_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if ui
-                    .small_button("Set Epoch")
+                    .button("Set Epoch")
                     .on_hover_text(
                         "Apply a shared UTC Epoch / Origin across all graphed meters and series (YYYY-MM-DD HH:MM:SS UTC or YYYY-MM-DD)",
                     )
@@ -4644,7 +4644,7 @@ impl Cal72MonitorPanel {
 
                             // Col 11: Deep Dive
                             let resp = grid.column(&mut row, false, |ui| {
-                                if ui.small_button("Analyze ->").clicked() {
+                                if ui.button("Analyze ->").clicked() {
                                     open_deep_slot = Some(i);
                                 }
                             });
@@ -5257,7 +5257,7 @@ impl Cal72MonitorPanel {
                     .hint_text("Index (1..253), name, ACAL DCV/OHMS/AC, SCAL...")
                     .desired_width(240.0),
             );
-            if !app.cal72_const_search_filter.is_empty() && ui.small_button("Clear").clicked() {
+            if !app.cal72_const_search_filter.is_empty() && ui.button("Clear").clicked() {
                 app.cal72_const_search_filter.clear();
             }
             ui.checkbox(&mut app.cal72_const_populated_only, "Recorded only");
@@ -5428,10 +5428,10 @@ impl Cal72MonitorPanel {
                             });
                             row.col(|ui| {
                                 ui.horizontal(|ui| {
-                                    if ui.small_button("Plot").clicked() {
+                                    if ui.button("Plot").clicked() {
                                         select_monitor_key = Some(r.canon_key.clone());
                                     }
-                                    if ui.small_button("Analyze ->").clicked() {
+                                    if ui.button("Analyze ->").clicked() {
                                         analyze_key = Some(r.canon_key.clone());
                                     }
                                 });

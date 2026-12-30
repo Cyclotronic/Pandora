@@ -579,6 +579,7 @@ pub struct Cal5700App {
     pub start_fullscreen: bool,
     pub fullscreen_sync_frames_skip: u8,
     pub ui_zoom: f32,
+    pub zoom_controller: crate::theme::UiZoomController,
     pub raw_scientific_readout: bool,
     pub graph_time_axis_mode: pandora_core::GraphTimeAxisMode,
     pub style_dirty: bool,
@@ -658,6 +659,15 @@ pub struct Cal5700App {
     pub settling_countdown: Option<(String, f64, f64)>,
     pub pending_gate: Option<(u64, OperatorGate)>,
     pub pending_gate_context: pandora_core::GateContext,
+    /// Global "Network connection lost" modal state: `(context, error_detail)`.
+    pub network_lost_modal: Option<(String, String)>,
+    /// True while a "Reconnect and resume" or "Reset everything" recovery action is running.
+    pub network_recovery_busy: bool,
+    /// Temporary backup of live app configuration before importing a RAW/results file so the
+    /// operator can inspect differences or revert after reviewing/exporting the imported session.
+    pub pre_import_config_backup: Option<Box<RunConfiguration>>,
+    /// Diff items shown after importing RAW data or a results dataset: `(source_label, diffs)`.
+    pub imported_config_diff: Option<(String, Vec<pandora_core::ImportedConfigDiffItem>)>,
     pub campaign_paused: bool,
     pub service_op_progress: Option<(String, u64, u64)>,
 
@@ -1432,6 +1442,7 @@ impl Cal5700App {
             start_fullscreen: false,
             fullscreen_sync_frames_skip: 0,
             ui_zoom: 1.0,
+            zoom_controller: crate::theme::UiZoomController::default(),
             raw_scientific_readout: false,
             graph_time_axis_mode: pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch,
             style_dirty: true,
@@ -1507,6 +1518,10 @@ impl Cal5700App {
             settling_countdown: None,
             pending_gate: None,
             pending_gate_context: Default::default(),
+            network_lost_modal: None,
+            network_recovery_busy: false,
+            pre_import_config_backup: None,
+            imported_config_diff: None,
             campaign_paused: false,
             service_op_progress: None,
             active_point_label: String::new(),
@@ -4241,13 +4256,14 @@ impl Cal5700App {
             .clear();
     }
 
-    /// Saves `completed_results` (with instrument identities & `user_tags`) to a portable `.json` dataset (#21).
+    /// Saves `completed_results` (with instrument identities, `user_tags`, and full capture
+    /// `RunConfiguration`) to a portable `.json` dataset (#21).
     pub fn save_results_dataset_to_path(&mut self, path: &Path) -> Result<PathBuf, String> {
         self.sync_config_from_forms();
         self.sync_ial_context_to_config();
         let cal_id = self.formatted_calibrator_id();
         let meter_id = self.formatted_meter_id(false);
-        let written = pandora_core::save_calibration_results_file_full(
+        let written = pandora_core::save_calibration_results_file_with_config(
             &self.completed_results,
             &cal_id,
             &meter_id,
@@ -4256,6 +4272,7 @@ impl Cal5700App {
             self.config.bench_setup.as_ref(),
             self.config.footprint_inventory.as_ref(),
             self.config.evaluation_profile.as_ref(),
+            Some(&self.config),
             path,
         )?;
         let msg = format!(
@@ -4268,10 +4285,11 @@ impl Cal5700App {
         Ok(written)
     }
 
-    /// Exports all captured RAW sample readings (kept + discarded + environmental) for
-    /// `completed_results` to a portable `.raw.json` file.
+    /// Exports all captured RAW sample readings (kept + discarded + environmental) and full
+    /// capture-time `RunConfiguration` for `completed_results` to a portable `.raw.json` file.
     pub fn export_raw_results_to_path(&mut self, path: &Path) -> Result<PathBuf, String> {
         self.sync_config_from_forms();
+        self.sync_ial_context_to_config();
         let cal_id = self.formatted_calibrator_id();
         let meter_id = self.formatted_meter_id(false);
         let raw_file = pandora_core::PandoraRawDataFile::new(
@@ -4281,7 +4299,8 @@ impl Cal5700App {
                 meter_id,
                 results: self.completed_results.clone(),
             },
-        );
+        )
+        .with_run_config(self.config.clone());
         let total_samples = raw_file.total_raw_samples;
         let written = pandora_core::save_raw_data_file(path, &raw_file)?;
         let msg = format!(
@@ -4295,6 +4314,57 @@ impl Cal5700App {
         Ok(written)
     }
 
+    /// Applies an imported capture-time `RunConfiguration` into temporary app state, backs up
+    /// the previous live config, syncs IAL & form controls, and records every differing item.
+    pub fn apply_imported_config_with_diff(
+        &mut self,
+        imported: RunConfiguration,
+        source_label: String,
+    ) {
+        self.sync_config_from_forms();
+        self.sync_ial_context_to_config();
+        let diffs = pandora_core::diff_run_configurations(&self.config, &imported);
+        if self.pre_import_config_backup.is_none() {
+            self.pre_import_config_backup = Some(Box::new(self.config.clone()));
+        }
+        self.config = imported;
+        if let Some(bs) = self.config.bench_setup.clone() {
+            self.block_diagram.bench_setup = bs;
+        }
+        if let Some(inv) = self.config.footprint_inventory.clone() {
+            self.block_diagram.inventory = inv;
+        }
+        if let Some(ep) = self.config.evaluation_profile.clone() {
+            self.evaluation_profile = ep;
+        }
+        self.cal_ep_form = EndpointFormState::from_endpoint(&self.config.calibrator_endpoint);
+        self.meter_ep_form = EndpointFormState::from_endpoint(&self.config.meter_endpoint);
+        self.imported_config_diff = Some((source_label, diffs));
+    }
+
+    /// Reverts the temporary imported configuration back to the backed-up live app configuration.
+    pub fn restore_pre_import_config(&mut self) {
+        if let Some(prev) = self.pre_import_config_backup.take() {
+            self.config = *prev;
+            if let Some(bs) = self.config.bench_setup.clone() {
+                self.block_diagram.bench_setup = bs;
+            }
+            if let Some(inv) = self.config.footprint_inventory.clone() {
+                self.block_diagram.inventory = inv;
+            }
+            if let Some(ep) = self.config.evaluation_profile.clone() {
+                self.evaluation_profile = ep;
+            }
+            self.cal_ep_form = EndpointFormState::from_endpoint(&self.config.calibrator_endpoint);
+            self.meter_ep_form = EndpointFormState::from_endpoint(&self.config.meter_endpoint);
+            self.imported_config_diff = None;
+            self.push_log(
+                LogLevel::Info,
+                "Restored previous live app configuration.".to_string(),
+            );
+        }
+    }
+
     /// Imports RAW sample data from a `.raw.json` (or dataset `.json`) file into `completed_results`.
     pub fn import_raw_results_from_path(
         &mut self,
@@ -4302,6 +4372,7 @@ impl Cal5700App {
         append: bool,
     ) -> Result<usize, String> {
         let raw_file = pandora_core::load_raw_data_file(path)?;
+        let imported_cfg = raw_file.run_config.map(|b| *b);
         let results = match raw_file.payload {
             pandora_core::PandoraRawDataPayload::TestPointProtocol { results, .. } => results,
             other => {
@@ -4314,6 +4385,14 @@ impl Cal5700App {
         let loaded_count = results.len();
         let total_samples = raw_file.total_raw_samples;
         if !append {
+            if let Some(cfg) = imported_cfg {
+                self.apply_imported_config_with_diff(
+                    cfg,
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.display().to_string()),
+                );
+            }
             self.completed_results = results;
             self.suncal_reports.clear();
             self.suncal_running_point = None;
@@ -4363,6 +4442,27 @@ impl Cal5700App {
         }
         let loaded_count = dataset.results.len();
         if !append {
+            let source_label = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.display().to_string());
+            let imported_cfg = if let Some(cfg) = dataset.run_config {
+                *cfg
+            } else {
+                let mut synthesized = self.config.clone();
+                synthesized.user_tags = dataset.user_tags.clone();
+                if let Some(bs) = dataset.bench_setup.clone() {
+                    synthesized.bench_setup = Some(bs);
+                }
+                if let Some(inv) = dataset.footprint_inventory.clone() {
+                    synthesized.footprint_inventory = Some(inv);
+                }
+                if let Some(ep) = dataset.evaluation_profile.clone() {
+                    synthesized.evaluation_profile = Some(ep);
+                }
+                synthesized
+            };
+            self.apply_imported_config_with_diff(imported_cfg, source_label);
             self.completed_results = dataset.results;
             self.resolved_plans = dataset.resolved_plans;
             self.suncal_reports.clear();
@@ -6548,24 +6648,12 @@ impl Cal5700App {
     pub fn update_ui(&mut self, ctx: &egui::Context) {
         self.drive_screenshot_tour(ctx);
 
-        // Global Ctrl+MouseWheel (or Cmd+MouseWheel) UI scale control (#574-8) across all 3 apps!
-        let mut wheel_zoom_delta = 0.0_f32;
-        ctx.input_mut(|i| {
-            let z = i.zoom_delta();
-            if (z - 1.0).abs() > 0.001 {
-                wheel_zoom_delta = z - 1.0;
-                i.smooth_scroll_delta.y = 0.0;
-                i.raw_scroll_delta.y = 0.0;
-            } else if (i.modifiers.ctrl || i.modifiers.command) && i.raw_scroll_delta.y.abs() > 0.1
-            {
-                wheel_zoom_delta = (i.raw_scroll_delta.y / 480.0).clamp(-0.15, 0.15);
-                i.smooth_scroll_delta.y = 0.0;
-                i.raw_scroll_delta.y = 0.0;
-            }
-        });
-        if wheel_zoom_delta.abs() > 0.0005 {
-            self.ui_zoom = (self.ui_zoom + wheel_zoom_delta).clamp(0.75, 2.25);
+        // Global smooth multitouch pinch & Ctrl+MouseWheel UI scale control (#574-8, #678).
+        let (zoom_dirty, zoom_persist) = self.zoom_controller.update(ctx, &mut self.ui_zoom);
+        if zoom_dirty {
             self.style_dirty = true;
+        }
+        if zoom_persist {
             self.persist_local_state();
         }
 
@@ -8058,7 +8146,40 @@ impl Cal5700App {
                     self.last_export_banner =
                         Some((false, format!("{context} failed: {message}"), Vec::new()));
                 }
+                if pandora_transport::is_network_os_error_message(&message)
+                    && self.network_lost_modal.is_none()
+                {
+                    self.network_lost_modal = Some((context.clone(), message.clone()));
+                    self.network_recovery_busy = false;
+                }
                 self.push_log(LogLevel::Error, format!("{context}: {message}"));
+            }
+            EngineEvent::NetworkConnectionLost { context, error } => {
+                self.network_lost_modal = Some((context, error));
+                self.network_recovery_busy = false;
+            }
+            EngineEvent::NetworkRecoveryResolved { action, message } => {
+                self.network_lost_modal = None;
+                self.network_recovery_busy = false;
+                if matches!(
+                    action,
+                    pandora_core::NetworkRecoveryAction::AbortOperations
+                        | pandora_core::NetworkRecoveryAction::ResetEverything
+                ) {
+                    self.service_op_progress = None;
+                    self.campaign_paused = false;
+                    self.phase_status = (None, "Idle".into(), 0.0, false);
+                }
+                self.header_toast = Some(HeaderToast {
+                    message,
+                    level: if action == pandora_core::NetworkRecoveryAction::ReconnectAndResume {
+                        LogLevel::Success
+                    } else {
+                        LogLevel::Warn
+                    },
+                    created_at: std::time::Instant::now(),
+                    dismissed: false,
+                });
             }
             EngineEvent::GpibScanProgress {
                 current_pad,
@@ -9803,7 +9924,7 @@ mod tests {
                 "Datron4808",
                 ep_dat,
                 pandora_transport::WriteGateMode::VerificationOutput {
-                    allow_hv_above_100v: true,
+                    allow_hv_above_42v: true,
                 },
                 std::time::Duration::from_secs(5),
             )
@@ -9894,7 +10015,7 @@ mod tests {
                 "Fluke 5790A",
                 ep_5790,
                 pandora_transport::WriteGateMode::VerificationOutput {
-                    allow_hv_above_100v: true,
+                    allow_hv_above_42v: true,
                 },
                 std::time::Duration::from_secs(5),
             )

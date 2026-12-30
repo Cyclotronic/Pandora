@@ -1,7 +1,7 @@
 //! Keithley 237 read-only diagnostics, status polling, and safe self-test command builders.
 //!
 //! Note: Calibration writes (`C<step>[,<value>]X`) are intentionally omitted and blocked
-//! by the transport safety gate in `WriteGateMode::SmuCharacterization`.
+//! by the transport safety gate in `WriteGateMode::VerificationOutput`.
 
 /// Returns the non-destructive read-only status queries for a Keithley 237 bench health check.
 pub fn build_diagnostic_queries() -> Vec<&'static str> {

@@ -222,9 +222,7 @@ impl ServicePanel {
                 addr_changed = true;
             }
             if port_val != DEFAULT_WEB_PORT
-                && ui
-                    .small_button(format!("Default ({DEFAULT_WEB_PORT})"))
-                    .clicked()
+                && ui.button(format!("Default ({DEFAULT_WEB_PORT})")).clicked()
             {
                 port_val = DEFAULT_WEB_PORT;
                 addr_changed = true;
@@ -234,7 +232,7 @@ impl ServicePanel {
             } else {
                 "Apply & Start"
             };
-            if ui.small_button(apply_lbl).clicked() {
+            if ui.button(apply_lbl).clicked() {
                 app.start_or_restart_web_server();
                 app.persist_local_state();
             }
@@ -276,7 +274,7 @@ impl ServicePanel {
 
             let can_set_pin = !app.config_new_pin_input.trim().is_empty();
             if ui
-                .add_enabled(can_set_pin, egui::Button::new("Set PIN").small())
+                .add_enabled(can_set_pin, egui::Button::new("Set PIN"))
                 .clicked()
             {
                 let p = app.config_new_pin_input.trim().to_string();
@@ -287,9 +285,7 @@ impl ServicePanel {
                 app.config_status_banner = Some("Updated salted SHA-256 Web Control PIN.".into());
             }
             if !app.web_security.is_using_default_pin()
-                && ui
-                    .small_button(format!("Default ({DEFAULT_WEB_PIN})"))
-                    .clicked()
+                && ui.button(format!("Default ({DEFAULT_WEB_PIN})")).clicked()
             {
                 app.web_security.reset_default_pin();
                 app.sync_shared_web_security();
@@ -298,7 +294,7 @@ impl ServicePanel {
                     "Reset Web Control PIN to default ({DEFAULT_WEB_PIN})."
                 ));
             }
-            if app.web_security.has_pin() && ui.small_button("Disable PIN").clicked() {
+            if app.web_security.has_pin() && ui.button("Disable PIN").clicked() {
                 app.web_security.clear_pin();
                 app.sync_shared_web_security();
                 app.persist_local_state();
@@ -317,16 +313,10 @@ impl ServicePanel {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Service Bind:").strong());
             ui.add(egui::TextEdit::singleline(&mut app.service_web_bind_text).desired_width(130.0));
-            if ui
-                .small_button(format!("0.0.0.0:{DEFAULT_WEB_PORT}"))
-                .clicked()
-            {
+            if ui.button(format!("0.0.0.0:{DEFAULT_WEB_PORT}")).clicked() {
                 app.service_web_bind_text = format!("0.0.0.0:{DEFAULT_WEB_PORT}");
             }
-            if ui
-                .small_button(format!("127.0.0.1:{DEFAULT_WEB_PORT}"))
-                .clicked()
-            {
+            if ui.button(format!("127.0.0.1:{DEFAULT_WEB_PORT}")).clicked() {
                 app.service_web_bind_text = format!("127.0.0.1:{DEFAULT_WEB_PORT}");
             }
         });
@@ -367,13 +357,13 @@ impl ServicePanel {
         if is_installed {
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .add_enabled(!busy, egui::Button::new("Restart Service").small())
+                    .add_enabled(!busy, egui::Button::new("Restart Service"))
                     .clicked()
                 {
                     Self::run_service_action_async(app, ui.ctx(), OsServiceAction::Restart);
                 }
                 if ui
-                    .add_enabled(!busy, egui::Button::new("Update Registration").small())
+                    .add_enabled(!busy, egui::Button::new("Update Registration"))
                     .clicked()
                 {
                     Self::run_service_action_async(app, ui.ctx(), OsServiceAction::Install);
@@ -401,11 +391,11 @@ impl ServicePanel {
         };
 
         ui.horizontal_wrapped(|ui| {
-            if ui.small_button("Copy Script").clicked() {
+            if ui.button("Copy Script").clicked() {
                 ui.ctx().copy_text(preview_text.clone());
                 app.service_status_message = "Copied service configuration to clipboard.".into();
             }
-            if ui.small_button("Save to Working Dir").clicked() {
+            if ui.button("Save to Working Dir").clicked() {
                 let res = match app.service_preview_tab {
                     0 => write_systemd_unit_file(&spec, &spec.working_dir.join(unit_filename)),
                     1 => write_windows_ps1_file(&spec, &spec.working_dir.join(&ps1_filename)),

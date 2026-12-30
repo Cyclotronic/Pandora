@@ -189,6 +189,18 @@ impl EndpointConfig {
         }
     }
 
+    /// Returns `true` if this endpoint communicates over a TCP/IP network link.
+    pub fn is_network_endpoint(&self) -> bool {
+        match self {
+            Self::PrologixEthernet { .. }
+            | Self::Vxi11Lan { .. }
+            | Self::LxiRaw { .. }
+            | Self::LxiVxi11 { .. } => true,
+            Self::Visa { resource } => resource.trim().to_ascii_uppercase().starts_with("TCPIP"),
+            Self::PrologixUsb { .. } | Self::Simulated { .. } => false,
+        }
+    }
+
     /// Returns structured `(gateway_or_host, bus_or_interface, pad)` strings for UI tables and error messages.
     pub fn address_columns(&self) -> (String, String, String) {
         match self {
@@ -665,15 +677,26 @@ impl BusEvent {
 pub enum WriteGateMode {
     /// Query-only allowlist (safe inspection, metadata, `CAL_CLST?` backups, status).
     ReadOnly,
-    /// Allows output sourcing (`OUT`, `OPER`, `STBY`, `EXTSENSE`) up to HP 3458A input limits,
-    /// blocking all NVM/calibration writes (`CAL_STORE`, `CAL_RNG STORE`, `FORMAT`).
-    VerificationOutput { allow_hv_above_100v: bool },
+    /// Allows verification, measurement, SMU, and thermal output sourcing (`OUT`, `OPER`, `STBY`,
+    /// `EXTSENSE`, SCPI/TSP/DDC SMU & DMM measurement/source commands) up to downstream input
+    /// limits, enforcing the ±42 V high-voltage interlock. NVM / calibration-write service
+    /// commands are handled exclusively by separate service gate modes.
+    VerificationOutput {
+        #[serde(alias = "allow_hv_above_100v")]
+        allow_hv_above_42v: bool,
+    },
     /// Extended Calibration verification output routed to dedicated external standards
     /// (`Fluke 5790A` AC standard up to 1000 V AC, `Fluke 752A` divider, or external shunts),
-    /// while still blocking all NVM/calibration writes.
-    ExtendedStandardOutput { allow_hv_above_100v: bool },
+    /// enforcing the ±42 V high-voltage interlock.
+    ExtendedStandardOutput {
+        #[serde(alias = "allow_hv_above_100v")]
+        allow_hv_above_42v: bool,
+    },
     /// Unlocked for a specific 5700A/5720A/5730A adjustment workflow after pre-backup.
-    CalibrationUnlocked { allow_hv_above_100v: bool },
+    CalibrationUnlocked {
+        #[serde(alias = "allow_hv_above_100v")]
+        allow_hv_above_42v: bool,
+    },
     /// Unlocked exclusively for HP/Agilent/Keysight 3458A external artifact adjustment
     /// (`CAL 0[,<code>]`, `CAL <10V>[,<code>]`, `CAL <10k>[,<code>]`, `CALSTR`).
     Meter3458AArtifactCalUnlocked,
@@ -683,14 +706,13 @@ pub enum WriteGateMode {
     /// Unlocked exclusively for password-authorized HP 3458A `U132` CalRAM restore
     /// (`MREAD`, `MWRITE`, `JSR`) via the staged Settings-RAM + Level-7 NMI procedure.
     Meter3458ACalRamWriteUnlocked,
-    /// Interactive operator bus console (`6. I/O Stream Log`): permits arbitrary SCPI / IEEE-488
-    /// commands to any instrument on the bus while still blocking destructive EEPROM format/store
-    /// commands and enforcing high-voltage / 3458A input ceilings.
-    InteractiveConsole { allow_hv_above_100v: bool },
-    /// SMU characterization & VI-Tracer sweep mode (Keithley 2400, HP 4142B, Keithley 2602/2635A,
-    /// Keysight U2722A): permits SMU sourcing, compliance, sensing, and sweep commands while
-    /// blocking calibration/NVM writes and enforcing `> 100 V` high-voltage unlock.
-    SmuCharacterization { allow_hv_above_100v: bool },
+    /// Interactive operator I/O debug console (`GPIB Command & Query Console`): intentionally
+    /// ungated so operators can transmit arbitrary manual SCPI / IEEE-488 / vendor debug commands
+    /// verbatim without command, unit-prefix, HV, or NVM gates. Automated workflows remain gated.
+    InteractiveConsole {
+        #[serde(alias = "allow_hv_above_100v")]
+        allow_hv_above_42v: bool,
+    },
     /// Independent low-voltage resistance bridge measurement mode (e.g. MIL 6010B DCC Bridge).
     /// Bridge sessions are independent of calibrator HV / reference DMM interlocks; permits only
     /// bridge measurement and configuration commands (`Q`, `S`, `L`, `R`, `K`, `U`, `I`, `T`,
@@ -720,6 +742,64 @@ pub enum TransportError {
     SiclLan { op: String, code: i32 },
     #[error("I/O or gateway error: {0}")]
     Io(String),
+}
+
+/// Returns `true` when an error message describes an OS-level network / TCP / socket / LAN
+/// transport failure (connection reset/refused/aborted, broken pipe, unreachable host/network,
+/// unexpected EOF, Winsock `os error 100xx`, POSIX `ECONNRESET`/`ETIMEDOUT`/etc.).
+pub fn is_network_os_error_message(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    const NEEDLES: &[&str] = &[
+        "os error 10050", // WSAENETDOWN
+        "os error 10051", // WSAENETUNREACH
+        "os error 10052", // WSAENETRESET
+        "os error 10053", // WSAECONNABORTED
+        "os error 10054", // WSAECONNRESET
+        "os error 10057", // WSAENOTCONN
+        "os error 10060", // WSAETIMEDOUT
+        "os error 10061", // WSAECONNREFUSED
+        "os error 10064", // WSAEHOSTDOWN
+        "os error 10065", // WSAEHOSTUNREACH
+        "os error 11001", // WSAHOST_NOT_FOUND
+        "connection reset",
+        "connection refused",
+        "connection aborted",
+        "broken pipe",
+        "network is unreachable",
+        "network unreachable",
+        "host is unreachable",
+        "host unreachable",
+        "no route to host",
+        "network is down",
+        "software caused connection abort",
+        "forcibly closed by the remote host",
+        "unexpected end of file",
+        "unexpected eof",
+        "failed to fill whole buffer",
+        "socket is not connected",
+        "transport endpoint is not connected",
+        "tcp connect",
+        "econnreset",
+        "econnrefused",
+        "econnaborted",
+        "enetunreach",
+        "ehostunreach",
+        "enetdown",
+        "epipe",
+    ];
+    NEEDLES.iter().any(|n| lower.contains(n))
+}
+
+impl TransportError {
+    /// Returns `true` when this transport error indicates an OS-level network link loss.
+    pub fn is_network_os_error(&self) -> bool {
+        match self {
+            Self::Io(s) => is_network_os_error_message(s),
+            Self::RpcProcUnavailable(_) | Self::SiclLan { .. } => true,
+            Self::Vxi11 { op, .. } => is_network_os_error_message(op),
+            _ => false,
+        }
+    }
 }
 
 /// Trait implemented by Host VISA, Prologix Ethernet/USB, VXI-11 LAN, and Simulated links.

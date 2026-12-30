@@ -343,6 +343,129 @@ impl Palette {
     }
 }
 
+/// Smooth, feedback-compensated UI zoom controller for both multitouch pinch gestures
+/// (e.g. Surface touchscreen) and desktop Ctrl+MouseWheel.
+///
+/// Why multitouch previously oscillated: `egui` computes `multi_touch().zoom_delta` in logical
+/// points (`physical_px / pixels_per_point`). Calling `ctx.set_zoom_factor(new_zoom)` mid-pinch
+/// immediately rescales logical touch coordinates by `old_zoom / new_zoom` on the next frame,
+/// inverting `zoom_delta` into a rapid oscillation loop. Multiplying `raw_zoom_delta` by
+/// `last_applied_ratio`, applying a finger-jitter deadzone, clamping per-frame step, and
+/// smoothing via EMA eliminates oscillation completely and defers disk persistence until release.
+#[derive(Debug, Clone)]
+pub struct UiZoomController {
+    target_zoom: f32,
+    last_applied_ratio: f32,
+    pinch_active: bool,
+    pending_persist: bool,
+}
+
+impl Default for UiZoomController {
+    fn default() -> Self {
+        Self {
+            target_zoom: 1.0,
+            last_applied_ratio: 1.0,
+            pinch_active: false,
+            pending_persist: false,
+        }
+    }
+}
+
+impl UiZoomController {
+    pub const MIN_ZOOM: f32 = 0.75;
+    pub const MAX_ZOOM: f32 = 2.25;
+    const PINCH_DEADZONE: f32 = 0.015;
+    const PINCH_MAX_FRAME_STEP: f32 = 0.08;
+    const PINCH_EMA_ALPHA: f32 = 0.25;
+    const PINCH_APPLY_THRESHOLD: f32 = 0.008;
+
+    /// Pure-math step for multitouch pinch updates (exposed for unit testing).
+    pub fn step_multitouch(&mut self, raw_zoom_delta: f32, current_zoom: &mut f32) -> bool {
+        if !self.pinch_active {
+            self.pinch_active = true;
+            self.target_zoom = *current_zoom;
+            self.last_applied_ratio = 1.0;
+        }
+        let true_ratio = raw_zoom_delta * self.last_applied_ratio;
+        self.last_applied_ratio = 1.0;
+
+        if true_ratio.is_finite() && (true_ratio - 1.0).abs() >= Self::PINCH_DEADZONE {
+            let clamped = true_ratio.clamp(
+                1.0 - Self::PINCH_MAX_FRAME_STEP,
+                1.0 + Self::PINCH_MAX_FRAME_STEP,
+            );
+            self.target_zoom = (self.target_zoom * clamped).clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
+        }
+
+        let smoothed = (*current_zoom + (self.target_zoom - *current_zoom) * Self::PINCH_EMA_ALPHA)
+            .clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
+        if (smoothed - *current_zoom).abs() >= Self::PINCH_APPLY_THRESHOLD {
+            let prev = (*current_zoom).max(0.1);
+            self.last_applied_ratio = smoothed / prev;
+            *current_zoom = smoothed;
+            self.pending_persist = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Processes per-frame egui input and returns `(style_dirty, should_persist)`.
+    pub fn update(&mut self, ctx: &egui::Context, current_zoom: &mut f32) -> (bool, bool) {
+        let mut is_multitouch = false;
+        let mut raw_zoom_delta = 1.0_f32;
+        let mut ctrl_wheel_delta = 0.0_f32;
+
+        ctx.input_mut(|i| {
+            if let Some(mt) = i.multi_touch() {
+                is_multitouch = true;
+                raw_zoom_delta = mt.zoom_delta;
+                i.smooth_scroll_delta.y = 0.0;
+                i.raw_scroll_delta.y = 0.0;
+            } else {
+                let z = i.zoom_delta();
+                if (z - 1.0).abs() > 0.002 {
+                    ctrl_wheel_delta = (z - 1.0).clamp(-0.15, 0.15);
+                    i.smooth_scroll_delta.y = 0.0;
+                    i.raw_scroll_delta.y = 0.0;
+                } else if (i.modifiers.ctrl || i.modifiers.command)
+                    && i.raw_scroll_delta.y.abs() > 0.1
+                {
+                    ctrl_wheel_delta = (i.raw_scroll_delta.y / 480.0).clamp(-0.15, 0.15);
+                    i.smooth_scroll_delta.y = 0.0;
+                    i.raw_scroll_delta.y = 0.0;
+                }
+            }
+        });
+
+        if is_multitouch {
+            let dirty = self.step_multitouch(raw_zoom_delta, current_zoom);
+            return (dirty, false);
+        }
+
+        // Pinch gesture ended: reset compensation and flush deferred persistence once.
+        self.last_applied_ratio = 1.0;
+        let mut should_persist = false;
+        if self.pinch_active {
+            self.pinch_active = false;
+            self.target_zoom = *current_zoom;
+            if self.pending_persist {
+                self.pending_persist = false;
+                should_persist = true;
+            }
+        }
+
+        if ctrl_wheel_delta.abs() > 0.001 {
+            *current_zoom =
+                (*current_zoom + ctrl_wheel_delta).clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
+            self.target_zoom = *current_zoom;
+            return (true, true);
+        }
+
+        (false, should_persist)
+    }
+}
+
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, zoom: f32) {
     ctx.set_zoom_factor(zoom.clamp(0.75, 2.25));
     let pal = Palette::for_mode(mode);
@@ -682,7 +805,7 @@ pub fn draw_vfd_toggle(
                 ne: 0,
                 se: 0,
             })
-            .min_size(egui::vec2(38.0, 21.0));
+            .min_size(egui::vec2(38.0, UNIFORM_CONTROL_HEIGHT));
         if ui.add(on_btn).on_hover_text(hover_text).clicked() {
             *blank_display = false;
             clicked_blank = Some(false);
@@ -698,7 +821,7 @@ pub fn draw_vfd_toggle(
                     ne: 5,
                     se: 5,
                 })
-                .min_size(egui::vec2(40.0, 21.0));
+                .min_size(egui::vec2(40.0, UNIFORM_CONTROL_HEIGHT));
         if ui.add(off_btn).on_hover_text(hover_text).clicked() {
             *blank_display = true;
             clicked_blank = Some(true);
@@ -3823,5 +3946,32 @@ mod tests {
                 "resizable_chart_height drifted when default_h={new_default}: locked={locked_h}, got={observed_h}"
             );
         }
+    }
+
+    #[test]
+    fn multitouch_zoom_controller_filters_jitter_and_cancels_feedback_oscillation() {
+        let mut ctrl = UiZoomController::default();
+        let mut zoom = 1.0_f32;
+
+        // 1. Small finger jitter (< 1.5%) must not move zoom at all
+        for delta in [1.005, 0.994, 1.010, 0.991, 1.008] {
+            assert!(!ctrl.step_multitouch(delta, &mut zoom));
+            assert!((zoom - 1.0).abs() < 1e-6);
+        }
+
+        // 2. Real pinch-out (+6%): zoom increases smoothly without jumping
+        let prev = zoom;
+        assert!(ctrl.step_multitouch(1.06, &mut zoom));
+        assert!(zoom > prev && zoom < 1.06);
+        let applied_ratio = zoom / prev;
+
+        // 3. Simulate egui's next-frame logical-coordinate feedback inversion (`1 / applied_ratio`)
+        // when fingers are held stationary: zoom must NOT oscillate back downward!
+        let after_first = zoom;
+        ctrl.step_multitouch(1.0 / applied_ratio, &mut zoom);
+        assert!(
+            zoom >= after_first - 1e-5,
+            "zoom oscillated backward on stationary pinch: {after_first} -> {zoom}"
+        );
     }
 }

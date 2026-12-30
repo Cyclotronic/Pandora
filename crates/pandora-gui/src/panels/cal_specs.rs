@@ -143,7 +143,7 @@ impl CalibrationSpecsPanel {
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .small_button("Recalculate All")
+                        .button("Recalculate All")
                         .on_hover_text(
                             "Re-evaluate all captured Main Results, Plots, AC Flatness, Linearity, and WBV datapoints using the active Calibration Specifications (preserves per-point user overrides).",
                         )
@@ -406,7 +406,7 @@ impl CalibrationSpecsPanel {
                                         pal.good,
                                     );
                                     if ui
-                                        .small_button("✕")
+                                        .button("✕")
                                         .on_hover_text("Detach calibration certificate")
                                         .clicked()
                                     {
@@ -432,7 +432,7 @@ impl CalibrationSpecsPanel {
                                         changed = true;
                                     }
                                 } else if ui
-                                    .small_button("Attach Cert JSON…")
+                                    .button("Attach Cert JSON…")
                                     .on_hover_text(
                                         "Attach a machine-readable DigitalCalReport (.json) to enable As-Calibrated Certificate evaluation for this instrument.",
                                     )

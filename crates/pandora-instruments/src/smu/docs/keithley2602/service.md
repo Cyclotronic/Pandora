@@ -10,4 +10,4 @@
 - `print(digio.readport())` — verify fixture Output Enable / handler bit states.
 
 ## Persistent Write Boundaries
-- Calibration table writes (`smua.cal.*`, `smub.cal.*`) are blocked by Pandora's `SmuCharacterization` transport gate.
+- Calibration table writes (`smua.cal.*`, `smub.cal.*`) are blocked by Pandora's `VerificationOutput` transport gate.

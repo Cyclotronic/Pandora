@@ -2,7 +2,9 @@
 //! (source calibrator + reference meter + external shunt/divider + custom contributors),
 //! and detailed multi-page Vector PDF Uncertainty Calculation Report generator.
 
-use crate::datron_specs::{lookup_datron_cal_uncertainty, lookup_datron_spec, DatronSpecInterval};
+use crate::datron_specs::{
+    lookup_datron_cal_uncertainty, lookup_datron_spec, lookup_datron_zero_spec, DatronSpecInterval,
+};
 use crate::fluke57xx_specs::SpecConfidence;
 use crate::manual_specs::{
     compute_tur, fluke_5790a_acv_uncert_ppm_checked, meter_3458a_uncertainty_for_tier, CalInterval,
@@ -293,14 +295,130 @@ pub struct PointUncertaintyBreakdown {
     pub source_cal_std_ppm: Option<f64>,
     pub source_override_ppm: Option<f64>,
     pub effective_source_ppm: Option<f64>,
+    /// Absolute source tolerance in base SI units (`V`, `A`, or `Ω`) — populated for both
+    /// non-zero points and exact zero points (`0 V`, `0 A`, `0 Ω` short) where relative ppm is undefined.
+    #[serde(default)]
+    pub source_tolerance_abs_si: Option<f64>,
     pub ref_instrument_label: String,
     pub ref_printed_ppm: Option<f64>,
     pub ref_override_ppm: Option<f64>,
+    /// Absolute reference instrument uncertainty in base SI units (`V`, `A`, or `Ω`),
+    /// including exact zero-point floor specifications.
+    #[serde(default)]
+    pub ref_tolerance_abs_si: Option<f64>,
     pub extra_contributors: Vec<(String, f64)>,
     pub extra_rss_ppm: f64,
     pub combined_ref_ppm: Option<f64>,
     pub tur: Option<f64>,
     pub formula_summary: String,
+}
+
+/// Formats a physical quantity in base SI units (`V`, `A`, `Ω`, `Hz`) using engineering prefixes
+/// (`p`, `n`, `µ`, `m`, `""`, `k`, `M`, `G`) with clean significant digits.
+pub fn format_engineering_si(value: f64, base_unit: &str) -> String {
+    if !value.is_finite() {
+        return "—".to_string();
+    }
+    let unit = base_unit.trim();
+    let mag = value.abs();
+    if mag == 0.0 {
+        return if unit.is_empty() {
+            "0.000".to_string()
+        } else {
+            format!("0.000 {unit}")
+        };
+    }
+    let (scale, prefix) = if mag >= 1.0e9 {
+        (1.0e9, "G")
+    } else if mag >= 1.0e6 {
+        (1.0e6, "M")
+    } else if mag >= 1.0e3 {
+        (1.0e3, "k")
+    } else if mag >= 1.0 {
+        (1.0, "")
+    } else if mag >= 1.0e-3 {
+        (1.0e-3, "m")
+    } else if mag >= 1.0e-6 {
+        (1.0e-6, "µ")
+    } else if mag >= 1.0e-9 {
+        (1.0e-9, "n")
+    } else {
+        (1.0e-12, "p")
+    };
+    let scaled = value / scale;
+    let abs_scaled = scaled.abs();
+    let decimals = if abs_scaled >= 100.0 {
+        2
+    } else if abs_scaled >= 10.0 {
+        3
+    } else {
+        4
+    };
+    let num = format!("{scaled:.decimals$}");
+    let trimmed = if num.contains('.') {
+        let t = num.trim_end_matches('0').trim_end_matches('.');
+        t.to_string()
+    } else {
+        num
+    };
+    if unit.is_empty() {
+        format!("{trimmed}{prefix}")
+    } else {
+        format!("{trimmed} {prefix}{unit}")
+    }
+}
+
+/// Formats a relative uncertainty/tolerance value automatically in `ppm` when `|ppm| <= 1000`,
+/// or converted to `%` (`ppm / 10_000`) when `|ppm| > 1000`.
+pub fn format_ppm_or_percent(ppm: f64) -> String {
+    if !ppm.is_finite() {
+        return "—".to_string();
+    }
+    if ppm.abs() > 1000.0 {
+        let pct = ppm / 10_000.0;
+        if pct.abs() >= 10.0 {
+            format!("{pct:.2} %")
+        } else if pct.abs() >= 1.0 {
+            format!("{pct:.3} %")
+        } else {
+            format!("{pct:.4} %")
+        }
+    } else if ppm.abs() >= 100.0 {
+        format!("{ppm:.1} ppm")
+    } else {
+        format!("{ppm:.2} ppm")
+    }
+}
+
+fn datron_zero_range_fs_from_token(fc: &str, range_token: &str) -> f64 {
+    let tok = range_token.trim().to_ascii_uppercase();
+    let code = tok
+        .strip_prefix('R')
+        .and_then(|s| s.parse::<u8>().ok())
+        .unwrap_or(0);
+    match fc {
+        "DCV" | "ACV" => match code {
+            1 => 100.0e-6,
+            2 => 1.0e-3,
+            3 => 10.0e-3,
+            4 => 100.0e-3,
+            5 => 1.0,
+            6 => 10.0,
+            7 => 100.0,
+            8 => 1000.0,
+            _ => 10.0,
+        },
+        "DCI" | "ACI" => match code {
+            1 => 100.0e-6,
+            2 => 1.0e-3,
+            3 => 10.0e-3,
+            4 => 100.0e-3,
+            5 => 1.0,
+            6 => 10.0,
+            _ => 10.0e-3,
+        },
+        _ => 0.0,
+    }
 }
 
 fn map_cal_function(func: &str) -> Option<CalFunction> {
@@ -563,10 +681,10 @@ pub fn evaluate_point_uncertainty(
             } else {
                 (
                     None,
+                    Some(0.0001),
                     None,
                     None,
-                    None,
-                    pt.value.abs(),
+                    0.0,
                     "Fluke 5450A SHORT (0.1 mΩ floor)".to_string(),
                 )
             }
@@ -584,7 +702,13 @@ pub fn evaluate_point_uncertainty(
                 None
             };
             if let Some(cal_fn) = map_cal_function(&fc) {
-                if let Some(spec) = lookup_datron_spec(model, d_intv, cal_fn, pt.value, freq_opt) {
+                let spec_opt = if pt.value.abs() <= 1e-15 {
+                    let fs = datron_zero_range_fs_from_token(&fc, &pt.range_token);
+                    lookup_datron_zero_spec(model, d_intv, cal_fn, fs)
+                } else {
+                    lookup_datron_spec(model, d_intv, cal_fn, pt.value, freq_opt)
+                };
+                if let Some(spec) = spec_opt {
                     let is_short = source_interval == CalInterval::Hours24;
                     let cal_std = if is_short {
                         None
@@ -634,7 +758,7 @@ pub fn evaluate_point_uncertainty(
         }
         _ => {
             let use_5725a = cfg.current_post == crate::protocol::CurrentPostChoice::Boost5725A;
-            if let Some(res) = crate::fluke57xx_specs::lookup_fluke57xx_spec_with_booster(
+            if let Some(res) = crate::fluke57xx_specs::lookup_fluke57xx_spec_full(
                 cfg.calibrator_family,
                 &fc,
                 pt.value,
@@ -642,6 +766,7 @@ pub fn evaluate_point_uncertainty(
                 source_interval,
                 conf,
                 use_5725a,
+                pt.range_lock_from,
             ) {
                 let basis = if res.is_relative_to_standards {
                     format!(
@@ -662,10 +787,15 @@ pub fn evaluate_point_uncertainty(
                         conf.label()
                     )
                 };
+                let rel_ppm = if pt.value.abs() <= 1e-15 {
+                    None
+                } else {
+                    Some(res.total_ppm)
+                };
                 (
                     Some(res.gain_ppm),
                     Some(res.floor_si),
-                    Some(res.total_ppm),
+                    rel_ppm,
                     budget.source_cal_std_uncert_ppm,
                     res.range_si,
                     basis,
@@ -957,9 +1087,135 @@ pub fn evaluate_point_uncertainty(
     let extra_rss_ppm = extra_rss_sq.sqrt();
 
     let combined_ref_ppm = base_ref_ppm.map(|b| (b * b + extra_rss_sq).sqrt());
+    let source_tolerance_abs_si = if pt.value.abs() <= 1e-15 {
+        source_floor_si.filter(|v| v.is_finite() && *v > 0.0)
+    } else {
+        effective_source_ppm
+            .map(|p| p * 1.0e-6 * pt.value.abs())
+            .or(source_floor_si)
+            .filter(|v| v.is_finite() && *v > 0.0)
+    };
+    let ref_tolerance_abs_si = if pt.value.abs() <= 1e-15 {
+        let zero_range = pt
+            .dmm_range_override
+            .filter(|r| r.is_finite() && *r > 0.0)
+            .unwrap_or(if source_range_si > 0.0 {
+                source_range_si
+            } else {
+                0.1
+            });
+        // Zero-point reference meter absolute floor uncertainty from OEM specs on the active range.
+        match budget.reference_instrument {
+            ReferenceInstrumentKind::Datron1271 => {
+                map_datron1271_function(&fc, cfg.datron1271_true_ohms).and_then(|dfn| {
+                    datron1271_uncertainty_for_value(
+                        dfn,
+                        0.0,
+                        None,
+                        map_datron1271_window(interval),
+                        Some(zero_range),
+                    )
+                    .map(|u| u.abs_uncertainty)
+                })
+            }
+            ReferenceInstrumentKind::Datron1281 => {
+                map_datron1281_function(&fc, cfg.datron1281_true_ohms).and_then(|dfn| {
+                    datron1281_uncertainty_for_value(
+                        dfn,
+                        0.0,
+                        None,
+                        map_datron1281_window(interval),
+                        Some(zero_range),
+                    )
+                    .map(|u| u.abs_uncertainty)
+                })
+            }
+            ReferenceInstrumentKind::Datron4950 => {
+                map_datron4950_function(&fc, cfg.datron4950_true_ohms).and_then(|dfn| {
+                    datron4950_uncertainty_for_value(
+                        dfn,
+                        0.0,
+                        None,
+                        map_datron4950_window(interval),
+                        Some(zero_range),
+                    )
+                    .map(|u| u.abs_uncertainty)
+                })
+            }
+            ReferenceInstrumentKind::Fluke8508a => {
+                map_fluke8508a_function(&fc, cfg.fluke8508a_true_ohms).and_then(|ffn| {
+                    fluke8508a_uncertainty_for_value(
+                        ffn,
+                        0.0,
+                        None,
+                        map_fluke8508a_window(interval),
+                        Some(zero_range),
+                    )
+                    .map(|u| u.abs_uncertainty)
+                })
+            }
+            ReferenceInstrumentKind::Keithley2001 => map_k2001_function(&fc).and_then(|kfn| {
+                keithley2001_uncertainty_for_value(
+                    kfn,
+                    0.0,
+                    None,
+                    map_k2001_window(interval),
+                    Some(zero_range),
+                    cfg.keithley2001_preamp_1801,
+                )
+                .map(|u| u.abs_uncertainty)
+            }),
+            ReferenceInstrumentKind::Keithley2002 => map_k2002_function(&fc).and_then(|kfn| {
+                keithley2002_uncertainty_for_value(
+                    kfn,
+                    0.0,
+                    None,
+                    map_k2002_window(interval),
+                    Some(zero_range),
+                )
+                .map(|u| u.abs_uncertainty)
+            }),
+            ReferenceInstrumentKind::SiglentSdm3065x => {
+                map_sdm3065x_function(&fc).and_then(|sfn| {
+                    sdm3065x_uncertainty_for_value(
+                        sfn,
+                        0.0,
+                        None,
+                        map_sdm3065x_window(interval),
+                        Some(zero_range),
+                    )
+                    .ok()
+                    .map(|u| u.uncertainty_abs)
+                })
+            }
+            _ => {
+                // HP 3458A zero-point range-floor uncertainty: evaluate at tiny fraction of range
+                // (passing explicit `pt.dmm_range_override` when set, otherwise letting 3458A
+                // select its lowest native range such as 0.1 V / 10 Ω / 100 µA).
+                let eps = (zero_range * 1.0e-6).max(1.0e-9);
+                meter_3458a_uncertainty_for_tier(
+                    &fc,
+                    eps,
+                    pt.freq_hz,
+                    interval,
+                    cfg.meter_ref_tier,
+                    pt.dmm_range_override,
+                )
+                .map(|ppm| ppm * 1.0e-6 * eps)
+            }
+        }
+        .filter(|v| v.is_finite() && *v > 0.0)
+    } else {
+        combined_ref_ppm
+            .map(|p| p * 1.0e-6 * pt.value.abs())
+            .filter(|v| v.is_finite() && *v > 0.0)
+    };
     let tur = match (effective_source_ppm, combined_ref_ppm) {
         (Some(s), Some(r)) => compute_tur(s, r),
-        _ => None,
+        _ => match (source_tolerance_abs_si, ref_tolerance_abs_si) {
+            (Some(s_abs), Some(r_abs)) if r_abs > 0.0 => Some(s_abs / r_abs),
+            _ => None,
+        },
     };
 
     // 4. Human-readable formula summary for manual review & PDF report
@@ -1000,9 +1256,11 @@ pub fn evaluate_point_uncertainty(
         source_cal_std_ppm,
         source_override_ppm,
         effective_source_ppm,
+        source_tolerance_abs_si,
         ref_instrument_label,
         ref_printed_ppm,
         ref_override_ppm,
+        ref_tolerance_abs_si,
         extra_contributors,
         extra_rss_ppm,
         combined_ref_ppm,
@@ -1472,5 +1730,43 @@ mod tests {
         let preamp_rows = evaluate_plan_uncertainty(&cfg, &preamp_pts);
         assert_eq!(preamp_rows[0].ref_instrument_label, "Keithley 2001 + 1801");
         assert!((preamp_rows[0].ref_printed_ppm.unwrap() - 510.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn engineering_si_and_ppm_percent_and_zero_point_abs_tolerance() {
+        assert_eq!(format_engineering_si(0.0, "V"), "0.000 V");
+        assert_eq!(format_engineering_si(0.1, "V"), "100 mV");
+        assert_eq!(format_engineering_si(10.0, "V"), "10 V");
+        assert_eq!(format_engineering_si(10_000.0, "Ω"), "10 kΩ");
+        assert_eq!(format_engineering_si(1.2e-6, "V"), "1.2 µV");
+
+        assert_eq!(format_ppm_or_percent(3.5), "3.50 ppm");
+        assert_eq!(format_ppm_or_percent(1000.0), "1000.0 ppm");
+        assert_eq!(format_ppm_or_percent(1500.0), "0.1500 %");
+        assert_eq!(format_ppm_or_percent(25_000.0), "2.500 %");
+
+        // Zero-point DCV on Fluke 5720A must yield None relative ppm and finite positive abs tol
+        let cfg = RunConfiguration {
+            calibrator_family: CalibratorFamily::Fluke5720A,
+            cal_spec_interval: CalInterval::Year1,
+            ref_spec_interval: CalInterval::Year1,
+            primary_dmm: crate::PrimaryReferenceDmm::Hp3458A,
+            ..Default::default()
+        };
+        let zero_pt = sample_pt("DCV", 0.0, "V", 0.0);
+        let rows = evaluate_plan_uncertainty(&cfg, &[zero_pt]);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].source_printed_ppm.is_none());
+        assert!(rows[0].source_tolerance_abs_si.is_some_and(|v| v > 0.0));
+        assert!(rows[0].ref_tolerance_abs_si.is_some_and(|v| v > 0.0));
+
+        // Zero-point DCV on Datron 4808 R6 (10 V range)
+        let mut d_cfg = cfg.clone();
+        d_cfg.calibrator_family = CalibratorFamily::Datron4808;
+        let mut d_zero = sample_pt("DCV", 0.0, "V", 0.0);
+        d_zero.range_token = "R6".to_string();
+        let d_rows = evaluate_plan_uncertainty(&d_cfg, &[d_zero]);
+        assert!(d_rows[0].source_printed_ppm.is_none());
+        assert!(d_rows[0].source_tolerance_abs_si.is_some_and(|v| v > 0.0));
     }
 }

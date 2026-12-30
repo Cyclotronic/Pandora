@@ -18,7 +18,7 @@ impl Mock5450aSession {
                 pad: 11,
             },
             gate_mode: WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             writes: Vec::new(),
             replies: replies.into_iter().map(String::from).collect(),
@@ -245,7 +245,7 @@ fn sim_bench_end_to_end_resistance_2w_enhance_and_spcal() {
             "5450A",
             ep.clone(),
             WriteGateMode::VerificationOutput {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             bench.clone(),
             11,
@@ -268,7 +268,7 @@ fn sim_bench_end_to_end_resistance_2w_enhance_and_spcal() {
             "5450A",
             ep.clone(),
             WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             bench.clone(),
             11,
@@ -287,7 +287,7 @@ fn sim_bench_end_to_end_resistance_2w_enhance_and_spcal() {
             "5450A",
             ep,
             WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_100v: false,
+                allow_hv_above_42v: false,
             },
             bench.clone(),
             11,

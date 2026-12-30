@@ -9,7 +9,7 @@
   - Power SOA: `30.3 W` continuous.
 - **Mandatory Hardware Safety Interlock**:
   - Rear-panel Safety Interlock (pin 24 -> +5 V through test-fixture lid switch) **must be closed** to enable outputs above `±40 V` (the `200 V` source range).
-  - Above `100 V`, Pandora also enforces explicit software HV unlock in the transport safety gate.
+  - Above `42 V`, Pandora also enforces explicit software HV unlock in the transport safety gate.
 
 ## Guarded Low-Current Practice
 - Use triax cables with the inner shield connected to driven `GUARD` and outer shield to `LO` / chassis earth to eliminate cable leakage and settling tail currents below `1 nA`.

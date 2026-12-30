@@ -213,8 +213,8 @@ fn run_ppa_datalog_session(
         match hub.open_session(
             &ch.label,
             ch.endpoint.clone(),
-            WriteGateMode::SmuCharacterization {
-                allow_hv_above_100v: false,
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_42v: false,
             },
         ) {
             Ok(mut sess) => {

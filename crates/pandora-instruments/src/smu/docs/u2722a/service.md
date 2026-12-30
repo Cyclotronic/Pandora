@@ -12,4 +12,4 @@
 
 ## Recovery
 - Issue `OUTP OFF, (@1:3)` followed by `*CLS` to clear latched status/errors.
-- Calibration commands (`:CAL:*`) are blocked in `SmuCharacterization` mode.
+- Calibration commands (`:CAL:*`) are blocked in `VerificationOutput` mode.

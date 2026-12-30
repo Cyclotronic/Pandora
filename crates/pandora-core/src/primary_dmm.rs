@@ -374,12 +374,12 @@ impl PrimaryDmmSession {
         let upgrade = |gm: pandora_transport::WriteGateMode| match gm {
             pandora_transport::WriteGateMode::VerificationOutput { .. } => {
                 pandora_transport::WriteGateMode::VerificationOutput {
-                    allow_hv_above_100v: true,
+                    allow_hv_above_42v: true,
                 }
             }
             pandora_transport::WriteGateMode::CalibrationUnlocked { .. } => {
                 pandora_transport::WriteGateMode::CalibrationUnlocked {
-                    allow_hv_above_100v: true,
+                    allow_hv_above_42v: true,
                 }
             }
             other => other,

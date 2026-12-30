@@ -109,7 +109,7 @@ fn thermal_emf_reversal_cancels_offset() {
 #[test]
 fn sim_2182a_identify_configure_null_and_read() {
     let mut drv = open_sim_2182(WriteGateMode::VerificationOutput {
-        allow_hv_above_100v: false,
+        allow_hv_above_42v: false,
     });
     let id = drv.initialize().expect("init 2182A");
     assert_eq!(id.variant, Keithley2182Variant::Model2182A);
@@ -137,7 +137,7 @@ fn sim_2182a_identify_configure_null_and_read() {
 #[test]
 fn adjustment_commands_blocked_outside_cal_unlocked_and_allowed_when_unlocked() {
     let mut locked = open_sim_2182(WriteGateMode::VerificationOutput {
-        allow_hv_above_100v: false,
+        allow_hv_above_42v: false,
     });
     locked.initialize().expect("init");
     assert!(locked
@@ -145,7 +145,7 @@ fn adjustment_commands_blocked_outside_cal_unlocked_and_allowed_when_unlocked() 
         .is_err());
 
     let mut unlocked = open_sim_2182(WriteGateMode::CalibrationUnlocked {
-        allow_hv_above_100v: false,
+        allow_hv_above_42v: false,
     });
     unlocked.initialize().expect("init");
     let backup = unlocked.read_adjustment_data().expect("backup data");

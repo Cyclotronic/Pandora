@@ -310,7 +310,7 @@ impl PlotsPanel {
                             && app.selected_result_idx.is_some()
                             && (!app.live_pre_samples.is_empty()
                                 || !app.live_post_samples.is_empty())
-                            && ui.small_button("Follow Live Capture").clicked()
+                            && ui.button("Follow Live Capture").clicked()
                         {
                             app.follow_live();
                         }
@@ -323,7 +323,7 @@ impl PlotsPanel {
                             if ui
                                 .add_enabled(
                                     has_stage,
-                                    egui::Button::new("Export Suncal (.yaml)").small(),
+                                    egui::Button::new("Export Suncal (.yaml)"),
                                 )
                                 .on_hover_text(
                                     "Exports the selected point and stage's Type A + Type B uncertainty budget to a Sandia PSL Suncal-compatible .yaml project file",
@@ -422,7 +422,7 @@ impl PlotsPanel {
                                 pal.accent,
                             );
                         }
-                        if ui.small_button("Follow Live Stream").clicked() {
+                        if ui.button("Follow Live Stream").clicked() {
                             app.follow_live();
                         }
                     }

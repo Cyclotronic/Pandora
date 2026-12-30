@@ -2018,8 +2018,8 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
                         let t0 = Instant::now();
                         let timeout = Duration::from_millis(timeout_ms.clamp(200, 30_000));
                         let op_name = format!("{op:?}");
-                        let gate = WriteGateMode::SmuCharacterization {
-                            allow_hv_above_100v: false,
+                        let gate = WriteGateMode::VerificationOutput {
+                            allow_hv_above_42v: false,
                         };
                         if matches!(endpoint, EndpointConfig::Simulated { .. }) {
                             let reply = match op {
@@ -2292,8 +2292,8 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
                             } else {
                                 let hub = TransportHub::new();
                                 let gate = if is_mutating {
-                                    WriteGateMode::SmuCharacterization {
-                                        allow_hv_above_100v: false,
+                                    WriteGateMode::VerificationOutput {
+                                        allow_hv_above_42v: false,
                                     }
                                 } else {
                                     WriteGateMode::ReadOnly
@@ -2512,8 +2512,8 @@ fn execute_sweep(
     }
 
     let simulated = matches!(cfg.endpoint, EndpointConfig::Simulated { .. });
-    let gate_mode = WriteGateMode::SmuCharacterization {
-        allow_hv_above_100v: cfg.allow_hv_above_100v,
+    let gate_mode = WriteGateMode::VerificationOutput {
+        allow_hv_above_42v: cfg.allow_hv_above_100v,
     };
 
     let mut live_session = if simulated {
@@ -2740,7 +2740,7 @@ fn execute_sweep(
                             cfg.delta_mode.detector.short_label(),
                             cfg.delta_mode.detector_endpoint.clone(),
                             WriteGateMode::VerificationOutput {
-                                allow_hv_above_100v: false,
+                                allow_hv_above_42v: false,
                             },
                         ) {
                             Ok(s) => s,

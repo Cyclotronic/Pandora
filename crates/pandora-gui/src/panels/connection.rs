@@ -1978,7 +1978,7 @@ impl ConnectionPanel {
                                 .size(12.0)
                                 .color(pal.text_secondary),
                             );
-                            if ui.small_button("Edit in Block Diagram ->").clicked() {
+                            if ui.button("Edit in Block Diagram ->").clicked() {
                                 app.block_diagram.selected_footprint = Some(fp_id);
                                 app.active_workspace = WorkspaceTab::BlockDiagram;
                             }
@@ -2196,7 +2196,7 @@ impl ConnectionPanel {
                                 Color32::WHITE,
                                 if ok { pal.good } else { pal.bad },
                             );
-                            if ui.small_button("Dismiss").clicked() {
+                            if ui.button("Dismiss").clicked() {
                                 app.precheck_summary = None;
                             }
                         });

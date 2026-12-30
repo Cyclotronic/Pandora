@@ -12,6 +12,6 @@
 
 ## Safety & Compliance
 - Always program compliance (`:SENS:CURR:PROT` when forcing V; `:SENS:VOLT:PROT` when forcing I) **before** enabling `:OUTP ON`.
-- Above `100 V`, Pandora enforces explicit high-voltage operator unlock before transmitting any `:SOUR:VOLT` command.
+- Above `42 V`, Pandora enforces explicit high-voltage operator unlock before transmitting any `:SOUR:VOLT` command.
 - On Stop, Abort, or drop, Pandora unconditionally sends `:ABOR` and `:OUTP OFF`.
 - Return to front-panel local control via IEEE-488 `GTL` (marks hardware state `LOCAL CONTROL (STATE UNKNOWN)` until re-polled).

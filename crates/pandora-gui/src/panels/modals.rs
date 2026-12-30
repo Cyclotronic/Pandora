@@ -2179,7 +2179,7 @@ impl Modals {
                         };
                         draw_pill(ui, &badge_lbl, Color32::WHITE, pal.good);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Close (Esc)").clicked() {
+                            if ui.button("Close (Esc)").clicked() {
                                 app.wiring_guide_modal_open = false;
                             }
                         });
@@ -2491,7 +2491,7 @@ impl Modals {
                         draw_pill(ui, "INTEGRATED HELP MANUAL", Color32::WHITE, pal.accent);
                         draw_pill(ui, "HP / AGILENT / KEYSIGHT 3458A", Color32::WHITE, pal.good);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Close (Esc)").clicked() {
+                            if ui.button("Close (Esc)").clicked() {
                                 app.wiring_guide_modal_open = false;
                             }
                         });
@@ -2597,6 +2597,150 @@ impl Modals {
     pub fn show(app: &mut Cal5700App, ctx: &egui::Context, pal: &Palette) {
         if app.wiring_guide_modal_open {
             Self::show_wiring_guide_modal(app, ctx, pal);
+        }
+
+        if let Some((ref net_ctx, ref net_err)) = app.network_lost_modal.clone() {
+            let screen_rect = ctx.screen_rect();
+            egui::Area::new(egui::Id::new("pandora_network_lost_scrim"))
+                .order(Order::Middle)
+                .fixed_pos(screen_rect.min)
+                .show(ctx, |ui| {
+                    let (r, _) = ui.allocate_exact_size(screen_rect.size(), egui::Sense::click());
+                    ui.painter()
+                        .rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(145));
+                });
+
+            let net_w = 640.0_f32.min(screen_rect.width() - 40.0);
+            let net_resp = egui::Window::new("Network connection lost")
+                .order(Order::Foreground)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .collapsible(false)
+                .resizable(false)
+                .default_width(net_w)
+                .min_width(net_w)
+                .max_width(net_w)
+                .frame(
+                    Frame::NONE
+                        .fill(pal.card_bg)
+                        .stroke(Stroke::new(2.0_f32, pal.hv_danger))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::symmetric(22, 18)),
+                )
+                .show(ctx, |ui| {
+                    ui.set_min_width(net_w);
+                    ui.set_max_width(net_w);
+                    ui.horizontal(|ui| {
+                        draw_pill(ui, "NETWORK FAULT", Color32::WHITE, pal.hv_danger);
+                        ui.label(
+                            RichText::new("Network connection lost")
+                                .size(18.0)
+                                .strong(),
+                        );
+                    });
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "An OS network error interrupted hardware communication during \"{net_ctx}\". The active sequence is paused — choose how to recover:"
+                        ))
+                        .size(13.0),
+                    );
+                    ui.add_space(6.0);
+                    Frame::NONE
+                        .fill(pal.card_alt_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(net_err)
+                                    .monospace()
+                                    .size(11.8)
+                                    .color(pal.bad),
+                            );
+                        });
+                    ui.add_space(10.0);
+                    if app.network_recovery_busy {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("Attempting network & instrument recovery...")
+                                    .strong()
+                                    .color(pal.accent_fg()),
+                            );
+                        });
+                        ui.add_space(8.0);
+                    }
+                    let busy = app.network_recovery_busy;
+                    ui.horizontal_wrapped(|ui| {
+                        let reconnect_btn = egui::Button::new(
+                            RichText::new("Reconnect and resume")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.good)
+                        .min_size(egui::vec2(180.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
+                        if ui
+                            .add_enabled(!busy, reconnect_btn)
+                            .on_hover_text(
+                                "Drop stale sockets, reconnect to instruments, poll bench status, and resume the pending operation if instruments are in valid states.",
+                            )
+                            .clicked()
+                        {
+                            app.network_recovery_busy = true;
+                            app.channels.resolve_network_recovery(
+                                pandora_core::NetworkRecoveryAction::ReconnectAndResume,
+                            );
+                        }
+
+                        let reset_btn = egui::Button::new(
+                            RichText::new("Reset everything")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(Color32::from_rgb(217, 119, 6))
+                        .min_size(egui::vec2(160.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
+                        if ui
+                            .add_enabled(!busy, reset_btn)
+                            .on_hover_text(
+                                "Reconnect to network and instruments and bring all hardware to safe steady state (0 V, STANDBY, safe meter range).",
+                            )
+                            .clicked()
+                        {
+                            app.network_recovery_busy = true;
+                            app.channels.resolve_network_recovery(
+                                pandora_core::NetworkRecoveryAction::ResetEverything,
+                            );
+                        }
+
+                        let abort_btn = egui::Button::new(
+                            RichText::new("Abort operations")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.hv_danger)
+                        .min_size(egui::vec2(160.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
+                        if ui
+                            .add(abort_btn)
+                            .on_hover_text(
+                                "Abort all pending operations and return immediately to idle/ready state without attempting any hardware I/O.",
+                            )
+                            .clicked()
+                        {
+                            app.network_lost_modal = None;
+                            app.network_recovery_busy = false;
+                            app.service_op_progress = None;
+                            app.campaign_paused = false;
+                            app.phase_status = (None, "Idle".into(), 0.0, false);
+                            app.channels.resolve_network_recovery(
+                                pandora_core::NetworkRecoveryAction::AbortOperations,
+                            );
+                        }
+                    });
+                });
+            if let Some(r) = net_resp {
+                app.last_modal_rects.insert("network_lost", r.response.rect);
+            }
+            return;
         }
 
         if let Some((ref op_name, elapsed_s, est_total_s)) = app.service_op_progress.clone() {

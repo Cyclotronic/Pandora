@@ -318,7 +318,7 @@ mod tests {
                     pad: 9,
                 },
                 WriteGateMode::CalibrationUnlocked {
-                    allow_hv_above_100v: false,
+                    allow_hv_above_42v: false,
                 },
             )
             .unwrap();
@@ -359,7 +359,7 @@ mod tests {
                     pad: 9,
                 },
                 WriteGateMode::CalibrationUnlocked {
-                    allow_hv_above_100v: false,
+                    allow_hv_above_42v: false,
                 },
             )
             .unwrap();

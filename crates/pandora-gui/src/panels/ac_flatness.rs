@@ -517,11 +517,11 @@ impl AcFlatnessPanel {
                         draw_pill(ui, "AC FLATNESS", Color32::WHITE, border);
                         ui.label(RichText::new(msg).strong().color(pal.text_primary));
                         if let Some(ref p) = opt_path {
-                            if p.exists() && ui.small_button("Open File").clicked() {
+                            if p.exists() && ui.button("Open File").clicked() {
                                 open_file_in_os(p);
                             }
                         }
-                        if ui.small_button("Dismiss").clicked() {
+                        if ui.button("Dismiss").clicked() {
                             clear_banner = true;
                         }
                     });
@@ -1541,7 +1541,7 @@ impl AcFlatnessPanel {
                         self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
                     }
                 }
-                if ui.small_button("Auto-Fit").clicked() {
+                if ui.button("Auto-Fit").clicked() {
                     self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
                 }
                 if self.plot_mode == 0 {
@@ -2277,7 +2277,7 @@ impl AcFlatnessPanel {
                 );
                 if self.link.is_pinned()
                     && ui
-                        .small_button("Follow live")
+                        .button("Follow live")
                         .on_hover_text("Release the selected row; new points no longer wait for a click")
                         .clicked()
                 {
