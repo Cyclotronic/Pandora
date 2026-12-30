@@ -744,6 +744,9 @@ pub trait GpibSession: Send {
     fn go_local(&mut self) -> Result<(), TransportError> {
         Ok(())
     }
+    /// Attaches or clears an optional dynamic downstream [`ProtectionEnvelope`] enforced on
+    /// outgoing Fluke `OUT` and Datron R2D2 commands.
+    fn set_protection_envelope(&mut self, _envelope: Option<ProtectionEnvelope>) {}
 }
 
 #[cfg(test)]

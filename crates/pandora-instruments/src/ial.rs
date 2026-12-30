@@ -937,9 +937,9 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             protection_envelope: InputProtectionEnvelope {
                 max_dc_volts: Some(1000.0),
                 max_ac_volts_rms: Some(1000.0),
-                max_ac_volt_hz: Some(1.0e8),
-                max_dc_amps: Some(2.0),
-                max_ac_amps_rms: Some(2.0),
+                max_ac_volt_hz: Some(3.0e7),
+                max_dc_amps: Some(1.05),
+                max_ac_amps_rms: Some(1.05),
                 max_sense_peak_volts: Some(250.0),
             },
             default_gpib_pad: Some(16),
@@ -956,9 +956,9 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             protection_envelope: InputProtectionEnvelope {
                 max_dc_volts: Some(1000.0),
                 max_ac_volts_rms: Some(1000.0),
-                max_ac_volt_hz: Some(1.0e8),
-                max_dc_amps: Some(2.0),
-                max_ac_amps_rms: Some(2.0),
+                max_ac_volt_hz: Some(3.0e7),
+                max_dc_amps: Some(1.05),
+                max_ac_amps_rms: Some(1.05),
                 max_sense_peak_volts: Some(250.0),
             },
             default_gpib_pad: Some(16),
@@ -975,9 +975,9 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             protection_envelope: InputProtectionEnvelope {
                 max_dc_volts: Some(1000.0),
                 max_ac_volts_rms: Some(1000.0),
-                max_ac_volt_hz: Some(1.0e8),
-                max_dc_amps: Some(2.0),
-                max_ac_amps_rms: Some(2.0),
+                max_ac_volt_hz: Some(3.0e7),
+                max_dc_amps: Some(1.05),
+                max_ac_amps_rms: Some(1.05),
                 max_sense_peak_volts: Some(250.0),
             },
             default_gpib_pad: Some(16),
@@ -1747,10 +1747,10 @@ mod tests {
             ],
         };
 
-        // Datron 1281 supports 1000 V ACV and 2.0 A DCI/ACI (not 3458A's 700 V / 1.05 A).
+        // Datron 1281 supports 1000 V ACV and 1.05 A direct DCI/ACI (protecting rear F1.6A H fuse F2).
         let env = setup.active_protection_envelope(&inv, &reg);
         assert_eq!(env.max_ac_volts_rms, Some(1000.0));
-        assert_eq!(env.max_dc_amps, Some(2.0));
+        assert_eq!(env.max_dc_amps, Some(1.05));
 
         // Labels must contain zero 3458A or 5720A strings.
         for inst in setup.active_instances() {

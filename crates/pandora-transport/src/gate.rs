@@ -128,6 +128,184 @@ impl ProtectionEnvelope {
         }
         Ok(())
     }
+
+    /// Checks parsed Datron 4708 / 4808 R2D2 tokens against this dynamic downstream envelope.
+    pub(crate) fn check_datron_r2d2_tokens(
+        &self,
+        tokens: &[DatronR2d2Token],
+        full_cmd: &str,
+        mode: WriteGateMode,
+    ) -> Result<(), TransportError> {
+        if matches!(tokens, [DatronR2d2Token::O(0)]) {
+            return Ok(());
+        }
+        let has_f0 = tokens.contains(&DatronR2d2Token::F(0));
+        let has_f1 = tokens.contains(&DatronR2d2Token::F(1));
+        let has_f2 = tokens.contains(&DatronR2d2Token::F(2));
+        let has_f3 = tokens.contains(&DatronR2d2Token::F(3));
+        if !(has_f0 || has_f1 || has_f2 || has_f3) {
+            return Ok(());
+        }
+        let range_code = tokens.iter().rev().find_map(|t| match *t {
+            DatronR2d2Token::R(r) if r > 0 => Some(r),
+            _ => None,
+        });
+        let freq_opt = tokens.iter().rev().find_map(|t| match *t {
+            DatronR2d2Token::H(f) => Some(f),
+            _ => None,
+        });
+        let has_cardinal_fs = tokens
+            .iter()
+            .any(|t| matches!(t, DatronR2d2Token::A(1 | 2)));
+
+        let refuse = |reason: String| -> Result<(), TransportError> {
+            Err(TransportError::GateRefused {
+                cmd: full_cmd.to_string(),
+                mode,
+                reason,
+            })
+        };
+
+        if has_f0 {
+            if let Some(max_dcv) = self.max_dc_volts {
+                for tok in tokens {
+                    if let DatronR2d2Token::M(v) = *tok {
+                        if v.abs() > max_dcv {
+                            return refuse(format!(
+                                "Datron R2D2 DCV `{v} V` exceeds {} DCV limit ({max_dcv} V)",
+                                self.label
+                            ));
+                        }
+                    }
+                }
+                if has_cardinal_fs {
+                    let cardinal_v = match range_code {
+                        Some(4) => Some(0.1),
+                        Some(5) => Some(1.0),
+                        Some(6) => Some(10.0),
+                        Some(7) => Some(100.0),
+                        Some(8) => Some(1000.0),
+                        _ => None,
+                    };
+                    if let Some(cv) = cardinal_v {
+                        if cv > max_dcv {
+                            return refuse(format!(
+                                "Datron R2D2 DCV cardinal ({cv} V) exceeds {} DCV limit ({max_dcv} V)",
+                                self.label
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        if has_f1 {
+            for tok in tokens {
+                if let DatronR2d2Token::M(v) = *tok {
+                    let v_abs = v.abs();
+                    if let Some(max_acv) = self.max_ac_volts_rms {
+                        if v_abs > max_acv {
+                            return refuse(format!(
+                                "Datron R2D2 ACV `{v_abs} V RMS` exceeds {} ACV limit ({max_acv} V RMS)",
+                                self.label
+                            ));
+                        }
+                    }
+                    if let (Some(max_vhz), Some(f)) = (self.max_ac_volt_hz, freq_opt) {
+                        if v_abs * f.abs() > max_vhz {
+                            return refuse(format!(
+                                "Datron R2D2 ACV V*Hz product ({:.2e}) exceeds {} limit ({max_vhz:.2e})",
+                                v_abs * f.abs(),
+                                self.label
+                            ));
+                        }
+                    }
+                }
+            }
+            if has_cardinal_fs {
+                if let Some(max_acv) = self.max_ac_volts_rms {
+                    let cardinal_v = match range_code {
+                        Some(4) => Some(0.1),
+                        Some(5) => Some(1.0),
+                        Some(6) => Some(10.0),
+                        Some(7) => Some(100.0),
+                        Some(8) => Some(1000.0),
+                        _ => None,
+                    };
+                    if let Some(cv) = cardinal_v {
+                        if cv > max_acv {
+                            return refuse(format!(
+                                "Datron R2D2 ACV cardinal ({cv} V RMS) exceeds {} ACV limit ({max_acv} V RMS)",
+                                self.label
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        if has_f2 || has_f3 {
+            let ceiling = if has_f3 {
+                self.max_ac_amps_rms
+            } else {
+                self.max_dc_amps
+            };
+            if let Some(max_a) = ceiling {
+                for tok in tokens {
+                    if let DatronR2d2Token::M(a) = *tok {
+                        if a.abs() > max_a {
+                            let kind = if has_f3 { "ACI" } else { "DCI" };
+                            return refuse(format!(
+                                "Datron R2D2 {kind} `{a} A` exceeds {} current limit ({max_a} A)",
+                                self.label
+                            ));
+                        }
+                    }
+                }
+                if has_cardinal_fs {
+                    let cardinal_a = match range_code {
+                        Some(1) => Some(1.0e-4),
+                        Some(2) => Some(1.0e-3),
+                        Some(3) => Some(1.0e-2),
+                        Some(4) => Some(0.1),
+                        Some(5) => Some(1.0),
+                        Some(6) => Some(10.0),
+                        _ => None,
+                    };
+                    if let Some(ca) = cardinal_a {
+                        if ca > max_a {
+                            let kind = if has_f3 { "ACI" } else { "DCI" };
+                            return refuse(format!(
+                                "Datron R2D2 {kind} cardinal ({ca} A) exceeds {} current limit ({max_a} A)",
+                                self.label
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks a Datron 4708 / 4808 R2D2 subcommand string against this dynamic envelope.
+    pub fn check_datron_r2d2_command(
+        &self,
+        sub: &str,
+        full_cmd: &str,
+        mode: WriteGateMode,
+    ) -> Result<(), TransportError> {
+        let trimmed = sub.trim();
+        if trimmed.is_empty() || !is_datron_r2d2_candidate(trimmed) {
+            return Ok(());
+        }
+        let tokens =
+            parse_datron_r2d2_tokens(trimmed).map_err(|reason| TransportError::GateRefused {
+                cmd: full_cmd.to_string(),
+                mode,
+                reason,
+            })?;
+        self.check_datron_r2d2_tokens(&tokens, full_cmd, mode)
+    }
 }
 
 /// Enforces the transport-level safety gate using an optional dynamic IAL [`ProtectionEnvelope`].
@@ -157,11 +335,17 @@ pub fn check_gate_with_envelope(
             reason: "Embedded CR/LF newline inside command is blocked by the command guard".into(),
         });
     }
-    // Check dynamic envelope on every subcommand first (protects sensitive instruments like 30V NVM),
+    // Check dynamic envelope on every subcommand first (protects sensitive instruments like 30V NVM
+    // and enforces downstream DMM voltage/current ceilings on both Fluke `OUT` and Datron R2D2 commands),
     // and fall back to standard check_gate for non-OUT commands or whenever >100 V HV interlock applies.
     for sub in trimmed.split(';') {
         let part = sub.trim();
         if part.is_empty() {
+            continue;
+        }
+        if mode != WriteGateMode::BridgeMeasurement && is_datron_r2d2_candidate(part) {
+            check_datron_r2d2_command(part, cmd, mode)?;
+            env.check_datron_r2d2_command(part, cmd, mode)?;
             continue;
         }
         env.check_out_command(part, mode)?;
@@ -2777,6 +2961,20 @@ pub fn check_datron_r2d2_stateful(
     mode: WriteGateMode,
     state: &mut DatronSessionGateState,
 ) -> Result<(), TransportError> {
+    check_datron_r2d2_stateful_with_envelope(cmd, mode, state, None)
+}
+
+/// Validates a potentially multi-write Datron 4708 / 4808 R2D2 command string against the active
+/// `WriteGateMode`, the accumulated per-session R2D2 shadow state, and an optional downstream
+/// [`ProtectionEnvelope`].
+///
+/// If any subcommand is refused, `state` is left unchanged.
+pub fn check_datron_r2d2_stateful_with_envelope(
+    cmd: &str,
+    mode: WriteGateMode,
+    state: &mut DatronSessionGateState,
+    envelope: Option<&ProtectionEnvelope>,
+) -> Result<(), TransportError> {
     // Independent MIL 6010B bridge sessions (e.g. `M10`, `A10.000000`) and the manual
     // InteractiveConsole are never subject to Datron R2D2 calibrator state tracking.
     if matches!(
@@ -2915,6 +3113,9 @@ pub fn check_datron_r2d2_stateful(
                 effective.push(DatronR2d2Token::O(1));
             }
             enforce_datron_hv_and_3458a_limits(&effective, allow_hv_above_100v, mode, &refuse)?;
+            if let Some(env) = envelope {
+                env.check_datron_r2d2_tokens(&effective, cmd, mode)?;
+            }
         }
     }
 
@@ -4210,9 +4411,9 @@ mod tests {
         let d1281_env = ProtectionEnvelope {
             max_dc_volts: Some(1000.0),
             max_ac_volts_rms: Some(1000.0),
-            max_ac_volt_hz: Some(1.0e8),
-            max_dc_amps: Some(2.0),
-            max_ac_amps_rms: Some(2.0),
+            max_ac_volt_hz: Some(3.0e7),
+            max_dc_amps: Some(1.05),
+            max_ac_amps_rms: Some(1.05),
             label: "Datron 1281".into(),
         };
 
@@ -4222,21 +4423,64 @@ mod tests {
         let verif_hv = WriteGateMode::VerificationOutput {
             allow_hv_above_100v: true,
         };
+        let ext_hv = WriteGateMode::ExtendedStandardOutput {
+            allow_hv_above_100v: true,
+        };
 
         // Keithley 182 envelope blocks 50 V DC even though <= 100 V HV interlock
         assert!(check_gate_with_envelope("OUT 10 V", verif_lv, Some(&nvm_env)).is_ok());
         assert!(check_gate_with_envelope("OUT 50 V", verif_lv, Some(&nvm_env)).is_err());
 
         // Datron 1281 envelope allows 1000 V ACV when HV interlock is unlocked,
-        // and still enforces >100 V HV interlock when locked!
+        // still enforces >100 V HV interlock when locked, and protects F2 (1.6 A fast-acting fuse)
+        // by blocking direct current > 1.05 A on both Fluke OUT and Datron R2D2 commands!
         assert!(
             check_gate_with_envelope("OUT 1000 V, 1000 HZ", verif_lv, Some(&d1281_env)).is_err()
         );
         assert!(
             check_gate_with_envelope("OUT 1000 V, 1000 HZ", verif_hv, Some(&d1281_env)).is_ok()
         );
-        assert!(check_gate_with_envelope("OUT 1.9 A", verif_lv, Some(&d1281_env)).is_ok());
-        assert!(check_gate_with_envelope("OUT 2.5 A", verif_lv, Some(&d1281_env)).is_err());
+        assert!(check_gate_with_envelope("OUT 1.0 A", verif_lv, Some(&d1281_env)).is_ok());
+        assert!(check_gate_with_envelope("OUT 1.9 A", verif_lv, Some(&d1281_env)).is_err());
+        assert!(
+            check_gate_with_envelope("OUT 1.9 A, 1000 HZ", verif_lv, Some(&d1281_env)).is_err()
+        );
+
+        // Datron 4708/4808 R2D2 commands must enforce the exact same downstream ProtectionEnvelope:
+        assert!(check_gate_with_envelope("F2R5M1.0=", ext_hv, Some(&d1281_env)).is_ok());
+        assert!(check_gate_with_envelope("F2R5M1.9=", ext_hv, Some(&d1281_env)).is_err());
+        assert!(check_gate_with_envelope("F3R5M1.9H1000=", ext_hv, Some(&d1281_env)).is_err());
+        assert!(check_gate_with_envelope("F2R6A1=", ext_hv, Some(&d1281_env)).is_err());
+        assert!(check_gate_with_envelope("F0R7M50=", ext_hv, Some(&nvm_env)).is_err());
+        assert!(check_gate_with_envelope("F0R6M10=", ext_hv, Some(&nvm_env)).is_ok());
+
+        // Stateful Datron R2D2 checks across split writes (`F2=` then `R5M1.9=`):
+        let mut st = DatronSessionGateState::default();
+        assert!(
+            check_datron_r2d2_stateful_with_envelope("F2=", ext_hv, &mut st, Some(&d1281_env))
+                .is_ok()
+        );
+        assert!(check_datron_r2d2_stateful_with_envelope(
+            "R5M1.0=",
+            ext_hv,
+            &mut st,
+            Some(&d1281_env)
+        )
+        .is_ok());
+        assert!(check_datron_r2d2_stateful_with_envelope(
+            "M1.9=",
+            ext_hv,
+            &mut st,
+            Some(&d1281_env)
+        )
+        .is_err());
+        assert!(check_datron_r2d2_stateful_with_envelope(
+            "O0=",
+            WriteGateMode::ReadOnly,
+            &mut st,
+            Some(&d1281_env)
+        )
+        .is_ok());
 
         // ReadOnly & FORMAT ALL remain unconditionally blocked
         assert!(

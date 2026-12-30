@@ -56,6 +56,27 @@ fn default_env_sensor_port() -> u16 {
 
 pub const ADJUSTMENT_UNLOCK_PASSWORD: &str = "I_am_expert_PPM";
 
+/// OEM manual audit and bench-validation status for live hardware calibration/adjustment
+/// procedures.
+///
+/// Only workflows explicitly audited line-by-line against OEM calibration/service manuals
+/// and bench-verified are permitted to transmit live adjustment or NVM/EEPROM write commands
+/// to physical hardware. All other workflows remain locked to dry-run preview / simulator mode.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum CalibrationValidationStatus {
+    /// Audited against OEM manuals and bench-verified; live hardware execution is allowed.
+    OemValidated,
+    /// Awaiting line-by-line OEM manual validation; restricted to Simulator / Dry-Run Preview.
+    DryRunOnly,
+}
+
+impl CalibrationValidationStatus {
+    pub const fn is_live_allowed(self) -> bool {
+        matches!(self, Self::OemValidated)
+    }
+}
+
 /// Calibrator instrument family supported across `57xxCal` and `DatronCal`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -136,6 +157,24 @@ impl CalibratorFamily {
     /// True when this calibrator supports resistance outputs only (non-resistance functions disabled).
     pub const fn is_resistance_only(self) -> bool {
         matches!(self, Self::Fluke5450A)
+    }
+
+    /// OEM manual validation status for live hardware calibration/adjustment workflows.
+    pub const fn calibration_validation_status(self) -> CalibrationValidationStatus {
+        match self {
+            Self::Fluke5700A
+            | Self::Fluke5700Aep
+            | Self::Fluke5720A
+            | Self::Fluke5730A
+            | Self::Datron4808
+            | Self::Datron4708 => CalibrationValidationStatus::OemValidated,
+            Self::Fluke5450A => CalibrationValidationStatus::DryRunOnly,
+        }
+    }
+
+    /// Returns `true` when this calibrator's adjustment/NVM procedures are OEM-validated for live hardware.
+    pub const fn oem_calibration_validated(self) -> bool {
+        self.calibration_validation_status().is_live_allowed()
     }
 
     pub const fn sub_profile_key(self) -> &'static str {
@@ -319,15 +358,44 @@ impl PrimaryReferenceDmm {
     }
 
     /// Maximum direct DC/AC current input (A) supported without an external current shunt.
+    ///
+    /// Note: Datron 1281 rear-panel current fuse F2 is rated `F1.6A H` (1.6 A fast-acting IEC /
+    /// 2 A UL/CSA) with nominal full range `1.000 000 A` (User's Handbook p. vi, 1-5, 6-5).
+    /// Direct current is therefore capped at `1.05 A` so 1.9 A DC / 1.9 A RMS AC (2.69 A peak)
+    /// requires an external current shunt and cannot blow F2.
     pub const fn max_direct_current_amps(self) -> f64 {
         match self {
             Self::Fluke8508a => 20.0,
             Self::SiglentSdm3065x => 10.0,
             Self::Keithley2002 | Self::Keithley2001 => 2.1,
-            Self::Datron1281 => 1.99,
-            Self::Hp3458A | Self::Datron1271 | Self::Datron4950 => 1.05,
+            Self::Hp3458A | Self::Datron1281 | Self::Datron1271 | Self::Datron4950 => 1.05,
             Self::Hp34420a | Self::Keithley182 | Self::Keithley2182 => 0.0,
         }
+    }
+
+    /// OEM manual validation status for live hardware DMM calibration/adjustment workflows.
+    ///
+    /// Only HP 3458A external artifact adjustment is currently OEM-validated for live hardware;
+    /// all other DMM adjustment workflows are restricted to Dry-Run Preview / Simulator Only.
+    pub const fn calibration_validation_status(self) -> CalibrationValidationStatus {
+        match self {
+            Self::Hp3458A => CalibrationValidationStatus::OemValidated,
+            Self::Datron1271
+            | Self::Datron1281
+            | Self::Datron4950
+            | Self::Fluke8508a
+            | Self::Keithley2001
+            | Self::Keithley2002
+            | Self::Hp34420a
+            | Self::Keithley182
+            | Self::Keithley2182
+            | Self::SiglentSdm3065x => CalibrationValidationStatus::DryRunOnly,
+        }
+    }
+
+    /// Returns `true` when this DMM's calibration/adjustment procedure is OEM-validated for live hardware.
+    pub const fn oem_calibration_validated(self) -> bool {
+        self.calibration_validation_status().is_live_allowed()
     }
 
     /// Returns `true` when the active Reference DMM can measure `(func, nominal_abs, freq_hz)`
@@ -4323,6 +4391,43 @@ impl RunConfiguration {
                 .collect::<Vec<_>>()
                 .join("\n"))
         }
+    }
+
+    /// Returns a blocking operator message if the requested adjustment workflow is not yet
+    /// OEM-validated for live hardware execution and targets a non-simulator endpoint.
+    pub fn live_adjustment_block_reason(&self, phases: &[CalibrationPhase]) -> Option<String> {
+        let is_dmm_adjustment = self.operation_mode == OperationMode::ArtifactAdjustment3458A
+            || phases.contains(&CalibrationPhase::Meter3458AArtifactCal);
+        if is_dmm_adjustment
+            && !self.primary_dmm.oem_calibration_validated()
+            && !matches!(self.meter_endpoint, EndpointConfig::Simulated { .. })
+        {
+            return Some(format!(
+                "Dry-Run Preview / Simulator Only: {} calibration/adjustment procedure has not yet completed line-by-line OEM manual validation and is blocked on live hardware. Switch the DMM endpoint to Simulator to preview.",
+                self.primary_dmm.label()
+            ));
+        }
+
+        let is_calibrator_adjustment = (self.operation_mode.writes_nvm()
+            && self.operation_mode != OperationMode::ArtifactAdjustment3458A)
+            || phases.iter().any(|p| {
+                matches!(
+                    p,
+                    CalibrationPhase::ExternalArtifactCal | CalibrationPhase::WidebandAndBoostCal
+                ) || (*p == CalibrationPhase::RangeAdjustment && self.perform_adjustment)
+                    || (self.calibrator_family.is_datron()
+                        && *p == CalibrationPhase::ZeroCalibration)
+            });
+        if is_calibrator_adjustment
+            && !self.calibrator_family.oem_calibration_validated()
+            && !matches!(self.calibrator_endpoint, EndpointConfig::Simulated { .. })
+        {
+            return Some(format!(
+                "Dry-Run Preview / Simulator Only: {} calibration/adjustment procedure has not yet completed line-by-line OEM manual validation and is blocked on live hardware. Switch the calibrator endpoint to Simulator to preview.",
+                self.calibrator_family.label()
+            ));
+        }
+        None
     }
 }
 
@@ -11139,8 +11244,9 @@ mod tests {
     #[test]
     fn primary_dmm_direct_envelope_reflects_active_meter_capabilities() {
         use pandora_instruments::CalFunction;
-        // Datron 1281 supports 1000 V RMS ACV up to 2e7 V*Hz (20 kHz) and 199% nominal
-        // over-range on the 1 A DCI/ACI range (up to 1.99 A direct).
+        // Datron 1281 supports 1000 V RMS ACV up to 2e7 V*Hz (20 kHz), and direct DCI/ACI is
+        // capped at 1.05 A (protecting rear-panel F1.6A H fast-acting current fuse F2; >1.05 A
+        // such as 1.9 A requires an external current shunt).
         assert!(PrimaryReferenceDmm::Datron1281.supports_direct_point(
             CalFunction::AcVolts,
             1000.0,
@@ -11153,18 +11259,23 @@ mod tests {
         ));
         assert!(PrimaryReferenceDmm::Datron1281.supports_direct_point(
             CalFunction::DcCurrent,
-            1.9,
+            1.0,
             None
         ));
         assert!(PrimaryReferenceDmm::Datron1281.supports_direct_point(
             CalFunction::AcCurrent,
-            1.9,
+            1.0,
             Some(1_000.0)
         ));
         assert!(!PrimaryReferenceDmm::Datron1281.supports_direct_point(
             CalFunction::DcCurrent,
-            2.1,
+            1.9,
             None
+        ));
+        assert!(!PrimaryReferenceDmm::Datron1281.supports_direct_point(
+            CalFunction::AcCurrent,
+            1.9,
+            Some(1_000.0)
         ));
         assert!(!PrimaryReferenceDmm::Hp3458A.supports_direct_point(
             CalFunction::DcCurrent,
@@ -11282,5 +11393,75 @@ mod tests {
         assert_eq!(combined.len(), 10);
         backfill_ohm_dcc_points(&mut combined, false);
         assert_eq!(combined.len(), 10, "backfill must be idempotent");
+    }
+
+    #[test]
+    fn unvalidated_calibration_workflows_are_dry_run_only_on_live_hardware() {
+        assert_eq!(
+            PrimaryReferenceDmm::Hp3458A.calibration_validation_status(),
+            CalibrationValidationStatus::OemValidated
+        );
+        for dmm in PrimaryReferenceDmm::ALL {
+            if dmm != PrimaryReferenceDmm::Hp3458A {
+                assert_eq!(
+                    dmm.calibration_validation_status(),
+                    CalibrationValidationStatus::DryRunOnly,
+                    "{} must remain DryRunOnly until OEM-validated",
+                    dmm.label()
+                );
+            }
+        }
+        assert!(CalibratorFamily::Fluke5720A.oem_calibration_validated());
+        assert!(!CalibratorFamily::Fluke5450A.oem_calibration_validated());
+
+        // Datron 1281 direct current ceiling must protect rear-panel F1.6A H fuse F2
+        assert_eq!(
+            PrimaryReferenceDmm::Datron1281.max_direct_current_amps(),
+            1.05
+        );
+        assert!(!PrimaryReferenceDmm::Datron1281.supports_direct_point(
+            pandora_instruments::CalFunction::DcCurrent,
+            1.9,
+            None
+        ));
+        assert!(!PrimaryReferenceDmm::Datron1281.supports_direct_point(
+            pandora_instruments::CalFunction::AcCurrent,
+            1.9,
+            Some(1000.0)
+        ));
+        assert!(PrimaryReferenceDmm::Datron1281.supports_direct_point(
+            pandora_instruments::CalFunction::DcCurrent,
+            1.0,
+            None
+        ));
+
+        // Live hardware adjustment for Datron 1281 is blocked; Simulator preview is allowed
+        let mut cfg = RunConfiguration {
+            operation_mode: OperationMode::ArtifactAdjustment3458A,
+            primary_dmm: PrimaryReferenceDmm::Datron1281,
+            meter_endpoint: EndpointConfig::Visa {
+                resource: "GPIB0::16::INSTR".into(),
+            },
+            ..Default::default()
+        };
+        assert!(cfg
+            .live_adjustment_block_reason(&[CalibrationPhase::Meter3458AArtifactCal])
+            .is_some());
+        cfg.meter_endpoint = EndpointConfig::Simulated {
+            profile: "datron1281".into(),
+            pad: 16,
+        };
+        assert!(cfg
+            .live_adjustment_block_reason(&[CalibrationPhase::Meter3458AArtifactCal])
+            .is_none());
+
+        // Live hardware adjustment for HP 3458A remains allowed
+        cfg.primary_dmm = PrimaryReferenceDmm::Hp3458A;
+        cfg.meter_endpoint = EndpointConfig::Visa {
+            resource: "GPIB0::22::INSTR".into(),
+        };
+        assert!(cfg
+            .live_adjustment_block_reason(&[CalibrationPhase::Meter3458AArtifactCal])
+            .is_none());
     }
 }

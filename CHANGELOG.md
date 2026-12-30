@@ -4,6 +4,17 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.12] - 2026-12-30
+
+### Security & Hardware Safety
+- **OEM Validation Gate (`CalibrationValidationStatus::DryRunOnly`) for Unvalidated Calibration/Adjustment Procedures (`pandora-core`, `pandora-gui`)**:
+  - Added an explicit `CalibrationValidationStatus` (`OemValidated` vs `DryRunOnly`) gate on `PrimaryReferenceDmm` and `CalibratorFamily` and enforced it in `RunConfiguration::live_adjustment_block_reason`, `EngineWorker::StartCampaign`, standalone DMM adjustment dispatch, Fluke 5450A 2-Wire Enhancement / SPCAL EAROM / PERSONALITY handlers, and the Adjustments GUI.
+  - Keeps OEM-documented, bench-verified workflows (**Fluke 5700A/5720A/5730A**, **Datron 4708/4808**, and **HP 3458A**) enabled for live hardware while locking newer unvalidated DMM/calibrator adjustment workflows (**Datron 1281**, **Datron 1271**, **Datron 4950**, **Fluke 8508A**, **Keithley 2001/2002/2182/182**, **HP 34420A**, **Siglent SDM3065X**, **Fluke 5450A**) to **Dry-Run Preview / Simulator Only** with a clear operator banner until each procedure completes line-by-line OEM manual validation.
+- **Datron 1281 Fuse & Current Input Protection Hardening (`pandora-transport`, `pandora-instruments`, `pandora-core`)**:
+  - Lowered `PrimaryReferenceDmm::Datron1281::max_direct_current_amps()` and the IAL `InputProtectionEnvelope` for `datron_1281`, `datron_1271`, and `datron_4950` from `1.99 A` / `2.0 A` to `1.05 A` (protecting the Datron 1281 rear-panel `F1.6A H` fast-acting current fuse F2 against 1.9 A DC and 1.9 A RMS / 2.69 A peak AC currents), and corrected the Datron 1281 AC `V·Hz` ceiling in IAL to `3.0e7`.
+  - Extended `ProtectionEnvelope`, `check_gate_with_envelope`, `check_datron_r2d2_stateful_with_envelope`, and `BusSerializedSession` (`GpibSession::set_protection_envelope`) so Datron 4708/4808 R2D2 commands (`F0`/`F1`/`F2`/`F3` with `R`/`M`/`A`/`H`, including split multi-write sequences) enforce downstream DMM voltage, `V·Hz`, and current ceilings identically to Fluke `OUT` commands.
+  - Hardened function-transition and lead-change gating in both Fluke 57xx and Datron 4708/4808 verification loops so `CustomTable` runs can no longer bypass `STBY` + `OperatorGate::WiringChange` across hazardous terminal transitions (`DCV`/`ACV` <-> `DCI`/`ACI` and direct current <-> external shunt `> max_direct_current_amps()`), and propagated `external_shunt_ohms` into Datron `Rs3CurrentTerminals` wiring groups.
+
 ## [0.8.11] - 2026-12-30
 
 ### Changed

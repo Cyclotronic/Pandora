@@ -1,4 +1,7 @@
-use crate::gate::{check_datron_r2d2_stateful, DatronSessionGateState};
+use crate::gate::{
+    check_datron_r2d2_stateful_with_envelope, check_gate_with_envelope, DatronSessionGateState,
+    ProtectionEnvelope,
+};
 use crate::journal::BusMonitor;
 use crate::lxi::LxiRawSession;
 use crate::prologix::{PrologixSession, SharedPrologixPool};
@@ -21,6 +24,7 @@ struct BusSerializedSession {
     inner: Box<dyn GpibSession>,
     bus_lock: Arc<ReentrantMutex<()>>,
     datron_state: DatronSessionGateState,
+    protection_envelope: Option<ProtectionEnvelope>,
 }
 
 impl GpibSession for BusSerializedSession {
@@ -47,7 +51,15 @@ impl GpibSession for BusSerializedSession {
     fn write(&mut self, cmd: &str, timeout: Duration) -> Result<(), TransportError> {
         let _guard = self.bus_lock.lock();
         let mode = self.inner.gate_mode();
-        check_datron_r2d2_stateful(cmd, mode, &mut self.datron_state)?;
+        if self.protection_envelope.is_some() {
+            check_gate_with_envelope(cmd, mode, self.protection_envelope.as_ref())?;
+        }
+        check_datron_r2d2_stateful_with_envelope(
+            cmd,
+            mode,
+            &mut self.datron_state,
+            self.protection_envelope.as_ref(),
+        )?;
         self.inner.write(cmd, timeout)
     }
 
@@ -64,7 +76,15 @@ impl GpibSession for BusSerializedSession {
     fn query(&mut self, cmd: &str, timeout: Duration) -> Result<String, TransportError> {
         let _guard = self.bus_lock.lock();
         let mode = self.inner.gate_mode();
-        check_datron_r2d2_stateful(cmd, mode, &mut self.datron_state)?;
+        if self.protection_envelope.is_some() {
+            check_gate_with_envelope(cmd, mode, self.protection_envelope.as_ref())?;
+        }
+        check_datron_r2d2_stateful_with_envelope(
+            cmd,
+            mode,
+            &mut self.datron_state,
+            self.protection_envelope.as_ref(),
+        )?;
         let reply = self.inner.query(cmd, timeout)?;
         if cmd.trim().eq_ignore_ascii_case("V2=") {
             self.datron_state.observe_v2_reply(&reply);
@@ -86,6 +106,11 @@ impl GpibSession for BusSerializedSession {
     fn go_local(&mut self) -> Result<(), TransportError> {
         let _guard = self.bus_lock.lock();
         self.inner.go_local()
+    }
+
+    fn set_protection_envelope(&mut self, envelope: Option<ProtectionEnvelope>) {
+        let _guard = self.bus_lock.lock();
+        self.protection_envelope = envelope;
     }
 }
 
@@ -299,6 +324,7 @@ impl TransportHub {
             inner,
             bus_lock,
             datron_state: DatronSessionGateState::default(),
+            protection_envelope: None,
         }))
     }
 }
