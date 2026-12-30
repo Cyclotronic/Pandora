@@ -631,6 +631,62 @@ impl SequencerPanel {
             ui.set_width(ui.available_width());
             let is_running = app.phase_status.3;
 
+            if for_adjustments {
+                let dmm_unvalidated = app.config.operation_mode
+                    == OperationMode::ArtifactAdjustment3458A
+                    && !app.config.primary_dmm.oem_calibration_validated();
+                let cal_unvalidated = app.config.operation_mode
+                    != OperationMode::ArtifactAdjustment3458A
+                    && !app.config.calibrator_family.oem_calibration_validated();
+                if dmm_unvalidated || cal_unvalidated {
+                    let target_lbl = if dmm_unvalidated {
+                        app.config.primary_dmm.label()
+                    } else {
+                        app.config.calibrator_family.label()
+                    };
+                    let is_sim = if dmm_unvalidated {
+                        matches!(
+                            app.config.meter_endpoint,
+                            pandora_transport::EndpointConfig::Simulated { .. }
+                        )
+                    } else {
+                        matches!(
+                            app.config.calibrator_endpoint,
+                            pandora_transport::EndpointConfig::Simulated { .. }
+                        )
+                    };
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(if is_sim {
+                            Color32::from_rgba_unmultiplied(217, 119, 6, 32)
+                        } else {
+                            Color32::from_rgba_unmultiplied(220, 38, 38, 38)
+                        })
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            if is_sim { pal.weak } else { pal.bad },
+                        ))
+                        .corner_radius(egui::CornerRadius::same(4))
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(if is_sim {
+                                    format!(
+                                        "DRY-RUN PREVIEW / SIMULATOR ONLY — {target_lbl} adjustment procedure is awaiting line-by-line OEM manual validation. Simulator preview is enabled; live GPIB hardware adjustment/NVM writes are blocked."
+                                    )
+                                } else {
+                                    format!(
+                                        "BLOCKED ON LIVE HARDWARE (DRY-RUN PREVIEW ONLY) — {target_lbl} adjustment procedure has not yet completed line-by-line OEM manual validation. Switch the endpoint to Simulator to preview."
+                                    )
+                                })
+                                .size(11.8)
+                                .strong()
+                                .color(if is_sim { pal.weak } else { pal.bad }),
+                            );
+                        });
+                }
+            }
+
             if !for_adjustments && compact_protocol_bar {
                 ui.horizontal_wrapped(|ui| {
                     Self::show_capture_stage_switch(app, ui, pal);
@@ -687,9 +743,24 @@ impl SequencerPanel {
                         }
                     }
                 };
+                let dmm_dry_run_blocked = for_adjustments
+                    && app.config.operation_mode == OperationMode::ArtifactAdjustment3458A
+                    && !app.config.primary_dmm.oem_calibration_validated()
+                    && !matches!(
+                        app.config.meter_endpoint,
+                        pandora_transport::EndpointConfig::Simulated { .. }
+                    );
+                let cal_dry_run_blocked = for_adjustments
+                    && app.config.operation_mode != OperationMode::ArtifactAdjustment3458A
+                    && !app.config.calibrator_family.oem_calibration_validated()
+                    && !matches!(
+                        app.config.calibrator_endpoint,
+                        pandora_transport::EndpointConfig::Simulated { .. }
+                    );
+                let dry_run_blocked = dmm_dry_run_blocked || cal_dry_run_blocked;
                 let can_start = !is_running
                     && app.service_op_progress.is_none()
-                    && (!for_adjustments || app.config.adjustments_unlocked);
+                    && (!for_adjustments || (app.config.adjustments_unlocked && !dry_run_blocked));
                 let start_fill = if for_adjustments {
                     Color32::from_rgb(217, 119, 6)
                 } else {
@@ -707,6 +778,8 @@ impl SequencerPanel {
                 let start_resp = ui.add_enabled(can_start, start_btn).on_disabled_hover_text(
                     if for_adjustments && !app.config.adjustments_unlocked {
                         "Locked: enter the Adjustment Unlock Password above to enable NVM adjustment runs"
+                    } else if for_adjustments && dry_run_blocked {
+                        "Blocked on live hardware (Dry-Run Preview Only): awaiting OEM manual validation — switch endpoint to Simulator to preview"
                     } else {
                         "Wait for the active run or service operation to finish"
                     },
@@ -1023,6 +1096,30 @@ impl SequencerPanel {
                     }
                 });
 
+                let f5450_live_blocked = !matches!(
+                    app.config.calibrator_endpoint,
+                    pandora_transport::EndpointConfig::Simulated { .. }
+                ) && !pandora_core::CalibratorFamily::Fluke5450A
+                    .oem_calibration_validated();
+                if f5450_live_blocked {
+                    ui.add_space(4.0);
+                    egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(220, 38, 38, 38))
+                        .stroke(egui::Stroke::new(1.0_f32, pal.bad))
+                        .corner_radius(egui::CornerRadius::same(4))
+                        .inner_margin(egui::Margin::same(6))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(
+                                    "DRY-RUN PREVIEW / SIMULATOR ONLY — Fluke 5450A 2-Wire Enhancement, SPCAL EAROM, and PERSONALITY writes are blocked on live hardware pending OEM manual validation. Switch endpoint to Simulator to preview.",
+                                )
+                                .size(11.4)
+                                .strong()
+                                .color(pal.bad),
+                            );
+                        });
+                }
+
                 ui.separator();
                 ui.label(
                     RichText::new("Volatile 2-Wire Enhancement (24 h, requires rear-panel CALIBRATION switch DISABLED):")
@@ -1035,7 +1132,13 @@ impl SequencerPanel {
                         egui::TextEdit::singleline(&mut app.fluke5450a_2w_short_input)
                             .desired_width(90.0),
                     );
-                    if ui.small_button("Run 2-Wire Enhancement").clicked() {
+                    if ui
+                        .add_enabled(
+                            !f5450_live_blocked,
+                            egui::Button::new("Run 2-Wire Enhancement").small(),
+                        )
+                        .clicked()
+                    {
                         if let Ok(short_r) = app.fluke5450a_2w_short_input.trim().parse::<f64>() {
                             app.sync_config_from_forms();
                             let _ = app.channels.cmd_tx.send(
@@ -1088,7 +1191,7 @@ impl SequencerPanel {
                     ui.checkbox(&mut app.fluke5450a_spcal_armed, "Arm EAROM Write");
                     if ui
                         .add_enabled(
-                            app.fluke5450a_spcal_armed,
+                            app.fluke5450a_spcal_armed && !f5450_live_blocked,
                             egui::Button::new("Write SPCAL EAROM").small(),
                         )
                         .clicked()
@@ -1118,7 +1221,13 @@ impl SequencerPanel {
                         egui::TextEdit::singleline(&mut app.fluke5450a_personality_input)
                             .desired_width(90.0),
                     );
-                    if ui.small_button("Set PERSONALITY").clicked() {
+                    if ui
+                        .add_enabled(
+                            !f5450_live_blocked,
+                            egui::Button::new("Set PERSONALITY").small(),
+                        )
+                        .clicked()
+                    {
                         app.sync_config_from_forms();
                         let _ = app.channels.cmd_tx.send(EngineCommand::Fluke5450aSetPersonality {
                             config: Box::new(app.config.clone()),

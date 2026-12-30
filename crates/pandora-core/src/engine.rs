@@ -3128,6 +3128,19 @@ impl EngineWorker {
                     self.emit_phase(None, &format!("ABORTED due to {reason}"), 0.0, false);
                     return;
                 }
+                if let Some(reason) = config.live_adjustment_block_reason(&phases) {
+                    self.emit_error("Dry-Run Preview Only (OEM Validation Gate)", reason.clone());
+                    let _ = self.ev_tx.send(EngineEvent::CampaignAborted {
+                        reason: reason.clone(),
+                        auto_bundle_path: None,
+                    });
+                    let _ = self.ev_tx.send(EngineEvent::CampaignFinished {
+                        aborted: true,
+                        summary: format!("Campaign blocked: {reason}"),
+                    });
+                    self.emit_phase(None, &format!("BLOCKED: {reason}"), 0.0, false);
+                    return;
+                }
                 self.log_user_tags(&config);
                 self.last_calibrator_ep = Some(config.calibrator_endpoint.clone());
                 if let Ok(mut g) = self.active_calibrator_ep.lock() {
@@ -5086,6 +5099,12 @@ impl EngineWorker {
                 )));
             }
             let is_meter_sim = matches!(config.meter_endpoint, EndpointConfig::Simulated { .. });
+            if !is_meter_sim && !config.primary_dmm.oem_calibration_validated() {
+                return Err(CampaignAbort::Error(format!(
+                    "Dry-Run Preview / Simulator Only: {} calibration/adjustment procedure is awaiting OEM manual validation and is blocked on live hardware.",
+                    config.primary_dmm.label()
+                )));
+            }
             match config.primary_dmm {
                 crate::PrimaryReferenceDmm::Hp3458A => {
                     let mut meter = Hp3458ADriver::new(
@@ -8249,16 +8268,26 @@ impl EngineWorker {
                 };
                 let custom_protocol_mode =
                     config.point_profile == VerificationPointProfile::CustomTable;
-                if custom_protocol_mode {
-                    // Test Points Editor GATE rows own operator wiring prompts; still verify
-                    // 3458A Front/Rear terminal switch when wiring group changes.
-                    let eff_req = if req_group.is_selectable_dmm_harness_group() {
-                        req_group.for_harness_mode(self.active_campaign_harness)
-                    } else {
-                        req_group
-                    };
-                    if self.active_wiring != Some(req_group) && self.active_wiring != Some(eff_req)
-                    {
+                let eff_req = if req_group.is_selectable_dmm_harness_group() {
+                    req_group.for_harness_mode(self.active_campaign_harness)
+                } else {
+                    req_group
+                };
+                let wiring_changed =
+                    self.active_wiring != Some(req_group) && self.active_wiring != Some(eff_req);
+                let involves_hazardous_lead_change = matches!(
+                    req_group,
+                    WiringGroup::DmmCurrentLeads { .. }
+                        | WiringGroup::DmmVoltageLeads
+                        | WiringGroup::DmmHighVoltage2WireLeads
+                        | WiringGroup::Extended752ADivider { .. }
+                ) || matches!(
+                    self.active_wiring,
+                    Some(WiringGroup::DmmCurrentLeads { .. })
+                );
+                if custom_protocol_mode && !involves_hazardous_lead_change {
+                    // Non-hazardous transitions in CustomTable still verify Front/Rear terminal switch.
+                    if wiring_changed {
                         if let Some(m) = meter.as_mut() {
                             let dmm_lbl = m.kind().label();
                             if let Some(is_front) = m.query_terminals_front().map_err(|e| {
@@ -10875,6 +10904,16 @@ impl EngineWorker {
         config: &RunConfiguration,
         dmm_short_ohms: f64,
     ) {
+        if !matches!(config.calibrator_endpoint, EndpointConfig::Simulated { .. })
+            && !crate::CalibratorFamily::Fluke5450A.oem_calibration_validated()
+        {
+            let msg = "Dry-Run Preview / Simulator Only: Fluke 5450A 2-Wire Enhancement is awaiting OEM manual validation and is blocked on live hardware. Switch endpoint to Simulator to preview.".to_string();
+            self.emit_error("Fluke 5450A 2-Wire Enhancement (Dry-Run Only)", msg.clone());
+            let _ = self
+                .ev_tx
+                .send(EngineEvent::Fluke5450aTwoWireEnhancementDone(Err(msg)));
+            return;
+        }
         let tmo = config.io_timeout();
         let tgt = config.calibrator_endpoint.format_bus_target("5450A", false);
         let res = match self.hub.open_session_with_timeout(
@@ -10924,6 +10963,16 @@ impl EngineWorker {
         actual_ohms: f64,
         two_wire: bool,
     ) {
+        if !matches!(config.calibrator_endpoint, EndpointConfig::Simulated { .. })
+            && !crate::CalibratorFamily::Fluke5450A.oem_calibration_validated()
+        {
+            let msg = "Dry-Run Preview / Simulator Only: Fluke 5450A SPCAL EAROM Adjustment is awaiting OEM manual validation and is blocked on live hardware. Switch endpoint to Simulator to preview.".to_string();
+            self.emit_error("Fluke 5450A SPCAL EAROM Adjust (Dry-Run Only)", msg.clone());
+            let _ = self
+                .ev_tx
+                .send(EngineEvent::Fluke5450aSpcalAdjustDone(Err(msg)));
+            return;
+        }
         let tmo = config.io_timeout();
         let tgt = config.calibrator_endpoint.format_bus_target("5450A", false);
         let res = match self.hub.open_session_with_timeout(
@@ -10970,6 +11019,13 @@ impl EngineWorker {
     }
 
     fn handle_fluke5450a_set_personality(&mut self, config: &RunConfiguration, text: &str) {
+        if !matches!(config.calibrator_endpoint, EndpointConfig::Simulated { .. })
+            && !crate::CalibratorFamily::Fluke5450A.oem_calibration_validated()
+        {
+            let msg = "Dry-Run Preview / Simulator Only: Fluke 5450A PERSONALITY EAROM write is awaiting OEM manual validation and is blocked on live hardware. Switch endpoint to Simulator to preview.".to_string();
+            self.emit_error("Fluke 5450A PERSONALITY (Dry-Run Only)", msg);
+            return;
+        }
         let tmo = config.io_timeout();
         let tgt = config.calibrator_endpoint.format_bus_target("5450A", false);
         match self.hub.open_session_with_timeout(
@@ -15801,6 +15857,36 @@ impl EngineWorker {
             .hub
             .open_session_with_timeout(&cal_tgt, config.calibrator_endpoint.clone(), cal_gate, tmo)
             .map_err(|e| CampaignAbort::Error(format!("Datron connect failed: {e}")))?;
+        if !needs_unlock && needs_3458a {
+            let has_ext_shunt = config.external_shunt_ohms.is_some()
+                || (config.operation_mode == crate::OperationMode::ExtendedCalibration
+                    && config.extended_standards.use_fixed_current_shunts);
+            let max_i = if has_ext_shunt {
+                None
+            } else {
+                Some(config.primary_dmm.max_direct_current_amps())
+            };
+            let max_acv = if needs_5790a {
+                None
+            } else {
+                let v = config.primary_dmm.max_direct_acv_rms();
+                (v > 0.0).then_some(v)
+            };
+            let max_vhz = if needs_5790a {
+                None
+            } else {
+                let vh = config.primary_dmm.max_direct_acv_volt_hz();
+                (vh > 0.0).then_some(vh)
+            };
+            cal_sess.set_protection_envelope(Some(pandora_transport::ProtectionEnvelope {
+                max_dc_volts: Some(1005.0),
+                max_ac_volts_rms: max_acv,
+                max_ac_volt_hz: max_vhz,
+                max_dc_amps: max_i,
+                max_ac_amps_rms: max_i,
+                label: config.primary_dmm.label().to_string(),
+            }));
+        }
         let mut meter_5790a = if needs_5790a {
             let drv5790 = self
                 .open_and_init_5790a(
@@ -16943,6 +17029,20 @@ impl EngineWorker {
                 if skipped_lead.is_some_and(|l| l != pt.lead_setup) {
                     skipped_lead = None;
                 }
+                let active_shunt_ohms = if matches!(
+                    pt.cal_function,
+                    CalFunction::DcCurrent | CalFunction::AcCurrent
+                ) && pt.nominal_value.abs()
+                    > config.primary_dmm.max_direct_current_amps()
+                {
+                    config.external_shunt_ohms.or_else(|| {
+                        (config.operation_mode == crate::OperationMode::ExtendedCalibration
+                            && config.extended_standards.use_fixed_current_shunts)
+                            .then_some(config.extended_standards.high_current_shunt_ohms)
+                    })
+                } else {
+                    None
+                };
                 let grp = match pt.lead_setup {
                     DatronLeadSetup::Rs1KelvinSense => {
                         if pt.cal_function == CalFunction::Resistance4W && pt.remote_sense {
@@ -16953,7 +17053,7 @@ impl EngineWorker {
                     }
                     DatronLeadSetup::Rs2HighVoltage => WiringGroup::DmmHighVoltage2WireLeads,
                     DatronLeadSetup::Rs3CurrentTerminals => WiringGroup::DmmCurrentLeads {
-                        external_shunt_ohms: None,
+                        external_shunt_ohms: active_shunt_ohms,
                     },
                 };
                 if let Some(ref gate_msg) = row_ovr.gate_before {
@@ -16994,9 +17094,11 @@ impl EngineWorker {
                         }
                     }
                 }
-                let custom_protocol_mode =
-                    config.point_profile == VerificationPointProfile::CustomTable;
-                if !custom_protocol_mode && active_lead != Some((pt.lead_setup, grp)) {
+                // Always force STBY and require an explicit operator wiring-change gate whenever
+                // transitioning between lead setups / terminal groups (including DCV/ACV <-> DCI/ACI
+                // and direct current <-> external shunt > max_direct_current_amps()), even in CustomTable
+                // mode if no explicit GATE row already confirmed this wiring group.
+                if active_lead != Some((pt.lead_setup, grp)) {
                     let standby_confirmed = datron.standby().is_ok();
                     if standby_confirmed {
                         let _ =
@@ -26471,21 +26573,9 @@ mod tests {
         assert_eq!(results.len(), 2, "Expected both 1.9 A DCI and ACI points");
         for pt in &results {
             assert!(
-                pt.skipped_reason.is_none(),
-                "1.9 A {} point should not be skipped on Datron 1281: {:?}",
+                pt.skipped_reason.is_some(),
+                "1.9 A {} point without external shunt must be skipped on Datron 1281 to protect F1.6A H fuse F2",
                 pt.function,
-                pt.skipped_reason
-            );
-            assert!(
-                (pt.pre_stats.mean - 1.9).abs() < 0.01,
-                "Expected ~1.9 A reading for {}, got {}",
-                pt.function,
-                pt.pre_stats.mean
-            );
-            assert!(
-                pt.ref_uncert_ppm.is_some(),
-                "Expected Datron 1281 uncertainty for 1.9 A {}",
-                pt.function
             );
         }
     }

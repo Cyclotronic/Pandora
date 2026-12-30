@@ -4,6 +4,19 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.36] - 2026-12-30
+
+### Security / Hardware Safety
+- **OEM Validation Gate (`CalibrationValidationStatus::DryRunOnly`) for Unvalidated Calibration/Adjustment Procedures (`pandora-core`, `pandora-gui`)**:
+  - Added `CalibrationValidationStatus` (`OemValidated` vs `DryRunOnly`) on `PrimaryReferenceDmm` and `CalibratorFamily`, enforced in `RunConfiguration::live_adjustment_block_reason()`, `EngineWorker::StartCampaign`, standalone DMM adjustment dispatch, Fluke 5450A adjustment handlers (2-Wire Enhancement, SPCAL EAROM, PERSONALITY), and the Adjustments UI (`SequencerPanel`).
+  - Fluke 5700A/5720A/5730A, Datron 4708/4808, and HP 3458A remain enabled for live hardware execution; all other DMM and resistance-calibrator adjustment procedures are restricted to Dry-Run Preview / Simulator Only with an explicit operator banner until OEM manual validation is completed.
+- **Datron 1281 Fuse & Current Protection Hardening + Transport-Level `ProtectionEnvelope` on Datron R2D2 Commands (`pandora-transport`, `pandora-core`)**:
+  - Lowered `PrimaryReferenceDmm::Datron1281::max_direct_current_amps()` from `1.99 A` to `1.05 A` to protect the Datron 1281 rear-panel `F1.6A H` fast-acting current fuse F2 (points above `1.05 A`, such as `1.9 A` DC/AC, now require an external current shunt).
+  - Added `ProtectionEnvelope`, `check_gate_with_envelope()`, `check_datron_r2d2_stateful_with_envelope()`, and `GpibSession::set_protection_envelope()` in `pandora-transport` and attached the active downstream DMM envelope to Datron verification sessions in `EngineWorker`, enforcing DCV, ACV, V·Hz, DCI, and ACI limits on both Fluke `OUT` and single-/multi-write Datron R2D2 commands.
+- **Mandatory Lead-Change & Function-Transition Wiring Gates (`pandora-core`)**:
+  - Updated Datron `Rs3CurrentTerminals` wiring group to carry `external_shunt_ohms` so transitions between direct current (`<= 1.05 A`) and external-shunt current (`> 1.05 A`) always force `STBY` and an operator `WiringChange` gate.
+  - Removed `CustomTable` bypass of `STBY` + `OperatorGate::WiringChange` across hazardous terminal transitions (`DCV`/`ACV` <-> `DCI`/`ACI` and direct <-> shunt current) in both Fluke 57xx and Datron 4708/4808 verification loops.
+
 ## [0.7.35] - 2026-12-29
 
 ### Changed
