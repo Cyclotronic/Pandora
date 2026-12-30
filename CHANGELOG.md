@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.156] - 2026-12-30
+
+### Fixed
+- **Fluke 5700A / 5720A / 5730A Printed Specification Conformance & Default Test Point Lookup (`pandora-core`)**:
+  - Added the printed DC Current self-heating Note 1 adder to `lookup_fluke57xx_spec_full` (`±200 × I² ppm` for `|I| > 100 mA` on the `220 mA` range; `±10 × I² ppm` for `|I| > 1 A` on the `2.2 A` range), matching *Fluke 5700A/5720A Series II Extended Specifications* (PN 1268275 Rev. G, pp. 17–18, Note 1) and *Fluke 5730A Service Manual* (p. 18, Note 1).
+  - Updated AC Voltage and AC Current frequency-band boundary resolution (`20 Hz`, `40 Hz`, `1 kHz`, `20 kHz`, `50 kHz`, `100 kHz`, `300 kHz`, `500 kHz`) in `lookup_fluke57xx_spec_full` to select the tighter (minimum total uncertainty) adjacent band within the smallest covering range, matching Fluke Service Manual verification tables and eliminating looser-than-specification lookups at `20 Hz` and `40 Hz`.
+  - Added `fluke_model_uut_spec_ppm_for_point` (`manual_specs.rs`) and wired `range_lock_from` and `use_5725a` into all default verification profiles (`ServiceManual`, `Dmm3458AAligned`, `Fluke5790AAcv`, and `Custom`) across `resolved_plan.rs` and `engine.rs`, so range-locked points (`1 V` on `DC11V`, `10 V` on `DC22V`) and `Dmm3458AAligned` points always evaluate against the active calibrator model's documented specification table and locked range.
+  - Added unit test `fluke57xx_specs::tests::fluke_dci_self_heating_i2_adder_and_frequency_boundary_and_range_lock`.
+
 ## [0.6.155] - 2026-12-30
 
 ### Changed

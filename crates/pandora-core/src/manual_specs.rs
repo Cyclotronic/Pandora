@@ -764,6 +764,30 @@ pub fn fluke_model_uut_spec_ppm_with_confidence(
     .map(|r| r.total_ppm)
 }
 
+/// Offline model-specific Fluke 57xx specification lookup for a verification test point,
+/// honoring optional `5725A` booster routing and `range_lock_from` range locking (`95%` confidence default).
+pub fn fluke_model_uut_spec_ppm_for_point(
+    family: crate::protocol::CalibratorFamily,
+    func: &str,
+    nominal: f64,
+    freq_hz: f64,
+    interval: CalInterval,
+    use_5725a: bool,
+    range_lock_from: Option<f64>,
+) -> Option<f64> {
+    crate::fluke57xx_specs::lookup_fluke57xx_spec_full(
+        family,
+        func,
+        nominal,
+        freq_hz,
+        interval,
+        crate::fluke57xx_specs::SpecConfidence::Conf95,
+        use_5725a,
+        range_lock_from,
+    )
+    .map(|r| r.total_ppm)
+}
+
 #[allow(clippy::too_many_arguments)]
 const fn ohm_row(
     nominal: f64,

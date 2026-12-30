@@ -5909,12 +5909,14 @@ impl EngineWorker {
                                 dyn_rows.push(make_zero_row(*zp));
                             }
                         }
-                        let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                        let fallback = manual_specs::fluke_model_uut_spec_ppm_for_point(
                             config.calibrator_family,
                             fc,
                             r.nominal,
                             r.freq_hz,
                             config.ref_spec_interval,
+                            has_5725a,
+                            r.range_lock_from,
                         )
                         .unwrap_or_else(|| r.effective_spec_90d_ppm())
                         .max(1e-6);
@@ -5950,12 +5952,26 @@ impl EngineWorker {
                 for f in &config.enabled_functions {
                     let fc = f.trim().to_ascii_uppercase();
                     for ap in manual_specs::dmm_3458a_aligned_verify_points_for_function(&fc) {
-                        let spec_fb = match config.ref_spec_interval {
+                        let fallback_aligned = match config.ref_spec_interval {
                             manual_specs::CalInterval::Hours24
                             | manual_specs::CalInterval::Days90 => ap.spec_90d_ppm,
                             manual_specs::CalInterval::Days180
                             | manual_specs::CalInterval::Year1
                             | manual_specs::CalInterval::Years2 => ap.spec_1y_ppm,
+                        };
+                        let spec_fb = if ap.nominal.abs() > 1e-15 {
+                            manual_specs::fluke_model_uut_spec_ppm_for_point(
+                                config.calibrator_family,
+                                ap.function,
+                                ap.nominal,
+                                ap.freq_hz,
+                                config.ref_spec_interval,
+                                has_5725a,
+                                ap.range_lock_from,
+                            )
+                            .unwrap_or(fallback_aligned)
+                        } else {
+                            fallback_aligned
                         };
                         dyn_rows.push(DynVerifyRow {
                             func_code: ap.function.to_string(),
@@ -6005,12 +6021,14 @@ impl EngineWorker {
                         has_5725a,
                         use_inp1,
                     ) {
-                        let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                        let fallback = manual_specs::fluke_model_uut_spec_ppm_for_point(
                             config.calibrator_family,
                             "ACV",
                             cp.value,
                             cp.freq_hz,
                             config.ref_spec_interval,
+                            has_5725a,
+                            cp.range_lock_from,
                         )
                         .unwrap_or(100.0);
                         dyn_rows.push(DynVerifyRow {
@@ -6041,12 +6059,14 @@ impl EngineWorker {
                 }
                 if include_aci {
                     for cp in fluke_5790a_granular_aci_points(false) {
-                        let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                        let fallback = manual_specs::fluke_model_uut_spec_ppm_for_point(
                             config.calibrator_family,
                             "ACI",
                             cp.value,
                             cp.freq_hz,
                             config.ref_spec_interval,
+                            has_5725a,
+                            cp.range_lock_from,
                         )
                         .unwrap_or(150.0);
                         dyn_rows.push(DynVerifyRow {
@@ -6099,12 +6119,14 @@ impl EngineWorker {
                             .map(|z| z.spec_90d_ppm)
                             .unwrap_or(10.0)
                     } else {
-                        manual_specs::fluke_model_uut_spec_ppm(
+                        manual_specs::fluke_model_uut_spec_ppm_for_point(
                             config.calibrator_family,
                             &fc,
                             cp.value,
                             cp.freq_hz,
                             config.ref_spec_interval,
+                            has_5725a,
+                            cp.range_lock_from,
                         )
                         .unwrap_or(10.0)
                     };
@@ -6183,12 +6205,14 @@ impl EngineWorker {
                 for cp in
                     fluke_5790a_granular_acv_points(false, config.calibrator_family, has_5725a)
                 {
-                    let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                    let fallback = manual_specs::fluke_model_uut_spec_ppm_for_point(
                         config.calibrator_family,
                         "ACV",
                         cp.value,
                         cp.freq_hz,
                         config.ref_spec_interval,
+                        has_5725a,
+                        cp.range_lock_from,
                     )
                     .unwrap_or(100.0);
                     dyn_rows.push(DynVerifyRow {
@@ -6219,12 +6243,14 @@ impl EngineWorker {
             }
             if config.use_5790a_for_aci {
                 for cp in fluke_5790a_granular_aci_points(false) {
-                    let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                    let fallback = manual_specs::fluke_model_uut_spec_ppm_for_point(
                         config.calibrator_family,
                         "ACI",
                         cp.value,
                         cp.freq_hz,
                         config.ref_spec_interval,
+                        has_5725a,
+                        cp.range_lock_from,
                     )
                     .unwrap_or(100.0);
                     dyn_rows.push(DynVerifyRow {

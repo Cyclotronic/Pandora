@@ -501,6 +501,7 @@ fn resolve_fluke_verification_points(
 ) -> Vec<ResolvedTestPoint> {
     let mut out: Vec<ResolvedTestPoint> = Vec::new();
     let phase = CalibrationPhase::PerformanceVerification;
+    let has_5725a = config.current_post == crate::protocol::CurrentPostChoice::Boost5725A;
 
     match config.point_profile {
         VerificationPointProfile::ServiceManual => {
@@ -565,12 +566,14 @@ fn resolve_fluke_verification_points(
                             push_zero(&mut out, *zp);
                         }
                     }
-                    let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                    let fallback = manual_specs::fluke_model_uut_spec_ppm_for_point(
                         config.calibrator_family,
                         fc,
                         r.nominal,
                         r.freq_hz,
                         config.ref_spec_interval,
+                        has_5725a,
+                        r.range_lock_from,
                     )
                     .unwrap_or_else(|| r.effective_spec_90d_ppm())
                     .max(1e-6);
@@ -608,11 +611,25 @@ fn resolve_fluke_verification_points(
             for f in &config.enabled_functions {
                 let fc = f.trim().to_ascii_uppercase();
                 for ap in manual_specs::dmm_3458a_aligned_verify_points_for_function(&fc) {
-                    let spec_fb = match config.ref_spec_interval {
+                    let fallback_aligned = match config.ref_spec_interval {
                         CalInterval::Hours24 | CalInterval::Days90 => ap.spec_90d_ppm,
                         CalInterval::Days180 | CalInterval::Year1 | CalInterval::Years2 => {
                             ap.spec_1y_ppm
                         }
+                    };
+                    let spec_fb = if ap.nominal.abs() > 1e-15 {
+                        manual_specs::fluke_model_uut_spec_ppm_for_point(
+                            config.calibrator_family,
+                            ap.function,
+                            ap.nominal,
+                            ap.freq_hz,
+                            config.ref_spec_interval,
+                            has_5725a,
+                            ap.range_lock_from,
+                        )
+                        .unwrap_or(fallback_aligned)
+                    } else {
+                        fallback_aligned
                     };
                     let idx = start_index + out.len();
                     out.push(make_resolved_point(
@@ -659,14 +676,16 @@ fn resolve_fluke_verification_points(
                 .any(|f| f.trim().eq_ignore_ascii_case("ACI"));
             if include_acv {
                 for cp in
-                    fluke_5790a_alternate_acv_points(config.calibrator_family, false, use_inp1)
+                    fluke_5790a_alternate_acv_points(config.calibrator_family, has_5725a, use_inp1)
                 {
-                    let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                    let fallback = manual_specs::fluke_model_uut_spec_ppm_for_point(
                         config.calibrator_family,
                         "ACV",
                         cp.value,
                         cp.freq_hz,
                         config.ref_spec_interval,
+                        has_5725a,
+                        cp.range_lock_from,
                     )
                     .unwrap_or(100.0);
                     let idx = start_index + out.len();
@@ -699,12 +718,14 @@ fn resolve_fluke_verification_points(
             }
             if include_aci {
                 for cp in fluke_5790a_granular_aci_points(false) {
-                    let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                    let fallback = manual_specs::fluke_model_uut_spec_ppm_for_point(
                         config.calibrator_family,
                         "ACI",
                         cp.value,
                         cp.freq_hz,
                         config.ref_spec_interval,
+                        has_5725a,
+                        cp.range_lock_from,
                     )
                     .unwrap_or(150.0);
                     let idx = start_index + out.len();
@@ -764,12 +785,14 @@ fn resolve_fluke_verification_points(
                     )
                 } else {
                     Some(
-                        manual_specs::fluke_model_uut_spec_ppm(
+                        manual_specs::fluke_model_uut_spec_ppm_for_point(
                             config.calibrator_family,
                             &fc,
                             cp.value,
                             cp.freq_hz,
                             config.ref_spec_interval,
+                            has_5725a,
+                            cp.range_lock_from,
                         )
                         .unwrap_or(10.0),
                     )
@@ -812,14 +835,15 @@ fn resolve_fluke_verification_points(
         VerificationPointProfile::ServiceManual | VerificationPointProfile::Dmm3458AAligned
     ) {
         if config.use_5790a_for_acv {
-            let has_5725a = config.current_post == crate::protocol::CurrentPostChoice::Boost5725A;
             for cp in fluke_5790a_granular_acv_points(false, config.calibrator_family, has_5725a) {
-                let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                let fallback = manual_specs::fluke_model_uut_spec_ppm_for_point(
                     config.calibrator_family,
                     "ACV",
                     cp.value,
                     cp.freq_hz,
                     config.ref_spec_interval,
+                    has_5725a,
+                    cp.range_lock_from,
                 )
                 .unwrap_or(100.0);
                 let idx = start_index + out.len();
@@ -852,12 +876,14 @@ fn resolve_fluke_verification_points(
         }
         if config.use_5790a_for_aci {
             for cp in fluke_5790a_granular_aci_points(false) {
-                let fallback = manual_specs::fluke_model_uut_spec_ppm(
+                let fallback = manual_specs::fluke_model_uut_spec_ppm_for_point(
                     config.calibrator_family,
                     "ACI",
                     cp.value,
                     cp.freq_hz,
                     config.ref_spec_interval,
+                    has_5725a,
+                    cp.range_lock_from,
                 )
                 .unwrap_or(150.0);
                 let idx = start_index + out.len();

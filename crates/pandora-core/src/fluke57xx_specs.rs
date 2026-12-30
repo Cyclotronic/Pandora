@@ -7631,25 +7631,107 @@ pub fn lookup_fluke57xx_spec_with_booster(
     confidence: SpecConfidence,
     use_5725a: bool,
 ) -> Option<Fluke57xxSpecResult> {
+    lookup_fluke57xx_spec_full(
+        family, func, nominal_si, freq_hz, interval, confidence, use_5725a, None,
+    )
+}
+
+/// Evaluates the printed manufacturer specification for Fluke `5700A`, `5700A-EP`, `5720A`,
+/// or `5730A`, with full support for:
+/// - `use_5725a`: prefer Fluke `5725A` Amplifier rows when active.
+/// - `range_lock_from`: when `Some(lock_si)`, select the smallest range covering
+///   `max(|nominal_si|, |lock_si|)` while evaluating `ppm * |nominal_si| + floor_si` at `|nominal_si|`
+///   (e.g. `1 V` range-locked on the `11 V` range, or `10 V` range-locked on the `22 V` range).
+/// - Shared frequency-band boundaries (`20 Hz`, `40 Hz`, `1 kHz`, `20 kHz`, `50 kHz`, `100 kHz`,
+///   `300 kHz`, `500 kHz`): selects the tighter (minimum total uncertainty) adjacent band matching
+///   Fluke Service Manual performance verification tables.
+/// - DC Current self-heating Note 1 (`±200 * I² ppm` for `> 100 mA` on the `220 mA` range;
+///   `±10 * I² ppm` for `> 1 A` on the `2.2 A` range).
+#[allow(clippy::too_many_arguments)]
+pub fn lookup_fluke57xx_spec_full(
+    family: CalibratorFamily,
+    func: &str,
+    nominal_si: f64,
+    freq_hz: f64,
+    interval: CalInterval,
+    confidence: SpecConfidence,
+    use_5725a: bool,
+    range_lock_from: Option<f64>,
+) -> Option<Fluke57xxSpecResult> {
     if !nominal_si.is_finite() || !freq_hz.is_finite() {
         return None;
     }
     let tbl = select_table(family, func, confidence)?;
     let fc = func.trim().to_ascii_uppercase();
     let mag = nominal_si.abs();
+    let range_mag = match range_lock_from {
+        Some(v) if v.is_finite() => mag.max(v.abs()),
+        _ => mag,
+    };
 
     let is_ohm = matches!(fc.as_str(), "OHM" | "OHMF" | "RES4W" | "RES2W" | "OHM2W");
     let is_ac = matches!(fc.as_str(), "ACV" | "ACI");
 
-    let row = if is_ohm {
-        if mag < 0.5 {
+    let eval_row = |row: &Fluke57xxSpecRow| -> Fluke57xxSpecResult {
+        let ((mut gain_ppm, mut floor_si), is_relative_to_standards, is_extrapolated) =
+            match interval {
+                CalInterval::Hours24 => (row.rel_24h, true, false),
+                CalInterval::Days90 => (row.abs_90d, false, false),
+                CalInterval::Days180 => (row.abs_180d, false, false),
+                CalInterval::Year1 => (row.abs_1y, false, false),
+                CalInterval::Years2 => {
+                    let drift_g = (row.abs_1y.0 - row.abs_90d.0).max(0.0);
+                    let drift_f = (row.abs_1y.1 - row.abs_90d.1).max(0.0);
+                    (
+                        (row.abs_1y.0 + drift_g * 0.55, row.abs_1y.1 + drift_f * 0.55),
+                        false,
+                        true,
+                    )
+                }
+            };
+
+        if fc == "OHM2W" {
+            // 2-wire resistance (`EXTSENSE OFF`) adds the 50 mΩ internal lead/relay floor at terminals.
+            floor_si += 0.050;
+        } else if fc == "DCI" {
+            // Extended Specifications (5700A/5720A PN 1268275 Rev. G pp. 17-18, 5730A Service Manual p. 18) Note 1:
+            //   Add ±200 * I^2 ppm for > 100 mA on the 220 mA range
+            //   Add ±10 * I^2 ppm for > 1 A on the 2.2 A range
+            if (row.range_si - 0.22).abs() < 1e-6 && mag > 0.1 {
+                gain_ppm += 200.0 * mag * mag;
+            } else if (row.range_si - 2.2).abs() < 1e-6 && mag > 1.0 {
+                gain_ppm += 10.0 * mag * mag;
+            }
+        }
+
+        let total_abs_si = mag * (gain_ppm * 1.0e-6) + floor_si;
+        let total_ppm = if mag > 1.0e-15 {
+            (total_abs_si / mag) * 1.0e6
+        } else {
+            gain_ppm
+        };
+
+        Fluke57xxSpecResult {
+            range_si: row.range_si,
+            gain_ppm,
+            floor_si,
+            total_abs_si,
+            total_ppm,
+            confidence,
+            is_relative_to_standards,
+            is_extrapolated,
+        }
+    };
+
+    if is_ohm {
+        let row = if range_mag < 0.5 {
             tbl.iter().find(|r| r.range_si == 0.0)?
         } else {
-            // Select the smallest cardinal resistance range covering `mag` so points
+            // Select the smallest cardinal resistance range covering `range_mag` so points
             // between cardinal rows (e.g. 60% of 1.9 MOhm or 19 MOhm) use the covering
             // range's printed specification rather than snapping down to the lower row.
             tbl.iter()
-                .filter(|r| r.range_si > 0.0 && mag <= r.range_si * 1.000_01)
+                .filter(|r| r.range_si > 0.0 && range_mag <= r.range_si * 1.000_01)
                 .min_by(|a, b| {
                     a.range_si
                         .partial_cmp(&b.range_si)
@@ -7662,20 +7744,24 @@ pub fn lookup_fluke57xx_spec_with_booster(
                             .unwrap_or(std::cmp::Ordering::Equal)
                     })
                 })?
-        }
-    } else if is_ac {
+        };
+        return Some(eval_row(row));
+    }
+
+    if is_ac {
         // When `use_5725a` is true, prefer 5725A rows for points covered by the amplifier
         // (e.g., > 220 V ACV or > 2.2 A ACI on 1100 V / 11 A 5725A ranges), otherwise
-        // select the smallest non-5725A mainframe range covering `mag` (falling back to 5725A
-        // when `mag` or `freq_hz` exceeds mainframe coverage).
+        // select the smallest non-5725A mainframe range covering `range_mag` (falling back to 5725A
+        // when `range_mag` or `freq_hz` exceeds mainframe coverage).
         let prefer_booster = use_5725a
-            && ((fc == "ACV" && mag > 220.0 * 1.000_01) || (fc == "ACI" && mag > 2.2 * 1.000_01));
+            && ((fc == "ACV" && range_mag > 220.0 * 1.000_01)
+                || (fc == "ACI" && range_mag > 2.2 * 1.000_01));
         let filter_ac = |want_booster: bool| -> Vec<&Fluke57xxSpecRow> {
             let mut c: Vec<&Fluke57xxSpecRow> = tbl
                 .iter()
                 .filter(|r| {
                     r.is_5725a == want_booster
-                        && mag <= r.range_si * 1.000_01
+                        && range_mag <= r.range_si * 1.000_01
                         && freq_hz >= r.freq_min_hz * (1.0 - 1e-9)
                         && freq_hz <= r.freq_max_hz * (1.0 + 1e-9)
                 })
@@ -7691,60 +7777,34 @@ pub fn lookup_fluke57xx_spec_with_booster(
         if candidates.is_empty() {
             candidates = filter_ac(!prefer_booster);
         }
-        *candidates.first()?
-    } else {
-        // DCV / DCI: smallest mainframe range covering `mag`, falling back to 5725A (11 A DCI).
-        let prefer_booster = use_5725a && fc == "DCI" && mag > 2.2 * 1.000_01;
-        let find_dc = |want_booster: bool| {
-            tbl.iter()
-                .filter(|r| r.is_5725a == want_booster && mag <= r.range_si * 1.000_01)
-                .min_by(|a, b| {
-                    a.range_si
-                        .partial_cmp(&b.range_si)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-        };
-        find_dc(prefer_booster).or_else(|| find_dc(!prefer_booster))?
-    };
-
-    let ((gain_ppm, mut floor_si), is_relative_to_standards, is_extrapolated) = match interval {
-        CalInterval::Hours24 => (row.rel_24h, true, false),
-        CalInterval::Days90 => (row.abs_90d, false, false),
-        CalInterval::Days180 => (row.abs_180d, false, false),
-        CalInterval::Year1 => (row.abs_1y, false, false),
-        CalInterval::Years2 => {
-            let drift_g = (row.abs_1y.0 - row.abs_90d.0).max(0.0);
-            let drift_f = (row.abs_1y.1 - row.abs_90d.1).max(0.0);
-            (
-                (row.abs_1y.0 + drift_g * 0.55, row.abs_1y.1 + drift_f * 0.55),
-                false,
-                true,
-            )
-        }
-    };
-
-    if fc == "OHM2W" {
-        // 2-wire resistance (`EXTSENSE OFF`) adds the 50 mΩ internal lead/relay floor at terminals.
-        floor_si += 0.050;
+        let min_range = candidates.first()?.range_si;
+        // At shared frequency boundaries (e.g. 20 Hz, 40 Hz, 1 kHz, 20 kHz, 50 kHz, 100 kHz,
+        // 300 kHz, 500 kHz), select the tighter (minimum total uncertainty) adjacent band
+        // within the smallest covering range, matching Fluke Service Manual verification tables.
+        return candidates
+            .into_iter()
+            .filter(|r| (r.range_si - min_range).abs() <= min_range.abs() * 1e-9 + 1e-12)
+            .map(eval_row)
+            .min_by(|a, b| {
+                a.total_abs_si
+                    .partial_cmp(&b.total_abs_si)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
     }
 
-    let total_abs_si = mag * (gain_ppm * 1.0e-6) + floor_si;
-    let total_ppm = if mag > 1.0e-15 {
-        (total_abs_si / mag) * 1.0e6
-    } else {
-        gain_ppm
+    // DCV / DCI: smallest mainframe range covering `range_mag`, falling back to 5725A (11 A DCI).
+    let prefer_booster = use_5725a && fc == "DCI" && range_mag > 2.2 * 1.000_01;
+    let find_dc = |want_booster: bool| {
+        tbl.iter()
+            .filter(|r| r.is_5725a == want_booster && range_mag <= r.range_si * 1.000_01)
+            .min_by(|a, b| {
+                a.range_si
+                    .partial_cmp(&b.range_si)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
     };
-
-    Some(Fluke57xxSpecResult {
-        range_si: row.range_si,
-        gain_ppm,
-        floor_si,
-        total_abs_si,
-        total_ppm,
-        confidence,
-        is_relative_to_standards,
-        is_extrapolated,
-    })
+    let row = find_dc(prefer_booster).or_else(|| find_dc(!prefer_booster))?;
+    Some(eval_row(row))
 }
 
 #[cfg(test)]
@@ -7952,5 +8012,137 @@ mod tests {
         .unwrap();
         assert!((ohm_19m_60pct.range_si - 19.0e6).abs() < 1.0);
         assert!((ohm_19m_60pct.total_ppm - 39.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fluke_dci_self_heating_i2_adder_and_frequency_boundary_and_range_lock() {
+        // DCI Note 1: 5720A 200 mA (0.2 A) 90d 99%: 45 + 0.8 uA/0.2 A (4) + 200*(0.2)^2 (8) = 57.0 ppm
+        let dci_200ma_99 = lookup_fluke57xx_spec(
+            CalibratorFamily::Fluke5720A,
+            "DCI",
+            0.2,
+            0.0,
+            CalInterval::Days90,
+            SpecConfidence::Conf99,
+        )
+        .unwrap();
+        assert!((dci_200ma_99.total_ppm - 57.0).abs() < 1e-9);
+
+        // DCI Note 1: 5720A 2.0 A 90d 99%: 70 + 15 uA/2 A (7.5) + 10*(2.0)^2 (40) = 117.5 ppm
+        let dci_2a_99 = lookup_fluke57xx_spec(
+            CalibratorFamily::Fluke5720A,
+            "DCI",
+            2.0,
+            0.0,
+            CalInterval::Days90,
+            SpecConfidence::Conf99,
+        )
+        .unwrap();
+        assert!((dci_2a_99.total_ppm - 117.5).abs() < 1e-9);
+
+        // DCI Note 1: 5720A 200 mA 90d 95%: 40 + 0.7/0.2 (3.5) + 8 = 51.5 ppm
+        let dci_200ma_95 = lookup_fluke57xx_spec(
+            CalibratorFamily::Fluke5720A,
+            "DCI",
+            0.2,
+            0.0,
+            CalInterval::Days90,
+            SpecConfidence::Conf95,
+        )
+        .unwrap();
+        assert!((dci_200ma_95.total_ppm - 51.5).abs() < 1e-9);
+
+        // DCI at 100 mA (<= 100 mA threshold) must NOT add I^2 self-heating
+        let dci_100ma_95 = lookup_fluke57xx_spec(
+            CalibratorFamily::Fluke5720A,
+            "DCI",
+            0.1,
+            0.0,
+            CalInterval::Days90,
+            SpecConfidence::Conf95,
+        )
+        .unwrap();
+        assert!((dci_100ma_95.total_ppm - (40.0 + 0.7 / 0.1)).abs() < 1e-9);
+
+        // Frequency-band boundary: 5700A ACV 1y 200 V @ 20 Hz must select 20-40 Hz (tighter)
+        // rather than 10-20 Hz (540 ppm 95% / 650 ppm 99%).
+        // 99%: 180 ppm + 3 mV / 200 V (15 ppm) = 195 ppm.
+        let acv_5700_20hz_99 = lookup_fluke57xx_spec(
+            CalibratorFamily::Fluke5700A,
+            "ACV",
+            200.0,
+            20.0,
+            CalInterval::Year1,
+            SpecConfidence::Conf99,
+        )
+        .unwrap();
+        assert!((acv_5700_20hz_99.total_ppm - 195.0).abs() < 1e-9);
+
+        // 5720A ACV 90d 20 V @ 40 Hz must select 40-20 kHz (47 + 70uV/20V = 50.5 ppm @ 99%)
+        let acv_5720_40hz_99 = lookup_fluke57xx_spec(
+            CalibratorFamily::Fluke5720A,
+            "ACV",
+            20.0,
+            40.0,
+            CalInterval::Days90,
+            SpecConfidence::Conf99,
+        )
+        .unwrap();
+        assert!((acv_5720_40hz_99.total_ppm - 50.5).abs() < 1e-9);
+
+        // Range-locked DCV: 1.0 V locked on 11 V range (range_lock_from = Some(10.0))
+        // 5720A 90d 99%: 3.0 ppm + 3.0 uV / 1.0 V = 6.0 ppm (matches Table 3-18)
+        let dcv_1v_locked_99 = lookup_fluke57xx_spec_full(
+            CalibratorFamily::Fluke5720A,
+            "DCV",
+            1.0,
+            0.0,
+            CalInterval::Days90,
+            SpecConfidence::Conf99,
+            false,
+            Some(10.0),
+        )
+        .unwrap();
+        assert!((dcv_1v_locked_99.range_si - 11.0).abs() < 1e-9);
+        assert!((dcv_1v_locked_99.total_ppm - 6.0).abs() < 1e-9);
+
+        // Range-locked DCV: 10.0 V locked on 22 V range (range_lock_from = Some(20.0))
+        // 5720A 90d 99%: 3.0 ppm + 5.0 uV / 10.0 V = 3.5 ppm (matches Table 3-18)
+        let dcv_10v_locked_99 = lookup_fluke57xx_spec_full(
+            CalibratorFamily::Fluke5720A,
+            "DCV",
+            10.0,
+            0.0,
+            CalInterval::Days90,
+            SpecConfidence::Conf99,
+            false,
+            Some(20.0),
+        )
+        .unwrap();
+        assert!((dcv_10v_locked_99.range_si - 22.0).abs() < 1e-9);
+        assert!((dcv_10v_locked_99.total_ppm - 3.5).abs() < 1e-9);
+
+        // Negative polarity DCV must use magnitude (`abs`) and match positive polarity exactly
+        let dcv_pos10 = lookup_fluke57xx_spec(
+            CalibratorFamily::Fluke5720A,
+            "DCV",
+            10.0,
+            0.0,
+            CalInterval::Days90,
+            SpecConfidence::Conf95,
+        )
+        .unwrap();
+        let dcv_neg10 = lookup_fluke57xx_spec(
+            CalibratorFamily::Fluke5720A,
+            "DCV",
+            -10.0,
+            0.0,
+            CalInterval::Days90,
+            SpecConfidence::Conf95,
+        )
+        .unwrap();
+        assert!((dcv_pos10.range_si - 11.0).abs() < 1e-9);
+        assert!((dcv_neg10.range_si - 11.0).abs() < 1e-9);
+        assert!((dcv_pos10.total_ppm - dcv_neg10.total_ppm).abs() < 1e-12);
     }
 }
