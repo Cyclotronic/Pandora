@@ -484,14 +484,15 @@ pub fn validate_instrument_endpoint(
     let mut out = InstrumentValidationResult::base(kind, endpoint);
     let caps = kind.capabilities();
     let t = timeout.max(Duration::from_secs(2));
-    let target_name = if kind == InstrumentProbeKind::Hp3458A {
+    let base_label = if kind == InstrumentProbeKind::Hp3458A {
         "validate_3458a"
     } else {
         "validate_instrument"
     };
+    let target_name = endpoint.format_bus_target(base_label, false);
 
     let mut session = match hub.open_session_with_timeout(
-        target_name,
+        &target_name,
         endpoint.clone(),
         WriteGateMode::ReadOnly,
         t,

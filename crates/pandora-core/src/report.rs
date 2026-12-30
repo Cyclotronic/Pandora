@@ -2779,7 +2779,43 @@ pub fn write_calcheck_pdf_report(
 
     let mut cur_page = page1;
     let mut cur_layer = layer1;
-    let status_ok = summary.faults.is_empty();
+    let parsed_raw = pandora_instruments::parse_fluke_cal_report(&summary.raw_report);
+    let over_spec_count = summary
+        .shifts
+        .iter()
+        .enumerate()
+        .filter(|(i, s)| {
+            s.pct_of_spec
+                .or_else(|| parsed_raw.shifts.get(*i).and_then(|p| p.pct_of_spec))
+                .is_some_and(|p| p.abs() > 100.0)
+        })
+        .count();
+    let max_abs_pct_of_spec = summary
+        .shifts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            s.pct_of_spec
+                .or_else(|| parsed_raw.shifts.get(i).and_then(|p| p.pct_of_spec))
+                .map(f64::abs)
+        })
+        .fold(0.0_f64, f64::max);
+    let has_any_pct_of_spec = summary.shifts.iter().enumerate().any(|(i, s)| {
+        s.pct_of_spec
+            .or_else(|| parsed_raw.shifts.get(i).and_then(|p| p.pct_of_spec))
+            .is_some()
+    });
+    let spec_interval_txt = if parsed_raw.spec_interval.is_empty() {
+        "N/A".to_string()
+    } else {
+        parsed_raw.spec_interval.clone()
+    };
+    let confidence_txt = if parsed_raw.confidence.is_empty() {
+        "N/A".to_string()
+    } else {
+        parsed_raw.confidence.clone()
+    };
+    let status_ok = summary.faults.is_empty() && over_spec_count == 0;
 
     // 1. CalCheck Shifts & Metadata Pages
     for sp in 0..shift_pages {
@@ -2794,7 +2830,17 @@ pub fn write_calcheck_pdf_report(
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
         draw_pdf_text(&l, title, 11.8, 14.0, 193.5, &font_bold);
 
-        let (badge_col, badge_txt) = if status_ok {
+        let (badge_col, badge_txt) = if !summary.faults.is_empty() {
+            (
+                rgb(0.86, 0.18, 0.18),
+                format!("FAULTS: {}", summary.faults.len()),
+            )
+        } else if over_spec_count > 0 {
+            (
+                rgb(0.86, 0.18, 0.18),
+                format!("OVER SPEC: {over_spec_count}"),
+            )
+        } else if status_ok {
             (
                 rgb(0.13, 0.72, 0.36),
                 if summary.is_cal_report {
@@ -2804,17 +2850,14 @@ pub fn write_calcheck_pdf_report(
                 },
             )
         } else {
-            (
-                rgb(0.86, 0.18, 0.18),
-                format!("FAULTS: {}", summary.faults.len()),
-            )
+            (rgb(0.86, 0.18, 0.18), "CHECK REQUIRED".to_string())
         };
         draw_filled_rect(&l, 232.0, 190.5, 51.0, 9.0, badge_col);
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
         l.use_text(badge_txt, 8.2, Mm(235.0), Mm(193.8), &font_bold);
 
-        draw_filled_rect(&l, 10.0, 170.0, 277.0, 16.5, rgb(0.95, 0.96, 0.98));
-        draw_stroked_rect(&l, 10.0, 170.0, 277.0, 16.5, rgb(0.78, 0.81, 0.86), 0.5);
+        draw_filled_rect(&l, 10.0, 168.0, 277.0, 18.5, rgb(0.95, 0.96, 0.98));
+        draw_stroked_rect(&l, 10.0, 168.0, 277.0, 18.5, rgb(0.78, 0.81, 0.86), 0.5);
         l.set_fill_color(rgb(0.10, 0.12, 0.16));
         l.use_text(
             format!(
@@ -2823,7 +2866,7 @@ pub fn write_calcheck_pdf_report(
             ),
             8.3,
             Mm(13.0),
-            Mm(181.5),
+            Mm(182.0),
             &font_bold,
         );
         let cal_temp_txt = if summary.cal_temp_c.is_finite() {
@@ -2833,10 +2876,10 @@ pub fn write_calcheck_pdf_report(
         };
         l.use_text(
             format!(
-                "CAL_DATE? CAL: {}   |   CAL_DATE? ZERO: {}   |   CAL_DAYS? CAL: {} days   |   Internal CAL_TEMP? CAL: {}",
-                summary.cal_date, summary.zero_date, summary.cal_days, cal_temp_txt
+                "CAL_DATE? CAL: {}   |   CAL_DATE? ZERO: {}   |   CAL_DAYS? CAL: {} days   |   Internal CAL_TEMP? CAL: {}   |   Interval: {}   |   Confidence: {}",
+                summary.cal_date, summary.zero_date, summary.cal_days, cal_temp_txt, spec_interval_txt, confidence_txt
             ),
-            7.6,
+            7.4,
             Mm(13.0),
             Mm(176.8),
             &font,
@@ -2846,37 +2889,52 @@ pub fn write_calcheck_pdf_report(
             .iter()
             .map(|s| s.shift_ppm_or_val.abs())
             .fold(0.0_f64, f64::max);
+        let peak_shift_txt = if max_abs_shift >= 1_000.0 {
+            format!("{:.4} %", max_abs_shift / 10_000.0)
+        } else {
+            format!("{max_abs_shift:.3} ppm")
+        };
+        let max_pct_txt = if has_any_pct_of_spec {
+            format!("{max_abs_pct_of_spec:.2} %")
+        } else {
+            "N/A".to_string()
+        };
         l.use_text(
             format!(
-                "Parsed Shift Entries: {}   |   Peak |Shift|: {:.3}   |   Historical Records Loaded: {}   |   Queued Faults: {}",
+                "Parsed Entries: {}   |   Peak |Shift|: {}   |   Max |% of Spec|: {}   |   Over-Spec (>100%): {}   |   History Rows: {}   |   Faults: {}",
                 summary.shifts.len(),
-                max_abs_shift,
+                peak_shift_txt,
+                max_pct_txt,
+                over_spec_count,
                 history.len(),
                 summary.faults.len()
             ),
-            7.4,
+            7.3,
             Mm(13.0),
-            Mm(172.2),
+            Mm(171.2),
             &font_bold,
         );
 
-        draw_filled_rect(&l, 10.0, 162.0, 277.0, 6.2, rgb(0.16, 0.21, 0.28));
+        draw_filled_rect(&l, 10.0, 160.5, 277.0, 6.2, rgb(0.16, 0.21, 0.28));
         l.set_fill_color(rgb(1.0, 1.0, 1.0));
-        let columns = [5, 26, 22, 96];
-        const CALCHK_LEFT: &[bool] = &[true, true, false, true];
+        let columns = [5, 32, 22, 22, 20, 20, 18];
+        const CALCHK_LEFT: &[bool] = &[true, true, false, false, false, false, false];
         table_line_aligned(
             &l,
             &font_mono,
-            164.,
-            7.2,
+            162.5,
+            7.0,
             274.,
             &columns,
             CALCHK_LEFT,
             &[
                 "#",
                 "Constant / Range",
-                "Shift (ppm / %)",
-                "Raw Instrument Line",
+                "Zero / Ref",
+                "Abs. Shift",
+                "Rel. Shift",
+                "Spec Limit",
+                "% of Spec",
             ],
         );
 
@@ -2900,32 +2958,83 @@ pub fn write_calcheck_pdf_report(
             let start = sp * rows_per_page;
             let end = (start + rows_per_page).min(summary.shifts.len());
             for (r_off, entry) in summary.shifts[start..end].iter().enumerate() {
-                let row_y = 155.8 - (r_off as f32 * 6.2);
-                if r_off % 2 == 1 {
+                let abs_idx = start + r_off;
+                let row_y = 154.5 - (r_off as f32 * 6.2);
+                let parsed_row = parsed_raw.shifts.get(abs_idx);
+                let zero_txt = if !entry.zero_shift_text.is_empty() {
+                    entry.zero_shift_text.as_str()
+                } else {
+                    parsed_row
+                        .map(|p| p.zero_shift_text.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("—")
+                };
+                let abs_txt = if !entry.abs_shift_text.is_empty() {
+                    entry.abs_shift_text.as_str()
+                } else {
+                    parsed_row
+                        .map(|p| p.abs_shift_text.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("—")
+                };
+                let rel_fallback = if entry.shift_ppm_or_val.abs() >= 1_000.0 {
+                    format!("{:+.4} %", entry.shift_ppm_or_val / 10_000.0)
+                } else {
+                    format!("{:+.4} ppm", entry.shift_ppm_or_val)
+                };
+                let rel_txt = if !entry.shift_display.is_empty() {
+                    entry.shift_display.as_str()
+                } else {
+                    parsed_row
+                        .map(|p| p.shift_display.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(rel_fallback.as_str())
+                };
+                let spec_txt = if !entry.spec_text.is_empty() {
+                    entry.spec_text.as_str()
+                } else {
+                    parsed_row
+                        .map(|p| p.spec_text.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("—")
+                };
+                let pct_val = entry
+                    .pct_of_spec
+                    .or_else(|| parsed_row.and_then(|p| p.pct_of_spec));
+                let pct_txt = match pct_val {
+                    Some(p) => format!("{p:+.2} %"),
+                    None => "—".to_string(),
+                };
+                let is_over = pct_val.is_some_and(|p| p.abs() > 100.0);
+                if is_over {
+                    draw_filled_rect(&l, 10.0, row_y - 1.4, 277.0, 6.0, rgb(0.99, 0.93, 0.93));
+                } else if r_off % 2 == 1 {
                     draw_filled_rect(&l, 10.0, row_y - 1.4, 277.0, 6.0, rgb(0.96, 0.97, 0.99));
                 }
                 let name = pandora_instruments::units::human_calibrator_range_label(
                     &entry.constant_or_range,
                 );
-                l.set_fill_color(rgb(0.08, 0.10, 0.14));
-                let shift_formatted = if entry.shift_ppm_or_val.abs() >= 1_000.0 {
-                    format!("{:+.4} %", entry.shift_ppm_or_val / 10_000.0)
+                if is_over {
+                    l.set_fill_color(rgb(0.75, 0.12, 0.12));
                 } else {
-                    format!("{:+.4} ppm", entry.shift_ppm_or_val)
-                };
+                    l.set_fill_color(rgb(0.08, 0.10, 0.14));
+                }
                 table_line_aligned(
                     &l,
                     &font_mono,
                     row_y + 0.4,
-                    7.,
+                    6.9,
                     274.,
                     &columns,
                     CALCHK_LEFT,
                     &[
-                        &(start + r_off + 1).to_string(),
+                        &(abs_idx + 1).to_string(),
                         &name,
-                        &shift_formatted,
-                        &entry.raw_line,
+                        zero_txt,
+                        abs_txt,
+                        rel_txt,
+                        spec_txt,
+                        &pct_txt,
                     ],
                 );
             }
@@ -5238,11 +5347,13 @@ mod tests {
                     constant_or_range: "DC11V".to_string(),
                     shift_ppm_or_val: 0.35,
                     raw_line: "DC11V, +0.35".to_string(),
+                    ..Default::default()
                 },
                 CalCheckShiftEntry {
                     constant_or_range: "OHM10K".to_string(),
                     shift_ppm_or_val: -0.22,
                     raw_line: "OHM10K, -0.22".to_string(),
+                    ..Default::default()
                 },
             ],
             faults: Vec::new(),
@@ -5772,11 +5883,13 @@ mod tests {
                     constant_or_range: "DC11V".into(),
                     shift_ppm_or_val: 0.35,
                     raw_line: "DC11V, +0.35".into(),
+                    ..Default::default()
                 },
                 CalCheckShiftEntry {
                     constant_or_range: "OHM10K".into(),
                     shift_ppm_or_val: -0.22,
                     raw_line: "OHM10K, -0.22".into(),
+                    ..Default::default()
                 },
             ],
             faults: Vec::new(),

@@ -350,12 +350,13 @@ pub fn parse_5790a_cal_report(raw: &str) -> Fluke5790AParsedCalReport {
 }
 
 impl Fluke5790ADriver {
-    /// Runs the Fluke 5790A / 5790B internal self-test (`*TST?`) and drains `ERR?`.
-    /// Note: The Fluke 5790A does NOT support 5700A/5720A `DIAG ALL` / `DIAGFLT` commands;
-    /// `*TST?` executes the complete built-in 5790A self-test routine.
+    /// Runs the Fluke 5790A / 5790B internal self-test (`*TST?`) and, when `include_full_diag`
+    /// is true, executes the full analog/digital self-diagnostics (`DIAG ALL`) under
+    /// `DIAGFLT CONT` so all faults are captured into the error queue (`ERR?`) without halting
+    /// (Fluke 5790A Operators Manual pp. 6-26 to 6-27).
     pub fn run_self_test(
         &mut self,
-        _include_full_diag: bool,
+        include_full_diag: bool,
         cancel: &AtomicBool,
     ) -> Result<Fluke5790ASelfTestResult, Fluke5790AError> {
         let start = Instant::now();
@@ -385,15 +386,90 @@ impl Fluke5790ADriver {
             Fluke5790AError::Parse(format!("Unreadable *TST? reply ({tst_reply:?}): {e}"))
         })?;
 
-        let faults = self.drain_errors()?;
-        let passed = tst_code == 0 && faults.is_empty();
+        let mut all_faults = self.drain_errors()?;
+        let mut diag_ran = false;
+
+        if include_full_diag {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Fluke5790AError::Cancelled);
+            }
+            // Save prior DIAGFLT setting and arm DIAGFLT CONT so all diagnostic faults are
+            // logged to ERR? instead of halting/aborting on the first fault.
+            let saved_diagflt = self
+                .link
+                .query("DIAGFLT?", t)
+                .ok()
+                .map(|s| s.trim().trim_matches('"').trim().to_ascii_uppercase())
+                .filter(|s| matches!(s.as_str(), "HALT" | "ABORT" | "CONT"))
+                .unwrap_or_else(|| "ABORT".to_string());
+            self.link.write("DIAGFLT CONT", t)?;
+
+            let diag_max_secs: u64 = if is_sim { 15 } else { 1200 };
+            let poll_interval = if is_sim {
+                Duration::from_millis(10)
+            } else {
+                Duration::from_millis(1000)
+            };
+
+            let diag_res: Result<(), Fluke5790AError> = (|| {
+                self.link.write("*CLS", t)?;
+                self.link.write("*ESE 1", t)?;
+                self.link.write("DIAG ALL; *OPC", t)?;
+                let diag_start = Instant::now();
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        let _ = self.link.write("ABORT", t);
+                        let _ = self.link.clear();
+                        return Err(Fluke5790AError::Cancelled);
+                    }
+                    if diag_start.elapsed().as_secs() > diag_max_secs {
+                        let _ = self.link.write("ABORT", t);
+                        let _ = self.link.clear();
+                        return Err(Fluke5790AError::Transport(
+                            pandora_transport::TransportError::Timeout(Duration::from_secs(
+                                diag_max_secs,
+                            )),
+                        ));
+                    }
+                    if is_sim {
+                        // Simulated 5790A completes `DIAG ALL` synchronously.
+                        let _ = self.link.query("*OPC?", t)?;
+                        break;
+                    }
+                    let stb = self.link.read_stb()?;
+                    // Bit 5 (0x20): ESB -> *OPC latched ESR bit 0 via *ESE 1.
+                    if (stb & 0x20) != 0 {
+                        let _ = self.link.query("*ESR?", t);
+                        break;
+                    }
+                    // Bit 3 (0x08): EAV -> error available in ERR? queue; drain and continue.
+                    if (stb & 0x08) != 0 {
+                        if let Ok(mut step_faults) = self.drain_errors() {
+                            all_faults.append(&mut step_faults);
+                        }
+                    }
+                    std::thread::sleep(poll_interval);
+                }
+                Ok(())
+            })();
+
+            // Always restore prior DIAGFLT posture on every exit path.
+            let _ = self.link.write(&format!("DIAGFLT {saved_diagflt}"), t);
+            diag_res?;
+            diag_ran = true;
+            if let Ok(mut trailing) = self.drain_errors() {
+                all_faults.append(&mut trailing);
+            }
+        }
+
+        let passed = tst_code == 0 && all_faults.is_empty();
         Ok(Fluke5790ASelfTestResult {
             model,
             serial,
             tst_code,
-            diag_ran: false,
+            diag_ran,
             elapsed_secs: start.elapsed().as_secs_f64(),
-            faults,
+            faults: all_faults,
             passed,
         })
     }

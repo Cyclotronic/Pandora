@@ -184,6 +184,7 @@ pub struct ServiceFunctionsPanel {
     pub cal_history_rows: Vec<CalCheckHistoryRow>,
     pub cal_history_csv_path: Option<PathBuf>,
     pub plot_pct_of_spec: bool,
+    pub show_tolerance_gauges: bool,
     pub last_self_test: Option<(i32, Vec<(u16, String)>)>,
     pub fault_queue_log: Vec<(String, u16, String)>,
     pub constant_filter: String,
@@ -207,6 +208,7 @@ impl Default for ServiceFunctionsPanel {
             cal_history_rows: Vec::new(),
             cal_history_csv_path: None,
             plot_pct_of_spec: false,
+            show_tolerance_gauges: false,
             last_self_test: None,
             fault_queue_log: Vec::new(),
             constant_filter: String::new(),
@@ -432,6 +434,177 @@ impl ServiceFunctionsPanel {
                 }
             }
         }
+    }
+
+    /// Renders horizontal tolerance gauge bars relative to ±100% specification limit
+    /// (`-100%` .. `0%` .. `+100%`, clamped visually at ±125% with over-spec indicator).
+    fn render_tolerance_gauges_list(
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        items: &[(String, f64, String, String)],
+    ) {
+        if items.is_empty() {
+            ui.label(
+                RichText::new("No specification-referenced points in this group.")
+                    .size(11.8)
+                    .color(pal.text_muted),
+            );
+            return;
+        }
+        let avail_w = ui.available_width().max(320.0);
+        let lbl_w = 148.0_f32;
+        let readout_w = 210.0_f32;
+        let bar_w = (avail_w - lbl_w - readout_w - 28.0).max(120.0);
+        let row_h = 20.0_f32;
+        let rail_span = 125.0_f64;
+
+        Frame::NONE
+            .fill(pal.card_alt_bg)
+            .stroke(Stroke::new(1.0_f32, pal.border))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.set_width((avail_w - 18.0).max(280.0));
+                // Scale header
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [lbl_w, 16.0],
+                        egui::Label::new(
+                            RichText::new("Range / Point")
+                                .size(11.0)
+                                .strong()
+                                .color(pal.text_secondary),
+                        ),
+                    );
+                    let (hdr_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(bar_w, 16.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    let map_x = |pct: f64| -> f32 {
+                        let t = ((pct + rail_span) / (2.0 * rail_span)).clamp(0.0, 1.0) as f32;
+                        hdr_rect.left() + t * hdr_rect.width()
+                    };
+                    for &(tick, txt) in &[(-100.0, "-100%"), (0.0, "0%"), (100.0, "+100%")] {
+                        p.text(
+                            egui::pos2(map_x(tick), hdr_rect.center().y),
+                            egui::Align2::CENTER_CENTER,
+                            txt,
+                            egui::FontId::monospace(10.0),
+                            if tick == 0.0 {
+                                pal.text_secondary
+                            } else {
+                                pal.bad
+                            },
+                        );
+                    }
+                    ui.add_sized(
+                        [readout_w, 16.0],
+                        egui::Label::new(
+                            RichText::new("% Spec  |  Shift / Limit")
+                                .size(11.0)
+                                .strong()
+                                .color(pal.text_secondary),
+                        ),
+                    );
+                });
+                ui.separator();
+
+                let max_h = (items.len() as f32 * (row_h + 3.0) + 8.0).min(360.0);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .max_height(max_h)
+                    .show(ui, |ui| {
+                        for (label, pct, shift_disp, spec_disp) in items {
+                            let col = if pct.abs() >= 100.0 {
+                                pal.bad
+                            } else if pct.abs() >= 75.0 {
+                                pal.weak
+                            } else {
+                                pal.good
+                            };
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [lbl_w, row_h],
+                                    egui::Label::new(
+                                        RichText::new(label)
+                                            .monospace()
+                                            .size(11.4)
+                                            .color(pal.text_primary),
+                                    )
+                                    .truncate(),
+                                );
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(bar_w, row_h),
+                                    egui::Sense::hover(),
+                                );
+                                let p = ui.painter();
+                                let track = egui::Rect::from_min_max(
+                                    egui::pos2(rect.left(), rect.center().y - 5.5),
+                                    egui::pos2(rect.right(), rect.center().y + 5.5),
+                                );
+                                p.rect_filled(track, 3.0, pal.readout_bg);
+                                p.rect_stroke(
+                                    track,
+                                    3.0,
+                                    Stroke::new(0.8_f32, pal.border),
+                                    egui::StrokeKind::Inside,
+                                );
+                                let map_x = |v: f64| -> f32 {
+                                    let t = ((v + rail_span) / (2.0 * rail_span)).clamp(0.0, 1.0)
+                                        as f32;
+                                    track.left() + t * track.width()
+                                };
+                                // ±100% spec limit ticks
+                                for &lim in &[-100.0, 100.0] {
+                                    let lx = map_x(lim);
+                                    p.line_segment(
+                                        [
+                                            egui::pos2(lx, rect.top() + 2.0),
+                                            egui::pos2(lx, rect.bottom() - 2.0),
+                                        ],
+                                        Stroke::new(1.2_f32, pal.bad),
+                                    );
+                                }
+                                // 0% center line
+                                let x0 = map_x(0.0);
+                                p.line_segment(
+                                    [
+                                        egui::pos2(x0, rect.top() + 1.0),
+                                        egui::pos2(x0, rect.bottom() - 1.0),
+                                    ],
+                                    Stroke::new(1.0_f32, pal.border_strong),
+                                );
+                                // Gauge bar from 0% to pct
+                                let xv = map_x(*pct);
+                                let fill = egui::Rect::from_min_max(
+                                    egui::pos2(x0.min(xv), track.top() + 1.0),
+                                    egui::pos2(x0.max(xv), track.bottom() - 1.0),
+                                );
+                                p.rect_filled(fill, 2.0, col);
+                                // Readout text
+                                let detail = if !shift_disp.is_empty() && !spec_disp.is_empty() {
+                                    format!("{pct:+.1}%  ({shift_disp} / {spec_disp})")
+                                } else if !shift_disp.is_empty() {
+                                    format!("{pct:+.1}%  ({shift_disp})")
+                                } else {
+                                    format!("{pct:+.1}%")
+                                };
+                                ui.add_sized(
+                                    [readout_w, row_h],
+                                    egui::Label::new(
+                                        RichText::new(detail).monospace().size(11.0).color(
+                                            if pct.abs() >= 100.0 {
+                                                pal.bad
+                                            } else {
+                                                pal.text_primary
+                                            },
+                                        ),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        }
+                    });
+            });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -943,6 +1116,26 @@ impl ServiceFunctionsPanel {
                     });
                 }
 
+                let diag_btn = egui::Button::new(
+                    RichText::new(format!("{m5790_label} Full Diagnostics (DIAG)"))
+                        .size(12.6)
+                        .strong(),
+                )
+                .min_size(egui::vec2(220.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
+                if ui
+                    .add_enabled(!is_busy && has_5790_ep, diag_btn)
+                    .on_hover_text(
+                        "Runs *TST? plus full internal diagnostics (`DIAGFLT CONT` + `DIAG ALL`) on Fluke 5790A/5790B so all faults are captured in ERR? and logged without halting",
+                    )
+                    .on_disabled_hover_text("Enable and configure Fluke 5790A/5790B in 1. Bench Connection first")
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::Run5790ASelfTest {
+                        config: config.clone(),
+                        include_full_diag: true,
+                    });
+                }
+
                 for (kind, btn_lbl, tip) in [
                     (
                         pandora_instruments::Fluke5790ACalReportKind::Active,
@@ -999,10 +1192,16 @@ impl ServiceFunctionsPanel {
             if let Some(ref st) = self.last_5790_self_test {
                 ui.add_space(4.0);
                 let col = if st.passed { pal.good } else { pal.bad };
+                let mode_tag = if st.diag_ran {
+                    "Full Diagnostics (*TST? + DIAG ALL, DIAGFLT CONT)"
+                } else {
+                    "Self-Test (*TST?)"
+                };
                 ui.label(
                     RichText::new(format!(
-                        "{} Self-Test {}: *TST?={}, {} fault(s) ({:.1}s)",
+                        "{} {} {}: *TST?={}, {} fault(s) ({:.1}s)",
                         st.model,
+                        mode_tag,
                         if st.passed { "PASS" } else { "FAIL" },
                         st.tst_code,
                         st.faults.len(),
@@ -1012,6 +1211,14 @@ impl ServiceFunctionsPanel {
                     .strong()
                     .color(col),
                 );
+                for (code, msg) in &st.faults {
+                    ui.label(
+                        RichText::new(format!("  • Fault {code}: {msg}"))
+                            .monospace()
+                            .size(11.5)
+                            .color(pal.bad),
+                    );
+                }
             }
             if let Some(ref dz) = self.last_5790_dc_zero {
                 ui.add_space(2.0);
@@ -1172,6 +1379,150 @@ impl ServiceFunctionsPanel {
                         pal,
                     );
                 });
+
+                if !rpt.parsed.shifts.is_empty() {
+                    ui.add_space(6.0);
+                    egui::CollapsingHeader::new(
+                        RichText::new(format!(
+                            "{} Calibration Shift Charts ({} points)",
+                            rpt.model,
+                            rpt.parsed.shifts.len()
+                        ))
+                        .strong()
+                        .color(pal.table_chart_title),
+                    )
+                    .id_salt("svc_5790_cal_shifts_charts")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Chart Mode:").size(12.0).color(pal.text_secondary));
+                            ui.selectable_value(
+                                &mut self.show_tolerance_gauges,
+                                false,
+                                RichText::new("Histogram Bars").size(12.0),
+                            );
+                            ui.selectable_value(
+                                &mut self.show_tolerance_gauges,
+                                true,
+                                RichText::new("Tolerance Gauges (% of Spec)").size(12.0),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        let mut by_range: BTreeMap<String, Vec<&pandora_instruments::Fluke5790ACalShiftRow>> =
+                            BTreeMap::new();
+                        for row in &rpt.parsed.shifts {
+                            by_range.entry(row.range.clone()).or_default().push(row);
+                        }
+                        for (range_name, rows) in by_range {
+                            let max_pct = rows
+                                .iter()
+                                .filter_map(|r| r.pct_of_spec.map(f64::abs))
+                                .fold(0.0_f64, f64::max);
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(format!("{range_name} ({} pts)", rows.len()))
+                                        .size(13.0)
+                                        .strong()
+                                        .color(pal.table_chart_title),
+                                );
+                                draw_pill(
+                                    ui,
+                                    &format!("Max |% spec|: {max_pct:.1}%"),
+                                    if max_pct >= 100.0 {
+                                        pal.bad
+                                    } else if max_pct >= 75.0 {
+                                        pal.weak
+                                    } else {
+                                        pal.good
+                                    },
+                                    pal.card_alt_bg,
+                                );
+                            });
+                            if self.show_tolerance_gauges {
+                                let gauge_items: Vec<(String, f64, String, String)> = rows
+                                    .iter()
+                                    .filter_map(|r| {
+                                        let pct = r.pct_of_spec?;
+                                        Some((
+                                            r.frequency.clone(),
+                                            pct,
+                                            r.shift_display.clone(),
+                                            r.spec_display.clone(),
+                                        ))
+                                    })
+                                    .collect();
+                                Self::render_tolerance_gauges_list(ui, pal, &gauge_items);
+                            } else {
+                                let plot_id = format!("svc_5790_plot_{range_name}");
+                                let bar_labels: Vec<String> =
+                                    rows.iter().map(|r| r.frequency.clone()).collect();
+                                let bars: Vec<Bar> = rows
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, r)| {
+                                        let val = r.pct_of_spec.unwrap_or(0.0);
+                                        let col = if val.abs() >= 100.0 {
+                                            pal.bad
+                                        } else if val.abs() >= 75.0 {
+                                            pal.weak
+                                        } else {
+                                            pal.accent
+                                        };
+                                        Bar::new((i + 1) as f64, val)
+                                            .width(0.62)
+                                            .name(r.frequency.clone())
+                                            .fill(col)
+                                    })
+                                    .collect();
+                                let x_max = (bars.len().max(4) as f64) + 1.0;
+                                let y_lim = (max_pct.max(100.0) * 1.15).max(115.0);
+                                crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
+                                    egui_plot::Plot::new(&plot_id)
+                                        .height(160.0)
+                                        .include_x(0.0)
+                                        .include_x(x_max)
+                                        .include_y(-y_lim)
+                                        .include_y(y_lim)
+                                        .y_axis_label("Shift (% of Spec)")
+                                        .x_axis_formatter(move |mark, _| {
+                                            let idx = mark.value.round() as isize - 1;
+                                            if (mark.value - mark.value.round()).abs() < 0.05
+                                                && idx >= 0
+                                                && (idx as usize) < bar_labels.len()
+                                            {
+                                                bar_labels[idx as usize].clone()
+                                            } else {
+                                                String::new()
+                                            }
+                                        })
+                                        .show(ui, |plot_ui| {
+                                            plot_ui.hline(
+                                                HLine::new(0.0)
+                                                    .color(pal.border_strong)
+                                                    .style(LineStyle::Dashed { length: 5.0 }),
+                                            );
+                                            plot_ui.hline(
+                                                HLine::new(100.0)
+                                                    .color(pal.bad)
+                                                    .width(1.4_f32)
+                                                    .style(LineStyle::Dashed { length: 6.0 }),
+                                            );
+                                            plot_ui.hline(
+                                                HLine::new(-100.0)
+                                                    .color(pal.bad)
+                                                    .width(1.4_f32)
+                                                    .style(LineStyle::Dashed { length: 6.0 }),
+                                            );
+                                            plot_ui.bar_chart(
+                                                BarChart::new(bars).name(range_name.clone()),
+                                            );
+                                        });
+                                });
+                            }
+                        }
+                    });
+                }
             }
 
             let active_summary_for_pills = if self.active_report_kind.is_cal_report() {
@@ -1411,6 +1762,23 @@ impl ServiceFunctionsPanel {
                         true,
                         RichText::new("% of Spec").size(12.0),
                     );
+                    ui.separator();
+                    ui.label(RichText::new("Display:").size(12.0).color(pal.text_secondary));
+                    ui.selectable_value(
+                        &mut self.show_tolerance_gauges,
+                        false,
+                        RichText::new("Histogram Bars").size(12.0),
+                    );
+                    if ui
+                        .selectable_value(
+                            &mut self.show_tolerance_gauges,
+                            true,
+                            RichText::new("Tolerance Gauges").size(12.0),
+                        )
+                        .clicked()
+                    {
+                        self.plot_pct_of_spec = true;
+                    }
                 }
                 if let Some(p) = active_csv_path {
                     ui.monospace(p.display().to_string());
@@ -1632,6 +2000,33 @@ impl ServiceFunctionsPanel {
                         );
                     });
                     ui.add_space(2.0);
+
+                    if self.show_tolerance_gauges && self.plot_pct_of_spec {
+                        let gauge_items: Vec<(String, f64, String, String)> = bar_items
+                            .iter()
+                            .map(|(full_name, latest, _, _)| {
+                                let short_lbl = group.strip_prefix(full_name).to_string();
+                                let detail_row = active_parsed.and_then(|p| {
+                                    p.shifts.iter().find(|s| s.constant_or_range == *full_name)
+                                });
+                                let shift_disp = detail_row
+                                    .map(|r| {
+                                        if !r.shift_display.is_empty() {
+                                            r.shift_display.clone()
+                                        } else {
+                                            format!("{:+.2} ppm", r.shift_ppm)
+                                        }
+                                    })
+                                    .unwrap_or_default();
+                                let spec_disp = detail_row
+                                    .map(|r| r.spec_text.clone())
+                                    .unwrap_or_default();
+                                (short_lbl, *latest, shift_disp, spec_disp)
+                            })
+                            .collect();
+                        Self::render_tolerance_gauges_list(ui, pal, &gauge_items);
+                        continue;
+                    }
 
                     let chart_h = crate::theme::resizable_chart_height(
                         ui,
@@ -5013,11 +5408,13 @@ mod tests {
                     constant_or_range: "DCV 11 V (+FS)".into(),
                     shift_ppm_or_val: 0.10,
                     raw_line: "DCV 11 V (+FS)".into(),
+                    ..Default::default()
                 },
                 CalCheckShiftEntry {
                     constant_or_range: "OHM 10 kΩ".into(),
                     shift_ppm_or_val: -0.20,
                     raw_line: "OHM 10 kΩ".into(),
+                    ..Default::default()
                 },
             ],
             faults: Vec::new(),
@@ -5046,11 +5443,13 @@ mod tests {
                     constant_or_range: "DCV 220 mV (+FS)".into(),
                     shift_ppm_or_val: 9.04,
                     raw_line: "220 mV +FS".into(),
+                    ..Default::default()
                 },
                 CalCheckShiftEntry {
                     constant_or_range: "WBV 1.1 V (FS)".into(),
                     shift_ppm_or_val: 91.0,
                     raw_line: "1.1 V FS".into(),
+                    ..Default::default()
                 },
             ],
             faults: Vec::new(),

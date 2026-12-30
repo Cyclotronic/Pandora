@@ -562,56 +562,71 @@ impl BlockDiagramState {
             }
         }
 
-        // 6. Communications Transport Backend Interface blocks (deduplicated by backend key)
+        // 6. Communications Transport Backend Interface blocks (deduplicated by backend key so
+        // multiple instruments sharing one VXI-11 / Prologix / VISA bus form a single IEEE-488 tree).
         let endpoint_interface_meta =
-            |ep: &pandora_transport::EndpointConfig| -> (String, &'static str, String) {
+            |ep: &pandora_transport::EndpointConfig| -> (String, &'static str, String, String) {
                 match ep {
-                    pandora_transport::EndpointConfig::Vxi11Lan { host, .. } => (
+                    pandora_transport::EndpointConfig::Vxi11Lan { host, pad, .. } => (
                         format!("VXI11_{}", host.replace(['.', ':'], "_")),
                         "interface_vxi11",
                         format!("VXI-11 Gateway ({host})"),
+                        format!("GPIB PAD {pad}"),
                     ),
-                    pandora_transport::EndpointConfig::PrologixEthernet { host, port, .. } => (
+                    pandora_transport::EndpointConfig::PrologixEthernet {
+                        host, port, pad, ..
+                    } => (
                         format!("PLX_LAN_{}_{}", host.replace(['.', ':'], "_"), port),
                         "interface_prologix_lan",
                         format!("Prologix LAN ({host}:{port})"),
+                        format!("GPIB PAD {pad}"),
                     ),
-                    pandora_transport::EndpointConfig::PrologixUsb { port_name, .. } => (
+                    pandora_transport::EndpointConfig::PrologixUsb { port_name, pad, .. } => (
                         format!("PLX_USB_{}", port_name.replace(['/', '\\', ':'], "_")),
                         "interface_prologix_usb",
                         format!("Prologix USB ({port_name})"),
+                        format!("GPIB PAD {pad}"),
                     ),
                     pandora_transport::EndpointConfig::Visa { resource, .. } => {
                         let bus = resource.split("::").next().unwrap_or("GPIB0");
+                        let pad_part = resource
+                            .split("::")
+                            .nth(1)
+                            .map(|p| format!("GPIB PAD {p}"))
+                            .unwrap_or_else(|| "VISA".to_string());
                         (
                             format!("VISA_{bus}"),
                             "interface_visa_gpib",
                             format!("NI-VISA Bus ({bus})"),
+                            pad_part,
                         )
                     }
                     pandora_transport::EndpointConfig::LxiRaw { host, port, .. } => (
                         format!("LXI_{}_{}", host.replace(['.', ':'], "_"), port),
                         "interface_vxi11",
                         format!("LXI LAN ({host}:{port})"),
+                        format!("TCP:{port}"),
                     ),
                     pandora_transport::EndpointConfig::Simulated { .. } => (
                         "SIM_BUS".to_string(),
                         "interface_simulation",
                         "Pandora Simulation Bus".to_string(),
+                        "SIM".to_string(),
                     ),
                     _ => (
                         "BUS_GENERIC".to_string(),
                         "interface_vxi11",
                         "Lab Transport Interface".to_string(),
+                        "GPIB/Bus".to_string(),
                     ),
                 }
             };
 
-        let mut iface_links: Vec<(FootprintId, FootprintId)> = Vec::new();
+        let mut iface_links: Vec<(FootprintId, FootprintId, String)> = Vec::new();
         let mut seen_ifaces: std::collections::BTreeMap<String, FootprintId> =
             std::collections::BTreeMap::new();
         let mut register_iface = |ep: &pandora_transport::EndpointConfig, target_fp_str: &str| {
-            let (key, drv_id, tag) = endpoint_interface_meta(ep);
+            let (key, drv_id, tag, pad_label) = endpoint_interface_meta(ep);
             let iface_fp = seen_ifaces
                 .entry(key.clone())
                 .or_insert_with(|| {
@@ -648,7 +663,12 @@ impl BlockDiagramState {
                 })
                 .clone();
             if let Ok(tgt) = FootprintId::new(target_fp_str) {
-                iface_links.push((iface_fp, tgt));
+                if !iface_links
+                    .iter()
+                    .any(|(src, dst, _)| src == &iface_fp && dst == &tgt)
+                {
+                    iface_links.push((iface_fp, tgt, pad_label));
+                }
             }
         };
 
@@ -660,12 +680,12 @@ impl BlockDiagramState {
         }
         if meter_5790a_enabled {
             if let Some(ref ep) = config.meter_5790a_endpoint {
-                register_iface(ep, "FP_DMM_5790A_A");
+                register_iface(ep, "FP_AC_5790A_A");
             }
         }
         if mil6010b_active {
             if let Some(ref ep) = config.mil6010b_endpoint {
-                register_iface(ep, "FP_BRG_6010B_A");
+                register_iface(ep, "FP_DCC_6010B_A");
             }
         }
 
@@ -709,7 +729,7 @@ impl BlockDiagramState {
                 config.cable_harness,
             );
             // Attach thin golden/blue InterfaceBus edges from each Interface block to its instruments.
-            for (bus_idx, (iface_fp, inst_fp)) in iface_links.into_iter().enumerate() {
+            for (bus_idx, (iface_fp, inst_fp, pad_lbl)) in iface_links.into_iter().enumerate() {
                 if let (Ok(from), Ok(to)) = (
                     TerminalRef::new(iface_fp, "IEEE-488"),
                     TerminalRef::new(inst_fp, "IEEE-488"),
@@ -720,7 +740,7 @@ impl BlockDiagramState {
                         to,
                         via_interconnect: None,
                         signal_role: SignalRole::InterfaceBus,
-                        label: Some("GPIB/Bus".to_string()),
+                        label: Some(pad_lbl),
                         waypoints: Vec::new(),
                     });
                 }
@@ -4227,5 +4247,79 @@ mod tests {
         let (idx_right, _) =
             find_nearest_segment_index(p1, &wps, p2, Pos2::new(260.0, 98.0), 12.0).unwrap();
         assert_eq!(idx_right, 2);
+    }
+
+    #[test]
+    fn shared_vxi11_gateway_connects_all_instruments_including_5790a_and_6010b_tree() {
+        let cfg = pandora_core::RunConfiguration {
+            meter_3458a_enabled: true,
+            calibrator_endpoint: pandora_transport::EndpointConfig::Vxi11Lan {
+                host: "192.0.2.10".to_string(),
+                interface: "gpib0".to_string(),
+                pad: 1,
+                sad: None,
+            },
+            meter_endpoint: pandora_transport::EndpointConfig::Vxi11Lan {
+                host: "192.0.2.10".to_string(),
+                interface: "gpib0".to_string(),
+                pad: 22,
+                sad: None,
+            },
+            meter_5790a_endpoint: Some(pandora_transport::EndpointConfig::Vxi11Lan {
+                host: "192.0.2.10".to_string(),
+                interface: "gpib0".to_string(),
+                pad: 6,
+                sad: None,
+            }),
+            mil6010b_endpoint: Some(pandora_transport::EndpointConfig::Vxi11Lan {
+                host: "192.0.2.10".to_string(),
+                interface: "gpib0".to_string(),
+                pad: 15,
+                sad: None,
+            }),
+            ..Default::default()
+        };
+
+        let mut state = BlockDiagramState::default();
+        state.sync_from_config(&cfg, Some("0000100"), true, Some("0000101"), true, true);
+
+        let bus_edges: Vec<&NetlistEdge> = state
+            .active_netlist
+            .edges
+            .iter()
+            .filter(|e| e.signal_role == SignalRole::InterfaceBus)
+            .collect();
+        assert_eq!(
+            bus_edges.len(),
+            4,
+            "All 4 instruments sharing VXI-11 192.0.2.10 must have IEEE-488 InterfaceBus edges: {bus_edges:?}"
+        );
+        let iface_ids: std::collections::BTreeSet<&str> = bus_edges
+            .iter()
+            .map(|e| e.from.footprint_id.as_str())
+            .collect();
+        assert_eq!(
+            iface_ids.len(),
+            1,
+            "Shared VXI-11 host must deduplicate to a single interface tree root"
+        );
+        let target_ids: std::collections::BTreeSet<&str> = bus_edges
+            .iter()
+            .map(|e| e.to.footprint_id.as_str())
+            .collect();
+        assert!(target_ids.contains("FP_AC_5790A_A"));
+        assert!(target_ids.contains("FP_DCC_6010B_A"));
+        for e in &bus_edges {
+            assert!(
+                state.inventory.get(&e.to.footprint_id).is_some(),
+                "InterfaceBus target {} must exist in inventory",
+                e.to.footprint_id
+            );
+            assert!(
+                e.label.as_deref().unwrap_or("").starts_with("GPIB PAD "),
+                "InterfaceBus edge label should include PAD: {:?}",
+                e.label
+            );
+        }
     }
 }

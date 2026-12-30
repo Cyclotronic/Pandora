@@ -2033,12 +2033,14 @@ impl HeaderPanel {
                                         ),
                                         (
                                             "BOOST",
-                                            if cs.boost_5725a {
+                                            if cs.is_5725a_actively_used() {
                                                 "5725A ON".into()
+                                            } else if cs.boost_5725a {
+                                                "5725A READY".into()
                                             } else {
                                                 "OFF".into()
                                             },
-                                            cs.boost_5725a,
+                                            cs.is_5725a_actively_used(),
                                         ),
                                         ("CAL SW", cal_sw.0.into(), cal_sw.1),
                                     ]

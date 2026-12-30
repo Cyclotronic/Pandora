@@ -929,7 +929,7 @@ fn parse_fluke_cal_report_handles_cal_metadata_standards_wbv_and_5725a() {
     assert_eq!(parsed.serial, "0000100");
     assert_eq!(parsed.firmware, "1.8+B+*");
     assert_eq!(parsed.spec_interval, "24hour");
-    assert_eq!(parsed.confidence, "99%");
+    assert_eq!(parsed.confidence, "95%");
     assert_eq!(parsed.main_cal_date, "5/16/26");
     assert_eq!(parsed.prev_cal_date, "4/09/26");
     assert_eq!(parsed.cal_days, Some(209));
@@ -1243,4 +1243,83 @@ fn fluke_arms_and_consumes_4s_delay_only_on_range_switch() {
     assert!(drv.pending_range_switch_delay());
     drv.operate().unwrap();
     assert!(!drv.pending_range_switch_delay());
+}
+
+#[test]
+fn parse_fluke_cal_report_normalizes_backtick_95_confidence_and_glued_pct_of_spec() {
+    let sample = concat!(
+        "FLUKE CORPORATION S/N 0000100 5720A OUTPUT CALIBRATION\n",
+        "------------------------------------------------------------------------\n",
+        "ARTIFACT CALIBRATION\n",
+        "Specification Interval:  90 days        Confidence:  99%`\n",
+        "Main Output:    (Most Recent) 12/29/26, 25.6 deg C\n",
+        "------------------------------------------------------------------------\n",
+        "DC VOLTAGE OUTPUT SHIFTS\n",
+        "220 mV +FS    -0.00034 mV    -0.01694 mV -77.01   ppm   7.27 ppm-1058.93\n",
+        "       -FS    -0.00034 mV     0.01619 mV  73.58   ppm   7.27 ppm 1011.75\n",
+    );
+    let parsed = parse_fluke_cal_report(sample);
+    assert_eq!(parsed.spec_interval, "90 days");
+    assert_eq!(
+        parsed.confidence, "95%",
+        "Fluke 57xx 99%` firmware quirk must normalize to 95%"
+    );
+    assert_eq!(parsed.shifts.len(), 2);
+    let r0 = &parsed.shifts[0];
+    assert_eq!(r0.zero_shift_text, "-0.00034 mV");
+    assert_eq!(r0.abs_shift_text, "-0.01694 mV");
+    assert_eq!(r0.shift_display, "-77.01 ppm");
+    assert_eq!(r0.spec_text, "7.27 ppm");
+    assert!((r0.pct_of_spec.unwrap() - (-1058.93)).abs() < 1e-6);
+    assert_eq!(parsed.over_spec_count, 2);
+
+    // True 99% without backtick must remain 99%.
+    assert_eq!(normalize_fluke_confidence("99%"), "99%");
+    assert_eq!(normalize_fluke_confidence("99%`"), "95%");
+}
+
+#[test]
+fn calibrator_live_state_5725a_ready_vs_actively_used() {
+    let mut st = CalibratorLiveState {
+        state_certainty: crate::HardwareStateCertainty::Verified,
+        live_uncert_ppm: None,
+        cur_post: "NORMAL".to_string(),
+        updated_at: chrono::Utc::now(),
+        model: CalibratorModel::Fluke5720A,
+        serial: "0000100".to_string(),
+        firmware: "1.4+B+-".to_string(),
+        operate: true,
+        high_voltage_active: false,
+        function: Some(CalFunction::DcVolts),
+        output_value: 10.0,
+        output_unit: "V".to_string(),
+        frequency_hz: 0.0,
+        active_range: "DC11V".to_string(),
+        range_locked: false,
+        ext_sense: false,
+        ext_guard: false,
+        boost_5725a: true,
+        cal_switch_enabled: Some(false),
+        cal_temp_c: Some(25.0),
+        last_fault: None,
+    };
+    // 5725A attached on 10V DCV -> READY, not actively used.
+    assert!(!st.is_5725a_actively_used());
+
+    // 1000V ACV -> actively used.
+    st.function = Some(CalFunction::AcVolts);
+    st.output_value = 1000.0;
+    st.active_range = "AC1100V".to_string();
+    assert!(st.is_5725a_actively_used());
+
+    // 10A DCI on 5725A post -> actively used.
+    st.function = Some(CalFunction::DcCurrent);
+    st.output_value = 10.0;
+    st.active_range = "DC11A".to_string();
+    st.cur_post = "5725A".to_string();
+    assert!(st.is_5725a_actively_used());
+
+    // Without 5725A attached -> never active.
+    st.boost_5725a = false;
+    assert!(!st.is_5725a_actively_used());
 }

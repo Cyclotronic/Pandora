@@ -326,6 +326,32 @@ pub struct CalibratorLiveState {
     pub last_fault: Option<(u16, String)>,
 }
 
+impl CalibratorLiveState {
+    /// Returns `true` when a Fluke 5725A amplifier is attached (`boost_5725a == true`) **and**
+    /// is actively routed for the current range/output (1 kV ACV range or 11 A DCI/ACI current
+    /// ranges / `5725A` current post). Returns `false` when the 5725A is merely present in
+    /// standby/ready mode on standard mainframe ranges.
+    pub fn is_5725a_actively_used(&self) -> bool {
+        if !self.boost_5725a {
+            return false;
+        }
+        let rng = self.active_range.to_ascii_uppercase();
+        if rng.contains("5725") || rng.contains("11A") {
+            return true;
+        }
+        let post_5725 = self.cur_post.to_ascii_uppercase().contains("5725");
+        match self.function {
+            Some(CalFunction::AcVolts) => {
+                self.output_value.abs() > 220.0 || rng.contains("1100") || rng.contains("1000")
+            }
+            Some(CalFunction::DcCurrent | CalFunction::AcCurrent) => {
+                post_5725 || self.output_value.abs() > 2.2
+            }
+            _ => false,
+        }
+    }
+}
+
 /// HP/Agilent/Keysight 3458A front-panel VFD display control state (`DISP?`: `0`=OFF, `1`=ON, `2`=MSG, `3`=CLR).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

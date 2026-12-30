@@ -4,6 +4,32 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.15] - 2026-12-30
+
+### Added
+- **Fluke 5790A / 5790B Full Internal Diagnostics (`DIAGFLT CONT` + `DIAG ALL`) & Shift Charts (`pandora-instruments`, `pandora-gui`)**:
+  - Added a dedicated **Full Diagnostics (DIAG)** action in **Service & Backups** for Fluke 5790A / 5790B that saves the prior `DIAGFLT?` posture, arms `DIAGFLT CONT`, runs `DIAG ALL; *OPC`, drains all `ERR?` faults without halting mid-run, and restores `DIAGFLT` on completion or `ABORT` cancellation.
+  - Added a **5790A Calibration Shift Charts** section grouped by range with both **Histogram Bars** and **Tolerance Gauges (% of Spec)** views.
+- **Tolerance Gauges Chart Mode for Calibration Shifts (`pandora-gui`)**:
+  - Added a **Histogram Bars / Tolerance Gauges** display toggle to both Fluke 57xx and Fluke 5790A calibration shift charts, rendering horizontal ±100% specification-limit gauges with color-coded zones (`<75%`, `75%–100%`, `>100%`) and shift/limit readouts.
+
+### Changed
+- **Full-Column Fluke 57xx Calibration Shift & CalCheck Parsing and PDF Reports (`pandora-instruments`, `pandora-core`)**:
+  - Extended `parse_fluke_cal_report` and `CalCheckShiftEntry` to parse and retain every column from instrument-generated `CAL_RPT? CAL` and `CAL_RPT? CHECK` reports: zero/reference value, absolute shift, relative shift (`ppm`/`%`), specification limit, and `% of Spec` (including fixed-width glued tokens such as `7.27 ppm-1058.93`).
+  - Added `normalize_fluke_confidence` to handle the Fluke 5700A/5720A/5730A firmware quirk where 95% confidence is printed with a trailing backtick (`99%\``), normalizing it accurately to `95%` while keeping true `99%` intact.
+  - Upgraded `write_calcheck_pdf_report` to display all parsed columns (`#`, `Constant / Range`, `Zero / Ref`, `Abs. Shift`, `Rel. Shift`, `Spec Limit`, `% of Spec`), specification interval, confidence level, max `|% of Spec|`, and over-spec row highlighting.
+- **Fluke 5725A Amplifier Status Indicator & CalCheck Timeout (`pandora-instruments`, `pandora-gui`)**:
+  - Updated the calibrator status tile to display `5725A READY` when a Fluke 5725A amplifier is attached on standard mainframe ranges, switching to `5725A ON` only on ranges where the 5725A is actively used (1 kV ACV and 11 A DCI/ACI current ranges).
+  - Updated `execute_cal_check_monitored` to auto-detect an attached 5725A via `*IDN?` / `*OPT?` regardless of `current_post` and extend the CalCheck timeout to `4600 s` when a 5725A is present.
+
+### Fixed
+- **I/O Stream Log `validate_instrument` Addressing, Light-Theme Contrast, & Continuous Table Lines (`pandora-instruments`, `pandora-gui`)**:
+  - Formatted `validate_instrument_endpoint` session target names via `EndpointConfig::format_bus_target`, populating `Gateway / Host`, `Interface / Bus`, and `PAD` columns on every validation frame in the I/O Stream log.
+  - Fixed washed-out light-theme text contrast in the I/O Stream log by replacing invalid premultiplied RGBA tints with faint unmultiplied tints painted *before* cell text, and added gapless continuous row backgrounds and full-height vertical column separator lines.
+- **Block Diagram Regenerate Interface Tree Wiring (`pandora-gui`)**:
+  - Fixed mismatched footprint IDs (`FP_AC_5790A_A` and `FP_DCC_6010B_A`) and added support for `endpoint_override` instances and `SiclLan` gateways so every configured instrument appears and connects cleanly on Regenerate.
+  - Multiple instruments sharing a single transport gateway (e.g., one VXI-11 gateway at different GPIB PADs) now fan out from one deduplicated interface node with explicit `GPIB PAD <n>` labels to each instrument's `IEEE-488` terminal.
+
 ## [0.8.14] - 2026-12-30
 
 ### Added

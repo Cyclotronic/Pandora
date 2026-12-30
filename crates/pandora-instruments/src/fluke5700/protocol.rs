@@ -453,6 +453,12 @@ pub struct FlukeCalShiftRow {
     pub function: String,
     pub constant_or_range: String,
     pub shift_ppm: f64,
+    #[serde(default)]
+    pub zero_shift_text: String,
+    #[serde(default)]
+    pub abs_shift_text: String,
+    #[serde(default)]
+    pub shift_display: String,
     pub pct_of_spec: Option<f64>,
     pub spec_text: String,
     pub raw_line: String,
@@ -484,6 +490,36 @@ pub struct ParsedFlukeCalReport {
     pub over_spec_count: usize,
 }
 
+/// Normalizes Fluke 5700A/5720A/5730A confidence strings from `CAL_RPT?` headers.
+///
+/// Fluke 5700/5720/5730 firmware prints 95% confidence using a special backtick suffix (`99%``)
+/// while true 99% confidence has no backtick. Convert any backtick-suffixed `99%` back to `95%`.
+pub fn normalize_fluke_confidence(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains('`') && trimmed.contains("99%") {
+        return "95%".to_string();
+    }
+    trimmed.trim_matches('`').trim().to_string()
+}
+
+/// Splits a glued unit+signed-number token produced by fixed-width Fluke 57xx columns,
+/// e.g. `"ppm-1058.93"` -> `Some(("ppm", -1058.93))` or `"%-123.45"` -> `Some(("%", -123.45))`.
+fn split_glued_unit_and_pct(tok: &str) -> Option<(&str, f64)> {
+    let lower = tok.to_ascii_lowercase();
+    for unit_prefix in ["ppm", "pct", "%"] {
+        if lower.starts_with(unit_prefix) && tok.len() > unit_prefix.len() {
+            let unit_part = &tok[..unit_prefix.len()];
+            let num_part = tok[unit_prefix.len()..].trim().trim_end_matches('%');
+            if let Ok(v) = num_part.parse::<f64>() {
+                if v.is_finite() {
+                    return Some((unit_part, v));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn parse_trailing_pct_of_spec(rest: &[&str], min_idx: usize) -> (String, Option<f64>) {
     if rest.len() <= min_idx {
         return (String::new(), None);
@@ -494,6 +530,14 @@ fn parse_trailing_pct_of_spec(rest: &[&str], min_idx: usize) -> (String, Option<
         && tail[1].eq_ignore_ascii_case("SPEC");
     if spec_is_none {
         return ("NO SPEC".to_string(), None);
+    }
+    // Handle fixed-width glued tokens such as `7.27 ppm-1058.93` or `0.65 %-123.45`.
+    if let Some(last) = tail.last() {
+        if let Some((unit_part, glued_pct)) = split_glued_unit_and_pct(last) {
+            let mut spec_parts: Vec<&str> = tail[..tail.len() - 1].to_vec();
+            spec_parts.push(unit_part);
+            return (spec_parts.join(" "), Some(glued_pct));
+        }
     }
     let pct = tail
         .last()
@@ -732,10 +776,8 @@ pub fn parse_fluke_cal_report(raw_report: &str) -> ParsedFlukeCalReport {
                             out.spec_interval = trimmed["Specification Interval:".len()..ci]
                                 .trim()
                                 .to_string();
-                            out.confidence = trimmed[ci + "Confidence:".len()..]
-                                .trim()
-                                .trim_matches('`')
-                                .to_string();
+                            out.confidence =
+                                normalize_fluke_confidence(&trimmed[ci + "Confidence:".len()..]);
                         } else {
                             out.spec_interval = trimmed["Specification Interval:".len()..]
                                 .trim()
@@ -864,6 +906,9 @@ pub fn parse_fluke_cal_report(raw_report: &str) -> ParsedFlukeCalReport {
                         function: "REF".to_string(),
                         constant_or_range: key,
                         shift_ppm,
+                        zero_shift_text: format!("Prev {}", tokens[n - 2]),
+                        abs_shift_text: format!("New {}", tokens[n - 3]),
+                        shift_display: format!("{shift_ppm:+.2} ppm"),
                         pct_of_spec: None,
                         spec_text: String::new(),
                         raw_line: trimmed.to_string(),
@@ -908,6 +953,9 @@ pub fn parse_fluke_cal_report(raw_report: &str) -> ParsedFlukeCalReport {
                         function: prefix.to_string(),
                         constant_or_range: format!("{prefix} {current_range} ({pt_tok})"),
                         shift_ppm: ppm,
+                        zero_shift_text: format!("{} {}", rest[0], rest[1]),
+                        abs_shift_text: format!("{} {}", rest[2], rest[3]),
+                        shift_display: format!("{} {}", rest[4], rest[5]),
                         pct_of_spec,
                         spec_text,
                         raw_line: trimmed.to_string(),
@@ -976,11 +1024,16 @@ pub fn parse_fluke_cal_report(raw_report: &str) -> ParsedFlukeCalReport {
                     }
                     // Standard layout: `<fs_val> <unit> <rel_val> <ppm|%|dB> [spec ... %spec]`
                     // Wideband compact layout may omit `<fs_val> <unit>` and start directly with `<rel_val> <ppm|%|dB>`
-                    let (ppm, spec_start) =
+                    let (ppm, spec_start, abs_shift_text, shift_display) =
                         if rest.len() >= 4 && parse_rel_shift_to_ppm(rest[2], rest[3]).is_some() {
-                            (parse_rel_shift_to_ppm(rest[2], rest[3]).unwrap(), 4usize)
+                            (
+                                parse_rel_shift_to_ppm(rest[2], rest[3]).unwrap(),
+                                4usize,
+                                format!("{} {}", rest[0], rest[1]),
+                                format!("{} {}", rest[2], rest[3]),
+                            )
                         } else if let Some(p) = parse_rel_shift_to_ppm(rest[0], rest[1]) {
-                            (p, 2usize)
+                            (p, 2usize, String::new(), format!("{} {}", rest[0], rest[1]))
                         } else {
                             continue;
                         };
@@ -989,6 +1042,9 @@ pub fn parse_fluke_cal_report(raw_report: &str) -> ParsedFlukeCalReport {
                         function: prefix.to_string(),
                         constant_or_range: format!("{prefix} {current_range} ({pt_label})"),
                         shift_ppm: ppm,
+                        zero_shift_text: String::new(),
+                        abs_shift_text,
+                        shift_display,
                         pct_of_spec,
                         spec_text,
                         raw_line: trimmed.to_string(),
@@ -1032,6 +1088,9 @@ pub fn parse_fluke_cal_report(raw_report: &str) -> ParsedFlukeCalReport {
                         function: "OHM".to_string(),
                         constant_or_range: label,
                         shift_ppm: shift_val,
+                        zero_shift_text: format!("{} {}", tokens[0], tokens[1]),
+                        abs_shift_text: format!("{} {}", tokens[2], tokens[3]),
+                        shift_display: format!("{} {}", tokens[4], tokens[5]),
                         pct_of_spec,
                         spec_text,
                         raw_line: trimmed.to_string(),
@@ -1093,6 +1152,9 @@ pub fn parse_fluke_cal_report(raw_report: &str) -> ParsedFlukeCalReport {
                         function: String::new(),
                         constant_or_range: label.to_string(),
                         shift_ppm: val,
+                        zero_shift_text: String::new(),
+                        abs_shift_text: String::new(),
+                        shift_display: raw_tok.to_string(),
                         pct_of_spec: None,
                         spec_text: String::new(),
                         raw_line: trimmed.to_string(),
@@ -1133,6 +1195,11 @@ pub fn parse_calcheck_shifts(raw_report: &str) -> Vec<CalCheckShiftEntry> {
         .map(|row| CalCheckShiftEntry {
             constant_or_range: row.constant_or_range,
             shift_ppm_or_val: row.shift_ppm,
+            zero_shift_text: row.zero_shift_text,
+            abs_shift_text: row.abs_shift_text,
+            shift_display: row.shift_display,
+            spec_text: row.spec_text,
+            pct_of_spec: row.pct_of_spec,
             raw_line: row.raw_line,
         })
         .collect()

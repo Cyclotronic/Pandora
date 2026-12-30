@@ -362,12 +362,20 @@ fn fluke5790a_self_test_and_cal_rpt_active_stored_consts_parse() {
     let _ = drv.identify().unwrap();
     let cancel = std::sync::atomic::AtomicBool::new(false);
 
+    let st_quick = drv.run_self_test(false, &cancel).unwrap();
+    assert!(st_quick.passed);
+    assert_eq!(st_quick.tst_code, 0);
+    assert!(
+        !st_quick.diag_ran,
+        "*TST? only when include_full_diag is false"
+    );
+
     let st = drv.run_self_test(true, &cancel).unwrap();
     assert!(st.passed);
     assert_eq!(st.tst_code, 0);
     assert!(
-        !st.diag_ran,
-        "5790A self-test uses *TST? without 5700A DIAG ALL"
+        st.diag_ran,
+        "5790A full diagnostics runs DIAGFLT CONT + DIAG ALL when include_full_diag is true"
     );
 
     let rpt_active = drv

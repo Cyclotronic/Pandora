@@ -68,10 +68,20 @@ impl FlukeDiagScope {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct CalCheckShiftEntry {
     pub constant_or_range: String,
     pub shift_ppm_or_val: f64,
+    #[serde(default)]
+    pub zero_shift_text: String,
+    #[serde(default)]
+    pub abs_shift_text: String,
+    #[serde(default)]
+    pub shift_display: String,
+    #[serde(default)]
+    pub spec_text: String,
+    #[serde(default)]
+    pub pct_of_spec: Option<f64>,
     pub raw_line: String,
 }
 
@@ -281,6 +291,11 @@ pub fn build_calcheck_execution_from_text(
         .map(|row| CalCheckShiftEntry {
             constant_or_range: row.constant_or_range.clone(),
             shift_ppm_or_val: row.shift_ppm,
+            zero_shift_text: row.zero_shift_text.clone(),
+            abs_shift_text: row.abs_shift_text.clone(),
+            shift_display: row.shift_display.clone(),
+            spec_text: row.spec_text.clone(),
+            pct_of_spec: row.pct_of_spec,
             raw_line: row.raw_line.clone(),
         })
         .collect();
@@ -371,7 +386,14 @@ impl Fluke5700Driver {
         if self.live_state.is_none() {
             let _ = self.identify();
         }
-        let max_secs: u64 = if has_5725a { 5400 } else { 3600 };
+        // Auto-detect attached 5725A amplifier via *IDN? / *OPT? even if the caller's
+        // current_post setting is Normal (5720A + 5725A CalCheck takes longer than 3600 s).
+        if !has_5725a && !self.live_state.as_ref().is_some_and(|st| st.boost_5725a) {
+            let _ = self.query_options();
+        }
+        let effective_5725a =
+            has_5725a || self.live_state.as_ref().is_some_and(|st| st.boost_5725a);
+        let max_secs: u64 = if effective_5725a { 4600 } else { 3600 };
         let is_sim = self.is_simulated_endpoint();
         let poll_interval = if is_sim {
             Duration::from_millis(10)
@@ -730,6 +752,7 @@ impl Fluke5700Driver {
                 constant_or_range: "CAL_ZERO".to_string(),
                 shift_ppm_or_val: 0.0,
                 raw_line: "Internal DC/Ohms zero calibration completed".to_string(),
+                ..Default::default()
             }],
             faults,
         })
