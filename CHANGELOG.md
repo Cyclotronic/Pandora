@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.37] - 2026-12-30
+
+### Fixed
+- **Fluke 5700A / 5720A / 5730A Specification Table Conformance (`pandora-core`)**:
+  - Added the published DC Current Note 1 self-heating adder (`+200·I² ppm` for `|I| > 100 mA` on the `220 mA` range; `+10·I² ppm` for `|I| > 1 A` on the `2.2 A` range) to `fluke_57xx_uncertainty_ppm_with_confidence` and `fluke_57xx_uncertainty_ppm_with_range_lock` for all three models (`5700A`, `5720A`, `5730A`).
+  - Updated AC voltage and AC current frequency-band boundary resolution so shared endpoints (`20 Hz`, `40 Hz`, `1 kHz`, `20 kHz`, `50 kHz`, `100 kHz`, `300 kHz`, `500 kHz`) select the tighter (minimum uncertainty) adjacent band matching the Fluke Service Manual verification tables.
+  - Added `manual_specs::fluke_model_uut_spec_ppm_for_point` and wired it across default verification point builders in `engine.rs` and `resolved_plan.rs` so range-locked points (`1 V` locked on `DC11V`, `10 V` locked on `DC22V`), `5725A` amplifier routing, and `Dmm3458AAligned` non-zero points compute model- and interval-accurate documentation limits.
+
 ## [0.7.36] - 2026-12-30
 
 ### Security / Hardware Safety
