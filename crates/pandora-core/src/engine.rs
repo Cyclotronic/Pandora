@@ -3731,12 +3731,8 @@ impl EngineWorker {
                 let dmm_tgt = config.meter_endpoint.format_bus_target(&dmm_label, is_3458);
                 let bus_lock = self.hub.bus_lock_for(&config.meter_endpoint);
                 let _bus_guard = bus_lock.lock();
-                let gate = if is_3458 {
-                    WriteGateMode::ReadOnly
-                } else {
-                    WriteGateMode::VerificationOutput {
-                        allow_hv_above_100v: false,
-                    }
+                let gate = WriteGateMode::VerificationOutput {
+                    allow_hv_above_100v: false,
                 };
                 let (passed, summary) = match self.hub.open_session_with_timeout(
                     &dmm_tgt,
@@ -6923,26 +6919,15 @@ impl EngineWorker {
                         errata_note: None,
                     });
                 }
-                // Prune GATE rows orphaned when enabled_functions filters out all points under a GATE.
+                // Prune trailing GATE rows orphaned when enabled_functions filters out all
+                // points after them, while preserving intentional consecutive user GATE steps.
                 if dropped_by_fn_filter {
-                    let mut pruned = Vec::with_capacity(dyn_rows.len());
-                    for row in dyn_rows {
-                        if row.func_code == "GATE"
-                            && pruned
-                                .last()
-                                .is_some_and(|prev: &DynVerifyRow| prev.func_code == "GATE")
-                        {
-                            pruned.pop();
-                        }
-                        pruned.push(row);
-                    }
-                    while pruned
+                    while dyn_rows
                         .last()
                         .is_some_and(|r: &DynVerifyRow| r.func_code == "GATE")
                     {
-                        pruned.pop();
+                        dyn_rows.pop();
                     }
-                    dyn_rows = pruned;
                 }
             }
         }
@@ -17003,6 +16988,7 @@ impl EngineWorker {
             mil6010b_override: Option<pandora_instruments::Mil6010bConfig>,
             gate_before: Option<String>,
             gate_wiring: Option<WiringGroup>,
+            extra_gates_before: Vec<(String, Option<WiringGroup>)>,
         }
 
         let build_datron_point_from_editable = |cp: &crate::protocol::EditableTestPoint| -> Option<(
@@ -17335,6 +17321,7 @@ impl EngineWorker {
                     mil6010b_override: cp.mil6010b_override.clone(),
                     gate_before: cp.gate_before.clone(),
                     gate_wiring: cp.wiring_group,
+                    extra_gates_before: Vec::new(),
                 },
             ))
         };
@@ -17350,7 +17337,7 @@ impl EngineWorker {
                 DatronRowOverrides,
             )> = Vec::new();
             if config.point_profile == VerificationPointProfile::CustomTable {
-                let mut pending_gate: Option<(String, Option<WiringGroup>)> = None;
+                let mut pending_gates: Vec<(String, Option<WiringGroup>)> = Vec::new();
                 for cp in &config.custom_points {
                     if !cp.enabled {
                         continue;
@@ -17360,13 +17347,12 @@ impl EngineWorker {
                             .gate_before
                             .clone()
                             .unwrap_or_else(|| "Verify wiring before continuing".to_string());
-                        pending_gate = Some((msg, cp.wiring_group));
+                        pending_gates.push((msg, cp.wiring_group));
                         continue;
                     }
                     if let Some((pt, mut ov)) = build_datron_point_from_editable(cp) {
-                        if let Some((g_msg, g_wire)) = pending_gate.take() {
-                            ov.gate_before = Some(g_msg);
-                            ov.gate_wiring = g_wire;
+                        if !pending_gates.is_empty() {
+                            ov.extra_gates_before.append(&mut pending_gates);
                         }
                         filtered.push((pt, ov));
                     }
@@ -17721,43 +17707,56 @@ impl EngineWorker {
                         external_shunt_ohms: None,
                     },
                 };
+                let mut all_row_gates: Vec<(String, Option<WiringGroup>)> =
+                    row_ovr.extra_gates_before.clone();
                 if let Some(ref gate_msg) = row_ovr.gate_before {
                     if !gate_msg.trim().is_empty() {
-                        let standby_confirmed = datron.standby().is_ok();
-                        if standby_confirmed {
-                            let _ = self.ev_tx.send(EngineEvent::CalibratorState(
-                                datron_standby_state(target_model, &id.firmware_v3),
-                            ));
+                        all_row_gates.push((gate_msg.clone(), row_ovr.gate_wiring));
+                    }
+                }
+                let mut skip_after_gate = false;
+                for (gate_msg, gate_wire) in all_row_gates {
+                    if gate_msg.trim().is_empty() {
+                        continue;
+                    }
+                    let standby_confirmed = datron.standby().is_ok();
+                    if standby_confirmed {
+                        let _ =
+                            self.ev_tx
+                                .send(EngineEvent::CalibratorState(datron_standby_state(
+                                    target_model,
+                                    &id.firmware_v3,
+                                )));
+                    }
+                    match self.await_meter_only_gate(
+                        OperatorGate::ProtocolStepGate {
+                            point_label: point_label.clone(),
+                            message: gate_msg,
+                            wiring_group: gate_wire,
+                        },
+                        auto_gate,
+                        self.gate_context(GateCalibrator::Datron, standby_confirmed),
+                    )? {
+                        GateDecision::AbortToStandby => {
+                            let _ = datron.standby();
+                            release_datron_3458(&mut meter);
+                            if meter_5790a.is_some() || config.meter_5790a_endpoint.is_some() {
+                                self.emergency_reset_and_park_5790a(config, meter_5790a.as_mut());
+                            }
+                            return Err(CampaignAbort::GateAborted);
                         }
-                        match self.await_meter_only_gate(
-                            OperatorGate::ProtocolStepGate {
-                                point_label: point_label.clone(),
-                                message: gate_msg.clone(),
-                                wiring_group: row_ovr.gate_wiring,
-                            },
-                            auto_gate,
-                            self.gate_context(GateCalibrator::Datron, standby_confirmed),
-                        )? {
-                            GateDecision::AbortToStandby => {
-                                let _ = datron.standby();
-                                release_datron_3458(&mut meter);
-                                if meter_5790a.is_some() || config.meter_5790a_endpoint.is_some() {
-                                    self.emergency_reset_and_park_5790a(
-                                        config,
-                                        meter_5790a.as_mut(),
-                                    );
-                                }
-                                return Err(CampaignAbort::GateAborted);
-                            }
-                            GateDecision::SkipStep => {
-                                skipped_pts += 1;
-                                continue;
-                            }
-                            _ => {
-                                active_lead = Some((pt.lead_setup, grp));
-                            }
+                        GateDecision::SkipStep => {
+                            skipped_pts += 1;
+                            skip_after_gate = true;
+                            break;
+                        }
+                        _ => {
+                            active_lead = Some((pt.lead_setup, grp));
                         }
                     }
+                }
+                if skip_after_gate {
+                    continue;
                 }
                 let custom_protocol_mode =
                     config.point_profile == VerificationPointProfile::CustomTable;

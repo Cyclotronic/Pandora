@@ -31,12 +31,232 @@ use pandora_core::{
 };
 use pandora_instruments::MeterOcompMode;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum ProtocolTableGroup {
+    #[default]
+    All,
+    Dcv,
+    Acv,
+    Acv5790,
+    Ohm,
+    Ohm2w,
+    OhmDcc,
+    Dci,
+    Aci,
+    Aci5790,
+}
+
+impl ProtocolTableGroup {
+    const ALL_TABS: [Self; 10] = [
+        Self::All,
+        Self::Dcv,
+        Self::Acv,
+        Self::Acv5790,
+        Self::Ohm,
+        Self::Ohm2w,
+        Self::OhmDcc,
+        Self::Dci,
+        Self::Aci,
+        Self::Aci5790,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All Points",
+            Self::Dcv => "DCV",
+            Self::Acv => "ACV",
+            Self::Acv5790 => "ACV-5790",
+            Self::Ohm => "OHM 4W",
+            Self::Ohm2w => "OHM 2W",
+            Self::OhmDcc => "OHM-DCC",
+            Self::Dci => "DCI",
+            Self::Aci => "ACI",
+            Self::Aci5790 => "ACI-5790",
+        }
+    }
+
+    const fn gate_tag(self) -> &'static str {
+        match self {
+            Self::All => "ALL",
+            Self::Dcv => "DCV",
+            Self::Acv => "ACV",
+            Self::Acv5790 => "ACV-5790",
+            Self::Ohm => "OHM",
+            Self::Ohm2w => "OHM2W",
+            Self::OhmDcc => "OHM-DCC",
+            Self::Dci => "DCI",
+            Self::Aci => "ACI",
+            Self::Aci5790 => "ACI-5790",
+        }
+    }
+
+    fn matches_non_gate(self, pt: &EditableTestPoint) -> bool {
+        let fc = pt.function.trim().to_ascii_uppercase();
+        let is_5790 = pt.detector_override == PointDetectorChoice::Fluke5790A;
+        let is_dcc = fc == "OHM-DCC" || pt.detector_override == PointDetectorChoice::Mil6010bDcc;
+        match self {
+            Self::All => true,
+            Self::Dcv => fc == "DCV",
+            Self::Acv => fc == "ACV" && !is_5790,
+            Self::Acv5790 => fc == "ACV" && is_5790,
+            Self::Ohm => fc == "OHM" && !is_dcc,
+            Self::Ohm2w => fc == "OHM2W",
+            Self::OhmDcc => is_dcc,
+            Self::Dci => fc == "DCI",
+            Self::Aci => fc == "ACI" && !is_5790,
+            Self::Aci5790 => fc == "ACI" && is_5790,
+        }
+    }
+
+    fn matches_point_at(self, points: &[EditableTestPoint], idx: usize) -> bool {
+        if self == Self::All {
+            return true;
+        }
+        let Some(pt) = points.get(idx) else {
+            return false;
+        };
+        if !pt.is_gate_row() {
+            return self.matches_non_gate(pt);
+        }
+        // Check explicit gate tag `GATE:<GROUP>` first.
+        if let Some(tag) = pt
+            .range_token
+            .trim()
+            .to_ascii_uppercase()
+            .strip_prefix("GATE:")
+        {
+            return tag == self.gate_tag();
+        }
+        // Otherwise associate untagged GATE rows with the next non-gate point's group.
+        for next_pt in points.iter().skip(idx + 1) {
+            if !next_pt.is_gate_row() {
+                return self.matches_non_gate(next_pt);
+            }
+        }
+        false
+    }
+
+    fn new_point_for_group(self, is_datron: bool) -> EditableTestPoint {
+        let mut pt = new_default_custom_point(is_datron);
+        match self {
+            Self::All | Self::Dcv => {}
+            Self::Acv => {
+                pt.function = "ACV".to_string();
+                pt.unit = "V".to_string();
+                pt.freq_hz = 1000.0;
+                pt.range_token = if is_datron { "R6" } else { "AC22V" }.to_string();
+            }
+            Self::Acv5790 => {
+                pt.function = "ACV".to_string();
+                pt.unit = "V".to_string();
+                pt.freq_hz = 1000.0;
+                pt.detector_override = PointDetectorChoice::Fluke5790A;
+                pt.range_token = if is_datron { "R6" } else { "AC22V" }.to_string();
+            }
+            Self::Ohm => {
+                pt.function = "OHM".to_string();
+                pt.unit = "OHM".to_string();
+                pt.value = 100.0;
+                pt.range_token = if is_datron { "R3" } else { "OHM100" }.to_string();
+            }
+            Self::Ohm2w => {
+                pt.function = "OHM2W".to_string();
+                pt.unit = "OHM".to_string();
+                pt.value = 100.0;
+                pt.range_token = if is_datron { "R3" } else { "OHM100" }.to_string();
+            }
+            Self::OhmDcc => {
+                pt.function = "OHM-DCC".to_string();
+                pt.unit = "OHM".to_string();
+                pt.value = 10.0;
+                pt.detector_override = PointDetectorChoice::Mil6010bDcc;
+                pt.sense_mode = pandora_core::SenseModeChoice::FourWire;
+                pt.range_token = if is_datron { "R2" } else { "OHM10" }.to_string();
+                pt.mil6010b_override = Some(pandora_instruments::Mil6010bConfig {
+                    rs_ohms: 10.0,
+                    rx_nominal_ohms: 10.0,
+                    ..Default::default()
+                });
+            }
+            Self::Dci => {
+                pt.function = "DCI".to_string();
+                pt.unit = "A".to_string();
+                pt.value = 0.01;
+                pt.range_token = if is_datron { "R3" } else { "DCI22MA" }.to_string();
+            }
+            Self::Aci => {
+                pt.function = "ACI".to_string();
+                pt.unit = "A".to_string();
+                pt.value = 0.01;
+                pt.freq_hz = 1000.0;
+                pt.range_token = if is_datron { "R3" } else { "ACI22MA" }.to_string();
+            }
+            Self::Aci5790 => {
+                pt.function = "ACI".to_string();
+                pt.unit = "A".to_string();
+                pt.value = 0.01;
+                pt.freq_hz = 1000.0;
+                pt.detector_override = PointDetectorChoice::Fluke5790A;
+                pt.range_token = if is_datron { "R3" } else { "ACI22MA" }.to_string();
+            }
+        }
+        pt
+    }
+
+    fn new_gate_for_group(self) -> EditableTestPoint {
+        let mut g =
+            EditableTestPoint::new_gate("Verify wiring / safety connections before continuing");
+        if self != Self::All {
+            g.range_token = format!("GATE:{}", self.gate_tag());
+        }
+        g
+    }
+
+    fn is_suite_enabled(self, app: &Cal5700App) -> bool {
+        match self {
+            Self::All => true,
+            Self::Dcv => app.fn_dcv,
+            Self::Acv => app.fn_acv,
+            Self::Acv5790 => app.config.use_5790a_for_acv,
+            Self::Ohm => app.fn_ohm,
+            Self::Ohm2w => app.fn_ohm_2w,
+            Self::OhmDcc => app.fn_ohm_dcc,
+            Self::Dci => app.fn_dci,
+            Self::Aci => app.fn_aci,
+            Self::Aci5790 => app.config.use_5790a_for_aci,
+        }
+    }
+
+    fn set_suite_enabled(self, app: &mut Cal5700App, enabled: bool) {
+        match self {
+            Self::All => {}
+            Self::Dcv => app.fn_dcv = enabled,
+            Self::Acv => app.fn_acv = enabled,
+            Self::Acv5790 => app.config.use_5790a_for_acv = enabled,
+            Self::Ohm => app.fn_ohm = enabled,
+            Self::Ohm2w => app.fn_ohm_2w = enabled,
+            Self::OhmDcc => app.fn_ohm_dcc = enabled,
+            Self::Dci => app.fn_dci = enabled,
+            Self::Aci => app.fn_aci = enabled,
+            Self::Aci5790 => app.config.use_5790a_for_aci = enabled,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct TestPointContextMenuState {
+    anchor_global: usize,
+    target_globals: Vec<usize>,
+    pos: egui::Pos2,
+    group: ProtocolTableGroup,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TestPointContextAction {
-    AddPointAbove(usize, bool),
-    AddGateAbove(usize),
-    AddPointBelow(usize, bool),
-    AddGateBelow(usize),
+    AddPointAbove(usize, bool, ProtocolTableGroup),
+    AddGateAbove(usize, ProtocolTableGroup),
+    AddPointBelow(usize, bool, ProtocolTableGroup),
+    AddGateBelow(usize, ProtocolTableGroup),
     Disable(Vec<usize>),
     Enable(Vec<usize>),
     Cut(Vec<usize>),
@@ -91,38 +311,32 @@ fn apply_test_point_context_action(
     };
 
     match action {
-        TestPointContextAction::AddPointAbove(anchor, is_datron) => {
+        TestPointContextAction::AddPointAbove(anchor, is_datron, group) => {
             let insert_at = anchor.min(points.len());
-            points.insert(insert_at, new_default_custom_point(is_datron));
+            points.insert(insert_at, group.new_point_for_group(is_datron));
             Some(insert_at)
         }
-        TestPointContextAction::AddGateAbove(anchor) => {
+        TestPointContextAction::AddGateAbove(anchor, group) => {
             let insert_at = anchor.min(points.len());
-            points.insert(
-                insert_at,
-                EditableTestPoint::new_gate("Verify wiring / safety connections before continuing"),
-            );
+            points.insert(insert_at, group.new_gate_for_group());
             Some(insert_at)
         }
-        TestPointContextAction::AddPointBelow(anchor, is_datron) => {
+        TestPointContextAction::AddPointBelow(anchor, is_datron, group) => {
             let insert_at = if points.is_empty() {
                 0
             } else {
                 (anchor + 1).min(points.len())
             };
-            points.insert(insert_at, new_default_custom_point(is_datron));
+            points.insert(insert_at, group.new_point_for_group(is_datron));
             Some(insert_at)
         }
-        TestPointContextAction::AddGateBelow(anchor) => {
+        TestPointContextAction::AddGateBelow(anchor, group) => {
             let insert_at = if points.is_empty() {
                 0
             } else {
                 (anchor + 1).min(points.len())
             };
-            points.insert(
-                insert_at,
-                EditableTestPoint::new_gate("Verify wiring / safety connections before continuing"),
-            );
+            points.insert(insert_at, group.new_gate_for_group());
             Some(insert_at)
         }
         TestPointContextAction::Disable(rows) => {
@@ -191,128 +405,150 @@ fn apply_test_point_context_action(
     }
 }
 
-fn show_test_point_row_context_menu(
-    resp: &egui::Response,
-    row_idx: usize,
-    selected_rows: &[usize],
+/// Renders the dedicated Test Points Editor row right-click context menu in a foreground Area.
+/// Returns `(chosen_action, should_close)`.
+fn render_test_point_context_menu_popup(
+    ctx: &egui::Context,
+    menu_state: &TestPointContextMenuState,
     clipboard_len: usize,
     is_datron: bool,
     pal: &Palette,
-    pending_action: &mut Option<TestPointContextAction>,
-) {
-    resp.context_menu(|ui| {
-        ui.set_min_width(190.0);
-        let targets: Vec<usize> = if selected_rows.contains(&row_idx) && !selected_rows.is_empty() {
-            selected_rows.to_vec()
-        } else {
-            vec![row_idx]
-        };
-        let n = targets.len();
-        let top_anchor = targets.first().copied().unwrap_or(row_idx);
-        let paste_anchor = targets.last().copied().unwrap_or(row_idx);
+) -> (Option<TestPointContextAction>, bool) {
+    let mut chosen: Option<TestPointContextAction> = None;
+    let mut close = false;
+    let targets = &menu_state.target_globals;
+    let n = targets.len().max(1);
+    let top_anchor = targets.first().copied().unwrap_or(menu_state.anchor_global);
+    let paste_anchor = targets.last().copied().unwrap_or(menu_state.anchor_global);
+    let group = menu_state.group;
 
-        ui.label(
-            RichText::new(if n == 1 {
-                "1 point selected".to_string()
-            } else {
-                format!("{n} points selected")
-            })
-            .small()
-            .color(pal.text_secondary),
-        );
-        ui.separator();
+    let area_resp = egui::Area::new(egui::Id::new("tp_row_context_menu_area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(menu_state.pos)
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_min_width(196.0);
+                ui.label(
+                    RichText::new(if n == 1 {
+                        format!("1 row selected ({})", group.label())
+                    } else {
+                        format!("{n} rows selected ({})", group.label())
+                    })
+                    .small()
+                    .color(pal.text_secondary),
+                );
+                ui.separator();
 
-        if ui.button("Add Point above").clicked() {
-            *pending_action = Some(TestPointContextAction::AddPointAbove(top_anchor, is_datron));
-            ui.close_menu();
-        }
-        if ui
-            .button(RichText::new("Add Gate above").color(pal.weak))
-            .clicked()
-        {
-            *pending_action = Some(TestPointContextAction::AddGateAbove(top_anchor));
-            ui.close_menu();
-        }
-        if ui.button("Add Point below").clicked() {
-            *pending_action = Some(TestPointContextAction::AddPointBelow(
-                paste_anchor,
-                is_datron,
-            ));
-            ui.close_menu();
-        }
-        if ui
-            .button(RichText::new("Add Gate below").color(pal.weak))
-            .clicked()
-        {
-            *pending_action = Some(TestPointContextAction::AddGateBelow(paste_anchor));
-            ui.close_menu();
-        }
+                if ui.button("Add Point above").clicked() {
+                    chosen = Some(TestPointContextAction::AddPointAbove(
+                        top_anchor, is_datron, group,
+                    ));
+                    close = true;
+                }
+                if ui
+                    .button(RichText::new("Add Gate above").color(pal.weak))
+                    .clicked()
+                {
+                    chosen = Some(TestPointContextAction::AddGateAbove(top_anchor, group));
+                    close = true;
+                }
+                if ui.button("Add Point below").clicked() {
+                    chosen = Some(TestPointContextAction::AddPointBelow(
+                        paste_anchor,
+                        is_datron,
+                        group,
+                    ));
+                    close = true;
+                }
+                if ui
+                    .button(RichText::new("Add Gate below").color(pal.weak))
+                    .clicked()
+                {
+                    chosen = Some(TestPointContextAction::AddGateBelow(paste_anchor, group));
+                    close = true;
+                }
 
-        ui.separator();
+                ui.separator();
 
-        let disable_lbl = if n > 1 {
-            format!("Disable points ({n})")
-        } else {
-            "Disable points".to_string()
-        };
-        if ui.button(disable_lbl).clicked() {
-            *pending_action = Some(TestPointContextAction::Disable(targets.clone()));
-            ui.close_menu();
-        }
-        let enable_lbl = if n > 1 {
-            format!("Enable points ({n})")
-        } else {
-            "Enable points".to_string()
-        };
-        if ui.button(enable_lbl).clicked() {
-            *pending_action = Some(TestPointContextAction::Enable(targets.clone()));
-            ui.close_menu();
-        }
+                let disable_lbl = if n > 1 {
+                    format!("Disable points ({n})")
+                } else {
+                    "Disable points".to_string()
+                };
+                if ui.button(disable_lbl).clicked() {
+                    chosen = Some(TestPointContextAction::Disable(targets.clone()));
+                    close = true;
+                }
+                let enable_lbl = if n > 1 {
+                    format!("Enable points ({n})")
+                } else {
+                    "Enable points".to_string()
+                };
+                if ui.button(enable_lbl).clicked() {
+                    chosen = Some(TestPointContextAction::Enable(targets.clone()));
+                    close = true;
+                }
 
-        ui.separator();
-        let cut_lbl = if n > 1 {
-            format!("Cut ({n})")
-        } else {
-            "Cut".to_string()
-        };
-        if ui.button(cut_lbl).clicked() {
-            *pending_action = Some(TestPointContextAction::Cut(targets.clone()));
-            ui.close_menu();
-        }
-        let copy_lbl = if n > 1 {
-            format!("Copy ({n})")
-        } else {
-            "Copy".to_string()
-        };
-        if ui.button(copy_lbl).clicked() {
-            *pending_action = Some(TestPointContextAction::Copy(targets.clone()));
-            ui.close_menu();
-        }
-        let paste_lbl = if clipboard_len > 0 {
-            format!("Paste ({clipboard_len})")
-        } else {
-            "Paste".to_string()
-        };
-        if ui
-            .add_enabled(clipboard_len > 0, egui::Button::new(paste_lbl))
-            .on_disabled_hover_text("Copy or Cut one or more test points first")
-            .clicked()
-        {
-            *pending_action = Some(TestPointContextAction::PasteAfter(paste_anchor));
-            ui.close_menu();
-        }
+                ui.separator();
+                let cut_lbl = if n > 1 {
+                    format!("Cut ({n})")
+                } else {
+                    "Cut".to_string()
+                };
+                if ui.button(cut_lbl).clicked() {
+                    chosen = Some(TestPointContextAction::Cut(targets.clone()));
+                    close = true;
+                }
+                let copy_lbl = if n > 1 {
+                    format!("Copy ({n})")
+                } else {
+                    "Copy".to_string()
+                };
+                if ui.button(copy_lbl).clicked() {
+                    chosen = Some(TestPointContextAction::Copy(targets.clone()));
+                    close = true;
+                }
+                let paste_lbl = if clipboard_len > 0 {
+                    format!("Paste ({clipboard_len})")
+                } else {
+                    "Paste".to_string()
+                };
+                if ui
+                    .add_enabled(clipboard_len > 0, egui::Button::new(paste_lbl))
+                    .on_disabled_hover_text("Copy or Cut one or more test points first")
+                    .clicked()
+                {
+                    chosen = Some(TestPointContextAction::PasteAfter(paste_anchor));
+                    close = true;
+                }
 
-        ui.separator();
-        let del_lbl = if n > 1 {
-            format!("Delete ({n})")
-        } else {
-            "Delete".to_string()
-        };
-        if ui.button(RichText::new(del_lbl).color(pal.fail)).clicked() {
-            *pending_action = Some(TestPointContextAction::Delete(targets));
-            ui.close_menu();
+                ui.separator();
+                let del_lbl = if n > 1 {
+                    format!("Delete ({n})")
+                } else {
+                    "Delete".to_string()
+                };
+                if ui.button(RichText::new(del_lbl).color(pal.fail)).clicked() {
+                    chosen = Some(TestPointContextAction::Delete(targets.clone()));
+                    close = true;
+                }
+            });
+        });
+
+    if !close {
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let clicked_outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !area_resp.response.rect.contains(p))
+        });
+        if esc || clicked_outside {
+            close = true;
         }
-    });
+    }
+    (chosen, close)
 }
 
 fn custom_range_choices_for(
@@ -3385,123 +3621,6 @@ impl SequencerPanel {
                                     }
                                 }
 
-                                // MIL 6010B DCC Bridge Measurement Parameters (when enabled in Bench Connection -> Optional Configurations)
-                                if app.config.mil6010b_enabled {
-                                    ui.label(
-                                        RichText::new("MIL 6010B DCC Bridge:")
-                                            .strong()
-                                            .color(pal.accent_fg()),
-                                    );
-                                    ui.vertical(|ui| {
-                                        let cfg = &mut app.config.mil6010b_config;
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label("Rs (A):");
-                                            ui.add(
-                                                egui::DragValue::new(&mut cfg.rs_ohms)
-                                                    .speed(1e-4)
-                                                    .range(1e-4..=1e9)
-                                                    .fixed_decimals(6)
-                                                    .suffix(" Ω"),
-                                            );
-                                            ui.label("Rs Unc:");
-                                            ui.add(
-                                                egui::DragValue::new(&mut cfg.rs_uncert_ppm)
-                                                    .speed(0.01)
-                                                    .range(0.0..=1000.0)
-                                                    .fixed_decimals(3)
-                                                    .suffix(" ppm"),
-                                            );
-                                            ui.label("Nom Rx (B):");
-                                            ui.add(
-                                                egui::DragValue::new(&mut cfg.rx_nominal_ohms)
-                                                    .speed(1e-4)
-                                                    .range(1e-4..=1e9)
-                                                    .fixed_decimals(6)
-                                                    .suffix(" Ω"),
-                                            );
-                                        });
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label("Ix (I):");
-                                            ui.add(
-                                                egui::DragValue::new(&mut cfg.ix_ma)
-                                                    .speed(0.1)
-                                                    .range(
-                                                        pandora_instruments::MIL6010B_MIN_IX_MA
-                                                            ..=pandora_instruments::MIL6010B_MAX_IX_MA,
-                                                    )
-                                                    .fixed_decimals(3)
-                                                    .suffix(" mA"),
-                                            );
-                                            ui.label("Rev T:");
-                                            ui.add(
-                                                egui::DragValue::new(&mut cfg.reversal_time_secs)
-                                                    .range(2..=999)
-                                                    .suffix(" s"),
-                                            );
-                                            ui.label("Meas / Samples (M):");
-                                            if ui
-                                                .add(
-                                                    egui::DragValue::new(&mut cfg.meas_count)
-                                                        .range(1..=100_000)
-                                                        .prefix("M="),
-                                                )
-                                                .on_hover_text(
-                                                    "Measurement count M (same as number of samples to acquire from the MIL 6010B).",
-                                                )
-                                                .changed()
-                                            {
-                                                app.mil6010b_target_samples =
-                                                    cfg.meas_count as usize;
-                                            }
-                                            ui.add(
-                                                egui::DragValue::new(&mut cfg.stat_count)
-                                                    .range(1..=100_000)
-                                                    .prefix("J="),
-                                            )
-                                            .on_hover_text("Statistics batch count J");
-                                        });
-                                        ui.checkbox(
-                                            &mut cfg.output_is_ratio,
-                                            "Bridge outputs Rx / Rs Ratio (uncheck for direct Rx Ω output)",
-                                        );
-                                        let ratio_val = cfg.ratio_rx_over_rs();
-                                        let validation_err =
-                                            cfg.validate().err().map(|e| e.to_string());
-                                        let (u_ppm, u_ohms) =
-                                            pandora_instruments::compute_measurand_uncertainty(
-                                                ratio_val,
-                                                cfg.rx_nominal_ohms,
-                                                cfg.rs_uncert_ppm,
-                                            );
-                                        if let Some(ref err_msg) = validation_err {
-                                            ui.label(
-                                                RichText::new(format!("⚠ {err_msg}"))
-                                                    .size(11.5)
-                                                    .strong()
-                                                    .color(pal.bad),
-                                            );
-                                        } else {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "Ratio Rx/Rs = {} (max 1:14)  •  Est. u(Rx) = ±{} ppm (±{} Ω)",
-                                                    crate::formatting::format_compact_decimal(
-                                                        ratio_val, 6
-                                                    ),
-                                                    crate::formatting::format_compact_decimal(
-                                                        u_ppm, 3
-                                                    ),
-                                                    crate::formatting::format_compact_decimal(
-                                                        u_ohms, 9
-                                                    )
-                                                ))
-                                                .size(11.5)
-                                                .color(pal.good),
-                                            );
-                                        }
-                                    });
-                                    ui.end_row();
-                                }
-
                                 ui.label("GPIB I/O Timeout:");
                                 ui.horizontal_wrapped(|ui| {
                                     let mut tmo_s: f64 =
@@ -3904,6 +4023,1283 @@ impl SequencerPanel {
             });
     }
 
+    fn show_custom_points_by_function(
+        app: &mut Cal5700App,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        is_datron: bool,
+    ) {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum ProtocolCol {
+            On,
+            Func,
+            Range,
+            Value,
+            Unit,
+            Freq,
+            Detector,
+            Sense,
+            NplcAper,
+            DccRs,
+            DccRsUnc,
+            DccIx,
+            DccRevT,
+            DccOrient,
+            DccMeasM,
+            DccStatJ,
+            Soak,
+            DmmRange,
+            Samples,
+            Reject,
+            Retries,
+            Gate,
+            Action,
+        }
+
+        impl ProtocolCol {
+            const fn header(self, group: ProtocolTableGroup) -> &'static str {
+                match self {
+                    Self::On => "On",
+                    Self::Func => "Func",
+                    Self::Range => "Range",
+                    Self::Value => "Value",
+                    Self::Unit => "Unit",
+                    Self::Freq => "Freq (Hz)",
+                    Self::Detector => "Detector",
+                    Self::Sense => "Sense",
+                    Self::NplcAper => match group {
+                        ProtocolTableGroup::Acv | ProtocolTableGroup::Aci => "APER (s)",
+                        ProtocolTableGroup::Dcv
+                        | ProtocolTableGroup::Ohm
+                        | ProtocolTableGroup::Ohm2w
+                        | ProtocolTableGroup::Dci => "NPLC",
+                        _ => "NPLC / APER(s)",
+                    },
+                    Self::DccRs => "Ref Rs (Ω)",
+                    Self::DccRsUnc => "Rs Unc (ppm)",
+                    Self::DccIx => "Test Ix (mA)",
+                    Self::DccRevT => "Rev T (s)",
+                    Self::DccOrient => "Orientation",
+                    Self::DccMeasM => "Meas M",
+                    Self::DccStatJ => "Stat J",
+                    Self::Soak => "Soak (s)",
+                    Self::DmmRange => "DMM Range",
+                    Self::Samples => "Samples",
+                    Self::Reject => "Reject",
+                    Self::Retries => "Retries",
+                    Self::Gate => "Gate",
+                    Self::Action => "Action",
+                }
+            }
+
+            fn column_spec(self) -> Column {
+                match self {
+                    Self::On => Column::initial(38.0),
+                    Self::Func => Column::initial(72.0),
+                    Self::Range => Column::initial(92.0),
+                    Self::Value => Column::initial(104.0),
+                    Self::Unit => Column::initial(44.0),
+                    Self::Freq => Column::initial(84.0),
+                    Self::Detector => Column::initial(124.0),
+                    Self::Sense => Column::initial(62.0),
+                    Self::NplcAper => Column::initial(96.0),
+                    Self::DccRs => Column::initial(98.0),
+                    Self::DccRsUnc => Column::initial(86.0),
+                    Self::DccIx => Column::initial(86.0),
+                    Self::DccRevT => Column::initial(68.0),
+                    Self::DccOrient => Column::initial(100.0),
+                    Self::DccMeasM => Column::initial(66.0),
+                    Self::DccStatJ => Column::initial(66.0),
+                    Self::Soak => Column::initial(92.0),
+                    Self::DmmRange => Column::initial(92.0),
+                    Self::Samples => Column::initial(74.0),
+                    Self::Reject => Column::initial(70.0),
+                    Self::Retries => Column::initial(72.0),
+                    Self::Gate => Column::initial(126.0),
+                    Self::Action => Column::remainder().at_least(116.0),
+                }
+            }
+        }
+
+        let group_id = egui::Id::new("tp_active_function_group");
+        let mut active_group: ProtocolTableGroup = ui
+            .ctx()
+            .data(|d| d.get_temp(group_id))
+            .unwrap_or(ProtocolTableGroup::All);
+
+        // Per-function table selector bar — Function Suites act as enable/disable switches for each table
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Function Tables:").strong().size(13.0));
+            for grp in ProtocolTableGroup::ALL_TABS {
+                let mut total = 0usize;
+                let mut enabled_cnt = 0usize;
+                for idx in 0..app.config.custom_points.len() {
+                    if grp.matches_point_at(&app.config.custom_points, idx) {
+                        total += 1;
+                        if app.config.custom_points[idx].enabled {
+                            enabled_cnt += 1;
+                        }
+                    }
+                }
+                let suite_on = grp.is_suite_enabled(app);
+                let dot = if grp == ProtocolTableGroup::All {
+                    ""
+                } else if suite_on {
+                    "● "
+                } else {
+                    "○ "
+                };
+                let lbl = format!("{dot}{} ({enabled_cnt}/{total})", grp.label());
+                let txt = if grp != ProtocolTableGroup::All && !suite_on {
+                    RichText::new(lbl).color(pal.text_muted)
+                } else {
+                    RichText::new(lbl)
+                };
+                if ui.selectable_label(active_group == grp, txt).clicked() {
+                    active_group = grp;
+                }
+            }
+        });
+        ui.ctx().data_mut(|d| d.insert_temp(group_id, active_group));
+
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if active_group != ProtocolTableGroup::All {
+                let mut suite_on = active_group.is_suite_enabled(app);
+                let suite_col = if suite_on { pal.good } else { pal.text_muted };
+                if ui
+                    .checkbox(
+                        &mut suite_on,
+                        RichText::new(format!("Enable {} Suite Table in Runs", active_group.label()))
+                            .strong()
+                            .color(suite_col),
+                    )
+                    .on_hover_text(
+                        "Synced with Calibration Parameters -> Function Suites: enables or disables this function table during campaign runs.",
+                    )
+                    .changed()
+                {
+                    active_group.set_suite_enabled(app, suite_on);
+                }
+                ui.separator();
+            }
+            if ui
+                .button(format!("+ Add {} Point", active_group.label()))
+                .clicked()
+            {
+                app.config
+                    .custom_points
+                    .push(active_group.new_point_for_group(is_datron));
+            }
+            if ui
+                .button(RichText::new("+ Add Gate").color(pal.weak))
+                .clicked()
+            {
+                app.config
+                    .custom_points
+                    .push(active_group.new_gate_for_group());
+            }
+            ui.label(
+                RichText::new("Right-click any row (including on controls) for Add / Gate / Enable / Disable / Cut / Copy / Paste / Delete.")
+                    .size(11.5)
+                    .color(pal.text_secondary),
+            );
+        });
+        ui.add_space(4.0);
+
+        let cols: Vec<ProtocolCol> = match active_group {
+            ProtocolTableGroup::OhmDcc => vec![
+                ProtocolCol::On,
+                ProtocolCol::Range,
+                ProtocolCol::Value,
+                ProtocolCol::Unit,
+                ProtocolCol::DccRs,
+                ProtocolCol::DccRsUnc,
+                ProtocolCol::DccIx,
+                ProtocolCol::DccRevT,
+                ProtocolCol::DccOrient,
+                ProtocolCol::DccMeasM,
+                ProtocolCol::DccStatJ,
+                ProtocolCol::Soak,
+                ProtocolCol::Retries,
+                ProtocolCol::Gate,
+                ProtocolCol::Action,
+            ],
+            ProtocolTableGroup::Acv5790 | ProtocolTableGroup::Aci5790 => vec![
+                ProtocolCol::On,
+                ProtocolCol::Range,
+                ProtocolCol::Value,
+                ProtocolCol::Unit,
+                ProtocolCol::Freq,
+                ProtocolCol::Soak,
+                ProtocolCol::Samples,
+                ProtocolCol::Reject,
+                ProtocolCol::Retries,
+                ProtocolCol::Gate,
+                ProtocolCol::Action,
+            ],
+            ProtocolTableGroup::Ohm | ProtocolTableGroup::Ohm2w => vec![
+                ProtocolCol::On,
+                ProtocolCol::Range,
+                ProtocolCol::Value,
+                ProtocolCol::Unit,
+                ProtocolCol::Sense,
+                ProtocolCol::NplcAper,
+                ProtocolCol::Soak,
+                ProtocolCol::DmmRange,
+                ProtocolCol::Samples,
+                ProtocolCol::Reject,
+                ProtocolCol::Retries,
+                ProtocolCol::Gate,
+                ProtocolCol::Action,
+            ],
+            ProtocolTableGroup::Dcv | ProtocolTableGroup::Dci => vec![
+                ProtocolCol::On,
+                ProtocolCol::Range,
+                ProtocolCol::Value,
+                ProtocolCol::Unit,
+                ProtocolCol::Detector,
+                ProtocolCol::Sense,
+                ProtocolCol::NplcAper,
+                ProtocolCol::Soak,
+                ProtocolCol::DmmRange,
+                ProtocolCol::Samples,
+                ProtocolCol::Reject,
+                ProtocolCol::Retries,
+                ProtocolCol::Gate,
+                ProtocolCol::Action,
+            ],
+            ProtocolTableGroup::Acv | ProtocolTableGroup::Aci => vec![
+                ProtocolCol::On,
+                ProtocolCol::Range,
+                ProtocolCol::Value,
+                ProtocolCol::Unit,
+                ProtocolCol::Freq,
+                ProtocolCol::Detector,
+                ProtocolCol::Sense,
+                ProtocolCol::NplcAper,
+                ProtocolCol::Soak,
+                ProtocolCol::DmmRange,
+                ProtocolCol::Samples,
+                ProtocolCol::Reject,
+                ProtocolCol::Retries,
+                ProtocolCol::Gate,
+                ProtocolCol::Action,
+            ],
+            ProtocolTableGroup::All => vec![
+                ProtocolCol::On,
+                ProtocolCol::Func,
+                ProtocolCol::Range,
+                ProtocolCol::Value,
+                ProtocolCol::Unit,
+                ProtocolCol::Freq,
+                ProtocolCol::Detector,
+                ProtocolCol::Sense,
+                ProtocolCol::NplcAper,
+                ProtocolCol::Soak,
+                ProtocolCol::DmmRange,
+                ProtocolCol::Samples,
+                ProtocolCol::Reject,
+                ProtocolCol::Retries,
+                ProtocolCol::Gate,
+                ProtocolCol::Action,
+            ],
+        };
+
+        let visible_global_indices: Vec<usize> = (0..app.config.custom_points.len())
+            .filter(|&idx| active_group.matches_point_at(&app.config.custom_points, idx))
+            .collect();
+
+        if visible_global_indices.is_empty() {
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(format!(
+                    "No points in {} table yet. Click '+ Add {} Point' or load a preset above.",
+                    active_group.label(),
+                    active_group.label()
+                ))
+                .color(pal.text_secondary),
+            );
+            return;
+        }
+
+        let mut remove_global_idx: Option<usize> = None;
+        let cal_family = app.config.calibrator_family;
+        let global_nplc = app.config.nplc;
+        let global_aper = app.config.ac_aperture_secs;
+        let global_reads = app.config.readings_per_point;
+        let global_reject = app.config.discard_first_readings;
+        let active_primary_dmm = app.config.primary_dmm;
+        let default_6010b_cfg = app.config.mil6010b_config.clone();
+        let table_h = (crate::theme::remaining_viewport_height(ui) - 44.0).max(300.0);
+
+        let headers: Vec<&'static str> = cols.iter().map(|c| c.header(active_group)).collect();
+        let points_snapshot = app.config.custom_points.clone();
+        let ids: Vec<u64> = visible_global_indices
+            .iter()
+            .map(|&gi| {
+                let pt = &points_snapshot[gi];
+                egui::Id::new((
+                    gi,
+                    &pt.function,
+                    &pt.range_token,
+                    pt.value.to_bits(),
+                    pt.freq_hz.to_bits(),
+                ))
+                .value()
+            })
+            .collect();
+        let cols_for_cell = cols.clone();
+        let vis_for_cell = visible_global_indices.clone();
+        let cell_at = |r: usize, c: usize| -> crate::grid::Cell {
+            let Some(&gi) = vis_for_cell.get(r) else {
+                return crate::grid::Cell::empty("");
+            };
+            let Some(pt) = points_snapshot.get(gi) else {
+                return crate::grid::Cell::empty("");
+            };
+            let Some(&col) = cols_for_cell.get(c) else {
+                return crate::grid::Cell::empty("");
+            };
+            match col {
+                ProtocolCol::On => {
+                    crate::grid::Cell::text(if pt.enabled { "true" } else { "false" })
+                }
+                ProtocolCol::Func => crate::grid::Cell::text(&pt.function),
+                ProtocolCol::Range => crate::grid::Cell::text(&pt.range_token),
+                ProtocolCol::Value => crate::grid::Cell::number(
+                    pandora_instruments::units::format_trimmed_value(pt.value, 8),
+                    pt.value,
+                    &pt.unit,
+                ),
+                ProtocolCol::Unit => crate::grid::Cell::text(
+                    pandora_instruments::units::display_unit_symbol(&pt.unit),
+                ),
+                ProtocolCol::Freq => {
+                    if pt.freq_hz > 0.0 {
+                        crate::grid::Cell::number(format!("{:.1}", pt.freq_hz), pt.freq_hz, "Hz")
+                    } else {
+                        crate::grid::Cell::empty("0")
+                    }
+                }
+                ProtocolCol::Detector => crate::grid::Cell::text(pt.detector_override.label()),
+                ProtocolCol::Sense => crate::grid::Cell::text(pt.sense_mode.label()),
+                ProtocolCol::NplcAper => {
+                    if pt.is_gate_row() {
+                        crate::grid::Cell::empty("")
+                    } else if pt.is_ac_function() {
+                        let a = pt.aper_override.unwrap_or(global_aper);
+                        crate::grid::Cell::number(format!("{a} s"), a, "s")
+                    } else {
+                        let n = pt.nplc_override.unwrap_or(global_nplc);
+                        crate::grid::Cell::number(format!("{n}"), n, "")
+                    }
+                }
+                ProtocolCol::DccRs => {
+                    let rs = pt
+                        .mil6010b_override
+                        .as_ref()
+                        .map_or(default_6010b_cfg.rs_ohms, |c| c.rs_ohms);
+                    crate::grid::Cell::number(format!("{rs:.6} Ω"), rs, "Ω")
+                }
+                ProtocolCol::DccRsUnc => {
+                    let u = pt
+                        .mil6010b_override
+                        .as_ref()
+                        .map_or(default_6010b_cfg.rs_uncert_ppm, |c| c.rs_uncert_ppm);
+                    crate::grid::Cell::number(format!("{u:.3} ppm"), u, "ppm")
+                }
+                ProtocolCol::DccIx => {
+                    let ix = pt
+                        .mil6010b_override
+                        .as_ref()
+                        .map_or(default_6010b_cfg.ix_ma, |c| c.ix_ma);
+                    crate::grid::Cell::number(format!("{ix:.3} mA"), ix, "mA")
+                }
+                ProtocolCol::DccRevT => {
+                    let t = pt
+                        .mil6010b_override
+                        .as_ref()
+                        .map_or(default_6010b_cfg.reversal_time_secs, |c| {
+                            c.reversal_time_secs
+                        });
+                    crate::grid::Cell::number(format!("{t} s"), t as f64, "s")
+                }
+                ProtocolCol::DccOrient => {
+                    let o = pt
+                        .mil6010b_override
+                        .as_ref()
+                        .map_or(default_6010b_cfg.orientation, |c| c.orientation);
+                    crate::grid::Cell::text(o.short_label())
+                }
+                ProtocolCol::DccMeasM => {
+                    let m = pt
+                        .mil6010b_override
+                        .as_ref()
+                        .map_or(default_6010b_cfg.meas_count, |c| c.meas_count);
+                    crate::grid::Cell::number(m.to_string(), m as f64, "")
+                }
+                ProtocolCol::DccStatJ => {
+                    let j = pt
+                        .mil6010b_override
+                        .as_ref()
+                        .map_or(default_6010b_cfg.stat_count, |c| c.stat_count);
+                    crate::grid::Cell::number(j.to_string(), j as f64, "")
+                }
+                ProtocolCol::Soak => {
+                    let def_s = default_soak_delay_secs_for_point(
+                        cal_family,
+                        &pt.function,
+                        &pt.range_token,
+                        pt.value,
+                        pt.freq_hz,
+                    );
+                    let s = pt.soak_delay_secs.unwrap_or(def_s);
+                    crate::grid::Cell::number(format!("{s:.1} s"), s, "s")
+                }
+                ProtocolCol::DmmRange => match pt.dmm_range_override {
+                    Some(r) => crate::grid::Cell::number(r.to_string(), r, ""),
+                    None => crate::grid::Cell::empty("Auto"),
+                },
+                ProtocolCol::Samples => match pt.samples_override {
+                    Some(s) => crate::grid::Cell::number(s.to_string(), s as f64, ""),
+                    None => crate::grid::Cell::empty("default"),
+                },
+                ProtocolCol::Reject => match pt.reject_override {
+                    Some(rej) => crate::grid::Cell::number(rej.to_string(), rej as f64, ""),
+                    None => crate::grid::Cell::empty("default"),
+                },
+                ProtocolCol::Retries => {
+                    crate::grid::Cell::number(pt.max_retries.to_string(), pt.max_retries as f64, "")
+                }
+                ProtocolCol::Gate => {
+                    crate::grid::Cell::text(pt.gate_before.as_deref().unwrap_or(""))
+                }
+                ProtocolCol::Action => crate::grid::Cell::text("Delete"),
+            }
+        };
+
+        let table_salt = format!("proto_custom_tbl_{}", active_group.gate_tag());
+        let mut grid = crate::grid::Grid::new(ui, &table_salt, &headers, ids, cell_at);
+        grid.toolbar(ui);
+
+        let drag_src_id = egui::Id::new("proto_custom_drag_src_row");
+        let sel_row_id = egui::Id::new("proto_custom_last_selected_row");
+        let clipboard_id = egui::Id::new("proto_custom_points_clipboard");
+        let ctx_menu_id = egui::Id::new("proto_custom_ctx_menu_state");
+
+        let mut drag_src: Option<usize> = ui.ctx().data(|d| d.get_temp(drag_src_id));
+        let mut drop_target: Option<usize> = None;
+        let mut last_sel_row: Option<usize> = None;
+        let mut newly_opened_ctx_menu: Option<TestPointContextMenuState> = None;
+
+        let selected_local_rows: Vec<usize> = grid
+            .state
+            .selected_row_col_slices(visible_global_indices.len(), cols.len())
+            .0;
+        let secondary_click_pos: Option<egui::Pos2> = ui.input(|i| {
+            if i.pointer.secondary_clicked() {
+                i.pointer.interact_pos()
+            } else {
+                None
+            }
+        });
+
+        let scroll_out = crate::theme::show_bidirectional_table(
+            ui,
+            format!("proto_custom_hscroll_{}", active_group.gate_tag()),
+            42.0,
+            80.0,
+            Some(table_h),
+            |ui, tbl_h| {
+                ui.visuals_mut().widgets.noninteractive.bg_stroke = egui::Stroke::NONE;
+                let table_viewport_clip = ui.clip_rect();
+                let mut builder = TableBuilder::new(ui)
+                    .id_salt(&table_salt)
+                    .striped(true)
+                    .resizable(true)
+                    .min_scrolled_height(80.0)
+                    .max_scroll_height(tbl_h);
+                for col in &cols {
+                    builder = builder.column(col.column_spec());
+                }
+                if let Some(target) = grid.scroll_target() {
+                    builder = builder.scroll_to_row(target, None);
+                }
+
+                let row_heights: Vec<f32> = visible_global_indices
+                    .iter()
+                    .map(|&gi| {
+                        if app.config.custom_points[gi].is_gate_row() {
+                            46.0
+                        } else {
+                            30.0
+                        }
+                    })
+                    .collect();
+
+                builder
+                    .header(26.0, |mut h| {
+                        for (c, col_lbl) in headers.iter().enumerate() {
+                            let resp = grid.column(&mut h, true, |ui| {
+                                ui.label(RichText::new(*col_lbl).strong());
+                            });
+                            grid.header(&resp, c);
+                        }
+                    })
+                    .body(|body| {
+                        body.heterogeneous_rows(row_heights.into_iter(), |mut row| {
+                            let local_r = row.index();
+                            let gi = visible_global_indices[local_r];
+                            let is_sel = grid.selected_row(local_r);
+                            if is_sel {
+                                last_sel_row = Some(gi);
+                            }
+                            row.set_selected(is_sel);
+                            let mut row_bounds = egui::Rect::NOTHING;
+                            let pt = &mut app.config.custom_points[gi];
+
+                            let is_gate = pt.is_gate_row();
+                            let mut gate_span_min: Option<egui::Pos2> = None;
+                            let num_cols = cols.len();
+                            let gate_col_idx = cols
+                                .iter()
+                                .position(|c| *c == ProtocolCol::Gate)
+                                .unwrap_or(num_cols.saturating_sub(2));
+                            let range_col_idx = cols
+                                .iter()
+                                .position(|c| *c == ProtocolCol::Range)
+                                .unwrap_or(1);
+
+                            for (c_idx, &col) in cols.iter().enumerate() {
+                                if is_gate && c_idx >= range_col_idx && c_idx <= gate_col_idx {
+                                    if c_idx == range_col_idx {
+                                        let resp = grid.column(&mut row, false, |_ui| {});
+                                        gate_span_min = Some(resp.rect.min);
+                                        row_bounds = row_bounds.union(resp.rect);
+                                        grid.cell_no_context_menu(&resp, local_r, c_idx);
+                                    } else if c_idx < gate_col_idx {
+                                        row.col(|_ui| {});
+                                    } else {
+                                        let gate_text = pt.gate_before.get_or_insert_with(|| {
+                                            "Verify wiring / safety connections before continuing"
+                                                .to_string()
+                                        });
+                                        let mut gate_rect = egui::Rect::NOTHING;
+                                        row.col(|ui| {
+                                            let span_min = gate_span_min
+                                                .unwrap_or(ui.max_rect().min);
+                                            let span_max = ui.max_rect().max;
+                                            let full_span =
+                                                egui::Rect::from_min_max(span_min, span_max);
+                                            gate_rect = full_span;
+                                            let span_rect = egui::Rect::from_min_max(
+                                                egui::pos2(
+                                                    full_span.left() + 2.0,
+                                                    full_span.top() + 2.0,
+                                                ),
+                                                egui::pos2(
+                                                    full_span.right() - 2.0,
+                                                    full_span.bottom() - 2.0,
+                                                ),
+                                            );
+                                            let span_clip =
+                                                table_viewport_clip.intersect(full_span);
+                                            let backdrop = if is_sel {
+                                                ui.visuals()
+                                                    .selection
+                                                    .bg_fill
+                                                    .gamma_multiply(0.35)
+                                            } else if local_r % 2 == 1 {
+                                                ui.visuals().faint_bg_color
+                                            } else {
+                                                pal.card_bg
+                                            };
+                                            ui.painter()
+                                                .with_clip_rect(span_clip)
+                                                .rect_filled(full_span, 0.0, backdrop);
+                                            let mut child = ui.new_child(
+                                                egui::UiBuilder::new()
+                                                    .max_rect(span_rect)
+                                                    .layout(egui::Layout::left_to_right(
+                                                        egui::Align::Center,
+                                                    )),
+                                            );
+                                            child.set_clip_rect(span_clip);
+                                            let wire_lbl = pt
+                                                .wiring_group
+                                                .map(|g| g.editor_label())
+                                                .unwrap_or("No Diagram (Message Only)");
+                                            crate::theme::combo_box(("cust_gate_wire", gi))
+                                                .selected_text(wire_lbl)
+                                                .width(185.0)
+                                                .show_ui(&mut child, |ui| {
+                                                    ui.selectable_value(
+                                                        &mut pt.wiring_group,
+                                                        None,
+                                                        "No Diagram (Message Only)",
+                                                    );
+                                                    for &preset in
+                                                        pandora_core::WiringGroup::EDITOR_PRESETS
+                                                    {
+                                                        ui.selectable_value(
+                                                            &mut pt.wiring_group,
+                                                            Some(preset),
+                                                            preset.editor_label(),
+                                                        );
+                                                    }
+                                                });
+                                            child.add(
+                                                egui::TextEdit::multiline(gate_text)
+                                                    .id_salt(("cust_gate_prompt", gi))
+                                                    .desired_rows(2)
+                                                    .desired_width(
+                                                        (span_rect.width() - 205.0).max(120.0),
+                                                    )
+                                                    .hint_text(
+                                                        "Operator Gate Prompt (calibrator pauses in STBY and displays this message)...",
+                                                    ),
+                                            );
+                                        });
+                                        if gate_rect.is_positive() {
+                                            row_bounds = row_bounds.union(gate_rect);
+                                        }
+                                    }
+                                    continue;
+                                }
+
+                                let resp = grid.column(&mut row, false, |ui| match col {
+                                    ProtocolCol::On => {
+                                        ui.checkbox(&mut pt.enabled, "");
+                                    }
+                                    ProtocolCol::Func => {
+                                        crate::theme::combo_box(("cust_pt_fn", gi))
+                                            .selected_text(&pt.function)
+                                            .width(66.0)
+                                            .show_ui(ui, |ui| {
+                                                for f in [
+                                                    "DCV", "ACV", "OHM", "OHM2W", "OHM-DCC", "DCI",
+                                                    "ACI", "GATE",
+                                                ] {
+                                                    if ui
+                                                        .selectable_label(pt.function == f, f)
+                                                        .clicked()
+                                                    {
+                                                        pt.function = f.to_string();
+                                                        if f == "GATE" {
+                                                            pt.range_token = "GATE".to_string();
+                                                            pt.unit.clear();
+                                                            if pt.gate_before.is_none() {
+                                                                pt.gate_before = Some(
+                                                                    "Verify wiring / safety connections before continuing".to_string(),
+                                                                );
+                                                            }
+                                                        } else {
+                                                            pt.unit = match f {
+                                                                "OHM" | "OHM2W" | "OHM-DCC" => {
+                                                                    "OHM"
+                                                                }
+                                                                "DCI" | "ACI" => "A",
+                                                                _ => "V",
+                                                            }
+                                                            .to_string();
+                                                            if f == "OHM-DCC" {
+                                                                pt.detector_override =
+                                                                    PointDetectorChoice::Mil6010bDcc;
+                                                                pt.sense_mode =
+                                                                    pandora_core::SenseModeChoice::FourWire;
+                                                            }
+                                                            if let Some(&(def_tok, _)) =
+                                                                custom_range_choices_for(
+                                                                    f, is_datron,
+                                                                )
+                                                                .first()
+                                                            {
+                                                                pt.range_token =
+                                                                    def_tok.to_string();
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                    }
+                                    ProtocolCol::Range => {
+                                        let cal_fn = match pt.function.to_ascii_uppercase().as_str()
+                                        {
+                                            "ACV" => pandora_instruments::CalFunction::AcVolts,
+                                            "OHM" | "OHM-DCC" => {
+                                                pandora_instruments::CalFunction::Resistance4W
+                                            }
+                                            "OHM2W" => {
+                                                pandora_instruments::CalFunction::Resistance2W
+                                            }
+                                            "DCI" => pandora_instruments::CalFunction::DcCurrent,
+                                            "ACI" => pandora_instruments::CalFunction::AcCurrent,
+                                            _ => pandora_instruments::CalFunction::DcVolts,
+                                        };
+                                        let human_rng = if is_datron {
+                                            pandora_instruments::units::human_datron_range_label(
+                                                cal_fn,
+                                                &pt.range_token,
+                                            )
+                                        } else {
+                                            pandora_instruments::units::human_calibrator_range_label(
+                                                &pt.range_token,
+                                            )
+                                        };
+                                        let choices =
+                                            custom_range_choices_for(&pt.function, is_datron);
+                                        crate::theme::combo_box(("cust_pt_rng", gi))
+                                            .selected_text(&human_rng)
+                                            .width(86.0)
+                                            .show_ui(ui, |ui| {
+                                                for &(tok, lbl) in choices {
+                                                    ui.selectable_value(
+                                                        &mut pt.range_token,
+                                                        tok.to_string(),
+                                                        lbl,
+                                                    );
+                                                }
+                                            });
+                                    }
+                                    ProtocolCol::Value => {
+                                        ui.add(
+                                            egui::DragValue::new(&mut pt.value)
+                                                .custom_formatter(|v, _| {
+                                                    pandora_instruments::units::format_trimmed_value(
+                                                        v, 8,
+                                                    )
+                                                })
+                                                .speed(0.01)
+                                                .max_decimals(8),
+                                        );
+                                    }
+                                    ProtocolCol::Unit => {
+                                        ui.monospace(
+                                            pandora_instruments::units::display_unit_symbol(
+                                                &pt.unit,
+                                            ),
+                                        );
+                                    }
+                                    ProtocolCol::Freq => {
+                                        ui.add(
+                                            egui::DragValue::new(&mut pt.freq_hz)
+                                                .speed(10.0)
+                                                .range(0.0..=30_000_000.0),
+                                        );
+                                    }
+                                    ProtocolCol::Detector => {
+                                        crate::theme::combo_box(("cust_pt_det", gi))
+                                            .selected_text(pt.detector_override.label())
+                                            .width(116.0)
+                                            .show_ui(ui, |ui| {
+                                                for det in PointDetectorChoice::ALL {
+                                                    ui.selectable_value(
+                                                        &mut pt.detector_override,
+                                                        det,
+                                                        det.label(),
+                                                    );
+                                                }
+                                            });
+                                    }
+                                    ProtocolCol::Sense => {
+                                        crate::theme::combo_box(("cust_pt_sense", gi))
+                                            .selected_text(pt.sense_mode.label())
+                                            .width(54.0)
+                                            .show_ui(ui, |ui| {
+                                                for sm in pandora_core::SenseModeChoice::ALL {
+                                                    ui.selectable_value(
+                                                        &mut pt.sense_mode,
+                                                        sm,
+                                                        sm.label(),
+                                                    );
+                                                }
+                                            });
+                                    }
+                                    ProtocolCol::NplcAper => {
+                                        let pt_dmm_applicable = app.config.meter_3458a_enabled
+                                            && !matches!(
+                                                pt.detector_override,
+                                                PointDetectorChoice::Fluke5790A
+                                                    | PointDetectorChoice::Mil6010bDcc
+                                            );
+                                        if pt.is_ac_function() {
+                                            let mut has_aper = pt.aper_override.is_some();
+                                            ui.add_enabled_ui(pt_dmm_applicable, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    if ui.checkbox(&mut has_aper, "").changed() {
+                                                        pt.aper_override = if has_aper {
+                                                            Some(global_aper)
+                                                        } else {
+                                                            None
+                                                        };
+                                                    }
+                                                    if let Some(ref mut aper_v) = pt.aper_override {
+                                                        ui.add(
+                                                            egui::DragValue::new(aper_v)
+                                                                .speed(0.001)
+                                                                .range(5.0e-7..=1.0)
+                                                                .max_decimals(6)
+                                                                .suffix(" s"),
+                                                        );
+                                                    } else {
+                                                        ui.weak(format!(
+                                                            "{} s",
+                                                            pandora_instruments::units::format_trimmed_value(
+                                                                global_aper, 6,
+                                                            )
+                                                        ));
+                                                    }
+                                                });
+                                            });
+                                        } else {
+                                            let mut has_nplc = pt.nplc_override.is_some();
+                                            ui.add_enabled_ui(pt_dmm_applicable, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    if ui.checkbox(&mut has_nplc, "").changed() {
+                                                        pt.nplc_override = if has_nplc {
+                                                            Some(global_nplc)
+                                                        } else {
+                                                            None
+                                                        };
+                                                    }
+                                                    if let Some(ref mut nplc_v) = pt.nplc_override {
+                                                        ui.add(
+                                                            egui::DragValue::new(nplc_v)
+                                                                .speed(0.5)
+                                                                .range(
+                                                                    crate::limits::NPLC_MIN
+                                                                        ..=crate::limits::NPLC_MAX,
+                                                                )
+                                                                .max_decimals(3),
+                                                        );
+                                                    } else {
+                                                        ui.weak(
+                                                            pandora_instruments::units::format_trimmed_value(
+                                                                global_nplc, 3,
+                                                            ),
+                                                        );
+                                                    }
+                                                });
+                                            });
+                                        }
+                                    }
+                                    ProtocolCol::DccRs => {
+                                        let pt_val = pt.value;
+                                        let cfg = pt.mil6010b_override.get_or_insert_with(|| {
+                                            let mut c = default_6010b_cfg.clone();
+                                            if pt_val > 0.0 {
+                                                c.rx_nominal_ohms = pt_val;
+                                            }
+                                            c
+                                        });
+                                        ui.add(
+                                            egui::DragValue::new(&mut cfg.rs_ohms)
+                                                .speed(1e-3)
+                                                .range(1e-4..=1e9)
+                                                .fixed_decimals(6)
+                                                .suffix(" Ω"),
+                                        );
+                                    }
+                                    ProtocolCol::DccRsUnc => {
+                                        let pt_val = pt.value;
+                                        let cfg = pt.mil6010b_override.get_or_insert_with(|| {
+                                            let mut c = default_6010b_cfg.clone();
+                                            if pt_val > 0.0 {
+                                                c.rx_nominal_ohms = pt_val;
+                                            }
+                                            c
+                                        });
+                                        ui.add(
+                                            egui::DragValue::new(&mut cfg.rs_uncert_ppm)
+                                                .speed(0.01)
+                                                .range(0.0..=1000.0)
+                                                .fixed_decimals(3)
+                                                .suffix(" ppm"),
+                                        );
+                                    }
+                                    ProtocolCol::DccIx => {
+                                        let pt_val = pt.value;
+                                        let cfg = pt.mil6010b_override.get_or_insert_with(|| {
+                                            let mut c = default_6010b_cfg.clone();
+                                            if pt_val > 0.0 {
+                                                c.rx_nominal_ohms = pt_val;
+                                            }
+                                            c
+                                        });
+                                        ui.add(
+                                            egui::DragValue::new(&mut cfg.ix_ma)
+                                                .speed(0.5)
+                                                .range(
+                                                    pandora_instruments::MIL6010B_MIN_IX_MA
+                                                        ..=pandora_instruments::MIL6010B_MAX_IX_MA,
+                                                )
+                                                .fixed_decimals(3)
+                                                .suffix(" mA"),
+                                        );
+                                    }
+                                    ProtocolCol::DccRevT => {
+                                        let pt_val = pt.value;
+                                        let cfg = pt.mil6010b_override.get_or_insert_with(|| {
+                                            let mut c = default_6010b_cfg.clone();
+                                            if pt_val > 0.0 {
+                                                c.rx_nominal_ohms = pt_val;
+                                            }
+                                            c
+                                        });
+                                        ui.add(
+                                            egui::DragValue::new(&mut cfg.reversal_time_secs)
+                                                .range(2..=999)
+                                                .suffix(" s"),
+                                        );
+                                    }
+                                    ProtocolCol::DccOrient => {
+                                        let pt_val = pt.value;
+                                        let cfg = pt.mil6010b_override.get_or_insert_with(|| {
+                                            let mut c = default_6010b_cfg.clone();
+                                            if pt_val > 0.0 {
+                                                c.rx_nominal_ohms = pt_val;
+                                            }
+                                            c
+                                        });
+                                        crate::theme::combo_box(("tp_6010b_orient", gi))
+                                            .selected_text(cfg.orientation.short_label())
+                                            .width(92.0)
+                                            .show_ui(ui, |ui| {
+                                                for o in pandora_instruments::Mil6010bOrientation::ALL
+                                                {
+                                                    ui.selectable_value(
+                                                        &mut cfg.orientation,
+                                                        o,
+                                                        o.label(),
+                                                    );
+                                                }
+                                            });
+                                    }
+                                    ProtocolCol::DccMeasM => {
+                                        let pt_val = pt.value;
+                                        let cfg = pt.mil6010b_override.get_or_insert_with(|| {
+                                            let mut c = default_6010b_cfg.clone();
+                                            if pt_val > 0.0 {
+                                                c.rx_nominal_ohms = pt_val;
+                                            }
+                                            c
+                                        });
+                                        ui.add(
+                                            egui::DragValue::new(&mut cfg.meas_count)
+                                                .range(1..=100_000)
+                                                .prefix("M="),
+                                        );
+                                    }
+                                    ProtocolCol::DccStatJ => {
+                                        let pt_val = pt.value;
+                                        let cfg = pt.mil6010b_override.get_or_insert_with(|| {
+                                            let mut c = default_6010b_cfg.clone();
+                                            if pt_val > 0.0 {
+                                                c.rx_nominal_ohms = pt_val;
+                                            }
+                                            c
+                                        });
+                                        ui.add(
+                                            egui::DragValue::new(&mut cfg.stat_count)
+                                                .range(1..=100_000)
+                                                .prefix("J="),
+                                        );
+                                    }
+                                    ProtocolCol::Soak => {
+                                        let def_soak = default_soak_delay_secs_for_point(
+                                            cal_family,
+                                            &pt.function,
+                                            &pt.range_token,
+                                            pt.value,
+                                            pt.freq_hz,
+                                        );
+                                        let mut has_soak = pt.soak_delay_secs.is_some();
+                                        ui.horizontal(|ui| {
+                                            if ui.checkbox(&mut has_soak, "").changed() {
+                                                pt.soak_delay_secs = if has_soak {
+                                                    Some(def_soak)
+                                                } else {
+                                                    None
+                                                };
+                                            }
+                                            if let Some(ref mut soak_v) = pt.soak_delay_secs {
+                                                ui.add(
+                                                    egui::DragValue::new(soak_v)
+                                                        .speed(0.5)
+                                                        .range(0.0..=600.0)
+                                                        .fixed_decimals(1)
+                                                        .suffix(" s"),
+                                                );
+                                            } else {
+                                                ui.weak(format!("{def_soak:.1} s"));
+                                            }
+                                        });
+                                    }
+                                    ProtocolCol::DmmRange => {
+                                        let fn_up = pt.function.trim().to_ascii_uppercase();
+                                        let cal_fn = match fn_up.as_str() {
+                                            "ACV" => pandora_instruments::CalFunction::AcVolts,
+                                            "WBV" => pandora_instruments::CalFunction::WidebandAc,
+                                            "DCI" => pandora_instruments::CalFunction::DcCurrent,
+                                            "ACI" => pandora_instruments::CalFunction::AcCurrent,
+                                            "OHM2W" | "RES2W" => {
+                                                pandora_instruments::CalFunction::Resistance2W
+                                            }
+                                            "OHM" | "OHM4W" | "OHM-DCC" | "OHMDCC" | "RES" => {
+                                                pandora_instruments::CalFunction::Resistance4W
+                                            }
+                                            _ => pandora_instruments::CalFunction::DcVolts,
+                                        };
+                                        let dmm_ranges = pandora_core::dmm_ranges_for_function(
+                                            active_primary_dmm,
+                                            cal_fn,
+                                        );
+                                        let sel_txt = match pt.dmm_range_override {
+                                            None => "Auto".to_string(),
+                                            Some(r) => dmm_ranges
+                                                .iter()
+                                                .find(|(rv, _)| {
+                                                    (*rv - r).abs() <= rv.abs().max(1e-12) * 1e-4
+                                                })
+                                                .map(|(_, lbl)| lbl.clone())
+                                                .unwrap_or_else(|| {
+                                                    pandora_instruments::units::format_trimmed_value(
+                                                        r, 4,
+                                                    )
+                                                }),
+                                        };
+                                        crate::theme::combo_box(("tp_dmm_rng", gi))
+                                            .selected_text(sel_txt)
+                                            .width(84.0)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    &mut pt.dmm_range_override,
+                                                    None,
+                                                    "Auto (optimal)",
+                                                );
+                                                for (rv, rlbl) in &dmm_ranges {
+                                                    ui.selectable_value(
+                                                        &mut pt.dmm_range_override,
+                                                        Some(*rv),
+                                                        rlbl,
+                                                    );
+                                                }
+                                            });
+                                    }
+                                    ProtocolCol::Samples => {
+                                        let mut has_s = pt.samples_override.is_some();
+                                        ui.horizontal(|ui| {
+                                            if ui.checkbox(&mut has_s, "").changed() {
+                                                pt.samples_override = if has_s {
+                                                    Some(global_reads)
+                                                } else {
+                                                    None
+                                                };
+                                            }
+                                            if let Some(ref mut s) = pt.samples_override {
+                                                ui.add(egui::DragValue::new(s));
+                                            } else {
+                                                ui.weak("default");
+                                            }
+                                        });
+                                    }
+                                    ProtocolCol::Reject => {
+                                        let mut has_r = pt.reject_override.is_some();
+                                        ui.horizontal(|ui| {
+                                            if ui.checkbox(&mut has_r, "").changed() {
+                                                pt.reject_override = if has_r {
+                                                    Some(global_reject)
+                                                } else {
+                                                    None
+                                                };
+                                            }
+                                            if let Some(ref mut r) = pt.reject_override {
+                                                ui.add(egui::DragValue::new(r));
+                                            } else {
+                                                ui.weak("default");
+                                            }
+                                        });
+                                    }
+                                    ProtocolCol::Retries => {
+                                        ui.add(
+                                            egui::DragValue::new(&mut pt.max_retries).range(
+                                                0..=pandora_core::protocol::MAX_POINT_RETRIES,
+                                            ),
+                                        );
+                                    }
+                                    ProtocolCol::Gate => {
+                                        let mut has_gate = pt.gate_before.is_some();
+                                        ui.horizontal(|ui| {
+                                            if ui.checkbox(&mut has_gate, "").changed() {
+                                                pt.gate_before = if has_gate {
+                                                    Some("Confirm setup & proceed".to_string())
+                                                } else {
+                                                    None
+                                                };
+                                            }
+                                            if let Some(ref mut gmsg) = pt.gate_before {
+                                                ui.add(
+                                                    egui::TextEdit::singleline(gmsg)
+                                                        .desired_width(92.0)
+                                                        .hint_text("Gate prompt"),
+                                                );
+                                            } else {
+                                                ui.weak("—");
+                                            }
+                                        });
+                                    }
+                                    ProtocolCol::Action => {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            let handle = ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("≡").strong().size(13.0),
+                                                    )
+                                                    .small()
+                                                    .sense(egui::Sense::click_and_drag()),
+                                                )
+                                                .on_hover_text(
+                                                    "Drag up or down to reorder this test point",
+                                                );
+                                            if handle.drag_started() {
+                                                drag_src = Some(gi);
+                                                ui.ctx()
+                                                    .data_mut(|d| d.insert_temp(drag_src_id, gi));
+                                            }
+                                            if let Some(src) = drag_src {
+                                                if let Some(ptr) = ui.ctx().pointer_interact_pos() {
+                                                    let row_rect = ui.max_rect();
+                                                    if ptr.y >= row_rect.top()
+                                                        && ptr.y <= row_rect.bottom()
+                                                        && src != gi
+                                                    {
+                                                        drop_target = Some(gi);
+                                                        ui.painter().hline(
+                                                            row_rect.x_range(),
+                                                            if src < gi {
+                                                                row_rect.bottom()
+                                                            } else {
+                                                                row_rect.top()
+                                                            },
+                                                            egui::Stroke::new(2.0_f32, pal.accent),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                            if ui.small_button("Delete").clicked() {
+                                                remove_global_idx = Some(gi);
+                                            }
+                                        });
+                                    }
+                                });
+                                row_bounds = row_bounds.union(resp.rect);
+                                grid.cell_no_context_menu(&resp, local_r, c_idx);
+                            }
+
+                            // Detect right-click ANYWHERE over this row (including directly on ComboBox/DragValue/Checkbox/TextEdit).
+                            if let Some(click_pos) = secondary_click_pos {
+                                if row_bounds.is_positive()
+                                    && table_viewport_clip.contains(click_pos)
+                                    && row_bounds.contains(click_pos)
+                                {
+                                    let target_globals: Vec<usize> =
+                                        if selected_local_rows.contains(&local_r)
+                                            && !selected_local_rows.is_empty()
+                                        {
+                                            selected_local_rows
+                                                .iter()
+                                                .filter_map(|&lr| {
+                                                    visible_global_indices.get(lr).copied()
+                                                })
+                                                .collect()
+                                        } else {
+                                            vec![gi]
+                                        };
+                                    newly_opened_ctx_menu = Some(TestPointContextMenuState {
+                                        anchor_global: gi,
+                                        target_globals,
+                                        pos: click_pos,
+                                        group: active_group,
+                                    });
+                                }
+                            }
+                        });
+                    })
+            },
+        );
+        crate::theme::finish_bidirectional_table_grid(ui, &mut grid, &scroll_out);
+
+        if let Some(sel) = last_sel_row {
+            ui.ctx().data_mut(|d| d.insert_temp(sel_row_id, sel));
+        }
+
+        // Open new right-click menu if user secondary-clicked a row this frame
+        if let Some(new_menu) = newly_opened_ctx_menu {
+            ui.ctx().data_mut(|d| d.insert_temp(ctx_menu_id, new_menu));
+        }
+
+        // Render active context menu popup (if open)
+        let active_menu: Option<TestPointContextMenuState> =
+            ui.ctx().data(|d| d.get_temp(ctx_menu_id));
+        if let Some(menu_state) = active_menu {
+            let clipboard_len: usize = ui.ctx().data(|d| {
+                d.get_temp::<Vec<EditableTestPoint>>(clipboard_id)
+                    .map_or(0, |v| v.len())
+            });
+            let (chosen_action, should_close) = render_test_point_context_menu_popup(
+                ui.ctx(),
+                &menu_state,
+                clipboard_len,
+                is_datron,
+                pal,
+            );
+            if should_close {
+                ui.ctx()
+                    .data_mut(|d| d.remove::<TestPointContextMenuState>(ctx_menu_id));
+            }
+            if let Some(ctx_action) = chosen_action {
+                let mut clip: Vec<EditableTestPoint> = ui
+                    .ctx()
+                    .data(|d| d.get_temp(clipboard_id))
+                    .unwrap_or_default();
+                let new_sel = apply_test_point_context_action(
+                    &mut app.config.custom_points,
+                    &mut clip,
+                    ctx_action,
+                );
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(clipboard_id, clip);
+                    if let Some(s) = new_sel {
+                        d.insert_temp(sel_row_id, s);
+                    } else {
+                        d.remove::<usize>(sel_row_id);
+                    }
+                });
+            }
+        }
+
+        if ui.input(|i| i.pointer.any_released()) {
+            if let (Some(src), Some(dst)) = (drag_src, drop_target) {
+                if src < app.config.custom_points.len()
+                    && dst < app.config.custom_points.len()
+                    && src != dst
+                {
+                    let moved = app.config.custom_points.remove(src);
+                    app.config.custom_points.insert(dst, moved);
+                    ui.ctx().data_mut(|d| d.insert_temp(sel_row_id, dst));
+                }
+            }
+            ui.ctx().data_mut(|d| d.remove::<usize>(drag_src_id));
+        }
+        if let Some(idx) = remove_global_idx {
+            if idx < app.config.custom_points.len() {
+                app.config.custom_points.remove(idx);
+            }
+        }
+    }
+
     /// Workspace 3: `3. Test Point Protocol` (dedicated protocol profile & editable table + compact run control bar).
     pub fn show_test_point_protocol(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         let is_datron =
@@ -4253,23 +5649,6 @@ impl SequencerPanel {
                                 }
                             }
                         }
-
-                        ui.separator();
-                        let hv_col = if app.config.allow_hv_above_100v {
-                            pal.hv_danger
-                        } else {
-                            pal.text_secondary
-                        };
-                        let hv_thr = pandora_core::HV_GATE_THRESHOLD_V as u32;
-                        ui.checkbox(
-                            &mut app.config.allow_hv_above_100v,
-                            RichText::new(format!("Unlock High Voltage (> {hv_thr} V / 1 kV)"))
-                                .strong()
-                                .color(hv_col),
-                        )
-                        .on_hover_text(format!(
-                            "Synced with 'Calibration Settings': unlocks > {hv_thr} V / 1 kV DCV & ACV test points."
-                        ));
                     });
 
                     if app.config.use_5790a_for_acv || app.config.use_5790a_for_aci {
@@ -4434,981 +5813,7 @@ impl SequencerPanel {
                     ui.add_space(6.0);
 
                     if app.config.point_profile == VerificationPointProfile::CustomTable {
-                        let mut remove_idx: Option<usize> = None;
-                        let cal_family = app.config.calibrator_family;
-                        let global_nplc = app.config.nplc;
-                        let global_aper = app.config.ac_aperture_secs;
-                        let global_reads = app.config.readings_per_point;
-                        let global_reject = app.config.discard_first_readings;
-                        let table_h =
-                            (crate::theme::remaining_viewport_height(ui) - 40.0).max(320.0);
-
-                        let points_snapshot = app.config.custom_points.clone();
-                        let ids: Vec<u64> = points_snapshot
-                            .iter()
-                            .enumerate()
-                            .map(|(i, pt)| {
-                                egui::Id::new((
-                                    i,
-                                    &pt.function,
-                                    &pt.range_token,
-                                    pt.value.to_bits(),
-                                    pt.freq_hz.to_bits(),
-                                ))
-                                .value()
-                            })
-                            .collect();
-                        const CUSTOM_HEADERS: &[&str] = &[
-                            "On",
-                            "Func",
-                            "Range",
-                            "Value",
-                            "Unit",
-                            "Freq (Hz)",
-                            "Detector",
-                            "Sense",
-                            "NPLC / APER(s)",
-                            "Soak (s)",
-                            "Ref Unc (ppm)",
-                            "DMM Range",
-                            "Samples",
-                            "Reject",
-                            "Retries (attempts = retries + 1)",
-                            "Gate",
-                            "Action",
-                        ];
-                        let cell_at = |r: usize, c: usize| -> crate::grid::Cell {
-                            let Some(pt) = points_snapshot.get(r) else {
-                                return crate::grid::Cell::empty("");
-                            };
-                            match c {
-                                0 => crate::grid::Cell::text(if pt.enabled { "true" } else { "false" }),
-                                1 => crate::grid::Cell::text(&pt.function),
-                                2 => {
-                                    let cal_fn = match pt.function.to_ascii_uppercase().as_str() {
-                                        "ACV" => pandora_instruments::CalFunction::AcVolts,
-                                        "OHM" => pandora_instruments::CalFunction::Resistance4W,
-                                        "OHM2W" => {
-                                            pandora_instruments::CalFunction::Resistance2W
-                                        }
-                                        "DCI" => pandora_instruments::CalFunction::DcCurrent,
-                                        "ACI" => pandora_instruments::CalFunction::AcCurrent,
-                                        _ => pandora_instruments::CalFunction::DcVolts,
-                                    };
-                                    let human_rng = if is_datron {
-                                        pandora_instruments::units::human_datron_range_label(
-                                            cal_fn,
-                                            &pt.range_token,
-                                        )
-                                    } else {
-                                        pandora_instruments::units::human_calibrator_range_label(
-                                            &pt.range_token,
-                                        )
-                                    };
-                                    crate::grid::Cell::text(human_rng)
-                                }
-                                3 => {
-                                    let disp = pandora_instruments::units::format_trimmed_value(
-                                        pt.value, 8,
-                                    );
-                                    crate::grid::Cell::number(disp, pt.value, &pt.unit)
-                                }
-                                4 => crate::grid::Cell::text(
-                                    pandora_instruments::units::display_unit_symbol(&pt.unit),
-                                ),
-                                5 => {
-                                    if pt.freq_hz > 0.0 {
-                                        crate::grid::Cell::number(
-                                            format!("{:.1}", pt.freq_hz),
-                                            pt.freq_hz,
-                                            "Hz",
-                                        )
-                                    } else {
-                                        crate::grid::Cell::empty("0")
-                                    }
-                                }
-                                6 => crate::grid::Cell::text(pt.detector_override.label()),
-                                7 => crate::grid::Cell::text(pt.sense_mode.label()),
-                                8 => {
-                                    if pt.is_gate_row() {
-                                        crate::grid::Cell::empty("")
-                                    } else if pt.is_ac_function() {
-                                        let aper = pt.aper_override.unwrap_or(global_aper);
-                                        let disp = format!(
-                                            "{} s",
-                                            pandora_instruments::units::format_trimmed_value(
-                                                aper, 6,
-                                            )
-                                        );
-                                        crate::grid::Cell::number(disp, aper, "s")
-                                    } else {
-                                        let nplc = pt.nplc_override.unwrap_or(global_nplc);
-                                        let disp = pandora_instruments::units::format_trimmed_value(
-                                            nplc, 3,
-                                        );
-                                        crate::grid::Cell::number(disp, nplc, "")
-                                    }
-                                }
-                                9 => {
-                                    let def_soak = default_soak_delay_secs_for_point(
-                                        cal_family,
-                                        &pt.function,
-                                        &pt.range_token,
-                                        pt.value,
-                                        pt.freq_hz,
-                                    );
-                                    let soak = pt.soak_delay_secs.unwrap_or(def_soak);
-                                    crate::grid::Cell::number(format!("{soak:.1} s"), soak, "s")
-                                }
-                                10 => crate::grid::Cell::empty("Auto"),
-                                11 => {
-                                    if let Some(r) = pt.dmm_range_override {
-                                        crate::grid::Cell::number(r.to_string(), r, "")
-                                    } else {
-                                        crate::grid::Cell::empty("default")
-                                    }
-                                }
-                                12 => {
-                                    if let Some(s) = pt.samples_override {
-                                        crate::grid::Cell::number(s.to_string(), s as f64, "")
-                                    } else {
-                                        crate::grid::Cell::empty("default")
-                                    }
-                                }
-                                13 => {
-                                    if let Some(rej) = pt.reject_override {
-                                        crate::grid::Cell::number(rej.to_string(), rej as f64, "")
-                                    } else {
-                                        crate::grid::Cell::empty("default")
-                                    }
-                                }
-                                14 => crate::grid::Cell::number(
-                                    pt.max_retries.to_string(),
-                                    pt.max_retries as f64,
-                                    "",
-                                ),
-                                15 => crate::grid::Cell::text(
-                                    pt.gate_before.as_deref().unwrap_or(""),
-                                ),
-                                16 => crate::grid::Cell::text("Delete"),
-                                _ => crate::grid::Cell::empty(""),
-                            }
-                        };
-                        let mut grid = crate::grid::Grid::new(
-                            ui,
-                            "proto_custom_tbl",
-                            CUSTOM_HEADERS,
-                            ids,
-                            cell_at,
-                        );
-                        grid.toolbar(ui);
-
-                        let drag_src_id = egui::Id::new("proto_custom_drag_src_row");
-                        let sel_row_id = egui::Id::new("proto_custom_last_selected_row");
-                        let clipboard_id = egui::Id::new("proto_custom_points_clipboard");
-                        let mut drag_src: Option<usize> =
-                            ui.ctx().data(|d| d.get_temp(drag_src_id));
-                        let mut drop_target: Option<usize> = None;
-                        let mut last_sel_row: Option<usize> = None;
-                        let mut pending_ctx_action: Option<TestPointContextAction> = None;
-                        let clipboard_len: usize = ui.ctx().data(|d| {
-                            d.get_temp::<Vec<EditableTestPoint>>(clipboard_id)
-                                .map_or(0, |v| v.len())
-                        });
-                        let selected_rows_for_ctx: Vec<usize> = grid
-                            .state
-                            .selected_row_col_slices(points_snapshot.len(), CUSTOM_HEADERS.len())
-                            .0;
-
-                        let active_primary_dmm = app.config.primary_dmm;
-                        let scroll_out = crate::theme::show_bidirectional_table(
-                            ui,
-                            "proto_custom_hscroll",
-                            42.0,
-                            80.0,
-                            Some(table_h),
-                            |ui, tbl_h| {
-                                // Keep column dividers resizable on hover/drag while hiding idle vertical lines.
-                                ui.visuals_mut().widgets.noninteractive.bg_stroke =
-                                    egui::Stroke::NONE;
-                                let table_viewport_clip = ui.clip_rect();
-                                let mut builder = TableBuilder::new(ui)
-                                    .id_salt("proto_custom_tbl")
-                                    .striped(true)
-                                    .resizable(true)
-                                    .min_scrolled_height(80.0)
-                                    .max_scroll_height(tbl_h)
-                                    .column(Column::initial(38.0))
-                                    .column(Column::initial(70.0))
-                                    .column(Column::initial(92.0))
-                                    .column(Column::initial(108.0))
-                                    .column(Column::initial(48.0))
-                                    .column(Column::initial(88.0))
-                                    .column(Column::initial(124.0))
-                                    .column(Column::initial(64.0))
-                                    .column(Column::initial(92.0))
-                                    .column(Column::initial(96.0))
-                                    .column(Column::initial(108.0))
-                                    .column(Column::initial(76.0))
-                                    .column(Column::initial(72.0))
-                                    .column(Column::initial(68.0))
-                                    .column(Column::initial(200.0))
-                                    .column(Column::initial(128.0))
-                                    .column(Column::remainder().at_least(150.0));
-
-                                if let Some(target) = grid.scroll_target() {
-                                    builder = builder.scroll_to_row(target, None);
-                                }
-
-                                let row_heights: Vec<f32> = app
-                                    .config
-                                    .custom_points
-                                    .iter()
-                                    .map(|p| if p.is_gate_row() { 44.0 } else { 26.0 })
-                                    .collect();
-                                builder
-                            .header(24.0, |mut h| {
-                                for (c, col_lbl) in CUSTOM_HEADERS.iter().enumerate() {
-                                    let resp = grid.column(&mut h, true, |ui| {
-                                        ui.label(RichText::new(*col_lbl).strong());
-                                    });
-                                    grid.header(&resp, c);
-                                }
-                            })
-                            .body(|body| {
-                                body.heterogeneous_rows(row_heights.into_iter(), |mut row| {
-                                    let i = row.index();
-                                    let is_sel = grid.selected_row(i);
-                                    if is_sel {
-                                        last_sel_row = Some(i);
-                                    }
-                                    row.set_selected(is_sel);
-                                    let pt = &mut app.config.custom_points[i];
-                                    let mut attach_cell = |g: &mut crate::grid::Grid<_>,
-                                                           resp: &egui::Response,
-                                                           col: usize| {
-                                        g.cell(resp, i, col);
-                                        show_test_point_row_context_menu(
-                                            resp,
-                                            i,
-                                            &selected_rows_for_ctx,
-                                            clipboard_len,
-                                            is_datron,
-                                            pal,
-                                            &mut pending_ctx_action,
-                                        );
-                                    };
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        ui.checkbox(&mut pt.enabled, "");
-                                    });
-                                    attach_cell(&mut grid, &resp, 0);
-
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        crate::theme::combo_box(("cust_pt_fn", i))
-                                            .selected_text(&pt.function)
-                                            .width(66.0)
-                                            .show_ui(ui, |ui| {
-                                                for f in [
-                                                    "DCV", "ACV", "OHM", "OHM2W", "OHM-DCC", "DCI",
-                                                    "ACI", "GATE",
-                                                ] {
-                                                    if ui
-                                                        .selectable_label(pt.function == f, f)
-                                                        .clicked()
-                                                    {
-                                                        pt.function = f.to_string();
-                                                        if f == "GATE" {
-                                                            pt.range_token = "GATE".to_string();
-                                                            pt.unit.clear();
-                                                            if pt.gate_before.is_none() {
-                                                                pt.gate_before = Some(
-                                                                    "Verify wiring / safety connections before continuing".to_string(),
-                                                                );
-                                                            }
-                                                        } else {
-                                                            pt.unit = match f {
-                                                                "OHM" | "OHM2W" | "OHM-DCC" => {
-                                                                    "OHM"
-                                                                }
-                                                                "DCI" | "ACI" => "A",
-                                                                _ => "V",
-                                                            }
-                                                            .to_string();
-                                                            if f == "OHM-DCC" {
-                                                                pt.detector_override =
-                                                                    PointDetectorChoice::Mil6010bDcc;
-                                                                pt.sense_mode =
-                                                                    pandora_core::SenseModeChoice::FourWire;
-                                                            }
-                                                            if let Some(&(def_tok, _)) =
-                                                                custom_range_choices_for(
-                                                                    f, is_datron,
-                                                                )
-                                                                .first()
-                                                            {
-                                                                pt.range_token =
-                                                                    def_tok.to_string();
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            });
-                                    });
-                                    attach_cell(&mut grid, &resp, 1);
-
-                                    if pt.is_gate_row() {
-                                        let gate_text = pt.gate_before.get_or_insert_with(|| {
-                                            "Verify wiring / safety connections before continuing"
-                                                .to_string()
-                                        });
-                                        // Span the Gate prompt seamlessly from column 2 (Range) through
-                                        // column 15 (Gate), leaving zero empty columns or click-stealing
-                                        // cell overlays between Range and Gate.
-                                        let col2_resp = grid.column(&mut row, false, |_ui| {});
-                                        let span_min = col2_resp.rect.min;
-                                        attach_cell(&mut grid, &col2_resp, 2);
-                                        for _ in 3..=14 {
-                                            row.col(|_ui| {});
-                                        }
-                                        let mut gate_edit_resp: Option<egui::Response> = None;
-                                        row.col(|ui| {
-                                            let span_max = ui.max_rect().max;
-                                            let full_span = egui::Rect::from_min_max(span_min, span_max);
-                                            let span_rect = egui::Rect::from_min_max(
-                                                egui::pos2(full_span.left() + 2.0, full_span.top() + 2.0),
-                                                egui::pos2(full_span.right() - 2.0, full_span.bottom() - 2.0),
-                                            );
-                                            let span_clip = table_viewport_clip.intersect(full_span);
-                                            let backdrop = if is_sel {
-                                                ui.visuals().selection.bg_fill.gamma_multiply(0.35)
-                                            } else if i % 2 == 1 {
-                                                ui.visuals().faint_bg_color
-                                            } else {
-                                                pal.card_bg
-                                            };
-                                            ui.painter()
-                                                .with_clip_rect(span_clip)
-                                                .rect_filled(full_span, 0.0, backdrop);
-                                            let mut child = ui.new_child(
-                                                egui::UiBuilder::new()
-                                                    .max_rect(span_rect)
-                                                    .layout(egui::Layout::left_to_right(
-                                                        egui::Align::Center,
-                                                    )),
-                                            );
-                                            child.set_clip_rect(span_clip);
-                                            let wire_lbl = pt
-                                                .wiring_group
-                                                .map(|g| g.editor_label())
-                                                .unwrap_or("No Diagram (Message Only)");
-                                            crate::theme::combo_box(("cust_gate_wire", i))
-                                                .selected_text(wire_lbl)
-                                                .width(185.0)
-                                                .show_ui(&mut child, |ui| {
-                                                    ui.selectable_value(
-                                                        &mut pt.wiring_group,
-                                                        None,
-                                                        "No Diagram (Message Only)",
-                                                    );
-                                                    for &preset in pandora_core::WiringGroup::EDITOR_PRESETS {
-                                                        ui.selectable_value(
-                                                            &mut pt.wiring_group,
-                                                            Some(preset),
-                                                            preset.editor_label(),
-                                                        );
-                                                    }
-                                                });
-                                            let edit_resp = child.add(
-                                                egui::TextEdit::multiline(gate_text)
-                                                    .id_salt(("cust_gate_prompt", i))
-                                                    .desired_rows(2)
-                                                    .desired_width((span_rect.width() - 205.0).max(120.0))
-                                                    .hint_text(
-                                                        "Operator Gate Prompt (calibrator pauses in STBY and displays this message)...",
-                                                    ),
-                                            );
-                                            gate_edit_resp = Some(edit_resp);
-                                        });
-                                        if let Some(ref edit_resp) = gate_edit_resp {
-                                            attach_cell(&mut grid, edit_resp, 15);
-                                        }
-                                    } else {
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        let cal_fn = match pt.function.to_ascii_uppercase().as_str()
-                                        {
-                                            "ACV" => pandora_instruments::CalFunction::AcVolts,
-                                            "OHM" | "OHM-DCC" => {
-                                                pandora_instruments::CalFunction::Resistance4W
-                                            }
-                                            "OHM2W" => {
-                                                pandora_instruments::CalFunction::Resistance2W
-                                            }
-                                            "DCI" => pandora_instruments::CalFunction::DcCurrent,
-                                            "ACI" => pandora_instruments::CalFunction::AcCurrent,
-                                            _ => pandora_instruments::CalFunction::DcVolts,
-                                        };
-                                        let human_rng = if is_datron {
-                                            pandora_instruments::units::human_datron_range_label(
-                                                cal_fn,
-                                                &pt.range_token,
-                                            )
-                                        } else {
-                                            pandora_instruments::units::human_calibrator_range_label(
-                                                &pt.range_token,
-                                            )
-                                        };
-                                        let choices =
-                                            custom_range_choices_for(&pt.function, is_datron);
-                                        crate::theme::combo_box(("cust_pt_rng", i))
-                                            .selected_text(&human_rng)
-                                            .width(88.0)
-                                            .show_ui(ui, |ui| {
-                                                for &(tok, lbl) in choices {
-                                                    ui.selectable_value(
-                                                        &mut pt.range_token,
-                                                        tok.to_string(),
-                                                        lbl,
-                                                    );
-                                                }
-                                            })
-                                            .response
-                                            .on_hover_text(format!(
-                                                "Range: {human_rng} ({})",
-                                                pt.range_token
-                                            ));
-                                    });
-                                    attach_cell(&mut grid, &resp, 2);
-
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        ui.add(
-                                            egui::DragValue::new(&mut pt.value)
-                                                .custom_formatter(|v, _| {
-                                                    pandora_instruments::units::format_trimmed_value(
-                                                        v, 8,
-                                                    )
-                                                })
-                                                .speed(0.01)
-                                                .max_decimals(8),
-                                        );
-                                    });
-                                    attach_cell(&mut grid, &resp, 3);
-
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        ui.monospace(
-                                            pandora_instruments::units::display_unit_symbol(
-                                                &pt.unit,
-                                            ),
-                                        );
-                                    });
-                                    attach_cell(&mut grid, &resp, 4);
-
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        ui.add(
-                                            egui::DragValue::new(&mut pt.freq_hz)
-                                                .speed(10.0)
-                                                .range(0.0..=30_000_000.0),
-                                        );
-                                    });
-                                    attach_cell(&mut grid, &resp, 5);
-
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        ui.horizontal(|ui| {
-                                            crate::theme::combo_box(("cust_pt_det", i))
-                                                .selected_text(pt.detector_override.label())
-                                                .width(118.0)
-                                                .show_ui(ui, |ui| {
-                                                    for det in PointDetectorChoice::ALL {
-                                                        ui.selectable_value(
-                                                            &mut pt.detector_override,
-                                                            det,
-                                                            det.label(),
-                                                        );
-                                                    }
-                                                })
-                                                .response
-                                                .on_hover_text(format!(
-                                                    "Detector: {} ({})",
-                                                    pt.detector_override.label(),
-                                                    pt.detector_override.short_code()
-                                                ));
-                                            if pt.detector_override
-                                                == PointDetectorChoice::Mil6010bDcc
-                                            {
-                                                let default_cfg = app.config.mil6010b_config.clone();
-                                                let pt_val = pt.value;
-                                                ui.menu_button("6010B ⚙", |ui| {
-                                                    ui.set_min_width(250.0);
-                                                    let cfg = pt.mil6010b_override.get_or_insert_with(
-                                                        || {
-                                                            let mut c = default_cfg;
-                                                            if pt_val > 0.0 {
-                                                                c.rx_nominal_ohms = pt_val;
-                                                            }
-                                                            c
-                                                        },
-                                                    );
-                                                    ui.label(
-                                                        RichText::new("MIL 6010B DCC Bridge Settings")
-                                                            .strong(),
-                                                    );
-                                                    ui.add_space(4.0);
-                                                    egui::Grid::new(("pt_6010b_cfg", i))
-                                                        .num_columns(2)
-                                                        .spacing([8.0, 4.0])
-                                                        .show(ui, |ui| {
-                                                            ui.label("Ref Rs (Ω):");
-                                                            ui.add(
-                                                                egui::DragValue::new(&mut cfg.rs_ohms)
-                                                                    .speed(1e-3)
-                                                                    .range(1e-4..=1e9)
-                                                                    .fixed_decimals(6)
-                                                                    .suffix(" Ω"),
-                                                            );
-                                                            ui.end_row();
-                                                            ui.label("Rs Uncert (ppm):");
-                                                            ui.add(
-                                                                egui::DragValue::new(
-                                                                    &mut cfg.rs_uncert_ppm,
-                                                                )
-                                                                .speed(0.01)
-                                                                .range(0.0..=1000.0)
-                                                                .fixed_decimals(3)
-                                                                .suffix(" ppm"),
-                                                            );
-                                                            ui.end_row();
-                                                            ui.label("Test Ix (mA):");
-                                                            ui.add(
-                                                                egui::DragValue::new(&mut cfg.ix_ma)
-                                                                    .speed(0.5)
-                                                                    .range(
-                                                                        pandora_instruments::MIL6010B_MIN_IX_MA
-                                                                            ..=pandora_instruments::MIL6010B_MAX_IX_MA,
-                                                                    )
-                                                                    .fixed_decimals(3)
-                                                                    .suffix(" mA"),
-                                                            );
-                                                            ui.end_row();
-                                                            ui.label("Reversal T (s):");
-                                                            ui.add(
-                                                                egui::DragValue::new(
-                                                                    &mut cfg.reversal_time_secs,
-                                                                )
-                                                                .range(2..=999)
-                                                                .suffix(" s"),
-                                                            );
-                                                            ui.end_row();
-                                                            ui.label("Meas M / Stat J:");
-                                                            ui.horizontal(|ui| {
-                                                                ui.add(
-                                                                    egui::DragValue::new(
-                                                                        &mut cfg.meas_count,
-                                                                    )
-                                                                    .range(1..=100_000)
-                                                                    .prefix("M="),
-                                                                );
-                                                                ui.add(
-                                                                    egui::DragValue::new(
-                                                                        &mut cfg.stat_count,
-                                                                    )
-                                                                    .range(1..=100_000)
-                                                                    .prefix("J="),
-                                                                );
-                                                            });
-                                                            ui.end_row();
-                                                        });
-                                                    ui.checkbox(
-                                                        &mut cfg.output_is_ratio,
-                                                        "Bridge outputs Rx/Rs ratio",
-                                                    );
-                                                    let eff_rx = if pt_val > 0.0 {
-                                                        pt_val
-                                                    } else {
-                                                        cfg.rx_nominal_ohms
-                                                    };
-                                                    let ratio = if cfg.rs_ohms > 0.0 {
-                                                        eff_rx / cfg.rs_ohms
-                                                    } else {
-                                                        0.0
-                                                    };
-                                                    let ratio_ok = ((1.0
-                                                        / pandora_instruments::MIL6010B_MAX_RATIO)
-                                                        ..=pandora_instruments::MIL6010B_MAX_RATIO)
-                                                        .contains(&ratio);
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "Ratio Rx/Rs = {ratio:.4} (max 1:14)"
-                                                        ))
-                                                        .size(11.5)
-                                                        .color(if ratio_ok {
-                                                            pal.good
-                                                        } else {
-                                                            pal.bad
-                                                        }),
-                                                    );
-                                                });
-                                            }
-                                        });
-                                    });
-                                    attach_cell(&mut grid, &resp, 6);
-
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        crate::theme::combo_box(("cust_pt_sense", i))
-                                            .selected_text(pt.sense_mode.label())
-                                            .width(56.0)
-                                            .show_ui(ui, |ui| {
-                                                for sm in pandora_core::SenseModeChoice::ALL {
-                                                    ui.selectable_value(
-                                                        &mut pt.sense_mode,
-                                                        sm,
-                                                        sm.label(),
-                                                    );
-                                                }
-                                            })
-                                            .response
-                                            .on_hover_text(
-                                                "Remote Sense: Auto (ACV defaults to 2W local sense), 2W (S0 / EXTSENSE OFF), or 4W (S1 / EXTSENSE ON where hardware permits).",
-                                            );
-                                    });
-                                    attach_cell(&mut grid, &resp, 7);
-
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        let pt_3458_applicable = !pt.is_gate_row()
-                                            && app.config.meter_3458a_enabled
-                                            && !matches!(
-                                                pt.detector_override,
-                                                PointDetectorChoice::Fluke5790A
-                                                    | PointDetectorChoice::Mil6010bDcc
-                                            )
-                                            && !(pt.detector_override == PointDetectorChoice::Auto
-                                                && app.config.use_5790a_for_acv
-                                                && matches!(
-                                                    pt.function.as_str(),
-                                                    "ACV" | "ACI"
-                                                ));
-                                        if pt.is_ac_function() {
-                                            let mut has_aper = pt.aper_override.is_some();
-                                            ui.add_enabled_ui(pt_3458_applicable, |ui| {
-                                                ui.horizontal(|ui| {
-                                                    if ui.checkbox(&mut has_aper, "").changed() {
-                                                        pt.aper_override = if has_aper {
-                                                            Some(global_aper)
-                                                        } else {
-                                                            None
-                                                        };
-                                                    }
-                                                    if let Some(ref mut aper_v) = pt.aper_override {
-                                                        ui.add(
-                                                            egui::DragValue::new(aper_v)
-                                                                .speed(0.001)
-                                                                .range(5.0e-7..=1.0)
-                                                                .max_decimals(6)
-                                                                .suffix(" s"),
-                                                        );
-                                                    } else {
-                                                        ui.weak(format!(
-                                                            "{} s",
-                                                            pandora_instruments::units::format_trimmed_value(
-                                                                global_aper, 6,
-                                                            )
-                                                        ));
-                                                    }
-                                                });
-                                            })
-                                            .response
-                                            .on_hover_text(
-                                                "ACV/ACI Aperture integration time (APER command: 5e-7 ..= 1.0 s)",
-                                            )
-                                            .on_disabled_hover_text(
-                                                "APER applies to supported Reference DMM ACV/ACI only (not used by Fluke 5790A / 5790B)",
-                                            );
-                                        } else {
-                                            let mut has_nplc = pt.nplc_override.is_some();
-                                            ui.add_enabled_ui(pt_3458_applicable, |ui| {
-                                                ui.horizontal(|ui| {
-                                                    if ui.checkbox(&mut has_nplc, "").changed() {
-                                                        pt.nplc_override = if has_nplc {
-                                                            Some(global_nplc)
-                                                        } else {
-                                                            None
-                                                        };
-                                                    }
-                                                    if let Some(ref mut nplc_v) = pt.nplc_override {
-                                                        ui.add(
-                                                            egui::DragValue::new(nplc_v)
-                                                                .speed(0.5)
-                                                                .range(crate::limits::NPLC_MIN..=crate::limits::NPLC_MAX)
-                                                                .max_decimals(3),
-                                                        );
-                                                    } else {
-                                                        ui.weak(
-                                                            pandora_instruments::units::format_trimmed_value(
-                                                                global_nplc, 3,
-                                                            ),
-                                                        );
-                                                    }
-                                                });
-                                            })
-                                            .response
-                                            .on_disabled_hover_text(
-                                                "NPLC applies to the active Reference DMM only (not used by Fluke 5790A / 5790B)",
-                                            );
-                                        }
-                                    });
-                                    attach_cell(&mut grid, &resp, 8);
-
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        let def_soak = default_soak_delay_secs_for_point(
-                                            cal_family,
-                                            &pt.function,
-                                            &pt.range_token,
-                                            pt.value,
-                                            pt.freq_hz,
-                                        );
-                                        let mut has_soak = pt.soak_delay_secs.is_some();
-                                        ui.horizontal(|ui| {
-                                            if ui.checkbox(&mut has_soak, "").changed() {
-                                                pt.soak_delay_secs = if has_soak {
-                                                    Some(def_soak)
-                                                } else {
-                                                    None
-                                                };
-                                            }
-                                            if let Some(ref mut soak_v) = pt.soak_delay_secs {
-                                                ui.add(
-                                                    egui::DragValue::new(soak_v)
-                                                        .speed(0.5)
-                                                        .range(0.0..=600.0)
-                                                        .fixed_decimals(1)
-                                                        .suffix(" s"),
-                                                );
-                                            } else {
-                                                ui.weak(format!("{def_soak:.1} s"));
-                                            }
-                                        });
-                                    });
-                                    attach_cell(&mut grid, &resp, 9);
-
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        pt.custom_ref_uncert_ppm = None;
-                                        ui.weak("Auto");
-                                    });
-                                    attach_cell(&mut grid, &resp, 10);
-
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        let fn_up = pt.function.trim().to_ascii_uppercase();
-                                        let cal_fn = match fn_up.as_str() {
-                                            "ACV" => pandora_instruments::CalFunction::AcVolts,
-                                            "WBV" => pandora_instruments::CalFunction::WidebandAc,
-                                            "DCI" => pandora_instruments::CalFunction::DcCurrent,
-                                            "ACI" => pandora_instruments::CalFunction::AcCurrent,
-                                            "OHM2W" | "RES2W" => {
-                                                pandora_instruments::CalFunction::Resistance2W
-                                            }
-                                            "OHM" | "OHM4W" | "OHM-DCC" | "OHMDCC" | "RES" => {
-                                                pandora_instruments::CalFunction::Resistance4W
-                                            }
-                                            _ => pandora_instruments::CalFunction::DcVolts,
-                                        };
-                                        let dmm_ranges = pandora_core::dmm_ranges_for_function(
-                                            active_primary_dmm,
-                                            cal_fn,
-                                        );
-                                        let sel_txt = match pt.dmm_range_override {
-                                            None => "Auto".to_string(),
-                                            Some(r) => dmm_ranges
-                                                .iter()
-                                                .find(|(rv, _)| {
-                                                    (*rv - r).abs() <= rv.abs().max(1e-12) * 1e-4
-                                                })
-                                                .map(|(_, lbl)| lbl.clone())
-                                                .unwrap_or_else(|| {
-                                                    pandora_instruments::units::format_trimmed_value(
-                                                        r, 4,
-                                                    )
-                                                }),
-                                        };
-                                        crate::theme::combo_box(("tp_dmm_rng", i))
-                                            .selected_text(sel_txt)
-                                            .width(86.0)
-                                            .show_ui(ui, |ui| {
-                                                ui.selectable_value(
-                                                    &mut pt.dmm_range_override,
-                                                    None,
-                                                    "Auto (optimal)",
-                                                );
-                                                for (rv, rlbl) in &dmm_ranges {
-                                                    ui.selectable_value(
-                                                        &mut pt.dmm_range_override,
-                                                        Some(*rv),
-                                                        rlbl,
-                                                    );
-                                                }
-                                            });
-                                    });
-                                    attach_cell(&mut grid, &resp, 11);
-
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        let mut has_s = pt.samples_override.is_some();
-                                        ui.horizontal(|ui| {
-                                            if ui.checkbox(&mut has_s, "").changed() {
-                                                pt.samples_override =
-                                                    if has_s { Some(global_reads) } else { None };
-                                            }
-                                            if let Some(ref mut s) = pt.samples_override {
-                                                ui.add(egui::DragValue::new(s));
-                                            } else {
-                                                ui.weak("default");
-                                            }
-                                        });
-                                    });
-                                    attach_cell(&mut grid, &resp, 12);
-
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        let mut has_r = pt.reject_override.is_some();
-                                        ui.horizontal(|ui| {
-                                            if ui.checkbox(&mut has_r, "").changed() {
-                                                pt.reject_override =
-                                                    if has_r { Some(global_reject) } else { None };
-                                            }
-                                            if let Some(ref mut r) = pt.reject_override {
-                                                ui.add(egui::DragValue::new(r));
-                                            } else {
-                                                ui.weak("default");
-                                            }
-                                        });
-                                    });
-                                    attach_cell(&mut grid, &resp, 13);
-
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        ui.add(
-                                            egui::DragValue::new(&mut pt.max_retries)
-                                                .range(0..=pandora_core::protocol::MAX_POINT_RETRIES),
-                                        )
-                                        .on_hover_text(
-                                            "Retries (attempts = retries + 1): extra tries after a failed measurement before the point is given up. The default of 2 retries means up to 3 attempts per point. Every failed attempt is recorded on the result row.",
-                                        );
-                                    });
-                                    attach_cell(&mut grid, &resp, 14);
-
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        let mut has_gate = pt.gate_before.is_some();
-                                        ui.horizontal(|ui| {
-                                            if ui
-                                                .checkbox(&mut has_gate, "")
-                                                .on_hover_text(
-                                                    "Insert an explicit operator confirmation gate (STBY pause) before this test point",
-                                                )
-                                                .changed()
-                                            {
-                                                pt.gate_before = if has_gate {
-                                                    Some("Confirm setup & proceed".to_string())
-                                                } else {
-                                                    None
-                                                };
-                                            }
-                                            if let Some(ref mut gmsg) = pt.gate_before {
-                                                ui.add(
-                                                    egui::TextEdit::singleline(gmsg)
-                                                        .desired_width(92.0)
-                                                        .hint_text("Gate prompt"),
-                                                );
-                                            } else {
-                                                ui.weak("—");
-                                            }
-                                        });
-                                    });
-                                    attach_cell(&mut grid, &resp, 15);
-                                    }
-
-                                    let resp = grid.column(&mut row, false, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 4.0;
-                                            let handle = ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new("≡").strong().size(13.0),
-                                                    )
-                                                    .small()
-                                                    .sense(egui::Sense::click_and_drag()),
-                                                )
-                                                .on_hover_text(
-                                                    "Drag up or down to reorder this test point",
-                                                );
-                                            if handle.drag_started() {
-                                                drag_src = Some(i);
-                                                ui.ctx().data_mut(|d| d.insert_temp(drag_src_id, i));
-                                            }
-                                            if let Some(src) = drag_src {
-                                                if let Some(ptr) = ui.ctx().pointer_interact_pos() {
-                                                    let row_rect = ui.max_rect();
-                                                    if ptr.y >= row_rect.top()
-                                                        && ptr.y <= row_rect.bottom()
-                                                        && src != i
-                                                    {
-                                                        drop_target = Some(i);
-                                                        ui.painter().hline(
-                                                            row_rect.x_range(),
-                                                            if src < i {
-                                                                row_rect.bottom()
-                                                            } else {
-                                                                row_rect.top()
-                                                            },
-                                                            egui::Stroke::new(2.0_f32, pal.accent),
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                            if ui.small_button("Delete").clicked() {
-                                                remove_idx = Some(i);
-                                            }
-                                        });
-                                    });
-                                    attach_cell(&mut grid, &resp, 16);
-                                });
-                            })
-                            },
-                        );
-                        crate::theme::finish_bidirectional_table_grid(ui, &mut grid, &scroll_out);
-                        if let Some(sel) = last_sel_row {
-                            ui.ctx().data_mut(|d| d.insert_temp(sel_row_id, sel));
-                        }
-                        if let Some(ctx_action) = pending_ctx_action {
-                            let mut clip: Vec<EditableTestPoint> = ui
-                                .ctx()
-                                .data(|d| d.get_temp(clipboard_id))
-                                .unwrap_or_default();
-                            let new_sel = apply_test_point_context_action(
-                                &mut app.config.custom_points,
-                                &mut clip,
-                                ctx_action,
-                            );
-                            ui.ctx().data_mut(|d| {
-                                d.insert_temp(clipboard_id, clip);
-                                if let Some(s) = new_sel {
-                                    d.insert_temp(sel_row_id, s);
-                                } else {
-                                    d.remove::<usize>(sel_row_id);
-                                }
-                            });
-                        }
-                        if ui.input(|i| i.pointer.any_released()) {
-                            if let (Some(src), Some(dst)) = (drag_src, drop_target) {
-                                if src < app.config.custom_points.len()
-                                    && dst < app.config.custom_points.len()
-                                    && src != dst
-                                {
-                                    let moved = app.config.custom_points.remove(src);
-                                    app.config.custom_points.insert(dst, moved);
-                                    ui.ctx().data_mut(|d| d.insert_temp(sel_row_id, dst));
-                                }
-                            }
-                            ui.ctx().data_mut(|d| d.remove::<usize>(drag_src_id));
-                        }
-                        if let Some(idx) = remove_idx {
-                            if idx < app.config.custom_points.len() {
-                                app.config.custom_points.remove(idx);
-                            }
-                        }
+                        Self::show_custom_points_by_function(app, ui, pal, is_datron);
                     } else {
                         let preview = if is_datron {
                             default_editable_points_for_datron_profile(
@@ -7910,19 +8315,20 @@ impl SequencerPanel {
                     ui.selectable_value(&mut app.config.ref_spec_interval, intv, lbl);
                 }
                 ui.separator();
-                ui.label("Reference:");
-                crate::theme::combo_box("unc_editor_ref_inst")
-                    .selected_text(app.config.uncertainty_budget.reference_instrument.label())
-                    .width(210.0)
-                    .show_ui(ui, |ui| {
-                        for rk in ReferenceInstrumentKind::ALL {
-                            ui.selectable_value(
-                                &mut app.config.uncertainty_budget.reference_instrument,
-                                rk,
-                                rk.label(),
-                            );
-                        }
-                    });
+                // Specification basis always follows the active Reference Meter from Bench Connection.
+                app.config.uncertainty_budget.reference_instrument =
+                    ReferenceInstrumentKind::from_primary_dmm(app.config.primary_dmm);
+                app.config.uncertainty_budget.source_cal_std_uncert_ppm = None;
+                app.config.uncertainty_budget.ref_meter_extra_uncert_ppm = None;
+                app.config.uncertainty_budget.shunt_uncert_ppm = None;
+                app.config.uncertainty_budget.divider_uncert_ppm = None;
+                ui.label("Active Reference:");
+                draw_pill(
+                    ui,
+                    app.config.primary_dmm.label(),
+                    pal.accent_fg(),
+                    pal.accent_soft_bg,
+                );
             });
 
             if is_datron {
@@ -7934,50 +8340,6 @@ impl SequencerPanel {
                     "Include printed Datron Section 6 Calibration Uncertainty in 90d/1y absolute source limits (RSS)",
                 );
             }
-
-            ui.add_space(6.0);
-            ui.separator();
-            ui.label(
-                RichText::new("Global Uncertainty Contributors (ppm, RSS-combined)")
-                    .size(13.5)
-                    .strong(),
-            );
-            ui.horizontal_wrapped(|ui| {
-                let opt_ppm = |ui: &mut egui::Ui, label: &str, slot: &mut Option<f64>| {
-                    let mut active = slot.is_some();
-                    if ui.checkbox(&mut active, label).changed() {
-                        *slot = if active { Some(0.0) } else { None };
-                    }
-                    if let Some(ref mut v) = slot {
-                        ui.add(
-                            egui::DragValue::new(v)
-                                .range(0.0..=100_000.0)
-                                .speed(0.1)
-                                .suffix(" ppm"),
-                        );
-                    }
-                };
-                opt_ppm(
-                    ui,
-                    "Source Cal Std:",
-                    &mut app.config.uncertainty_budget.source_cal_std_uncert_ppm,
-                );
-                opt_ppm(
-                    ui,
-                    "Ref Meter Extra:",
-                    &mut app.config.uncertainty_budget.ref_meter_extra_uncert_ppm,
-                );
-                opt_ppm(
-                    ui,
-                    "External Shunt (DCI/ACI):",
-                    &mut app.config.uncertainty_budget.shunt_uncert_ppm,
-                );
-                opt_ppm(
-                    ui,
-                    "External Divider (DCV/ACV):",
-                    &mut app.config.uncertainty_budget.divider_uncert_ppm,
-                );
-            });
 
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {

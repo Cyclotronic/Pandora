@@ -299,6 +299,37 @@ impl VaultPanel {
                     });
                 }
 
+                if !app.dmm_self_test_history.is_empty() {
+                    ui.add_space(4.0);
+                    egui::CollapsingHeader::new(
+                        RichText::new(format!(
+                            "Self-Test & Error Drain History ({})",
+                            app.dmm_self_test_history.len()
+                        ))
+                        .size(12.0)
+                        .strong(),
+                    )
+                    .id_salt("vault_dmm_self_test_hist")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        for (ts, lbl, passed, summary) in app.dmm_self_test_history.iter().take(10)
+                        {
+                            ui.label(
+                                RichText::new(format!(
+                                    "[{}] {} ({}) — {}",
+                                    ts.format("%H:%M:%S"),
+                                    lbl,
+                                    if *passed { "PASS" } else { "FAIL" },
+                                    summary
+                                ))
+                                .monospace()
+                                .size(11.0)
+                                .color(if *passed { pal.good } else { pal.hv_danger }),
+                            );
+                        }
+                    });
+                }
+
                 if dmm_kind == pandora_core::PrimaryReferenceDmm::Datron1281 {
                     ui.add_space(6.0);
                     ui.separator();

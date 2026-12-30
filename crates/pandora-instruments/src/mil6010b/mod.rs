@@ -89,6 +89,39 @@ pub enum Mil6010bError {
     StatusTimeout(usize),
 }
 
+/// Bridge connection orientation for MIL 6010B ratio-to-resistance conversion.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum Mil6010bOrientation {
+    /// Automatically selects `Rs * ratio` vs `Rs / ratio` based on which is closer to `rx_nominal_ohms`
+    /// (e.g., `Rx = 1 Ω`, `Rs = 10 Ω`, bridge ratio `10.0027` -> `Rs / ratio = 0.99973 Ω`).
+    #[default]
+    Auto,
+    /// Bridge outputs `Rx / Rs` (`Rx = Rs * ratio`).
+    RxOverRs,
+    /// Bridge outputs `Rs / Rx` (`Rx = Rs / ratio`).
+    RsOverRx,
+}
+
+impl Mil6010bOrientation {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::RxOverRs, Self::RsOverRx];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (by nominal)",
+            Self::RxOverRs => "Rx = Rs × Ratio",
+            Self::RsOverRx => "Rx = Rs / Ratio",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::RxOverRs => "Rs × R",
+            Self::RsOverRx => "Rs / R",
+        }
+    }
+}
+
 /// Configuration parameters for a MIL 6010B DCC resistance bridge measurement run.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Mil6010bConfig {
@@ -113,10 +146,13 @@ pub struct Mil6010bConfig {
     /// Statistics batch count `J` (`J<stat_count>`).
     #[serde(default = "default_stat_count")]
     pub stat_count: u32,
-    /// When `true`, bridge output values are interpreted as `Rx / Rs` ratio and multiplied by `rs_ohms`.
+    /// When `true`, bridge output values are interpreted as ratio (`Rx / Rs` or `Rs / Rx` per `orientation`).
     /// When `false`, bridge output values are interpreted directly as `Rx` in Ohms.
     #[serde(default = "default_true")]
     pub output_is_ratio: bool,
+    /// Bridge connection orientation controlling whether ratio is multiplied or divided against `rs_ohms`.
+    #[serde(default)]
+    pub orientation: Mil6010bOrientation,
 }
 
 fn default_ix_ma() -> f64 {
@@ -152,6 +188,7 @@ impl Default for Mil6010bConfig {
             meas_count: default_meas_count(),
             stat_count: default_stat_count(),
             output_is_ratio: true,
+            orientation: Mil6010bOrientation::Auto,
         }
     }
 }
@@ -514,10 +551,36 @@ pub fn compute_measurand_uncertainty(ratio: f64, rx_ohms: f64, rs_uncert_ppm: f6
 
 /// Computes derived `(ratio, rx_ohms, deviation_ppm)` from a parsed bridge numeric reading.
 ///
-/// Ratio is always `Rx / Rs`.
+/// Respects [`Mil6010bConfig::orientation`]:
+/// - [`Mil6010bOrientation::Auto`] chooses `Rs * raw` vs `Rs / raw` by whichever is closer to
+///   `cfg.rx_nominal_ohms` (so `Rx = 1 Ω`, `Rs = 10 Ω`, `raw = 10.0026984` yields `Rs / raw ≈ 0.99973 Ω`
+///   rather than `100.026984 Ω`).
+/// - [`Mil6010bOrientation::RxOverRs`] computes `Rx = Rs * raw`.
+/// - [`Mil6010bOrientation::RsOverRx`] computes `Rx = Rs / raw`.
 pub fn compute_bridge_values(raw_value: f64, cfg: &Mil6010bConfig) -> (f64, f64, f64) {
     let (ratio, rx_ohms) = if cfg.output_is_ratio {
-        (raw_value, raw_value * cfg.rs_ohms)
+        let use_div = match cfg.orientation {
+            Mil6010bOrientation::RxOverRs => false,
+            Mil6010bOrientation::RsOverRx => true,
+            Mil6010bOrientation::Auto => {
+                if raw_value.abs() > 1e-18 && cfg.rx_nominal_ohms > 0.0 && cfg.rs_ohms > 0.0 {
+                    let cand_mul = raw_value * cfg.rs_ohms;
+                    let cand_div = cfg.rs_ohms / raw_value;
+                    let err_mul = ((cand_mul - cfg.rx_nominal_ohms) / cfg.rx_nominal_ohms).abs();
+                    let err_div = ((cand_div - cfg.rx_nominal_ohms) / cfg.rx_nominal_ohms).abs();
+                    // Only auto-invert when `Rs / raw` is decisively closer than `Rs * raw`
+                    // (e.g. Rx = 1 Ω vs Rs = 10 Ω with bridge ratio ~10), avoiding 1:1 ε² flips.
+                    err_div * 2.0 < err_mul
+                } else {
+                    false
+                }
+            }
+        };
+        if use_div && raw_value.abs() > 1e-18 {
+            (1.0 / raw_value, cfg.rs_ohms / raw_value)
+        } else {
+            (raw_value, raw_value * cfg.rs_ohms)
+        }
     } else {
         let r = if cfg.rs_ohms > 0.0 {
             raw_value / cfg.rs_ohms
@@ -988,6 +1051,7 @@ mod tests {
             meas_count: 10,
             stat_count: 10,
             output_is_ratio: true,
+            orientation: Mil6010bOrientation::Auto,
         };
         let cmds = cfg.build_config_commands().unwrap();
         assert_eq!(
@@ -1288,5 +1352,48 @@ mod tests {
             elapsed >= Duration::from_millis(95),
             "expected >= 100 ms spacing between consecutive hardware Spolls, got {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn compute_bridge_values_handles_both_orientations_and_auto_division() {
+        // Case 1: Rx = 1 Ohm, Rs = 10 Ohm, bridge returns 10.0026984 (Rs/Rx) -> Auto divides Rs / ratio
+        let cfg_auto_div = Mil6010bConfig {
+            rs_ohms: 10.0,
+            rx_nominal_ohms: 1.0,
+            output_is_ratio: true,
+            orientation: Mil6010bOrientation::Auto,
+            ..Default::default()
+        };
+        let (ratio, rx, dev_ppm) = compute_bridge_values(10.0026984, &cfg_auto_div);
+        let expected_rx = 10.0 / 10.0026984;
+        assert!((rx - expected_rx).abs() < 1e-12, "got rx={rx}");
+        assert!((ratio - (1.0 / 10.0026984)).abs() < 1e-12);
+        assert!(
+            dev_ppm.abs() < 500.0,
+            "deviation should be ~-269.8 ppm, got {dev_ppm}"
+        );
+
+        // Case 2: Rx = 10 Ohm, Rs = 1 Ohm, bridge returns 10.0026984 (Rx/Rs) -> Auto multiplies Rs * ratio
+        let cfg_auto_mul = Mil6010bConfig {
+            rs_ohms: 1.0,
+            rx_nominal_ohms: 10.0,
+            output_is_ratio: true,
+            orientation: Mil6010bOrientation::Auto,
+            ..Default::default()
+        };
+        let (_, rx_mul, _) = compute_bridge_values(10.0026984, &cfg_auto_mul);
+        assert!((rx_mul - 10.0026984).abs() < 1e-12);
+
+        // Case 3: Explicit 1:1 reversed orientation (RsOverRx) vs forward (RxOverRs)
+        let cfg_rev = Mil6010bConfig {
+            rs_ohms: 10.0,
+            rx_nominal_ohms: 10.0,
+            output_is_ratio: true,
+            orientation: Mil6010bOrientation::RsOverRx,
+            ..Default::default()
+        };
+        let (_, rx_rev, dev_rev) = compute_bridge_values(1.0001, &cfg_rev);
+        assert!((rx_rev - (10.0 / 1.0001)).abs() < 1e-12);
+        assert!(dev_rev < -90.0 && dev_rev > -110.0);
     }
 }

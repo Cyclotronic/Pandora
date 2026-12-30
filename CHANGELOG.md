@@ -4,6 +4,33 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.11] - 2026-12-30
+
+### Changed
+- **Test Points Editor Per-Function Tables & Instrument-Specific Columns (`pandora-gui`)**:
+  - Split the Custom Editable Table into per-function tables (`All Points`, `DCV`, `ACV`, `ACV-5790`, `OHM 4W`, `OHM 2W`, `OHM-DCC`, `DCI`, `ACI`, `ACI-5790`) where Function Suite selectors enable or disable each function table for campaign runs.
+  - Tailored table columns to match the active instrument's settings per function (`OHM-DCC` shows inline MIL 6010B columns `Ref Rs`, `Rs Unc`, `Test Ix`, `Rev T`, `Orientation`, `Meas M`, `Stat J`; `ACV-5790` / `ACI-5790` show Fluke 5790A-relevant columns; `OHM` / `OHM 2W` show DMM resistance columns).
+  - Removed the redundant MIL 6010B configuration block from **Reference Measurement & Bus Timing** (now configured per-point in the `OHM-DCC` Test Points Editor table), removed the duplicate **Unlock High Voltage** checkbox from Test Points Editor, and removed the non-editable `Ref Unc (ppm)` column from Test Points Editor.
+- **Uncertainty Editor Cleanup (`pandora-gui`, `pandora-core`)**:
+  - Removed the **Global Uncertainty Contributors** section so uncertainties remain strictly per-point, and tied **Specification Basis & Reference Instrument** directly to the active Reference DMM selected in **Bench Connection**.
+
+### Fixed
+- **Test Points Editor Right-Click Context Menu & Row Selection (`pandora-gui`)**:
+  - Resolved the popup conflict between the generic grid menu and the Test Points Editor row menu, and added full-row hit-testing so right-clicking anywhere on a row (including directly over ComboBox, DragValue, Checkbox, or TextEdit widgets) reliably opens and executes `Add Point above/below`, `Add Gate above/below`, `Disable points`, `Enable points`, `Cut`, `Copy`, `Paste`, and `Delete`.
+  - Adjusted editable row heights (`30 pt` normal, `46 pt` gate) so row selection highlight borders cover the full row height.
+- **MIL 6010B OHM-DCC Ratio Orientation Math & Protocol Gates (`pandora-instruments`, `pandora-core`)**:
+  - Added `Mil6010bOrientation` (`Auto`, `RxOverRs`, `RsOverRx`) to `Mil6010bConfig` and fixed `compute_bridge_values` so `Auto` divides `Rs / ratio` when closer to nominal `Rx` (e.g. `Rx = 1 Ω`, `Rs = 10 Ω`, ratio `10.0027` -> `~0.99973 Ω` instead of `100.027 Ω`), while explicit `Rx = Rs × Ratio` / `Rx = Rs / Ratio` supports either bridge orientation at any ratio including 1:1.
+  - Preserved all consecutive user-defined protocol `GATE` steps in both Fluke 57xx and Datron custom-table execution loops so multi-step gates before `OHM-DCC` or other points are always executed in order.
+- **HP 3458A Self-Test & Error Drain History (`pandora-core`, `pandora-gui`)**:
+  - Fixed `EngineCommand::RunDmmSelfTest` to open HP 3458A sessions in `WriteGateMode::VerificationOutput` (instead of `ReadOnly` which blocked `INBUF ON` and `TEST`), release the meter to free-run on completion, include all drained `ERRSTR?` faults in the result summary, and record results in a persistent **Self-Test & Error Drain History** view in **Service & Backups**.
+- **Linearity Multi-Detector Access (`pandora-gui`)**:
+  - Added a direct **+ Add Detector** button in the Linearity Sweep toolbar alongside the parallel multi-instrument selector so adding up to 7 auxiliary detectors is immediately accessible.
+- **Block Diagram Draw.io-Style Pivot Insertion (`pandora-gui`)**:
+  - Fixed wire segment dragging to compute the exact nearest polyline segment index (`find_nearest_segment_index`) and insert the new pivot at `waypoints.insert(seg_idx, pt)` instead of appending to the end, enabling pivot insertion to the left, right, or between existing waypoints.
+- **I/O Stream Log Per-Device Colorization & Scroll-Lock (`pandora-gui`)**:
+  - Added deterministic per-device hue tinting and left accent bars on I/O Stream Log rows for quick visual separation of interleaved instrument traffic.
+  - Added automatic scroll-lock when scrolled away from the top (latest) row so visible frames remain stationary while background capture continues, automatically resuming live autoscroll when scrolled back to the top.
+
 ## [0.8.10] - 2026-12-29
 
 ### Fixed

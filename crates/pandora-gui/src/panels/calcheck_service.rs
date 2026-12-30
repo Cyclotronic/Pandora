@@ -2966,7 +2966,11 @@ impl LinearitySweepPanel {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 let aux_en = self.sweep.aux_meters.iter().filter(|m| m.enabled).count();
-                let fleet_lbl = format!("Instruments ({} active) v", 1 + aux_en);
+                let fleet_lbl = format!(
+                    "Detectors / Instruments ({} active) {}",
+                    1 + aux_en,
+                    if self.show_aux_meters_drawer { "▲" } else { "▼" }
+                );
                 if ui
                     .selectable_label(self.show_aux_meters_drawer, fleet_lbl)
                     .on_hover_text(
@@ -2975,6 +2979,35 @@ impl LinearitySweepPanel {
                     .clicked()
                 {
                     self.show_aux_meters_drawer = !self.show_aux_meters_drawer;
+                }
+                if self.sweep.aux_meters.len() < 7
+                    && ui
+                        .add(
+                            egui::Button::new(RichText::new("+ Add Detector").strong())
+                                .min_size(egui::vec2(118.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
+                        )
+                        .on_hover_text(
+                            "Add an additional parallel detector / DMM to this Linearity Sweep (up to 7 auxiliary meters alongside the primary reference)",
+                        )
+                        .clicked()
+                {
+                    let idx = self.sweep.aux_meters.len() + 2;
+                    let mut form = EndpointFormState::from_endpoint(&config.meter_endpoint);
+                    form.prologix_pad = (21 + idx as u8).min(30);
+                    form.vxi11_pad = (21 + idx as u8).min(30);
+                    let ep = form.to_endpoint();
+                    let default_kind = config.primary_dmm;
+                    self.aux_forms.push(form);
+                    self.sweep.aux_meters.push(LinearityAuxMeter {
+                        enabled: true,
+                        label: format!("{} #{idx}", default_kind.short_label()),
+                        meter_kind: default_kind,
+                        endpoint: ep,
+                        nplc: self.sweep.nplc,
+                        range_override: None,
+                        pre_acal: self.sweep.pre_acal,
+                    });
+                    self.show_aux_meters_drawer = true;
                 }
                 ui.separator();
 

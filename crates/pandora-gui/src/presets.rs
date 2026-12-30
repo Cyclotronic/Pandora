@@ -1191,6 +1191,7 @@ mod tests {
             meas_count: 50,
             stat_count: 25,
             output_is_ratio: true,
+            orientation: pandora_instruments::Mil6010bOrientation::Auto,
         };
 
         store.upsert_bench(SavedBenchPreset {

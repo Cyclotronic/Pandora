@@ -962,8 +962,47 @@ impl GpibMonitor {
             None
         };
 
-        let is_filtered =
-            !needle.is_empty() || app.gpib_target_filter != 0 || app.gpib_dir_filter != 0;
+        let lock_seq_id = egui::Id::new("gpib_bus_trace_scroll_lock_max_seq");
+        let mut locked_max_seq: Option<u64> = ui.ctx().data(|d| d.get_temp(lock_seq_id));
+        if app.bus_events.is_empty() {
+            locked_max_seq = None;
+        }
+        let pending_new_cnt: usize = locked_max_seq.map_or(0, |max_s| {
+            app.bus_events
+                .iter()
+                .take_while(|ev| ev.seq > max_s)
+                .count()
+        });
+        if locked_max_seq.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                draw_pill(
+                    ui,
+                    &format!("SCROLL LOCKED (+{pending_new_cnt} new)"),
+                    Color32::WHITE,
+                    pal.weak,
+                );
+                if ui
+                    .small_button("Jump to Latest (Resume Autoscroll)")
+                    .clicked()
+                {
+                    locked_max_seq = None;
+                    ui.ctx().data_mut(|d| d.remove::<u64>(lock_seq_id));
+                }
+                ui.label(
+                    RichText::new(
+                        "View is frozen at your scroll position while live capture continues in background. Scroll to top to resume live autoscroll.",
+                    )
+                    .size(11.5)
+                    .color(pal.text_secondary),
+                );
+            });
+            ui.add_space(4.0);
+        }
+
+        let is_filtered = !needle.is_empty()
+            || app.gpib_target_filter != 0
+            || app.gpib_dir_filter != 0
+            || locked_max_seq.is_some();
 
         let filter_cache_key = egui::Id::new((
             app.bus_events.len(),
@@ -972,6 +1011,7 @@ impl GpibMonitor {
             app.flavor as u8,
             app.gpib_target_filter,
             app.gpib_dir_filter,
+            locked_max_seq,
             &needle,
             &slot_filter_lbl,
         ))
@@ -1051,7 +1091,8 @@ impl GpibMonitor {
                             || contains_ascii_case_insensitive(&gw_lbl, &needle)
                             || contains_ascii_case_insensitive(&bus_lbl, &needle)
                             || contains_ascii_case_insensitive(&pad_lbl, &needle);
-                        tgt_ok && dir_ok && txt_ok
+                        let seq_ok = locked_max_seq.map_or(true, |max_s| ev.seq <= max_s);
+                        seq_ok && tgt_ok && dir_ok && txt_ok
                     })
                     .map(|(i, _)| i)
                     .collect()
@@ -1160,6 +1201,100 @@ impl GpibMonitor {
                             } else {
                                 Color32::from_rgb(200, 38, 38)
                             };
+                            // Distinct per-device hue tint & accent color for rapid multi-instrument visual scanning.
+                            let dev_hash = {
+                                let mut h: usize = 5381;
+                                for b in inst_lbl.bytes().chain(pad_lbl.bytes()) {
+                                    h = h.wrapping_mul(33).wrapping_add(b as usize);
+                                }
+                                h
+                            };
+                            let (dev_bg_tint, dev_accent) = if pal.is_dark {
+                                const DARK_HUES: &[(Color32, Color32)] = &[
+                                    (
+                                        Color32::from_rgba_premultiplied(16, 40, 66, 75),
+                                        Color32::from_rgb(96, 165, 250),
+                                    ),
+                                    (
+                                        Color32::from_rgba_premultiplied(14, 52, 40, 75),
+                                        Color32::from_rgb(52, 211, 153),
+                                    ),
+                                    (
+                                        Color32::from_rgba_premultiplied(54, 34, 14, 75),
+                                        Color32::from_rgb(251, 191, 36),
+                                    ),
+                                    (
+                                        Color32::from_rgba_premultiplied(48, 24, 66, 75),
+                                        Color32::from_rgb(192, 132, 252),
+                                    ),
+                                    (
+                                        Color32::from_rgba_premultiplied(14, 48, 58, 75),
+                                        Color32::from_rgb(34, 211, 238),
+                                    ),
+                                    (
+                                        Color32::from_rgba_premultiplied(60, 22, 44, 75),
+                                        Color32::from_rgb(244, 114, 182),
+                                    ),
+                                    (
+                                        Color32::from_rgba_premultiplied(36, 48, 18, 75),
+                                        Color32::from_rgb(163, 230, 53),
+                                    ),
+                                    (
+                                        Color32::from_rgba_premultiplied(56, 30, 26, 75),
+                                        Color32::from_rgb(251, 146, 60),
+                                    ),
+                                ];
+                                DARK_HUES[dev_hash % DARK_HUES.len()]
+                            } else {
+                                const LIGHT_HUES: &[(Color32, Color32)] = &[
+                                    (
+                                        Color32::from_rgba_premultiplied(219, 234, 254, 130),
+                                        Color32::from_rgb(29, 78, 216),
+                                    ),
+                                    (
+                                        Color32::from_rgba_premultiplied(209, 250, 229, 130),
+                                        Color32::from_rgb(4, 120, 87),
+                                    ),
+                                    (
+                                        Color32::from_rgba_premultiplied(254, 243, 199, 135),
+                                        Color32::from_rgb(180, 83, 9),
+                                    ),
+                                    (
+                                        Color32::from_rgba_premultiplied(243, 232, 255, 130),
+                                        Color32::from_rgb(126, 34, 206),
+                                    ),
+                                    (
+                                        Color32::from_rgba_premultiplied(207, 250, 254, 130),
+                                        Color32::from_rgb(14, 116, 144),
+                                    ),
+                                    (
+                                        Color32::from_rgba_premultiplied(252, 231, 243, 130),
+                                        Color32::from_rgb(190, 24, 93),
+                                    ),
+                                    (
+                                        Color32::from_rgba_premultiplied(236, 252, 203, 135),
+                                        Color32::from_rgb(77, 124, 15),
+                                    ),
+                                    (
+                                        Color32::from_rgba_premultiplied(255, 237, 213, 135),
+                                        Color32::from_rgb(194, 65, 12),
+                                    ),
+                                ];
+                                LIGHT_HUES[dev_hash % LIGHT_HUES.len()]
+                            };
+                            let paint_dev_bg = |resp: &egui::Response, is_first_col: bool| {
+                                let p = resp
+                                    .ctx
+                                    .layer_painter(resp.layer_id)
+                                    .with_clip_rect(resp.interact_rect);
+                                p.rect_filled(resp.rect, 0.0, dev_bg_tint);
+                                if is_first_col {
+                                    p.line_segment(
+                                        [resp.rect.left_top(), resp.rect.left_bottom()],
+                                        egui::Stroke::new(3.0_f32, dev_accent),
+                                    );
+                                }
+                            };
 
                             let resp0 = grid.column(&mut row, false, |ui| {
                                 let txt = RichText::new(format!("#{}", ev.seq)).monospace();
@@ -1169,6 +1304,7 @@ impl GpibMonitor {
                                     txt
                                 });
                             });
+                            paint_dev_bg(&resp0, true);
                             grid.cell(&resp0, r, 0);
 
                             let resp1 = grid.column(&mut row, false, |ui| {
@@ -1181,6 +1317,7 @@ impl GpibMonitor {
                                     txt
                                 });
                             });
+                            paint_dev_bg(&resp1, false);
                             grid.cell(&resp1, r, 1);
 
                             let resp2 = grid.column(&mut row, false, |ui| {
@@ -1188,9 +1325,10 @@ impl GpibMonitor {
                                 ui.label(if is_err_row {
                                     txt.color(err_row_col)
                                 } else {
-                                    txt
+                                    txt.color(dev_accent)
                                 });
                             });
+                            paint_dev_bg(&resp2, false);
                             grid.cell(&resp2, r, 2);
 
                             let resp3 = grid.column(&mut row, false, |ui| {
@@ -1201,6 +1339,7 @@ impl GpibMonitor {
                                     txt
                                 });
                             });
+                            paint_dev_bg(&resp3, false);
                             grid.cell(&resp3, r, 3);
 
                             let resp4 = grid.column(&mut row, false, |ui| {
@@ -1211,17 +1350,18 @@ impl GpibMonitor {
                                     txt
                                 });
                             });
+                            paint_dev_bg(&resp4, false);
                             grid.cell(&resp4, r, 4);
 
                             let resp5 = grid.column(&mut row, false, |ui| {
-                                ui.label(RichText::new(pad_lbl).monospace().strong().color(
-                                    if is_err_row {
-                                        err_row_col
-                                    } else {
-                                        pal.accent_fg()
-                                    },
-                                ));
+                                ui.label(
+                                    RichText::new(pad_lbl)
+                                        .monospace()
+                                        .strong()
+                                        .color(if is_err_row { err_row_col } else { dev_accent }),
+                                );
                             });
+                            paint_dev_bg(&resp5, false);
                             grid.cell(&resp5, r, 5);
 
                             let resp6 = grid.column(&mut row, false, |ui| {
@@ -1237,6 +1377,7 @@ impl GpibMonitor {
                                         .color(col),
                                 );
                             });
+                            paint_dev_bg(&resp6, false);
                             grid.cell(&resp6, r, 6);
 
                             let resp7 = grid.column(&mut row, false, |ui| {
@@ -1248,6 +1389,7 @@ impl GpibMonitor {
                                     txt
                                 });
                             });
+                            paint_dev_bg(&resp7, false);
                             grid.cell(&resp7, r, 7);
 
                             let resp8 = grid.column(&mut row, false, |ui| {
@@ -1295,11 +1437,28 @@ impl GpibMonitor {
                                     ui.monospace(text);
                                 }
                             });
+                            paint_dev_bg(&resp8, false);
                             grid.cell(&resp8, r, 8);
                         });
                     })
             },
         );
+
+        // Update scroll-lock state: if the user scrolled away from row 0 (latest command), freeze
+        // the view's max sequence number so background frames don't shift visible rows. When the
+        // user scrolls back to row 0 (latest), automatically re-enable live autoscroll.
+        if !filtered.is_empty() && grid.visible_min_row != usize::MAX {
+            if grid.visible_min_row > 0 {
+                if locked_max_seq.is_none() {
+                    if let Some(top_ev) = app.bus_events.front() {
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(lock_seq_id, top_ev.seq));
+                    }
+                }
+            } else if locked_max_seq.is_some() {
+                ui.ctx().data_mut(|d| d.remove::<u64>(lock_seq_id));
+            }
+        }
 
         let _ = crate::theme::finish_bidirectional_table_grid(ui, &mut grid, &scroll_out);
     }

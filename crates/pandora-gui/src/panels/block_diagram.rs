@@ -1429,6 +1429,30 @@ fn point_to_segment_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     p.distance(proj)
 }
 
+/// Returns the index `0..=waypoints.len()` of the polyline segment `[p1, wp0, ..., wpN-1, p2]`
+/// nearest to `pos` within `radius` (so inserting a new pivot at `waypoints.insert(seg_idx, pt)`
+/// places the pivot cleanly between the two endpoints of the grabbed segment, matching draw.io).
+fn find_nearest_segment_index(
+    p1: Pos2,
+    waypoints: &[Pos2],
+    p2: Pos2,
+    pos: Pos2,
+    radius: f32,
+) -> Option<(usize, f32)> {
+    let mut seg_pts = Vec::with_capacity(waypoints.len() + 2);
+    seg_pts.push(p1);
+    seg_pts.extend_from_slice(waypoints);
+    seg_pts.push(p2);
+    let mut best: Option<(usize, f32)> = None;
+    for (seg_idx, seg) in seg_pts.windows(2).enumerate() {
+        let d = point_to_segment_dist(pos, seg[0], seg[1]);
+        if d <= radius && best.map_or(true, |(_, bd)| d < bd) {
+            best = Some((seg_idx, d));
+        }
+    }
+    best
+}
+
 fn instrument_type_colors(inst_type: InstrumentType, is_dark: bool) -> (Color32, Color32, Color32) {
     // Returns (fill, stroke, badge_bg)
     match (inst_type, is_dark) {
@@ -2657,45 +2681,55 @@ impl BlockDiagramPanel {
                     None
                 };
 
-                // Helper to locate a wire edge near `pos` (either an existing pivot or a line segment).
+                // Helper to locate a wire edge near `pos` (either an existing pivot or the nearest
+                // polyline segment index `0..=waypoints.len()`, so dragging any segment to the left,
+                // right, or between existing pivots inserts the new pivot in place like draw.io).
+                #[derive(Clone, Copy)]
+                enum WireHit {
+                    ExistingPivot(usize),
+                    SegmentInsertAt(usize),
+                }
                 let find_wire_near =
-                    |edges: &[NetlistEdge], pos: Pos2, radius: f32| -> Option<(String, Option<usize>)> {
-                    for edge in edges {
-                        let (Some(&p1), Some(&p2)) = (
-                            terminal_pos
-                                .get(&(edge.from.footprint_id.clone(), edge.from.terminal.clone())),
-                            terminal_pos
-                                .get(&(edge.to.footprint_id.clone(), edge.to.terminal.clone())),
-                        ) else {
-                            continue;
-                        };
-                        let wps: Vec<Pos2> = edge
-                            .waypoints
-                            .iter()
-                            .map(|[wx, wy]| origin + Vec2::new(*wx as f32 * zoom, *wy as f32 * zoom))
-                            .collect();
-                        for (wi, &wp) in wps.iter().enumerate() {
-                            if wp.distance(pos) <= radius * 1.15 {
-                                return Some((edge.id.clone(), Some(wi)));
+                    |edges: &[NetlistEdge], pos: Pos2, radius: f32| -> Option<(String, WireHit)> {
+                        let mut best_seg: Option<(String, usize, f32)> = None;
+                        for edge in edges {
+                            let (Some(&p1), Some(&p2)) = (
+                                terminal_pos.get(&(
+                                    edge.from.footprint_id.clone(),
+                                    edge.from.terminal.clone(),
+                                )),
+                                terminal_pos
+                                    .get(&(edge.to.footprint_id.clone(), edge.to.terminal.clone())),
+                            ) else {
+                                continue;
+                            };
+                            let wps: Vec<Pos2> = edge
+                                .waypoints
+                                .iter()
+                                .map(|[wx, wy]| {
+                                    origin + Vec2::new(*wx as f32 * zoom, *wy as f32 * zoom)
+                                })
+                                .collect();
+                            for (wi, &wp) in wps.iter().enumerate() {
+                                if wp.distance(pos) <= radius * 1.15 {
+                                    return Some((edge.id.clone(), WireHit::ExistingPivot(wi)));
+                                }
+                            }
+                            if let Some((seg_idx, dist)) =
+                                find_nearest_segment_index(p1, &wps, p2, pos, radius)
+                            {
+                                if best_seg.as_ref().map_or(true, |(_, _, bd)| dist < *bd) {
+                                    best_seg = Some((edge.id.clone(), seg_idx, dist));
+                                }
                             }
                         }
-                        let mut seg_pts = Vec::with_capacity(wps.len() + 2);
-                        seg_pts.push(p1);
-                        seg_pts.extend(wps);
-                        seg_pts.push(p2);
-                        for seg in seg_pts.windows(2) {
-                            if point_to_segment_dist(pos, seg[0], seg[1]) <= radius {
-                                return Some((edge.id.clone(), None));
-                            }
-                        }
-                    }
-                    None
-                };
+                        best_seg.map(|(eid, seg_idx, _)| (eid, WireHit::SegmentInsertAt(seg_idx)))
+                    };
 
                 let mut netlist_or_bench_changed = false;
 
                 // Handle pointer drag: pin drag => manual wiring; block drag => move block;
-                // wire middle drag => create/move rounded-corner pivot waypoint!
+                // wire segment drag => create/move rounded-corner pivot waypoint at grabbed segment!
                 if response.drag_started_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
                         app.block_diagram.dragging_footprint = None;
@@ -2709,7 +2743,7 @@ impl BlockDiagramPanel {
                             app.block_diagram.dragging_footprint = Some(fp_id.clone());
                             app.block_diagram.selected_footprint = Some(fp_id);
                             app.block_diagram.selected_edge_id = None;
-                        } else if let Some((edge_id, existing_wp)) = find_wire_near(
+                        } else if let Some((edge_id, wire_hit)) = find_wire_near(
                             &app.block_diagram.active_netlist.edges,
                             pos,
                             12.0 * zoom,
@@ -2725,14 +2759,16 @@ impl BlockDiagramPanel {
                                 .iter_mut()
                                 .find(|e| e.id == edge_id)
                             {
-                                let wp_idx = match existing_wp {
-                                    Some(i) => i,
-                                    None => {
-                                        edge.waypoints.push(canvas_pt);
-                                        edge.waypoints.len() - 1
+                                let wp_idx = match wire_hit {
+                                    WireHit::ExistingPivot(i) => i,
+                                    WireHit::SegmentInsertAt(seg_idx) => {
+                                        let insert_at = seg_idx.min(edge.waypoints.len());
+                                        edge.waypoints.insert(insert_at, canvas_pt);
+                                        insert_at
                                     }
                                 };
-                                app.block_diagram.dragging_wire_pivot = Some((edge_id.clone(), wp_idx));
+                                app.block_diagram.dragging_wire_pivot =
+                                    Some((edge_id.clone(), wp_idx));
                                 app.block_diagram.selected_edge_id = Some(edge_id);
                                 app.block_diagram.selected_footprint = None;
                                 app.block_diagram.user_customized = true;
@@ -4167,5 +4203,29 @@ mod tests {
 
         state.remove_footprint(&fp_ic);
         assert!(state.inventory.get(&fp_ic).is_none());
+    }
+
+    #[test]
+    fn find_nearest_segment_index_inserts_left_middle_and_right_of_existing_pivots() {
+        let p1 = Pos2::new(0.0, 0.0);
+        let wp0 = Pos2::new(100.0, 0.0);
+        let wp1 = Pos2::new(200.0, 100.0);
+        let p2 = Pos2::new(300.0, 100.0);
+        let wps = [wp0, wp1];
+
+        // Segment 0 (left of wp0): insert at index 0
+        let (idx_left, _) =
+            find_nearest_segment_index(p1, &wps, p2, Pos2::new(40.0, 3.0), 12.0).unwrap();
+        assert_eq!(idx_left, 0);
+
+        // Segment 1 (between wp0 and wp1): insert at index 1
+        let (idx_mid, _) =
+            find_nearest_segment_index(p1, &wps, p2, Pos2::new(150.0, 50.0), 12.0).unwrap();
+        assert_eq!(idx_mid, 1);
+
+        // Segment 2 (right of wp1): insert at index 2
+        let (idx_right, _) =
+            find_nearest_segment_index(p1, &wps, p2, Pos2::new(260.0, 98.0), 12.0).unwrap();
+        assert_eq!(idx_right, 2);
     }
 }

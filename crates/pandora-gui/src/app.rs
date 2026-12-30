@@ -754,6 +754,7 @@ pub struct Cal5700App {
     pub last_cal_backup_path: Option<PathBuf>,
     pub last_meter_backup_path: Option<PathBuf>,
     pub last_dmm_self_test: Option<(String, bool, String)>,
+    pub dmm_self_test_history: Vec<(chrono::DateTime<chrono::Utc>, String, bool, String)>,
     pub last_d1281_selfcal_status: Option<(bool, String)>,
     // Fluke 5450A Resistance Calibrator state & workflows
     pub fluke5450a_state: Option<pandora_instruments::Fluke5450aLiveState>,
@@ -1584,6 +1585,7 @@ impl Cal5700App {
             last_cal_backup_path: None,
             last_meter_backup_path: None,
             last_dmm_self_test: None,
+            dmm_self_test_history: Vec::new(),
             last_d1281_selfcal_status: None,
             fluke5450a_state: None,
             fluke5450a_2w_short_input: "0.025".to_string(),
@@ -8093,7 +8095,12 @@ impl Cal5700App {
                 passed,
                 summary,
             } => {
-                self.last_dmm_self_test = Some((dmm_label, passed, summary.clone()));
+                self.last_dmm_self_test = Some((dmm_label.clone(), passed, summary.clone()));
+                self.dmm_self_test_history
+                    .insert(0, (chrono::Utc::now(), dmm_label, passed, summary.clone()));
+                if self.dmm_self_test_history.len() > 30 {
+                    self.dmm_self_test_history.truncate(30);
+                }
                 self.header_toast = Some(HeaderToast {
                     message: summary.clone(),
                     level: if passed {

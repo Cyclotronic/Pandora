@@ -225,6 +225,17 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
         self.newly_activated = Some(r);
     }
     pub fn cell(&mut self, resp: &Response, r: usize, c: usize) {
+        self.cell_inner(resp, r, c, true);
+    }
+
+    /// Same as [`Self::cell`] without attaching the default `Copy as text` / `Copy as CSV`
+    /// right-click context menu, allowing callers (such as Test Points Editor) to render a
+    /// dedicated row context menu without conflicting egui popup closures.
+    pub fn cell_no_context_menu(&mut self, resp: &Response, r: usize, c: usize) {
+        self.cell_inner(resp, r, c, false);
+    }
+
+    fn cell_inner(&mut self, resp: &Response, r: usize, c: usize, with_default_context_menu: bool) {
         self.rendered_cells.insert((r, c), resp.rect);
         self.visible_min_row = self.visible_min_row.min(r);
         self.visible_max_row = self.visible_max_row.max(r);
@@ -269,20 +280,22 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
             self.acquire(&resp.ctx);
             self.press(r, c, Modifiers::NONE);
         }
-        resp.context_menu(|ui| {
-            if ui.button("Copy as text").clicked() {
-                let (rows, cols) = self.get_selected_row_col_slices();
-                let include_headers = rows.len() > 1 || cols.len() > 1;
-                self.copy_to_clipboard(ui, include_headers, false);
-                ui.close_menu();
-            }
-            if ui.button("Copy as CSV").clicked() {
-                let (rows, cols) = self.get_selected_row_col_slices();
-                let include_headers = rows.len() > 1 || cols.len() > 1;
-                self.copy_csv_to_clipboard(ui, include_headers);
-                ui.close_menu();
-            }
-        });
+        if with_default_context_menu {
+            resp.context_menu(|ui| {
+                if ui.button("Copy as text").clicked() {
+                    let (rows, cols) = self.get_selected_row_col_slices();
+                    let include_headers = rows.len() > 1 || cols.len() > 1;
+                    self.copy_to_clipboard(ui, include_headers, false);
+                    ui.close_menu();
+                }
+                if ui.button("Copy as CSV").clicked() {
+                    let (rows, cols) = self.get_selected_row_col_slices();
+                    let include_headers = rows.len() > 1 || cols.len() > 1;
+                    self.copy_csv_to_clipboard(ui, include_headers);
+                    ui.close_menu();
+                }
+            });
+        }
         if resp.double_clicked() {
             self.newly_activated = Some(r);
             self.state.editing_cell = Some((r, c));

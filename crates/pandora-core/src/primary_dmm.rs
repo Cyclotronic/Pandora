@@ -1319,18 +1319,19 @@ impl PrimaryDmmSession {
     pub fn run_dmm_self_test(&mut self, cancel: &AtomicBool) -> Result<(bool, String), String> {
         match &mut self.driver {
             PrimaryDmmDriver::Hp3458A(d) => {
-                let (aux_bits, aux_list, errs) = d
-                    .run_self_test_cancellable(
-                        || cancel.load(std::sync::atomic::Ordering::SeqCst),
-                        |_, _| {},
-                    )
-                    .map_err(|e| e.to_string())?;
+                let res = d.run_self_test_cancellable(
+                    || cancel.load(std::sync::atomic::Ordering::SeqCst),
+                    |_, _| {},
+                );
+                d.release_to_free_run();
+                let (aux_bits, aux_list, errs) = res.map_err(|e| e.to_string())?;
                 let passed = aux_bits == 0 && errs.is_empty();
+                let detail = format_dmm_error_list(&errs);
                 let summary = if passed {
                     "HP 3458A Self-Test (TEST) PASSED (AUXERR=0, ERRSTR=0)".to_string()
                 } else {
                     format!(
-                        "HP 3458A Self-Test (TEST) FAILED: AUXERR=0x{aux_bits:04X} ({}), {} error(s)",
+                        "HP 3458A Self-Test (TEST) FAILED: AUXERR=0x{aux_bits:04X} ({}), {} error(s){detail}",
                         if aux_list.is_empty() {
                             "none".to_string()
                         } else {

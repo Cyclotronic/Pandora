@@ -84,6 +84,22 @@ pub enum ReferenceInstrumentKind {
 }
 
 impl ReferenceInstrumentKind {
+    pub const fn from_primary_dmm(dmm: crate::PrimaryReferenceDmm) -> Self {
+        match dmm {
+            crate::PrimaryReferenceDmm::Hp3458A => Self::Hp3458A,
+            crate::PrimaryReferenceDmm::Datron1271 => Self::Datron1271,
+            crate::PrimaryReferenceDmm::Datron1281 => Self::Datron1281,
+            crate::PrimaryReferenceDmm::Datron4950 => Self::Datron4950,
+            crate::PrimaryReferenceDmm::Fluke8508a => Self::Fluke8508a,
+            crate::PrimaryReferenceDmm::Keithley2001 => Self::Keithley2001,
+            crate::PrimaryReferenceDmm::Keithley2002 => Self::Keithley2002,
+            crate::PrimaryReferenceDmm::Hp34420a => Self::Hp34420a,
+            crate::PrimaryReferenceDmm::Keithley182 => Self::Keithley182,
+            crate::PrimaryReferenceDmm::Keithley2182 => Self::Keithley2182,
+            crate::PrimaryReferenceDmm::SiglentSdm3065x => Self::SiglentSdm3065x,
+        }
+    }
+
     pub const ALL: [Self; 13] = [
         Self::Hp3458A,
         Self::Fluke5790A,
