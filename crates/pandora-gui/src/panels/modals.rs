@@ -2458,7 +2458,7 @@ impl Modals {
                                     .color(Color32::WHITE),
                             )
                             .fill(pal.good)
-                            .min_size(egui::vec2(250.0, 36.0));
+                            .min_size(egui::vec2(250.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                             if ui.add(use_btn).clicked() {
                                 app.config.cable_harness = target_mode;
                                 app.persist_local_state();
@@ -2793,7 +2793,7 @@ impl Modals {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.good)
-                        .min_size(egui::vec2(280.0, 42.0));
+                        .min_size(egui::vec2(280.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(ok_btn).clicked() {
                             let decision = if is_selectable {
                                 GateDecision::ProceedWithHarness(app.config.cable_harness)
@@ -2814,7 +2814,7 @@ impl Modals {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.hv_danger)
-                        .min_size(egui::vec2(180.0, 42.0));
+                        .min_size(egui::vec2(180.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(abort_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,
@@ -2856,7 +2856,7 @@ impl Modals {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.good)
-                        .min_size(egui::vec2(240.0, 40.0));
+                        .min_size(egui::vec2(240.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(acal_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,
@@ -2880,7 +2880,7 @@ impl Modals {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.hv_danger)
-                        .min_size(egui::vec2(120.0, 40.0));
+                        .min_size(egui::vec2(120.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(abort_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,
@@ -2925,7 +2925,7 @@ impl Modals {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.good)
-                        .min_size(egui::vec2(250.0, 40.0));
+                        .min_size(egui::vec2(250.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(commit_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,
@@ -2949,7 +2949,7 @@ impl Modals {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.hv_danger)
-                        .min_size(egui::vec2(120.0, 40.0));
+                        .min_size(egui::vec2(120.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(abort_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,
@@ -3014,7 +3014,7 @@ impl Modals {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.good)
-                        .min_size(egui::vec2(260.0, 40.0));
+                        .min_size(egui::vec2(260.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(cont_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,
@@ -3028,7 +3028,7 @@ impl Modals {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.hv_danger)
-                        .min_size(egui::vec2(230.0, 40.0));
+                        .min_size(egui::vec2(230.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(abort_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,
@@ -3106,7 +3106,7 @@ impl Modals {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.good)
-                        .min_size(egui::vec2(235.0, 40.0));
+                        .min_size(egui::vec2(235.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(proceed_btn).clicked() {
                             app.config.allow_hv_above_100v = true;
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
@@ -3121,7 +3121,7 @@ impl Modals {
                                 .size(14.0)
                                 .strong(),
                         )
-                        .min_size(egui::vec2(190.0, 40.0));
+                        .min_size(egui::vec2(190.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(skip_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,
@@ -3137,7 +3137,7 @@ impl Modals {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.hv_danger)
-                        .min_size(egui::vec2(130.0, 40.0));
+                        .min_size(egui::vec2(130.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(abort_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,
@@ -3257,7 +3257,7 @@ impl Modals {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.good)
-                        .min_size(egui::vec2(210.0, 40.0));
+                        .min_size(egui::vec2(210.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(proceed_btn).clicked() {
                             let decision = if eff_group_opt
                                 .is_some_and(|g| !is_datron && g.is_selectable_dmm_harness_group())
@@ -3278,7 +3278,7 @@ impl Modals {
                                 .size(14.0)
                                 .strong(),
                         )
-                        .min_size(egui::vec2(130.0, 40.0));
+                        .min_size(egui::vec2(130.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(skip_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,
@@ -3294,7 +3294,7 @@ impl Modals {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.hv_danger)
-                        .min_size(egui::vec2(140.0, 40.0));
+                        .min_size(egui::vec2(140.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(abort_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,

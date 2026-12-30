@@ -2454,6 +2454,10 @@ impl Cal5700App {
             meter_3458a_enabled: self.config.meter_3458a_enabled,
             meter_5790a: self.meter_5790a_form.clone(),
             meter_5790a_enabled: self.meter_5790a_enabled,
+            mil6010b: self.mil6010b_ep_form.clone(),
+            mil6010b_enabled: self.config.mil6010b_enabled,
+            mil6010b_config: self.config.mil6010b_config.clone(),
+            mil6010b_target_samples: self.mil6010b_target_samples.clamp(1, 5000),
             env_sensor: self.config.env_sensor.clone(),
             lab_config: Some(self.config.lab_config.clone()),
             user_tags: self.config.user_tags.clone(),
@@ -2535,8 +2539,57 @@ impl Cal5700App {
             keithley2001_ocomp: self.config.keithley2001_ocomp,
             keithley2001_preamp_1801: self.config.keithley2001_preamp_1801,
             datron1281_input_terminal: self.config.datron1281_input_terminal,
+            datron1281_acv_hires: self.config.datron1281_acv_hires,
+            datron1281_acv_coupling: self.config.datron1281_acv_coupling,
+            datron1281_acv_filter: self.config.datron1281_acv_filter,
+            datron1281_resolution: self.config.datron1281_resolution,
+            datron1281_true_ohms: self.config.datron1281_true_ohms,
+            datron1281_guard_mode: self.config.datron1281_guard_mode,
+            datron1281_selfcorr: self.config.datron1281_selfcorr,
+            datron1281_dc_filter: self.config.datron1281_dc_filter,
             datron1271_input_terminal: self.config.datron1271_input_terminal,
+            datron1271_acv_hires: self.config.datron1271_acv_hires,
+            datron1271_acv_coupling: self.config.datron1271_acv_coupling,
+            datron1271_acv_filter: self.config.datron1271_acv_filter,
+            datron1271_resolution: self.config.datron1271_resolution,
+            datron1271_true_ohms: self.config.datron1271_true_ohms,
+            datron1271_guard_mode: self.config.datron1271_guard_mode,
+            datron1271_selfcorr: self.config.datron1271_selfcorr,
+            datron4950_input_terminal: self.config.datron4950_input_terminal,
+            datron4950_acv_hires: self.config.datron4950_acv_hires,
+            datron4950_acv_coupling: self.config.datron4950_acv_coupling,
+            datron4950_acv_filter: self.config.datron4950_acv_filter,
+            datron4950_resolution: self.config.datron4950_resolution,
+            datron4950_true_ohms: self.config.datron4950_true_ohms,
+            datron4950_shunt_4953: self.config.datron4950_shunt_4953,
+            datron4950_guard_mode: self.config.datron4950_guard_mode,
+            datron4950_selfcorr: self.config.datron4950_selfcorr,
             fluke8508a_input_terminal: self.config.fluke8508a_input_terminal,
+            fluke8508a_acv_hires: self.config.fluke8508a_acv_hires,
+            fluke8508a_acv_coupling: self.config.fluke8508a_acv_coupling,
+            fluke8508a_acv_filter: self.config.fluke8508a_acv_filter,
+            fluke8508a_resolution: self.config.fluke8508a_resolution,
+            fluke8508a_true_ohms: self.config.fluke8508a_true_ohms,
+            fluke8508a_guard_mode: self.config.fluke8508a_guard_mode,
+            keithley2001_preamp_filter: self.config.keithley2001_preamp_filter,
+            hp34420a_function: self.config.hp34420a_function,
+            hp34420a_nplc: self.config.hp34420a_nplc,
+            hp34420a_filter_enabled: self.config.hp34420a_filter_enabled,
+            hp34420a_filter_type: self.config.hp34420a_filter_type,
+            hp34420a_zero_null_enabled: self.config.hp34420a_zero_null_enabled,
+            hp34420a_polarity_reversal: self.config.hp34420a_polarity_reversal,
+            keithley182_resolution: self.config.keithley182_resolution,
+            keithley182_integration_rate: self.config.keithley182_integration_rate,
+            keithley182_analog_filter: self.config.keithley182_analog_filter,
+            keithley182_digital_filter: self.config.keithley182_digital_filter,
+            keithley182_rel_enabled: self.config.keithley182_rel_enabled,
+            keithley182_polarity_reversal: self.config.keithley182_polarity_reversal,
+            keithley2182_channel: self.config.keithley2182_channel,
+            keithley2182_analog_filter: self.config.keithley2182_analog_filter,
+            keithley2182_digital_filter: self.config.keithley2182_digital_filter,
+            keithley2182_rel_enabled: self.config.keithley2182_rel_enabled,
+            keithley2182_polarity_reversal: self.config.keithley2182_polarity_reversal,
+            siglent_sdm3065x_nplc: self.config.siglent_sdm3065x_nplc,
             point_profile: self.config.point_profile,
             custom_points: self.config.custom_points.clone(),
             novice_mode: self.novice_mode,
@@ -2817,9 +2870,13 @@ impl Cal5700App {
                 self.cal_ep_form = snap.calibrator.clone();
                 self.meter_ep_form = snap.meter.clone();
                 self.meter_5790a_form = snap.meter_5790a.clone();
+                self.mil6010b_ep_form = snap.mil6010b.clone();
             }
             self.config.meter_3458a_enabled = snap.meter_3458a_enabled;
             self.meter_5790a_enabled = snap.meter_5790a_enabled;
+            self.config.mil6010b_enabled = snap.mil6010b_enabled;
+            self.config.mil6010b_config = snap.mil6010b_config.clone();
+            self.mil6010b_target_samples = snap.mil6010b_target_samples.clamp(1, 5000);
             self.config.env_sensor = snap.env_sensor.clone();
             self.config.user_tags = snap.user_tags.clone();
             self.config.keep_display_name = snap.keep_display_name.clone();
@@ -3016,8 +3073,57 @@ impl Cal5700App {
             self.config.keithley2001_ocomp = snap.keithley2001_ocomp;
             self.config.keithley2001_preamp_1801 = snap.keithley2001_preamp_1801;
             self.config.datron1281_input_terminal = snap.datron1281_input_terminal;
+            self.config.datron1281_acv_hires = snap.datron1281_acv_hires;
+            self.config.datron1281_acv_coupling = snap.datron1281_acv_coupling;
+            self.config.datron1281_acv_filter = snap.datron1281_acv_filter;
+            self.config.datron1281_resolution = snap.datron1281_resolution;
+            self.config.datron1281_true_ohms = snap.datron1281_true_ohms;
+            self.config.datron1281_guard_mode = snap.datron1281_guard_mode;
+            self.config.datron1281_selfcorr = snap.datron1281_selfcorr;
+            self.config.datron1281_dc_filter = snap.datron1281_dc_filter;
             self.config.datron1271_input_terminal = snap.datron1271_input_terminal;
+            self.config.datron1271_acv_hires = snap.datron1271_acv_hires;
+            self.config.datron1271_acv_coupling = snap.datron1271_acv_coupling;
+            self.config.datron1271_acv_filter = snap.datron1271_acv_filter;
+            self.config.datron1271_resolution = snap.datron1271_resolution;
+            self.config.datron1271_true_ohms = snap.datron1271_true_ohms;
+            self.config.datron1271_guard_mode = snap.datron1271_guard_mode;
+            self.config.datron1271_selfcorr = snap.datron1271_selfcorr;
+            self.config.datron4950_input_terminal = snap.datron4950_input_terminal;
+            self.config.datron4950_acv_hires = snap.datron4950_acv_hires;
+            self.config.datron4950_acv_coupling = snap.datron4950_acv_coupling;
+            self.config.datron4950_acv_filter = snap.datron4950_acv_filter;
+            self.config.datron4950_resolution = snap.datron4950_resolution;
+            self.config.datron4950_true_ohms = snap.datron4950_true_ohms;
+            self.config.datron4950_shunt_4953 = snap.datron4950_shunt_4953;
+            self.config.datron4950_guard_mode = snap.datron4950_guard_mode;
+            self.config.datron4950_selfcorr = snap.datron4950_selfcorr;
             self.config.fluke8508a_input_terminal = snap.fluke8508a_input_terminal;
+            self.config.fluke8508a_acv_hires = snap.fluke8508a_acv_hires;
+            self.config.fluke8508a_acv_coupling = snap.fluke8508a_acv_coupling;
+            self.config.fluke8508a_acv_filter = snap.fluke8508a_acv_filter;
+            self.config.fluke8508a_resolution = snap.fluke8508a_resolution;
+            self.config.fluke8508a_true_ohms = snap.fluke8508a_true_ohms;
+            self.config.fluke8508a_guard_mode = snap.fluke8508a_guard_mode;
+            self.config.keithley2001_preamp_filter = snap.keithley2001_preamp_filter;
+            self.config.hp34420a_function = snap.hp34420a_function;
+            self.config.hp34420a_nplc = snap.hp34420a_nplc.clamp(0.02, 200.0);
+            self.config.hp34420a_filter_enabled = snap.hp34420a_filter_enabled;
+            self.config.hp34420a_filter_type = snap.hp34420a_filter_type;
+            self.config.hp34420a_zero_null_enabled = snap.hp34420a_zero_null_enabled;
+            self.config.hp34420a_polarity_reversal = snap.hp34420a_polarity_reversal;
+            self.config.keithley182_resolution = snap.keithley182_resolution;
+            self.config.keithley182_integration_rate = snap.keithley182_integration_rate;
+            self.config.keithley182_analog_filter = snap.keithley182_analog_filter;
+            self.config.keithley182_digital_filter = snap.keithley182_digital_filter;
+            self.config.keithley182_rel_enabled = snap.keithley182_rel_enabled;
+            self.config.keithley182_polarity_reversal = snap.keithley182_polarity_reversal;
+            self.config.keithley2182_channel = snap.keithley2182_channel;
+            self.config.keithley2182_analog_filter = snap.keithley2182_analog_filter;
+            self.config.keithley2182_digital_filter = snap.keithley2182_digital_filter;
+            self.config.keithley2182_rel_enabled = snap.keithley2182_rel_enabled;
+            self.config.keithley2182_polarity_reversal = snap.keithley2182_polarity_reversal;
+            self.config.siglent_sdm3065x_nplc = snap.siglent_sdm3065x_nplc.clamp(0.005, 100.0);
             self.config.point_profile = snap.point_profile;
             if !snap.custom_points.is_empty() {
                 self.config.custom_points = snap.custom_points.clone();
@@ -3348,6 +3454,10 @@ impl Cal5700App {
             meter_3458a_enabled: self.config.meter_3458a_enabled,
             meter_5790a: self.meter_5790a_form.clone(),
             meter_5790a_enabled: self.meter_5790a_enabled,
+            mil6010b: self.mil6010b_ep_form.clone(),
+            mil6010b_enabled: self.config.mil6010b_enabled,
+            mil6010b_config: self.config.mil6010b_config.clone(),
+            mil6010b_target_samples: self.mil6010b_target_samples.clamp(1, 5000),
             env_sensor: self.config.env_sensor.clone(),
             user_tags: self.config.user_tags.clone(),
             keep_display_name: self.config.keep_display_name.clone(),
@@ -3375,6 +3485,10 @@ impl Cal5700App {
             self.config.meter_3458a_enabled = p.meter_3458a_enabled;
             self.meter_5790a_form = p.meter_5790a;
             self.meter_5790a_enabled = p.meter_5790a_enabled;
+            self.mil6010b_ep_form = p.mil6010b;
+            self.config.mil6010b_enabled = p.mil6010b_enabled;
+            self.config.mil6010b_config = p.mil6010b_config;
+            self.mil6010b_target_samples = p.mil6010b_target_samples.clamp(1, 5000);
             self.config.env_sensor = p.env_sensor;
             self.config.user_tags = p.user_tags;
             self.config.keep_display_name = p.keep_display_name;
@@ -6006,7 +6120,7 @@ impl Cal5700App {
         .fill(pal.hv_danger)
         .stroke(Stroke::new(1.2_f32, Color32::from_rgb(252, 165, 165)))
         .corner_radius(CornerRadius::same(7))
-        .min_size(egui::vec2(rail_w, 40.0));
+        .min_size(egui::vec2(rail_w, crate::theme::UNIFORM_CONTROL_HEIGHT));
         if ui
             .add(stby_btn)
             .on_hover_text(
@@ -6034,7 +6148,7 @@ impl Cal5700App {
         )
         .wrap_mode(egui::TextWrapMode::Wrap)
         .corner_radius(CornerRadius::same(7))
-        .min_size(egui::vec2(rail_w, 36.0));
+        .min_size(egui::vec2(rail_w, crate::theme::UNIFORM_CONTROL_HEIGHT));
         if ui
             .add_enabled(any_connected && !is_locked, rel_btn)
             .on_hover_text(
@@ -6216,8 +6330,9 @@ impl Cal5700App {
             if ui
                 .add_enabled(
                     !hw_busy,
-                    egui::Button::new(RichText::new("Poll Bench Status").strong())
-                        .min_size(egui::vec2(ui.available_width(), 36.0)),
+                    egui::Button::new(RichText::new("Poll Bench Status").strong()).min_size(
+                        egui::vec2(ui.available_width(), crate::theme::UNIFORM_CONTROL_HEIGHT),
+                    ),
                 )
                 .clicked()
             {
@@ -7098,7 +7213,7 @@ impl Cal5700App {
                                     .color(Color32::WHITE),
                             )
                             .fill(pal.accent)
-                            .min_size(egui::vec2(128.0, 32.0)),
+                            .min_size(egui::vec2(128.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                         )
                         .clicked()
                     {
@@ -7107,7 +7222,7 @@ impl Cal5700App {
                     if ui
                         .add(
                             egui::Button::new(RichText::new("Cancel").size(13.0))
-                                .min_size(egui::vec2(96.0, 32.0)),
+                                .min_size(egui::vec2(96.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                         )
                         .clicked()
                     {

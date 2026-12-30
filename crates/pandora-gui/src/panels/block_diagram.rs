@@ -1707,7 +1707,10 @@ impl BlockDiagramPanel {
                                     };
                                     let resp = ui.add(
                                         egui::Button::new(RichText::new(btn_lbl).size(11.2))
-                                            .min_size(Vec2::new(ui.available_width(), 22.0)),
+                                            .min_size(Vec2::new(
+                                                ui.available_width(),
+                                                crate::theme::UNIFORM_CONTROL_HEIGHT,
+                                            )),
                                     );
                                     if resp
                                         .on_hover_text(format!(
@@ -1913,7 +1916,7 @@ impl BlockDiagramPanel {
                             .color(Color32::WHITE),
                     )
                     .fill(pal.good)
-                    .min_size(egui::vec2(220.0, 34.0));
+                    .min_size(egui::vec2(220.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                     if ui.add(ok_btn).clicked() {
                         app.block_diagram.mark_active_netlist_confirmed();
                         let decision = if is_selectable {
@@ -1931,7 +1934,7 @@ impl BlockDiagramPanel {
                     if is_protocol_step {
                         let skip_btn =
                             egui::Button::new(RichText::new("Skip Step").size(13.5).strong())
-                                .min_size(egui::vec2(110.0, 34.0));
+                                .min_size(egui::vec2(110.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui.add(skip_btn).clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,
@@ -1948,7 +1951,7 @@ impl BlockDiagramPanel {
                             .color(Color32::WHITE),
                     )
                     .fill(pal.hv_danger)
-                    .min_size(egui::vec2(140.0, 34.0));
+                    .min_size(egui::vec2(140.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                     if ui.add(abort_btn).clicked() {
                         let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                             gate_id,
@@ -2473,9 +2476,47 @@ impl BlockDiagramPanel {
 
                 // Compute screen-space block rects and fixed always-visible predefined terminal
                 // pin anchor positions for every instrument, interface, and interconnect block.
+                #[derive(Clone, Copy, PartialEq, Eq)]
+                enum PinSide {
+                    Left,
+                    Right,
+                    Bottom,
+                }
+                let classify_pin_side = |term: &str,
+                                         is_dut: bool,
+                                         is_interface: bool,
+                                         has_rear_ports: bool|
+                 -> PinSide {
+                    let up = term.to_ascii_uppercase();
+                    // Rear instrument ports always sit on the right edge of the block.
+                    if up.starts_with("REAR_") {
+                        return PinSide::Right;
+                    }
+                    // IEEE-488, Earth, and Guard signals sit on the bottom edge of interface & instrument blocks.
+                    if up == "IEEE-488"
+                        || up == "EARTH"
+                        || up == "GND"
+                        || up == "GUARD"
+                        || (is_interface && up == "RS232")
+                    {
+                        return PinSide::Bottom;
+                    }
+                    if is_interface {
+                        return PinSide::Left;
+                    }
+                    if has_rear_ports {
+                        return PinSide::Left;
+                    }
+                    if is_dut {
+                        PinSide::Right
+                    } else {
+                        PinSide::Left
+                    }
+                };
+
                 let mut block_rects: BTreeMap<FootprintId, Rect> = BTreeMap::new();
                 let mut terminal_pos: BTreeMap<(FootprintId, String), Pos2> = BTreeMap::new();
-                let mut terminal_on_right: BTreeMap<(FootprintId, String), bool> = BTreeMap::new();
+                let mut terminal_side: BTreeMap<(FootprintId, String), PinSide> = BTreeMap::new();
 
                 for inst in &all_blocks {
                     let Some(node) = app
@@ -2496,36 +2537,60 @@ impl BlockDiagramPanel {
                         &app.driver_registry,
                     );
                     let is_interconnect = fam == Some(InstrumentFamily::Interconnect);
-                    let rows_needed = if is_interconnect {
-                        let left_n = terms
-                            .iter()
-                            .filter(|t| t.starts_with("A_") || *t == "END_A")
-                            .count();
-                        let right_n = terms.len().saturating_sub(left_n);
-                        left_n.max(right_n).max(1)
+                    let is_interface = fam == Some(InstrumentFamily::Interface);
+                    let is_dut = matches!(inst.instrument_type, InstrumentType::Dut);
+                    let has_rear_ports = terms
+                        .iter()
+                        .any(|t| t.to_ascii_uppercase().starts_with("REAR_"));
+
+                    let mut left_terms: Vec<&String> = Vec::new();
+                    let mut right_terms: Vec<&String> = Vec::new();
+                    let mut bottom_terms: Vec<&String> = Vec::new();
+
+                    if is_interconnect {
+                        for t in &terms {
+                            if t.starts_with("A_") || t.as_str() == "END_A" {
+                                left_terms.push(t);
+                            } else {
+                                right_terms.push(t);
+                            }
+                        }
                     } else {
-                        terms.len().max(2)
+                        for t in &terms {
+                            match classify_pin_side(t, is_dut, is_interface, has_rear_ports) {
+                                PinSide::Left => left_terms.push(t),
+                                PinSide::Right => right_terms.push(t),
+                                PinSide::Bottom => bottom_terms.push(t),
+                            }
+                        }
+                    }
+
+                    let side_rows = left_terms.len().max(right_terms.len()).max(1);
+                    let bottom_pad_h = if bottom_terms.is_empty() { 14.0 } else { 36.0 };
+                    let min_h = (62.0 + (side_rows as f64) * 19.5 + bottom_pad_h).max(node.height);
+                    let min_w = if has_rear_ports {
+                        node.width.max(276.0)
+                    } else if bottom_terms.len() >= 3 {
+                        node.width.max(230.0)
+                    } else {
+                        node.width
                     };
-                    let min_h = (58.0 + (rows_needed as f64) * 19.5).max(node.height);
                     let r = Rect::from_min_size(
                         origin + Vec2::new(node.x as f32 * zoom, node.y as f32 * zoom),
-                        Vec2::new(node.width as f32 * zoom, min_h as f32 * zoom),
+                        Vec2::new(min_w as f32 * zoom, min_h as f32 * zoom),
                     );
                     block_rects.insert(inst.footprint_id.clone(), r);
 
-                    let top_pad = 44.0 * zoom;
-                    if is_interconnect {
-                        // First-class dual-end interconnect: End A on left edge, End B on right edge.
-                        let left_terms: Vec<&String> = terms
-                            .iter()
-                            .filter(|t| t.starts_with("A_") || *t == "END_A")
-                            .collect();
-                        let right_terms: Vec<&String> = terms
-                            .iter()
-                            .filter(|t| !t.starts_with("A_") && *t != "END_A")
-                            .collect();
-                        let sp_l = ((r.height() - top_pad - 12.0 * zoom)
-                            / (left_terms.len().max(1) as f32))
+                    let top_pad = 58.0 * zoom;
+                    let bot_reserve = if bottom_terms.is_empty() {
+                        12.0 * zoom
+                    } else {
+                        34.0 * zoom
+                    };
+                    let usable_h = (r.height() - top_pad - bot_reserve).max(16.0 * zoom);
+
+                    if !left_terms.is_empty() {
+                        let sp_l = (usable_h / (left_terms.len() as f32))
                             .clamp(14.0 * zoom, 24.0 * zoom);
                         for (t_idx, term) in left_terms.iter().enumerate() {
                             let py = r.top() + top_pad + (t_idx as f32 + 0.5) * sp_l;
@@ -2533,11 +2598,14 @@ impl BlockDiagramPanel {
                                 (inst.footprint_id.clone(), (*term).clone()),
                                 Pos2::new(r.left(), py),
                             );
-                            terminal_on_right
-                                .insert((inst.footprint_id.clone(), (*term).clone()), false);
+                            terminal_side.insert(
+                                (inst.footprint_id.clone(), (*term).clone()),
+                                PinSide::Left,
+                            );
                         }
-                        let sp_r = ((r.height() - top_pad - 12.0 * zoom)
-                            / (right_terms.len().max(1) as f32))
+                    }
+                    if !right_terms.is_empty() {
+                        let sp_r = (usable_h / (right_terms.len() as f32))
                             .clamp(14.0 * zoom, 24.0 * zoom);
                         for (t_idx, term) in right_terms.iter().enumerate() {
                             let py = r.top() + top_pad + (t_idx as f32 + 0.5) * sp_r;
@@ -2545,24 +2613,26 @@ impl BlockDiagramPanel {
                                 (inst.footprint_id.clone(), (*term).clone()),
                                 Pos2::new(r.right(), py),
                             );
-                            terminal_on_right
-                                .insert((inst.footprint_id.clone(), (*term).clone()), true);
-                        }
-                    } else {
-                        // DUTs put terminals on the right edge; Measurement References & Interfaces on the left/right.
-                        let on_right = matches!(inst.instrument_type, InstrumentType::Dut);
-                        let pin_x = if on_right { r.right() } else { r.left() };
-                        let spacing = ((r.height() - top_pad - 12.0 * zoom)
-                            / (terms.len().max(1) as f32))
-                            .clamp(14.0 * zoom, 24.0 * zoom);
-                        for (t_idx, term) in terms.iter().enumerate() {
-                            let py = r.top() + top_pad + (t_idx as f32 + 0.5) * spacing;
-                            terminal_pos.insert(
-                                (inst.footprint_id.clone(), term.clone()),
-                                Pos2::new(pin_x, py),
+                            terminal_side.insert(
+                                (inst.footprint_id.clone(), (*term).clone()),
+                                PinSide::Right,
                             );
-                            terminal_on_right
-                                .insert((inst.footprint_id.clone(), term.clone()), on_right);
+                        }
+                    }
+                    if !bottom_terms.is_empty() {
+                        let n_b = bottom_terms.len() as f32;
+                        let usable_w = (r.width() - 24.0 * zoom).max(24.0 * zoom);
+                        let sp_b = usable_w / n_b;
+                        for (t_idx, term) in bottom_terms.iter().enumerate() {
+                            let px = r.left() + 12.0 * zoom + (t_idx as f32 + 0.5) * sp_b;
+                            terminal_pos.insert(
+                                (inst.footprint_id.clone(), (*term).clone()),
+                                Pos2::new(px, r.bottom()),
+                            );
+                            terminal_side.insert(
+                                (inst.footprint_id.clone(), (*term).clone()),
+                                PinSide::Bottom,
+                            );
                         }
                     }
                 }
@@ -3014,7 +3084,7 @@ impl BlockDiagramPanel {
                         })
                         .unwrap_or_else(|| inst.footprint_id.as_str().to_string());
                     painter.text(
-                        Pos2::new(r.left() + 10.0 * zoom, r.bottom() - 10.0 * zoom),
+                        Pos2::new(r.left() + 10.0 * zoom, r.top() + 47.0 * zoom),
                         Align2::LEFT_CENTER,
                         meta_line,
                         FontId::monospace((9.5 * zoom).clamp(8.0, 12.0)),
@@ -3032,10 +3102,10 @@ impl BlockDiagramPanel {
                         if let Some(&pin_pos) =
                             terminal_pos.get(&(inst.footprint_id.clone(), term.clone()))
                         {
-                            let on_right = terminal_on_right
+                            let pin_side = terminal_side
                                 .get(&(inst.footprint_id.clone(), term.clone()))
                                 .copied()
-                                .unwrap_or(false);
+                                .unwrap_or(PinSide::Left);
                             let connected = app.block_diagram.active_netlist.edges.iter().any(|e| {
                                 (e.from.footprint_id == inst.footprint_id
                                     && &e.from.terminal == term)
@@ -3071,20 +3141,25 @@ impl BlockDiagramPanel {
                                 pin_radius,
                                 Stroke::new(1.2_f32, Color32::from_rgb(15, 23, 42)),
                             );
-                            let lbl_pos = if on_right {
-                                Pos2::new(pin_pos.x - 9.0 * zoom, pin_pos.y)
-                            } else {
-                                Pos2::new(pin_pos.x + 9.0 * zoom, pin_pos.y)
+                            let (lbl_pos, lbl_align) = match pin_side {
+                                PinSide::Right => (
+                                    Pos2::new(pin_pos.x - 9.0 * zoom, pin_pos.y),
+                                    Align2::RIGHT_CENTER,
+                                ),
+                                PinSide::Left => (
+                                    Pos2::new(pin_pos.x + 9.0 * zoom, pin_pos.y),
+                                    Align2::LEFT_CENTER,
+                                ),
+                                PinSide::Bottom => (
+                                    Pos2::new(pin_pos.x, pin_pos.y - 9.0 * zoom),
+                                    Align2::CENTER_BOTTOM,
+                                ),
                             };
                             painter.text(
                                 lbl_pos,
-                                if on_right {
-                                    Align2::RIGHT_CENTER
-                                } else {
-                                    Align2::LEFT_CENTER
-                                },
+                                lbl_align,
                                 term,
-                                FontId::monospace((10.0 * zoom).clamp(8.0, 13.0)),
+                                FontId::monospace((9.5 * zoom).clamp(7.5, 12.5)),
                                 if connected {
                                     pal.text_primary
                                 } else {

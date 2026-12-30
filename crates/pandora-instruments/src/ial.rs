@@ -592,10 +592,41 @@ fn standard_dmm_terminals(max_v: u32, multi_input: bool, has_20a: bool) -> Vec<T
             "REAR SENSE LO",
             Some(200),
         ));
+        terms.push(TerminalSpec::new("REAR_GUARD", "REAR GUARD", Some(200)));
+        terms.push(TerminalSpec::new("REAR_AMPS_I", "REAR AMPS (I)", Some(250)));
     }
     terms.push(TerminalSpec::new("IEEE-488", "IEEE-488", None));
     terms.push(TerminalSpec::new("EARTH", "EARTH", None));
     terms
+}
+
+/// Datron 1281 front and Option-30 dual rear panel terminals (`INPUT FRONT`, `INPUT CH_A`, `INPUT CH_B`).
+fn datron_1281_terminals() -> Vec<TerminalSpec> {
+    vec![
+        // Front panel binding posts
+        TerminalSpec::new("HI", "FRONT INPUT HI", Some(1000)),
+        TerminalSpec::new("LO", "FRONT INPUT LO", Some(1000)),
+        TerminalSpec::new("SENSE_HI", "FRONT SENSE HI", Some(250)),
+        TerminalSpec::new("SENSE_LO", "FRONT SENSE LO", Some(250)),
+        TerminalSpec::new("AMPS_I", "FRONT AMPS (I)", Some(250)),
+        // Rear panel Input Channel A (Option 30)
+        TerminalSpec::new("REAR_A_HI", "REAR CH A HI", Some(1000)),
+        TerminalSpec::new("REAR_A_LO", "REAR CH A LO", Some(1000)),
+        TerminalSpec::new("REAR_A_SENSE_HI", "REAR CH A SENSE HI", Some(250)),
+        TerminalSpec::new("REAR_A_SENSE_LO", "REAR CH A SENSE LO", Some(250)),
+        TerminalSpec::new("REAR_A_GUARD", "REAR CH A GUARD", Some(250)),
+        TerminalSpec::new("REAR_A_AMPS_I", "REAR CH A AMPS (I)", Some(250)),
+        // Rear panel Input Channel B (Option 30 dual-channel ratio/diff)
+        TerminalSpec::new("REAR_B_HI", "REAR CH B HI", Some(1000)),
+        TerminalSpec::new("REAR_B_LO", "REAR CH B LO", Some(1000)),
+        TerminalSpec::new("REAR_B_SENSE_HI", "REAR CH B SENSE HI", Some(250)),
+        TerminalSpec::new("REAR_B_SENSE_LO", "REAR CH B SENSE LO", Some(250)),
+        TerminalSpec::new("REAR_B_GUARD", "REAR CH B GUARD", Some(250)),
+        // Common guard, remote interface, and chassis earth
+        TerminalSpec::new("GUARD", "GUARD", Some(250)),
+        TerminalSpec::new("IEEE-488", "IEEE-488", None),
+        TerminalSpec::new("EARTH", "EARTH", None),
+    ]
 }
 
 fn two_end_terminals(pairs: &[(&str, &str)], max_v: Option<u32>) -> Vec<TerminalSpec> {
@@ -901,7 +932,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Multimeter,
             control_mode: ControlMode::Remote,
             supported_functions: dmm_funcs.clone(),
-            terminals: standard_dmm_terminals(1000, true, false),
+            terminals: datron_1281_terminals(),
             spec_intervals: standard_cal_intervals(),
             protection_envelope: InputProtectionEnvelope {
                 max_dc_volts: Some(1000.0),
@@ -1526,6 +1557,8 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             terminals: vec![
                 TerminalSpec::new("LAN", "LAN", None),
                 TerminalSpec::new("IEEE-488", "IEEE-488", None),
+                TerminalSpec::new("GUARD", "GUARD", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
             ],
             spec_intervals: vec![],
             protection_envelope: InputProtectionEnvelope::default(),
@@ -1541,6 +1574,8 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             terminals: vec![
                 TerminalSpec::new("LAN", "LAN", None),
                 TerminalSpec::new("IEEE-488", "IEEE-488", None),
+                TerminalSpec::new("GUARD", "GUARD", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
             ],
             spec_intervals: vec![],
             protection_envelope: InputProtectionEnvelope::default(),
@@ -1556,6 +1591,8 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             terminals: vec![
                 TerminalSpec::new("USB", "USB", None),
                 TerminalSpec::new("IEEE-488", "IEEE-488", None),
+                TerminalSpec::new("GUARD", "GUARD", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
             ],
             spec_intervals: vec![],
             protection_envelope: InputProtectionEnvelope::default(),
@@ -1571,6 +1608,8 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             terminals: vec![
                 TerminalSpec::new("HOST", "HOST", None),
                 TerminalSpec::new("IEEE-488", "IEEE-488", None),
+                TerminalSpec::new("GUARD", "GUARD", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
             ],
             spec_intervals: vec![],
             protection_envelope: InputProtectionEnvelope::default(),
@@ -1586,6 +1625,8 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             terminals: vec![
                 TerminalSpec::new("USB", "USB", None),
                 TerminalSpec::new("RS232", "RS-232", None),
+                TerminalSpec::new("GUARD", "GUARD", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
             ],
             spec_intervals: vec![],
             protection_envelope: InputProtectionEnvelope::default(),
@@ -1601,6 +1642,8 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             terminals: vec![
                 TerminalSpec::new("HOST", "HOST", None),
                 TerminalSpec::new("IEEE-488", "IEEE-488", None),
+                TerminalSpec::new("GUARD", "GUARD", None),
+                TerminalSpec::new("EARTH", "EARTH", None),
             ],
             spec_intervals: vec![],
             protection_envelope: InputProtectionEnvelope::default(),

@@ -1406,7 +1406,10 @@ impl ConnectionPanel {
                 if m3458a_en_before && !app.config.meter_3458a_enabled && app.meter_5790a_enabled {
                     app.active_meter_bezel_5790a = true;
                 }
-                if !app.config.meter_3458a_enabled && !app.meter_5790a_enabled {
+                if !app.config.meter_3458a_enabled
+                    && !app.meter_5790a_enabled
+                    && !app.config.mil6010b_enabled
+                {
                     app.active_meter_bezel_5790a = false;
                     ui.add_space(6.0);
                     ui.label(
@@ -1416,6 +1419,8 @@ impl ConnectionPanel {
                         .size(12.2)
                         .color(pal.text_muted),
                     );
+                } else if !app.config.meter_3458a_enabled && !app.meter_5790a_enabled {
+                    app.active_meter_bezel_5790a = false;
                 }
 
                 app.config.sim_fast_settle = app.sim_knobs.fast_settle;
@@ -2069,7 +2074,7 @@ impl ConnectionPanel {
                         } else {
                             pal.accent
                         })
-                        .min_size(egui::vec2(280.0, 42.0));
+                        .min_size(egui::vec2(280.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
 
                         if ui
                             .add_enabled(!has_endpoint_conflict, connect_btn)
@@ -2088,7 +2093,7 @@ impl ConnectionPanel {
                         let precheck_btn = egui::Button::new(
                             RichText::new("Pre-Check Handshake & Bus Latency").size(14.5),
                         )
-                        .min_size(egui::vec2(255.0, 42.0));
+                        .min_size(egui::vec2(255.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui
                             .add_enabled(!has_endpoint_conflict, precheck_btn)
                             .on_disabled_hover_text(
@@ -2105,7 +2110,7 @@ impl ConnectionPanel {
                         let scanner_btn = egui::Button::new(
                             RichText::new("Scan GPIB Bus...").size(14.5).strong(),
                         )
-                        .min_size(egui::vec2(175.0, 42.0));
+                        .min_size(egui::vec2(175.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                         if ui
                             .add(scanner_btn)
                             .on_hover_text(
@@ -2141,7 +2146,7 @@ impl ConnectionPanel {
                                     .color(Color32::WHITE),
                             )
                             .fill(pal.good)
-                            .min_size(egui::vec2(280.0, 42.0));
+                            .min_size(egui::vec2(280.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                             if ui.add(next_btn).clicked() {
                                 app.active_workspace = WorkspaceTab::Workflow;
                             }

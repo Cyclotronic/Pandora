@@ -35,6 +35,14 @@ pub struct SavedBenchPreset {
     pub meter_5790a: EndpointFormState,
     #[serde(default)]
     pub meter_5790a_enabled: bool,
+    #[serde(default = "default_mil6010b_form")]
+    pub mil6010b: EndpointFormState,
+    #[serde(default)]
+    pub mil6010b_enabled: bool,
+    #[serde(default)]
+    pub mil6010b_config: pandora_instruments::Mil6010bConfig,
+    #[serde(default = "default_mil6010b_target_samples")]
+    pub mil6010b_target_samples: usize,
     #[serde(default)]
     pub env_sensor: EnvSensorConfig,
     #[serde(default)]
@@ -148,6 +156,14 @@ pub struct LastSessionSnapshot {
     pub meter_5790a: EndpointFormState,
     #[serde(default)]
     pub meter_5790a_enabled: bool,
+    #[serde(default = "default_mil6010b_form")]
+    pub mil6010b: EndpointFormState,
+    #[serde(default)]
+    pub mil6010b_enabled: bool,
+    #[serde(default)]
+    pub mil6010b_config: pandora_instruments::Mil6010bConfig,
+    #[serde(default = "default_mil6010b_target_samples")]
+    pub mil6010b_target_samples: usize,
     #[serde(default)]
     pub env_sensor: EnvSensorConfig,
     #[serde(default)]
@@ -266,10 +282,108 @@ pub struct LastSessionSnapshot {
     pub keithley2001_preamp_1801: bool,
     #[serde(default)]
     pub datron1281_input_terminal: pandora_instruments::Datron1281InputTerminal,
+    #[serde(default = "default_true")]
+    pub datron1281_acv_hires: bool,
+    #[serde(default)]
+    pub datron1281_acv_coupling: pandora_instruments::Datron1281Coupling,
+    #[serde(default)]
+    pub datron1281_acv_filter: pandora_instruments::Datron1281AcFilterBand,
+    #[serde(default)]
+    pub datron1281_resolution: pandora_instruments::Datron1281Resolution,
+    #[serde(default = "default_true")]
+    pub datron1281_true_ohms: bool,
+    #[serde(default)]
+    pub datron1281_guard_mode: pandora_instruments::Datron1281GuardMode,
+    #[serde(default = "default_true")]
+    pub datron1281_selfcorr: bool,
+    #[serde(default)]
+    pub datron1281_dc_filter: bool,
     #[serde(default)]
     pub datron1271_input_terminal: pandora_instruments::Datron1271InputTerminal,
+    #[serde(default = "default_true")]
+    pub datron1271_acv_hires: bool,
+    #[serde(default)]
+    pub datron1271_acv_coupling: pandora_instruments::Datron1271Coupling,
+    #[serde(default)]
+    pub datron1271_acv_filter: pandora_instruments::Datron1271AcFilterBand,
+    #[serde(default)]
+    pub datron1271_resolution: pandora_instruments::Datron1271Resolution,
+    #[serde(default = "default_true")]
+    pub datron1271_true_ohms: bool,
+    #[serde(default)]
+    pub datron1271_guard_mode: pandora_instruments::Datron1271GuardMode,
+    #[serde(default = "default_true")]
+    pub datron1271_selfcorr: bool,
+    #[serde(default)]
+    pub datron4950_input_terminal: pandora_instruments::Datron4950InputTerminal,
+    #[serde(default = "default_true")]
+    pub datron4950_acv_hires: bool,
+    #[serde(default)]
+    pub datron4950_acv_coupling: pandora_instruments::Datron4950Coupling,
+    #[serde(default)]
+    pub datron4950_acv_filter: pandora_instruments::Datron4950AcFilterBand,
+    #[serde(default)]
+    pub datron4950_resolution: pandora_instruments::Datron4950Resolution,
+    #[serde(default = "default_true")]
+    pub datron4950_true_ohms: bool,
+    #[serde(default)]
+    pub datron4950_shunt_4953: bool,
+    #[serde(default)]
+    pub datron4950_guard_mode: pandora_instruments::Datron4950GuardMode,
+    #[serde(default = "default_true")]
+    pub datron4950_selfcorr: bool,
     #[serde(default)]
     pub fluke8508a_input_terminal: pandora_instruments::Fluke8508aInputTerminal,
+    #[serde(default = "default_true")]
+    pub fluke8508a_acv_hires: bool,
+    #[serde(default)]
+    pub fluke8508a_acv_coupling: pandora_instruments::Fluke8508aCoupling,
+    #[serde(default)]
+    pub fluke8508a_acv_filter: pandora_instruments::Fluke8508aAcFilterBand,
+    #[serde(default)]
+    pub fluke8508a_resolution: pandora_instruments::Fluke8508aResolution,
+    #[serde(default = "default_true")]
+    pub fluke8508a_true_ohms: bool,
+    #[serde(default)]
+    pub fluke8508a_guard_mode: pandora_instruments::Fluke8508aGuardMode,
+    #[serde(default)]
+    pub keithley2001_preamp_filter: pandora_instruments::Keithley1801FilterSpeed,
+    #[serde(default)]
+    pub hp34420a_function: pandora_instruments::Hp34420aFunction,
+    #[serde(default = "default_keithley2001_nplc")]
+    pub hp34420a_nplc: f64,
+    #[serde(default = "default_true")]
+    pub hp34420a_filter_enabled: bool,
+    #[serde(default)]
+    pub hp34420a_filter_type: pandora_instruments::Hp34420aFilterType,
+    #[serde(default)]
+    pub hp34420a_zero_null_enabled: bool,
+    #[serde(default = "default_true")]
+    pub hp34420a_polarity_reversal: bool,
+    #[serde(default)]
+    pub keithley182_resolution: pandora_instruments::Keithley182Resolution,
+    #[serde(default)]
+    pub keithley182_integration_rate: pandora_instruments::Keithley182IntegrationRate,
+    #[serde(default)]
+    pub keithley182_analog_filter: bool,
+    #[serde(default)]
+    pub keithley182_digital_filter: pandora_instruments::Keithley182DigitalFilter,
+    #[serde(default)]
+    pub keithley182_rel_enabled: bool,
+    #[serde(default = "default_true")]
+    pub keithley182_polarity_reversal: bool,
+    #[serde(default)]
+    pub keithley2182_channel: pandora_instruments::Keithley2182Channel,
+    #[serde(default)]
+    pub keithley2182_analog_filter: bool,
+    #[serde(default = "default_true")]
+    pub keithley2182_digital_filter: bool,
+    #[serde(default)]
+    pub keithley2182_rel_enabled: bool,
+    #[serde(default = "default_true")]
+    pub keithley2182_polarity_reversal: bool,
+    #[serde(default = "default_keithley2001_nplc")]
+    pub siglent_sdm3065x_nplc: f64,
     #[serde(default)]
     pub point_profile: pandora_core::manual_specs::VerificationPointProfile,
     #[serde(default)]
@@ -292,6 +406,14 @@ fn default_keithley2002_nplc() -> f64 {
 
 fn default_keithley2001_nplc() -> f64 {
     10.0
+}
+
+fn default_mil6010b_form() -> EndpointFormState {
+    EndpointFormState::default_mil6010b(true)
+}
+
+fn default_mil6010b_target_samples() -> usize {
+    10
 }
 
 fn default_datron_installed_opt() -> bool {
@@ -452,6 +574,10 @@ impl UserProfilesStore {
                     meter_3458a_enabled: true,
                     meter_5790a: default_meter_5790a_form(),
                     meter_5790a_enabled: false,
+                    mil6010b: default_mil6010b_form(),
+                    mil6010b_enabled: false,
+                    mil6010b_config: pandora_instruments::Mil6010bConfig::default(),
+                    mil6010b_target_samples: default_mil6010b_target_samples(),
                     env_sensor: EnvSensorConfig::default(),
                     user_tags: InstrumentUserTags::default(),
                     keep_display_name: pandora_core::InstrumentKeepDisplayFlags::default(),
@@ -474,6 +600,10 @@ impl UserProfilesStore {
                     meter_3458a_enabled: true,
                     meter_5790a: default_meter_5790a_form(),
                     meter_5790a_enabled: false,
+                    mil6010b: default_mil6010b_form(),
+                    mil6010b_enabled: false,
+                    mil6010b_config: pandora_instruments::Mil6010bConfig::default(),
+                    mil6010b_target_samples: default_mil6010b_target_samples(),
                     env_sensor: EnvSensorConfig::default(),
                     user_tags: InstrumentUserTags::default(),
                     keep_display_name: pandora_core::InstrumentKeepDisplayFlags::default(),
@@ -861,6 +991,10 @@ mod tests {
             meter_3458a_enabled: true,
             meter_5790a: default_meter_5790a_form(),
             meter_5790a_enabled: true,
+            mil6010b: default_mil6010b_form(),
+            mil6010b_enabled: false,
+            mil6010b_config: pandora_instruments::Mil6010bConfig::default(),
+            mil6010b_target_samples: default_mil6010b_target_samples(),
             env_sensor: EnvSensorConfig {
                 enabled: true,
                 host: "192.0.2.65".into(),
@@ -896,6 +1030,10 @@ mod tests {
             meter_3458a_enabled: false,
             meter_5790a: default_meter_5790a_form(),
             meter_5790a_enabled: true,
+            mil6010b: default_mil6010b_form(),
+            mil6010b_enabled: false,
+            mil6010b_config: pandora_instruments::Mil6010bConfig::default(),
+            mil6010b_target_samples: default_mil6010b_target_samples(),
             env_sensor: EnvSensorConfig {
                 enabled: true,
                 host: "192.0.2.66".into(),
@@ -1024,6 +1162,79 @@ mod tests {
         assert!(b1.is_file());
         assert!(b2.is_file());
         assert_ne!(b1, b2, "corrupt backups must use unique dated names");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mil6010b_settings_and_instrument_params_survive_save_and_reload() {
+        let dir = std::env::temp_dir().join(format!(
+            "pandora_mil6010b_persist_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Pandora-Calibration.local.json");
+
+        let mut store = UserProfilesStore::with_factory_defaults_for_flavor(AppFlavor::Calibration);
+        let mut mil_ep = EndpointFormState::default_mil6010b(false);
+        mil_ep.backend_idx = 2; // VXI-11
+        mil_ep.vxi11_host = "192.0.2.50".into();
+        mil_ep.vxi11_pad = 12;
+
+        let mil_cfg = pandora_instruments::Mil6010bConfig {
+            ix_ma: 25.0,
+            reversal_time_secs: 16,
+            rs_ohms: 10.000123,
+            rs_uncert_ppm: 0.45,
+            rx_nominal_ohms: 100.0,
+            meas_count: 50,
+            stat_count: 25,
+            output_is_ratio: true,
+        };
+
+        store.upsert_bench(SavedBenchPreset {
+            name: "5720A + 6010B".into(),
+            calibrator: EndpointFormState::default_calibrator(false),
+            meter: EndpointFormState::default_meter(false),
+            meter_3458a_enabled: false,
+            meter_5790a: default_meter_5790a_form(),
+            meter_5790a_enabled: false,
+            mil6010b: mil_ep.clone(),
+            mil6010b_enabled: true,
+            mil6010b_config: mil_cfg.clone(),
+            mil6010b_target_samples: 50,
+            env_sensor: EnvSensorConfig::default(),
+            user_tags: InstrumentUserTags::default(),
+            keep_display_name: pandora_core::InstrumentKeepDisplayFlags::default(),
+            meter_has_opt002: false,
+            meter_ref_tier: Meter3458ARefTier::Standard,
+            meter_ocomp_mode: MeterOcompMode::On,
+            meter_ocomp_delay_secs: 0.2,
+            shunt_enabled: false,
+            shunt_ohms_val: 0.1,
+            artifact_10v_pos: 10.0,
+            artifact_10v_neg: -10.0,
+            artifact_10k_ohm: 10_000.0,
+            artifact_1_ohm: 1.0,
+            cable_harness: CableHarnessMode::IndividualLeads,
+        });
+
+        store.save_to(&path).expect("save succeeds");
+        let loaded = UserProfilesStore::load_from_for_flavor(&path, AppFlavor::Calibration);
+        let preset = loaded
+            .bench_presets
+            .iter()
+            .find(|p| p.name == "5720A + 6010B")
+            .expect("preset persisted");
+        assert!(preset.mil6010b_enabled);
+        assert_eq!(preset.mil6010b.vxi11_host, "192.0.2.50");
+        assert_eq!(preset.mil6010b.vxi11_pad, 12);
+        assert!((preset.mil6010b_config.ix_ma - 25.0).abs() < 1e-9);
+        assert_eq!(preset.mil6010b_config.reversal_time_secs, 16);
+        assert!((preset.mil6010b_config.rs_ohms - 10.000123).abs() < 1e-9);
+        assert_eq!(preset.mil6010b_config.meas_count, 50);
+        assert_eq!(preset.mil6010b_target_samples, 50);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

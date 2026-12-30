@@ -1113,7 +1113,7 @@ impl AcFlatnessPanel {
                 if ui
                     .add_enabled(
                         !self.records.is_empty() && !is_busy && !self.running,
-                        egui::Button::new("Clear Data").min_size(egui::vec2(86.0, 32.0)),
+                        egui::Button::new("Clear Data").min_size(egui::vec2(86.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                     )
                     .on_hover_text("Clear all captured AC flatness records from the plot and table")
                     .clicked()
@@ -1136,7 +1136,7 @@ impl AcFlatnessPanel {
                     .color(Color32::WHITE),
                 )
                 .fill(pal.good)
-                .min_size(egui::vec2(215.0, 40.0));
+                .min_size(egui::vec2(215.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(!is_busy && !self.running, start_btn)
                     .clicked()
@@ -1185,7 +1185,7 @@ impl AcFlatnessPanel {
                         .color(pause_fg),
                 )
                 .fill(pause_fill)
-                .min_size(egui::vec2(148.0, 40.0));
+                .min_size(egui::vec2(148.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(can_pause, pause_btn)
                     .on_hover_text(
@@ -1212,7 +1212,7 @@ impl AcFlatnessPanel {
                 } else {
                     pal.card_alt_bg
                 })
-                .min_size(egui::vec2(160.0, 40.0));
+                .min_size(egui::vec2(160.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
                     .add_enabled(is_sweep_running, stby_btn)
                     .on_hover_text("Aborts the active AC flatness sweep and places the calibrator in Standby")
@@ -1225,7 +1225,7 @@ impl AcFlatnessPanel {
                 if ui
                     .add_enabled(
                         !self.records.is_empty(),
-                        egui::Button::new("Export RAW data").min_size(egui::vec2(118.0, 38.0)),
+                        egui::Button::new("Export RAW data").min_size(egui::vec2(118.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                     )
                     .on_hover_text(
                         "Export ALL captured individual raw samples (kept + discarded) and point records to a portable .raw.json file",
@@ -1289,7 +1289,7 @@ impl AcFlatnessPanel {
                 if ui
                     .add_enabled(
                         !is_sweep_running,
-                        egui::Button::new("Import RAW data").min_size(egui::vec2(118.0, 38.0)),
+                        egui::Button::new("Import RAW data").min_size(egui::vec2(118.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                     )
                     .on_hover_text(
                         "Import a Pandora AC Flatness / WBV .raw.json file with all captured raw samples",
@@ -1342,7 +1342,7 @@ impl AcFlatnessPanel {
                 if ui
                     .add_enabled(
                         !self.records.is_empty(),
-                        egui::Button::new("Export CSV").min_size(egui::vec2(96.0, 38.0)),
+                        egui::Button::new("Export CSV").min_size(egui::vec2(96.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                     )
                     .clicked()
                 {
@@ -1369,7 +1369,7 @@ impl AcFlatnessPanel {
                 if ui
                     .add_enabled(
                         !self.records.is_empty(),
-                        egui::Button::new("Export DSV").min_size(egui::vec2(96.0, 38.0)),
+                        egui::Button::new("Export DSV").min_size(egui::vec2(96.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                     )
                     .clicked()
                 {
@@ -1402,7 +1402,7 @@ impl AcFlatnessPanel {
                                 .color(Color32::WHITE),
                         )
                         .fill(pal.accent)
-                        .min_size(egui::vec2(138.0, 38.0)),
+                        .min_size(egui::vec2(138.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
                     )
                     .clicked()
                 {

@@ -534,12 +534,17 @@ pub fn compute_bridge_values(raw_value: f64, cfg: &Mil6010bConfig) -> (f64, f64,
     (ratio, rx_ohms, deviation_ppm)
 }
 
+/// Minimum interval between IEEE-488 serial-poll (`read_stb`) operations on physical MIL 6010B
+/// hardware. The MIL 6010B is a slow DCC bridge and does not benefit from faster polling.
+pub const MIL6010B_MIN_SPOLL_PERIOD: Duration = Duration::from_millis(100);
+
 /// High-level driver for the MIL 6010B Direct Current Comparator Resistance Bridge.
 pub struct Mil6010bDriver {
     link: Box<dyn GpibSession>,
     io_timeout: Duration,
     live_state: Mil6010bLiveState,
     samples_ohms: Vec<f64>,
+    last_spoll_at: Option<std::time::Instant>,
 }
 
 impl Mil6010bDriver {
@@ -549,7 +554,23 @@ impl Mil6010bDriver {
             io_timeout: Duration::from_secs(15),
             live_state: Mil6010bLiveState::default(),
             samples_ohms: Vec::new(),
+            last_spoll_at: None,
         }
+    }
+
+    /// Performs an IEEE-488 serial poll (`read_stb`), enforcing a minimum period of
+    /// [`MIL6010B_MIN_SPOLL_PERIOD`] (100 ms) between consecutive polls on physical hardware.
+    fn spoll_paced(&mut self) -> Result<u8, TransportError> {
+        if !self.is_simulated() {
+            if let Some(prev) = self.last_spoll_at {
+                let elapsed = prev.elapsed();
+                if elapsed < MIL6010B_MIN_SPOLL_PERIOD {
+                    std::thread::sleep(MIL6010B_MIN_SPOLL_PERIOD - elapsed);
+                }
+            }
+            self.last_spoll_at = Some(std::time::Instant::now());
+        }
+        self.link.read_stb()
     }
 
     pub fn with_io_timeout(mut self, timeout: Duration) -> Self {
@@ -610,7 +631,7 @@ impl Mil6010bDriver {
                 return Ok(cleaned);
             }
             if parse_error_reply(&cleaned).is_some() {
-                let _ = self.link.read_stb();
+                let _ = self.spoll_paced();
                 std::thread::sleep(poll_delay);
                 continue;
             }
@@ -625,7 +646,7 @@ impl Mil6010bDriver {
                     let _ = self.link.write("R", self.io_timeout);
                 }
             }
-            let _ = self.link.read_stb();
+            let _ = self.spoll_paced();
             std::thread::sleep(poll_delay);
         }
         Err(Mil6010bError::StatusTimeout(max_attempts))
@@ -642,7 +663,7 @@ impl Mil6010bDriver {
             Duration::from_millis(500)
         };
         std::thread::sleep(settle);
-        let _ = self.link.read_stb();
+        let _ = self.spoll_paced();
         let status = self.wait_until_ready(30)?;
         self.live_state.standby = true;
         self.live_state.measuring = false;
@@ -656,7 +677,7 @@ impl Mil6010bDriver {
     /// `S` is sent ONLY if the bridge reports Standby OFF (`'s'`, i.e., actively measuring).
     pub fn ensure_standby(&mut self) -> Result<String, Mil6010bError> {
         let _ = self.link.clear();
-        let _ = self.link.read_stb();
+        let _ = self.spoll_paced();
         let poll_delay = if self.is_simulated() {
             Duration::from_millis(5)
         } else {
@@ -680,7 +701,7 @@ impl Mil6010bDriver {
 
             if parse_error_reply(&cleaned).is_some() {
                 // Drain stale queued bridge error (`EA7`, `EI7`, `EN5`, etc.) before configuring.
-                let _ = self.link.read_stb();
+                let _ = self.spoll_paced();
                 std::thread::sleep(poll_delay);
                 continue;
             }
@@ -697,7 +718,7 @@ impl Mil6010bDriver {
                         self.link.write("S", self.io_timeout)?;
                         sent_stop = true;
                     }
-                    let _ = self.link.read_stb();
+                    let _ = self.spoll_paced();
                     std::thread::sleep(if self.is_simulated() {
                         Duration::from_millis(5)
                     } else {
@@ -712,7 +733,7 @@ impl Mil6010bDriver {
                 }
             }
 
-            let _ = self.link.read_stb();
+            let _ = self.spoll_paced();
             std::thread::sleep(poll_delay);
         }
         Err(Mil6010bError::StatusTimeout(20))
@@ -735,7 +756,7 @@ impl Mil6010bDriver {
                 Duration::from_secs(1)
             };
             std::thread::sleep(step_delay);
-            let _ = self.link.read_stb();
+            let _ = self.spoll_paced();
             let _ = self.query_status()?;
         }
         self.live_state.config = cfg.clone();
@@ -769,23 +790,25 @@ impl Mil6010bDriver {
     }
 
     /// Polls IEEE-488 serial-poll status (`read_stb`) until the MIL 6010B signals data ready
-    /// (`stb != 0`) or `deadline` expires.
+    /// (`stb != 0`) or `deadline` expires, enforcing at least [`MIL6010B_MIN_SPOLL_PERIOD`]
+    /// (100 ms) between serial polls on physical hardware.
     fn wait_for_stb(
         &mut self,
         poll_interval: Duration,
         deadline: std::time::Instant,
     ) -> Option<u8> {
         if self.is_simulated() {
-            return self.link.read_stb().ok();
+            return self.spoll_paced().ok();
         }
+        let effective_interval = poll_interval.max(MIL6010B_MIN_SPOLL_PERIOD);
         loop {
-            match self.link.read_stb() {
+            match self.spoll_paced() {
                 Ok(stb) if stb != 0 => return Some(stb),
                 Ok(_) => {
                     if std::time::Instant::now() >= deadline {
                         return None;
                     }
-                    std::thread::sleep(poll_interval);
+                    std::thread::sleep(effective_interval);
                 }
                 Err(_) => return None,
             }
@@ -799,8 +822,8 @@ impl Mil6010bDriver {
     /// - Initial startup/balance reports: `D<N> Measurements:` (STB 65), `R<val>` (STB 80),
     ///   and `S<val>` (STB 81), which are automatically drained before the first cycle sample.
     /// - Two messages per measurement cycle:
-    ///   1. `#<sample_num>` (STB 67, polled at 50 ms) identifying the bridge sample index.
-    ///   2. `&<ratio>` (STB 68, polled at 100 ms) containing the measured resistance ratio.
+    ///   1. `#<sample_num>` (STB 67, polled at >= 100 ms) identifying the bridge sample index.
+    ///   2. `&<ratio>` (STB 68, polled at >= 100 ms) containing the measured resistance ratio.
     ///
     /// Any `E<cmd><num>` bridge error or operator return-to-local (`A`) is surfaced immediately.
     pub fn read_next_sample(&mut self) -> Result<Mil6010bReading, Mil6010bError> {
@@ -811,18 +834,12 @@ impl Mil6010bDriver {
             self.io_timeout.max(Duration::from_secs(rev_tmo.max(90)))
         };
         let mut pending_sample_index: Option<usize> = None;
-        let mut waiting_for_ratio_after_hash = false;
         let mut raw = String::new();
         let mut parsed_ratio: Option<f64> = None;
 
         for _ in 0..32 {
-            let poll_interval = if waiting_for_ratio_after_hash {
-                Duration::from_millis(100)
-            } else {
-                Duration::from_millis(50)
-            };
             let deadline = std::time::Instant::now() + per_msg_tmo;
-            let _stb = self.wait_for_stb(poll_interval, deadline);
+            let _stb = self.wait_for_stb(MIL6010B_MIN_SPOLL_PERIOD, deadline);
 
             raw = self.link.read_to_eoi(per_msg_tmo)?;
             let trimmed = raw.trim();
@@ -858,7 +875,6 @@ impl Mil6010bDriver {
                         pending_sample_index = Some(idx_f.round() as usize);
                     }
                 }
-                waiting_for_ratio_after_hash = true;
                 continue;
             }
             // Second value of each measurement cycle (STB 68): `&<ratio>` (or plain numeric fallback).
@@ -1217,5 +1233,60 @@ mod tests {
         assert_eq!(s2.sample_index, 39);
         assert!((s2.ratio - 10.002_698_715_11).abs() < 1e-10);
         assert!((s2.rx_ohms - 100.026_987_151_1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn spoll_paced_enforces_100ms_minimum_period_on_hardware_session() {
+        use pandora_transport::{EndpointConfig, GpibSession, TransportError, WriteGateMode};
+
+        struct HardwareTargetSession {
+            ep: EndpointConfig,
+        }
+        impl GpibSession for HardwareTargetSession {
+            fn target_name(&self) -> &str {
+                "MIL 6010B (GPIB0::12::INSTR)"
+            }
+            fn endpoint(&self) -> &EndpointConfig {
+                &self.ep
+            }
+            fn gate_mode(&self) -> WriteGateMode {
+                WriteGateMode::BridgeMeasurement
+            }
+            fn set_gate_mode(&mut self, _mode: WriteGateMode) {}
+            fn is_desync_suspected(&self) -> bool {
+                false
+            }
+            fn write(&mut self, _cmd: &str, _timeout: Duration) -> Result<(), TransportError> {
+                Ok(())
+            }
+            fn read_to_eoi(&mut self, _timeout: Duration) -> Result<String, TransportError> {
+                Ok("RSq".to_string())
+            }
+            fn query(&mut self, _cmd: &str, _timeout: Duration) -> Result<String, TransportError> {
+                Ok("RSq".to_string())
+            }
+            fn read_stb(&mut self) -> Result<u8, TransportError> {
+                Ok(67)
+            }
+            fn clear(&mut self) -> Result<(), TransportError> {
+                Ok(())
+            }
+            fn go_local(&mut self) -> Result<(), TransportError> {
+                Ok(())
+            }
+        }
+
+        assert_eq!(MIL6010B_MIN_SPOLL_PERIOD, Duration::from_millis(100));
+        let mut drv = Mil6010bDriver::new(Box::new(HardwareTargetSession {
+            ep: EndpointConfig::default_calibrator_visa(),
+        }));
+        let t0 = std::time::Instant::now();
+        assert_eq!(drv.spoll_paced().unwrap(), 67);
+        assert_eq!(drv.spoll_paced().unwrap(), 67);
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(95),
+            "expected >= 100 ms spacing between consecutive hardware Spolls, got {elapsed:?}"
+        );
     }
 }

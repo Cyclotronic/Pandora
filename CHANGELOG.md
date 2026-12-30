@@ -4,6 +4,25 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.10] - 2026-12-29
+
+### Fixed
+- **Flexible Instrument Combinations (`pandora-core`, `pandora-gui`)**:
+  - Removed hardcoded reference-meter gates requiring HP 3458A or Fluke 5790A before starting calibration/verification campaigns so any valid instrument combination (such as Fluke 5720A + MIL 6010B, Datron 4808 + MIL 6010B, Fluke 5450A + MIL 6010B, or standalone single-instrument setups) runs cleanly without false faults.
+  - Fixed `PointDetectorChoice::Auto` routing in Fluke 57xx and Datron verification loops so `OHM-DCC` / MIL 6010B points never fall back to Fluke 5790A and non-DCC points gracefully skip when no primary DMM or 5790A is enabled.
+- **MIL 6010B Serial-Poll Pacing (`pandora-instruments`)**:
+  - Enforced a minimum 100 ms period (`MIL6010B_MIN_SPOLL_PERIOD`) between consecutive IEEE-488 serial-poll (`read_stb`) operations on physical MIL 6010B hardware across all driver methods and measurement-cycle sample reads.
+- **Settings & Instrument Parameter Persistence Across Restarts (`pandora-gui`)**:
+  - Persisted MIL 6010B enable state, transport endpoint configuration, `Mil6010bConfig` bridge parameters (`Rs`, `Rs` uncertainty, `Rx`, `Ix`, `T`, `M`, `J`, ratio mode), and target sample count in `LastSessionSnapshot` and `SavedBenchPreset` so all MIL 6010B settings survive application restarts.
+  - Extended `LastSessionSnapshot` to persist all per-instrument DMM configuration parameters for Datron 1281, Datron 1271, Datron 4950, Fluke 8508A, Keithley 2001 (+1801 preamp filter), HP 34420A, Keithley 182, Keithley 2182/A, and Siglent SDM3065X.
+- **Datron 1281 Rear Terminals & Block Diagram Port Placement (`pandora-instruments`, `pandora-gui`)**:
+  - Added complete Datron 1281 Option-30 dual rear panel terminals (`REAR_A_HI`, `REAR_A_LO`, `REAR_A_SENSE_HI`, `REAR_A_SENSE_LO`, `REAR_A_GUARD`, `REAR_A_AMPS_I`, and `REAR_B_HI`, `REAR_B_LO`, `REAR_B_SENSE_HI`, `REAR_B_SENSE_LO`, `REAR_B_GUARD`) plus rear `GUARD` and `AMPS_I` ports on multi-input DMMs.
+  - Updated Block Diagram pin placement so `IEEE-488`, `EARTH`, and `GUARD` signals sit on the **bottom** edge of interface and instrument blocks, while rear ports (`REAR_*`) sit on the **right** edge of instrument blocks that have them.
+
+### Changed
+- **Global Uniform GUI Control Heights (`pandora-gui`)**:
+  - Introduced `theme::UNIFORM_CONTROL_HEIGHT` (`29.0` pt) in `apply_theme` and standardized all buttons and interactive user value controls (`Button`, `ComboBox`, `DragValue`, `TextEdit`) across all panels to the same uniform height.
+
 ## [0.8.9] - 2026-12-29
 
 ### Added

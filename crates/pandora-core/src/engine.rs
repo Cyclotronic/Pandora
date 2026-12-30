@@ -4709,9 +4709,7 @@ impl EngineWorker {
         gate: WriteGateMode,
     ) -> Result<pandora_instruments::Fluke5790ADriver, String> {
         let ep5790 = config.meter_5790a_endpoint.clone().ok_or_else(|| {
-            let msg =
-                "Enable either HP 3458A or Fluke 5790A in 1. Bench Connection before starting calibration."
-                    .to_string();
+            let msg = "Fluke 5790A is not enabled in 1. Bench Connection.".to_string();
             self.emit_5790a_fault(msg.clone());
             msg
         })?;
@@ -5252,21 +5250,9 @@ impl EngineWorker {
             }
         }
 
-        let campaign_needs_ref_meter = phases.iter().any(|p| {
-            matches!(
-                p,
-                CalibrationPhase::RangeAdjustment | CalibrationPhase::PerformanceVerification
-            )
-        });
-        if campaign_needs_ref_meter
-            && !config.meter_3458a_enabled
-            && config.meter_5790a_endpoint.is_none()
-        {
-            return Err(CampaignAbort::Error(format!(
-                "Enable either {} or Fluke 5790A in 1. Bench Connection before starting calibration.",
-                config.primary_dmm.label()
-            )));
-        }
+        // Flexible instrument combinations (0.8.x): do NOT gate campaigns on having HP 3458A or
+        // Fluke 5790A enabled (e.g., Fluke 5720A + MIL 6010B, Datron 4808 + MIL 6010B, Fluke 5450A
+        // + MIL 6010B, or single-instrument setups are all valid).
         if !config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some() {
             self.log(
                 LogLevel::Info,
@@ -5274,6 +5260,14 @@ impl EngineWorker {
                     "{} is disabled; Fluke 5790A is active as primary reference meter.",
                     config.primary_dmm.label()
                 ),
+            );
+        } else if !config.meter_3458a_enabled
+            && config.meter_5790a_endpoint.is_none()
+            && config.mil6010b_enabled
+        {
+            self.log(
+                LogLevel::Info,
+                "Running with MIL 6010B DCC Bridge as active measurement instrument (primary DMM & 5790A disabled).".to_string(),
             );
         }
 
@@ -7097,10 +7091,18 @@ impl EngineWorker {
                 .unwrap_or(config.nplc)
                 .clamp(0.001, 1000.0);
             let eff_soak_override = row.soak_override_secs.or(config.global_soak_delay_secs);
-            let use_live_5790a = match row.detector_override {
-                PointDetectorChoice::Fluke5790A => true,
-                PointDetectorChoice::Auto => !config.meter_3458a_enabled,
-                _ => false,
+            let use_mil6010b_this_row_pre =
+                func_code == "OHM-DCC" || row.detector_override == PointDetectorChoice::Mil6010bDcc;
+            let use_live_5790a = if use_mil6010b_this_row_pre {
+                false
+            } else {
+                match row.detector_override {
+                    PointDetectorChoice::Fluke5790A => true,
+                    PointDetectorChoice::Auto => {
+                        !config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some()
+                    }
+                    _ => false,
+                }
             };
             {
                 seen_rows += 1;
@@ -8405,9 +8407,18 @@ impl EngineWorker {
                     continue;
                 }
 
-                let dmm = meter.as_mut().ok_or_else(|| {
-                    CampaignAbort::Error("HP 3458A session is not open for DMM point".into())
-                })?;
+                let Some(dmm) = meter.as_mut() else {
+                    emit_skipped(
+                        self,
+                        point_counter,
+                        format!(
+                            "Skipped: {} is not enabled for this flexible bench configuration",
+                            config.primary_dmm.label()
+                        ),
+                        None,
+                    );
+                    continue;
+                };
 
                 if is_hv && !self.hv_continuity_verified_for_wiring {
                     let expected_div = if use_ext_752a && !is_both_sim {
@@ -11762,17 +11773,11 @@ impl EngineWorker {
             ));
         }
 
-        let needs_dmm = ohm_pts.iter().any(|pt| {
-            !pt.function.trim().eq_ignore_ascii_case("OHM-DCC")
-                && pt.detector_override != PointDetectorChoice::Mil6010bDcc
-        });
-        if needs_dmm && !config.meter_3458a_enabled {
-            let _ = f5450.select_open();
-            return Err(CampaignAbort::Error(
-                "Fluke 5450A resistance verification requires a primary Reference DMM enabled for non-DCC points."
-                    .to_string(),
-            ));
-        }
+        let needs_dmm = config.meter_3458a_enabled
+            && ohm_pts.iter().any(|pt| {
+                !pt.function.trim().eq_ignore_ascii_case("OHM-DCC")
+                    && pt.detector_override != PointDetectorChoice::Mil6010bDcc
+            });
 
         let mut dmm = if needs_dmm {
             let dmm_tgt = config.meter_endpoint.format_bus_target(
@@ -17520,7 +17525,9 @@ impl EngineWorker {
                 } else {
                     match row_ovr.detector_override {
                         PointDetectorChoice::Fluke5790A => true,
-                        PointDetectorChoice::Auto => !config.meter_3458a_enabled,
+                        PointDetectorChoice::Auto => {
+                            !config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some()
+                        }
                         _ => false,
                     }
                 };
