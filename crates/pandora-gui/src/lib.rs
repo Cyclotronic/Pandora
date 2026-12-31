@@ -798,6 +798,144 @@ fn print_help(flavor: AppFlavor) {
     println!("  -h, --help                 Print this help summary");
 }
 
+/// Ensures a Windows `WINDOWS_GUI` single-binary executable has an appropriate console attached
+/// when launched with CLI, `--tui`, or `--headless` flags, while keeping Desktop GUI launches
+/// completely console-free and preserving redirected stdio pipes/files (CI, `--smoke`, `--mcp`).
+#[cfg(windows)]
+pub(crate) fn ensure_windows_console_for_args(title: &str, args: &[String]) {
+    ensure_windows_console_with_policy(title, cli::windows_console_policy(args));
+}
+
+#[cfg(windows)]
+pub(crate) fn ensure_windows_console_with_policy(title: &str, policy: cli::WindowsConsolePolicy) {
+    if policy == cli::WindowsConsolePolicy::None {
+        return;
+    }
+
+    const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    const INVALID_HANDLE_VALUE: isize = -1;
+    const FILE_TYPE_UNKNOWN: u32 = 0;
+    const FILE_TYPE_DISK: u32 = 1;
+    const FILE_TYPE_PIPE: u32 = 3;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const OPEN_EXISTING: u32 = 3;
+
+    extern "system" {
+        fn AllocConsole() -> i32;
+        fn AttachConsole(dwProcessId: u32) -> i32;
+        fn GetConsoleWindow() -> *mut core::ffi::c_void;
+        fn GetStdHandle(nStdHandle: u32) -> *mut core::ffi::c_void;
+        fn SetStdHandle(nStdHandle: u32, hHandle: *mut core::ffi::c_void) -> i32;
+        fn GetFileType(hFile: *mut core::ffi::c_void) -> u32;
+        fn CreateFileW(
+            lpFileName: *const u16,
+            dwDesiredAccess: u32,
+            dwShareMode: u32,
+            lpSecurityAttributes: *mut core::ffi::c_void,
+            dwCreationDisposition: u32,
+            dwFlagsAndAttributes: u32,
+            hTemplateFile: *mut core::ffi::c_void,
+        ) -> *mut core::ffi::c_void;
+        fn SetConsoleTitleW(lpConsoleTitle: *const u16) -> i32;
+    }
+
+    unsafe fn is_handle_attached(std_id: u32) -> bool {
+        let h = GetStdHandle(std_id);
+        !h.is_null() && (h as isize) != INVALID_HANDLE_VALUE && GetFileType(h) != FILE_TYPE_UNKNOWN
+    }
+
+    unsafe fn is_handle_redirected(std_id: u32) -> bool {
+        let h = GetStdHandle(std_id);
+        !h.is_null()
+            && (h as isize) != INVALID_HANDLE_VALUE
+            && matches!(GetFileType(h), FILE_TYPE_DISK | FILE_TYPE_PIPE)
+    }
+
+    unsafe fn open_console_device(name: &str) -> *mut core::ffi::c_void {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            core::ptr::null_mut(),
+            OPEN_EXISTING,
+            0,
+            core::ptr::null_mut(),
+        )
+    }
+
+    unsafe fn rebind_console_std_handles(force_all: bool) {
+        if force_all || !is_handle_attached(STD_INPUT_HANDLE) {
+            let h_in = open_console_device("CONIN$");
+            if !h_in.is_null() && (h_in as isize) != INVALID_HANDLE_VALUE {
+                let _ = SetStdHandle(STD_INPUT_HANDLE, h_in);
+            }
+        }
+        let need_out = force_all || !is_handle_attached(STD_OUTPUT_HANDLE);
+        let need_err = force_all || !is_handle_attached(STD_ERROR_HANDLE);
+        if need_out || need_err {
+            let h_out = open_console_device("CONOUT$");
+            if !h_out.is_null() && (h_out as isize) != INVALID_HANDLE_VALUE {
+                if need_out {
+                    let _ = SetStdHandle(STD_OUTPUT_HANDLE, h_out);
+                }
+                if need_err {
+                    let _ = SetStdHandle(STD_ERROR_HANDLE, h_out);
+                }
+            }
+        }
+    }
+
+    unsafe fn set_console_title(title: &str) {
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let _ = SetConsoleTitleW(wide.as_ptr());
+    }
+
+    // Safety: Standard Win32 console-lifecycle calls; only unattached handles are rebound
+    // unless `DedicatedConsole { is_tui: true }` allocates a fresh interactive console.
+    unsafe {
+        match policy {
+            cli::WindowsConsolePolicy::None => {}
+            cli::WindowsConsolePolicy::DedicatedConsole { is_tui } => {
+                if !is_tui
+                    && (is_handle_redirected(STD_OUTPUT_HANDLE)
+                        || is_handle_redirected(STD_ERROR_HANDLE))
+                {
+                    return;
+                }
+                if GetConsoleWindow().is_null() && AllocConsole() != 0 {
+                    rebind_console_std_handles(is_tui);
+                    set_console_title(title);
+                }
+            }
+            cli::WindowsConsolePolicy::AttachOrPreserveRedirected => {
+                let out_attached = is_handle_attached(STD_OUTPUT_HANDLE);
+                let err_attached = is_handle_attached(STD_ERROR_HANDLE);
+                if out_attached && err_attached {
+                    return;
+                }
+                let any_redirected = is_handle_redirected(STD_INPUT_HANDLE)
+                    || is_handle_redirected(STD_OUTPUT_HANDLE)
+                    || is_handle_redirected(STD_ERROR_HANDLE);
+                if GetConsoleWindow().is_null() {
+                    if AttachConsole(ATTACH_PARENT_PROCESS) != 0 {
+                        rebind_console_std_handles(false);
+                    } else if !any_redirected && AllocConsole() != 0 {
+                        rebind_console_std_handles(false);
+                        set_console_title(title);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Detaches an auto-allocated console window when a Windows desktop GUI binary is launched
 /// directly from Explorer or a desktop shortcut (where this process is the sole process
 /// attached to the console), while keeping interactive consoles intact when run from `cmd.exe`
@@ -981,6 +1119,9 @@ pub(crate) fn handle_upgrade_records_flag(args: &[String]) -> Option<i32> {
 pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
+    #[cfg(windows)]
+    ensure_windows_console_for_args(flavor.bin_name(), &args);
+
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(
@@ -995,6 +1136,11 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
     let cli = match cli::MetrologyCliArgs::parse_from(&args) {
         Ok(parsed) => parsed,
         Err(err) => {
+            #[cfg(windows)]
+            ensure_windows_console_with_policy(
+                flavor.bin_name(),
+                cli::WindowsConsolePolicy::AttachOrPreserveRedirected,
+            );
             eprintln!("{} CLI error: {err}", flavor.bin_name());
             std::process::exit(2);
         }

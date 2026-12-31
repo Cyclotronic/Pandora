@@ -125,7 +125,6 @@ fn asset_platform_tail(target_os: &str, target_arch: &str) -> Option<&'static st
         ("windows", "aarch64") => Some("windows-arm64.exe"),
         ("linux", "x86_64") => Some("linux-amd64"),
         ("linux", "aarch64") => Some("linux-arm64"),
-        ("windows", "x86") => Some("windows-i386.exe"),
         ("linux", "x86") => Some("linux-i386"),
         ("linux", "arm") => Some("linux-armhf"),
         ("macos", "aarch64") => Some("macos-arm64"),
@@ -475,9 +474,10 @@ mod tests {
             (AppFlavor::Study3458a, "Pandora-3458A"),
             (AppFlavor::Datron4708, "Pandora-Datron"),
         ] {
+            // 32-bit Windows release builds are dropped; only 64-bit Windows assets exist.
             assert_eq!(
                 expected_asset_name_for_target(flavor, "windows", "x86"),
-                Some(format!("{stem}-windows-i386.exe"))
+                None
             );
             assert_eq!(
                 expected_asset_name_for_target(flavor, "linux", "x86"),
@@ -500,11 +500,10 @@ mod tests {
     }
 
     #[test]
-    fn maps_ppa_release_assets_for_all_nine_targets() {
+    fn maps_ppa_release_assets_for_all_eight_targets() {
         for (os, arch, tail) in [
             ("windows", "x86_64", "windows-amd64.exe"),
             ("windows", "aarch64", "windows-arm64.exe"),
-            ("windows", "x86", "windows-i386.exe"),
             ("linux", "x86_64", "linux-amd64"),
             ("linux", "aarch64", "linux-arm64"),
             ("linux", "x86", "linux-i386"),
@@ -517,6 +516,10 @@ mod tests {
                 Some(format!("Pandora-PPA-{tail}"))
             );
         }
+        assert_eq!(
+            expected_asset_name_for_stem_target("Pandora-PPA", "windows", "x86"),
+            None
+        );
         assert_eq!(
             expected_asset_name_for_stem_target("Pandora-PPA", "freebsd", "x86_64"),
             None

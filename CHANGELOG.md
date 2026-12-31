@@ -4,6 +4,17 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.19] - 2026-12-31
+
+### Changed
+- **Single Windows GUI Executables with On-Demand Console Attachment (`pandora-gui`)**:
+  - Restored `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` (`WINDOWS_GUI` PE subsystem) across `Pandora-Calibration`, `Pandora-3458A`, `Pandora-PPA`, and `Pandora-Gateway` so Desktop GUI launches open cleanly without a console window while shipping a single `.exe` per application.
+  - Added typed `WindowsConsolePolicy` (`windows_console_policy`) and Win32 on-demand console handling (`ensure_windows_console_for_args` / `ensure_windows_console_with_policy`): `--tui` and `--headless` allocate a dedicated console via `AllocConsole()` with `CONIN$`/`CONOUT$` handle rebinding and application-titled window (preserving redirected stdio for piped `--headless` logs), while non-interactive CLI flags (`--help`, `--version`, `--smoke`, `--validate`, `--upgrade-records`, `--service-*`, `--mcp`) preserve redirected stdio handles and otherwise attach to the parent console via `AttachConsole(ATTACH_PARENT_PROCESS)`.
+
+### Removed
+- **32-Bit Windows (`windows-i386` / `i686-pc-windows-msvc`) Release Builds**:
+  - Dropped the `pandora-windows-i386` target from `.github/workflows/publish-release.yml`, `.cargo/config.toml`, release documentation (`README.md`, `DESIGN.md`, `CODE_SIGNING_POLICY.md`), and `updater.rs` asset mapping while retaining 64-bit Windows (`windows-amd64`) and all four Linux targets (`linux-amd64`, `linux-arm64`, `linux-i386`, `linux-armhf`).
+
 ## [0.8.18] - 2026-12-31
 
 ### Added

@@ -1053,6 +1053,49 @@ pub fn parse_endpoint_spec(raw: &str) -> Result<EndpointConfig, String> {
     ))
 }
 
+/// Console attachment policy for single-binary Windows (`WINDOWS_GUI`) executables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowsConsolePolicy {
+    /// Standard desktop GUI launch (or OS service): never attach or allocate a console window.
+    None,
+    /// Non-interactive CLI / pipe / CI flags (`--help`, `--version`, `--smoke`, `--validate`,
+    /// `--upgrade-records`, `--service-*`, `--mcp`, etc.): preserve redirected stdio handles;
+    /// otherwise attach to the parent console (`AttachConsole(ATTACH_PARENT_PROCESS)`), falling
+    /// back to `AllocConsole()` only if no parent console and no redirected stdio exist.
+    AttachOrPreserveRedirected,
+    /// Interactive `--tui` or `--headless` daemon: allocate a clean dedicated console via
+    /// `AllocConsole()` (preserving redirected stdio for `--headless`), rebind `CONIN$`/`CONOUT$`,
+    /// and set the console window title to the application name.
+    DedicatedConsole { is_tui: bool },
+}
+
+/// Classifies the Windows console attachment policy for a CLI argument vector.
+pub fn windows_console_policy(args: &[String]) -> WindowsConsolePolicy {
+    let mut is_tui = false;
+    let mut is_headless = false;
+    for a in args {
+        let token = if a.starts_with("--") {
+            a.split_once('=').map(|(k, _)| k).unwrap_or(a.as_str())
+        } else {
+            a.as_str()
+        };
+        match token {
+            "--tui" | "tui" => is_tui = true,
+            "--headless" => is_headless = true,
+            _ => {}
+        }
+    }
+    if is_tui {
+        WindowsConsolePolicy::DedicatedConsole { is_tui: true }
+    } else if is_headless {
+        WindowsConsolePolicy::DedicatedConsole { is_tui: false }
+    } else if cli_args_need_console(args) {
+        WindowsConsolePolicy::AttachOrPreserveRedirected
+    } else {
+        WindowsConsolePolicy::None
+    }
+}
+
 /// Returns `true` only when CLI arguments request an explicit console/headless/service
 /// subcommand that expects stdout/stderr output on the launching terminal. Normal desktop
 /// GUI launches return `false` so Windows GUI binaries never attach to or print back into
@@ -1666,6 +1709,52 @@ mod tests {
         assert!(PpaCliArgs::parse_from(["--start", "abc"]).is_err());
         assert!(PpaCliArgs::parse_from(["--points", "abc"]).is_err());
         assert!(PpaCliArgs::parse_from(["--web="]).is_err());
+    }
+
+    #[test]
+    fn windows_console_policy_distinguishes_gui_cli_headless_and_tui() {
+        let to_vec =
+            |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_string()).collect() };
+        assert_eq!(
+            windows_console_policy(&to_vec(&[])),
+            WindowsConsolePolicy::None
+        );
+        assert_eq!(
+            windows_console_policy(&to_vec(&["--sim", "--fullscreen"])),
+            WindowsConsolePolicy::None
+        );
+        assert_eq!(
+            windows_console_policy(&to_vec(&["--run-service"])),
+            WindowsConsolePolicy::None
+        );
+        assert_eq!(
+            windows_console_policy(&to_vec(&["--tui"])),
+            WindowsConsolePolicy::DedicatedConsole { is_tui: true }
+        );
+        assert_eq!(
+            windows_console_policy(&to_vec(&["tui", "--no-web"])),
+            WindowsConsolePolicy::DedicatedConsole { is_tui: true }
+        );
+        assert_eq!(
+            windows_console_policy(&to_vec(&["--headless"])),
+            WindowsConsolePolicy::DedicatedConsole { is_tui: false }
+        );
+        for flag in [
+            "--help",
+            "--version",
+            "--smoke",
+            "--validate",
+            "--upgrade-records",
+            "--install-service",
+            "--service-status",
+            "--mcp",
+        ] {
+            assert_eq!(
+                windows_console_policy(&to_vec(&[flag])),
+                WindowsConsolePolicy::AttachOrPreserveRedirected,
+                "expected {flag} to use AttachOrPreserveRedirected"
+            );
+        }
     }
 
     #[test]

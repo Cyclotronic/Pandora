@@ -103,6 +103,10 @@ pub fn print_gateway_help() {
 /// Unified entrypoint for the `Pandora-Gateway` binary.
 pub fn run_gateway_entrypoint() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    #[cfg(windows)]
+    crate::ensure_windows_console_for_args(GATEWAY_BIN_NAME, &args);
+
     let mut mode = "gui";
     let mut web_bind = gateway_headless::DEFAULT_GATEWAY_WEB_BIND.to_string();
     let mut host_override: Option<String> = None;

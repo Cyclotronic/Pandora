@@ -4791,6 +4791,10 @@ pub fn characterization_window_title() -> String {
 /// Entrypoint for the standalone `Pandora-PPA` binary.
 pub fn run_characterization_entrypoint() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    #[cfg(windows)]
+    crate::ensure_windows_console_for_args("Pandora-PPA", &args);
+
     if let Some(code) = crate::handle_upgrade_records_flag(&args) {
         std::process::exit(code);
     }
@@ -4798,6 +4802,11 @@ pub fn run_characterization_entrypoint() -> eframe::Result<()> {
     let opts = match crate::cli::PpaCliArgs::parse_from(&args) {
         Ok(o) => o,
         Err(err) => {
+            #[cfg(windows)]
+            crate::ensure_windows_console_with_policy(
+                "Pandora-PPA",
+                crate::cli::WindowsConsolePolicy::AttachOrPreserveRedirected,
+            );
             eprintln!("{err}");
             std::process::exit(2);
         }
