@@ -184,6 +184,22 @@ impl TransportHub {
         self.vxi11_pool.disconnect_all();
     }
 
+    /// Releases any idle pooled gateway connection associated with `endpoint` (Prologix TCP/USB
+    /// or VXI-11/LXI) without disrupting any concurrently active session on the same bus.
+    pub fn release_idle_endpoint(&self, endpoint: &EndpointConfig) {
+        match endpoint {
+            EndpointConfig::PrologixEthernet { .. } | EndpointConfig::PrologixUsb { .. } => {
+                let _ = self.prologix_pool.disconnect_idle_endpoint(endpoint);
+            }
+            EndpointConfig::Vxi11Lan { host, .. } | EndpointConfig::LxiVxi11 { host, .. } => {
+                let _ = self.vxi11_pool.disconnect_idle_host(host);
+            }
+            EndpointConfig::Visa { .. }
+            | EndpointConfig::LxiRaw { .. }
+            | EndpointConfig::Simulated { .. } => {}
+        }
+    }
+
     /// Opens a VXI-11.2 GPIB Interface Session (e.g. `"gpib0"`) sharing the hub's connection pool.
     pub fn open_vxi11_interface_session(
         &self,
@@ -239,7 +255,8 @@ impl TransportHub {
                     initial_gate,
                     link,
                     self.monitor.clone(),
-                )?;
+                )?
+                .with_pool(self.prologix_pool.clone());
                 Box::new(sess)
             }
             EndpointConfig::Vxi11Lan {

@@ -1864,6 +1864,7 @@ impl Cal5700App {
             save_all_253_constants: Cal72MonitorConfig::save_all_253_default(),
             thp_sensor: self.cal72_thp_sensor.clone(),
             lab_config: self.config.lab_config.clone(),
+            max_consecutive_comm_failures: 0,
         }
     }
 

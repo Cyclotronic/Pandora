@@ -4,6 +4,16 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.157] - 2026-12-31
+
+### Fixed
+- **Prologix Dead-Socket Eviction, Transparent Reconnect, and Idle Gateway Release (`pandora-transport`, `pandora-core`)**:
+  - Updated `SharedPrologixPool` (`prologix.rs`) with `broken` state tracking, a default 30-second TCP idle TTL (`DEFAULT_PROLOGIX_TCP_IDLE_TTL`), `evict_link()`, and race-safe `disconnect_idle_endpoint()` (closing pooled TCP sockets only when no active session holds a reference).
+  - Wired `SharedPrologixPool` into `PrologixSession` via `with_pool()` in `TransportHub::open_session_with_timeout()` so any fatal socket I/O error or peer EOF (`Ok(0)`) immediately evicts the dead TCP stream from the pool instead of caching a broken handle across subsequent polls, and performs one transparent reconnect and controller re-initialization (`++mode 1 / ++auto 0 / ...`) on stale-socket errors.
+  - Added `Vxi11ConnectionPool::disconnect_idle_host()` (`vxi11.rs`) and `TransportHub::release_idle_endpoint()` (`hub.rs`) so idle Prologix and VXI-11/LXI gateway connections are cleanly released between scheduled `Cal72MonitorWorker` cycles (and during parallel `ACAL` wait windows) instead of holding scarce gateway TCP slots open while idle.
+  - Replaced the hardcoded 5-cycle auto-stop in `Cal72MonitorWorker` with configurable `Cal72MonitorConfig::max_consecutive_comm_failures` (default `0`: preserve schedule across transient transport outages, surface fault counts in the status banner, and automatically log recovery when communication resumes).
+  - Added unit and integration tests `prologix::tests::prologix_pool_evicts_peer_closed_socket_and_reconnects_cleanly`, `prologix::tests::prologix_pool_idle_disconnect_and_ttl_expiry_release_gateway_socket`, and `engine::tests::cal72_monitor_releases_idle_prologix_between_cycles_and_survives_transient_outage`.
+
 ## [0.6.156] - 2026-12-30
 
 ### Fixed

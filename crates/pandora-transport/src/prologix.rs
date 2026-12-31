@@ -5,9 +5,13 @@ use chrono::Utc;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Default idle TTL for pooled Prologix TCP links so idle gateways are not held
+/// open indefinitely between infrequent scheduled polls.
+pub const DEFAULT_PROLOGIX_TCP_IDLE_TTL: Duration = Duration::from_secs(30);
 
 pub fn escape_prologix_payload(cmd: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(cmd.len() + 2);
@@ -94,6 +98,16 @@ impl Write for LinkHandle {
 }
 
 impl LinkHandle {
+    fn shutdown(&mut self) {
+        if let LinkHandle::Tcp(s) = self {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn is_tcp(&self) -> bool {
+        matches!(self, LinkHandle::Tcp(_))
+    }
+
     fn set_timeouts(&mut self, rx: Duration, tx: Duration) -> std::io::Result<()> {
         match self {
             LinkHandle::Tcp(s) => {
@@ -186,41 +200,73 @@ pub struct PrologixLinkState {
     pub handle: LinkHandle,
     pub active_addr: Option<(u8, Option<u8>)>,
     pub current_tmo_ms: Option<u32>,
+    pub broken: bool,
+    pub last_used: Instant,
 }
 
 #[derive(Clone)]
 pub struct SharedPrologixPool {
     links: Arc<Mutex<HashMap<String, Arc<Mutex<PrologixLinkState>>>>>,
+    tcp_idle_ttl: Option<Duration>,
 }
 
 impl SharedPrologixPool {
     pub fn new() -> Self {
+        Self::with_tcp_idle_ttl(Some(DEFAULT_PROLOGIX_TCP_IDLE_TTL))
+    }
+
+    /// Creates a `SharedPrologixPool` with an explicit idle TTL for TCP links (`None` disables
+    /// automatic idle expiration).
+    pub fn with_tcp_idle_ttl(tcp_idle_ttl: Option<Duration>) -> Self {
         Self {
             links: Arc::new(Mutex::new(HashMap::new())),
+            tcp_idle_ttl,
         }
+    }
+
+    fn endpoint_key(config: &EndpointConfig) -> Result<String, TransportError> {
+        match config {
+            EndpointConfig::PrologixEthernet { host, port, .. } => Ok(format!(
+                "tcp://{}:{}",
+                host.trim().to_ascii_lowercase(),
+                port
+            )),
+            EndpointConfig::PrologixUsb { port_name, .. } => {
+                Ok(format!("usb://{}", port_name.trim().to_uppercase()))
+            }
+            _ => Err(TransportError::Io(
+                "Unsupported endpoint for Prologix".into(),
+            )),
+        }
+    }
+
+    /// Returns the number of currently active (non-broken) pooled Prologix links.
+    pub fn active_connection_count(&self) -> usize {
+        let map = self.links.lock();
+        map.values().filter(|link| !link.lock().broken).count()
     }
 
     pub fn get_or_connect(
         &self,
         config: &EndpointConfig,
     ) -> Result<Arc<Mutex<PrologixLinkState>>, TransportError> {
-        let key = match config {
-            EndpointConfig::PrologixEthernet { host, port, .. } => {
-                format!("tcp://{}:{}", host, port)
-            }
-            EndpointConfig::PrologixUsb { port_name, .. } => {
-                format!("usb://{}", port_name.to_uppercase())
-            }
-            _ => {
-                return Err(TransportError::Io(
-                    "Unsupported endpoint for Prologix".into(),
-                ))
-            }
-        };
+        let key = Self::endpoint_key(config)?;
 
         let mut map = self.links.lock();
-        if let Some(link) = map.get(&key) {
-            return Ok(link.clone());
+        if let Some(link) = map.get(&key).cloned() {
+            let mut st = link.lock();
+            let idle_expired = st.handle.is_tcp()
+                && self
+                    .tcp_idle_ttl
+                    .is_some_and(|ttl| st.last_used.elapsed() >= ttl);
+            if !st.broken && !idle_expired {
+                st.last_used = Instant::now();
+                return Ok(link.clone());
+            }
+            st.broken = true;
+            st.handle.shutdown();
+            drop(st);
+            map.remove(&key);
         }
 
         let mut handle = match config {
@@ -271,27 +317,84 @@ impl SharedPrologixPool {
             handle,
             active_addr: None,
             current_tmo_ms: Some(2500),
+            broken: false,
+            last_used: Instant::now(),
         }));
 
         map.insert(key, state.clone());
         Ok(state)
     }
 
-    pub fn disconnect_endpoint(&self, config: &EndpointConfig) {
-        let key = match config {
-            EndpointConfig::PrologixEthernet { host, port, .. } => {
-                format!("tcp://{}:{}", host, port)
-            }
-            EndpointConfig::PrologixUsb { port_name, .. } => {
-                format!("usb://{}", port_name.to_uppercase())
-            }
-            _ => return,
+    /// Marks `failed_link` as broken, shuts down its underlying socket, and evicts it from the
+    /// pool only if it is still the cached entry for `config` (so a late failure on an old handle
+    /// never evicts a newly established healthy connection).
+    pub fn evict_link(&self, config: &EndpointConfig, failed_link: &Arc<Mutex<PrologixLinkState>>) {
+        {
+            let mut st = failed_link.lock();
+            st.broken = true;
+            st.handle.shutdown();
+        }
+        let Ok(key) = Self::endpoint_key(config) else {
+            return;
         };
-        self.links.lock().remove(&key);
+        let mut map = self.links.lock();
+        if map
+            .get(&key)
+            .is_some_and(|existing| Arc::ptr_eq(existing, failed_link))
+        {
+            map.remove(&key);
+        }
+    }
+
+    /// Cleanly disconnects and removes the cached link for `config` only if no active
+    /// `PrologixSession` currently holds a reference to it (`Arc::strong_count == 1`).
+    /// Returns `true` if an idle link was closed.
+    pub fn disconnect_idle_endpoint(&self, config: &EndpointConfig) -> bool {
+        let Ok(key) = Self::endpoint_key(config) else {
+            return false;
+        };
+        let removed = {
+            let mut map = self.links.lock();
+            if map
+                .get(&key)
+                .is_some_and(|link| Arc::strong_count(link) == 1)
+            {
+                map.remove(&key)
+            } else {
+                None
+            }
+        };
+        if let Some(link) = removed {
+            let mut st = link.lock();
+            st.broken = true;
+            st.handle.shutdown();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn disconnect_endpoint(&self, config: &EndpointConfig) {
+        let Ok(key) = Self::endpoint_key(config) else {
+            return;
+        };
+        if let Some(link) = self.links.lock().remove(&key) {
+            let mut st = link.lock();
+            st.broken = true;
+            st.handle.shutdown();
+        }
     }
 
     pub fn disconnect_all(&self) {
-        self.links.lock().clear();
+        let drained: Vec<Arc<Mutex<PrologixLinkState>>> = {
+            let mut map = self.links.lock();
+            map.drain().map(|(_, link)| link).collect()
+        };
+        for link in drained {
+            let mut st = link.lock();
+            st.broken = true;
+            st.handle.shutdown();
+        }
     }
 }
 
@@ -309,6 +412,7 @@ pub struct PrologixSession {
     pub pad: u8,
     pub sad: Option<u8>,
     pub link: Arc<Mutex<PrologixLinkState>>,
+    pool: Option<SharedPrologixPool>,
     pub monitor: BusMonitor,
     io_timeout: Duration,
     post_timeout_mav_guard_until: Option<Instant>,
@@ -340,10 +444,42 @@ impl PrologixSession {
             pad,
             sad,
             link,
+            pool: None,
             monitor,
             io_timeout: Duration::from_secs(5),
             post_timeout_mav_guard_until: None,
         })
+    }
+
+    /// Attaches the owning `SharedPrologixPool` so any fatal socket error or peer EOF
+    /// immediately evicts the dead link from the pool and enables transparent one-shot reconnect.
+    pub fn with_pool(mut self, pool: SharedPrologixPool) -> Self {
+        self.pool = Some(pool);
+        self
+    }
+
+    fn invalidate_link(&mut self) {
+        {
+            let mut st = self.link.lock();
+            st.broken = true;
+            st.handle.shutdown();
+        }
+        if let Some(pool) = &self.pool {
+            pool.evict_link(&self.endpoint, &self.link);
+        }
+    }
+
+    fn reconnect_after_stale_io(&mut self) -> Result<(), TransportError> {
+        self.invalidate_link();
+        let Some(pool) = self.pool.clone() else {
+            return Err(TransportError::Io(
+                "Prologix link lost (no connection pool available for reconnect)".into(),
+            ));
+        };
+        let fresh = pool.get_or_connect(&self.endpoint)?;
+        self.link = fresh;
+        self.desync_suspected = false;
+        Ok(())
     }
 
     fn ensure_addr(&self, link: &mut PrologixLinkState) -> Result<(), TransportError> {
@@ -600,95 +736,118 @@ impl PrologixSession {
     /// if the clear command and quiet drain succeed without I/O errors.
     pub fn clear_with_ifc(&mut self, send_ifc: bool) -> Result<(), TransportError> {
         let was_desync = self.desync_suspected;
-        let mut link = self.link.lock();
-        self.ensure_addr(&mut link)?;
+        validate_prologix_address(self.pad, self.sad)?;
 
-        let start = Instant::now();
-        let wire: &[u8] = if send_ifc {
-            b"++ifc\n++clr\n"
-        } else {
-            b"++clr\n"
-        };
-        if let Err(e) = link.handle.write_all(wire) {
-            self.desync_suspected = true;
-            return Err(TransportError::Io(format!("Clear write error: {}", e)));
-        }
-        if let Err(e) = link.handle.flush() {
-            self.desync_suspected = true;
-            return Err(TransportError::Io(format!("Clear flush error: {}", e)));
-        }
+        for attempt in 0..2 {
+            let start = Instant::now();
+            let step_err: Option<TransportError> = {
+                let mut link = self.link.lock();
+                if link.broken {
+                    Some(TransportError::Io("Prologix link is closed".into()))
+                } else if let Err(e) = self.ensure_addr(&mut link) {
+                    Some(e)
+                } else {
+                    let wire: &[u8] = if send_ifc {
+                        b"++ifc\n++clr\n"
+                    } else {
+                        b"++clr\n"
+                    };
+                    if let Err(e) = link.handle.write_all(wire) {
+                        Some(TransportError::Io(format!("Clear write error: {}", e)))
+                    } else if let Err(e) = link.handle.flush() {
+                        Some(TransportError::Io(format!("Clear flush error: {}", e)))
+                    } else {
+                        // Drain stale/late bytes until the bus stays quiet for at least 120 ms (bounded at 750 ms).
+                        let drain_slice = Duration::from_millis(15);
+                        let quiet_target = Duration::from_millis(120);
+                        let max_drain = Duration::from_millis(750);
+                        let _ = link
+                            .handle
+                            .set_timeouts(drain_slice, Duration::from_secs(2));
 
-        // Drain stale/late bytes until the bus stays quiet for at least 120 ms (bounded at 750 ms).
-        let drain_slice = Duration::from_millis(15);
-        let quiet_target = Duration::from_millis(120);
-        let max_drain = Duration::from_millis(750);
-        let _ = link
-            .handle
-            .set_timeouts(drain_slice, Duration::from_secs(2));
+                        let mut buf = [0u8; 1024];
+                        let drain_start = Instant::now();
+                        let mut quiet_since: Option<Instant> = None;
+                        let mut drain_err: Option<TransportError> = None;
 
-        let mut buf = [0u8; 1024];
-        let drain_start = Instant::now();
-        let mut quiet_since: Option<Instant> = None;
-        let mut drain_err: Option<TransportError> = None;
+                        while drain_start.elapsed() < max_drain {
+                            match link.handle.read(&mut buf) {
+                                Ok(0) => {
+                                    drain_err = Some(TransportError::Io(
+                                        "Prologix gateway closed connection during clear drain"
+                                            .into(),
+                                    ));
+                                    break;
+                                }
+                                Ok(_) => {
+                                    quiet_since = None;
+                                }
+                                Err(e)
+                                    if e.kind() == ErrorKind::WouldBlock
+                                        || e.kind() == ErrorKind::TimedOut =>
+                                {
+                                    let since = quiet_since.get_or_insert_with(Instant::now);
+                                    if since.elapsed() >= quiet_target {
+                                        break;
+                                    }
+                                }
+                                Err(e) => {
+                                    drain_err = Some(TransportError::Io(format!(
+                                        "Clear drain error: {}",
+                                        e
+                                    )));
+                                    break;
+                                }
+                            }
+                        }
 
-        while drain_start.elapsed() < max_drain {
-            match link.handle.read(&mut buf) {
-                Ok(0) => {
-                    drain_err = Some(TransportError::Io(
-                        "Prologix gateway closed connection during clear drain".into(),
-                    ));
-                    break;
-                }
-                Ok(_) => {
-                    quiet_since = None;
-                }
-                Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
-                    let since = quiet_since.get_or_insert_with(Instant::now);
-                    if since.elapsed() >= quiet_target {
-                        break;
+                        // Always restore sane link timeouts before returning so the shared adapter is never left at 15 ms.
+                        let restore_tmo = Duration::from_millis(
+                            link.current_tmo_ms.unwrap_or(2000).max(500) as u64,
+                        );
+                        let _ = link
+                            .handle
+                            .set_timeouts(restore_tmo, Duration::from_secs(2));
+                        if drain_err.is_none() {
+                            link.last_used = Instant::now();
+                        }
+                        drain_err
                     }
                 }
-                Err(e) => {
-                    drain_err = Some(TransportError::Io(format!("Clear drain error: {}", e)));
-                    break;
+            };
+
+            if let Some(err) = step_err {
+                if attempt == 0 && self.reconnect_after_stale_io().is_ok() {
+                    continue;
                 }
+                self.invalidate_link();
+                self.desync_suspected = true;
+                return Err(err);
             }
-        }
 
-        // Always restore sane link timeouts before returning so the shared adapter is never left at 15 ms.
-        let restore_tmo =
-            Duration::from_millis(link.current_tmo_ms.unwrap_or(2000).max(500) as u64);
-        let _ = link
-            .handle
-            .set_timeouts(restore_tmo, Duration::from_secs(2));
-
-        if let Some(err) = drain_err {
-            self.desync_suspected = true;
-            return Err(err);
+            self.desync_suspected = false;
+            self.monitor.broadcast(BusEvent {
+                seq: 0,
+                timestamp: Utc::now(),
+                backend: "prologix".into(),
+                target: self.target_name.clone(),
+                direction: BusDirection::Clear,
+                payload: if send_ifc {
+                    "++ifc; ++clr".into()
+                } else {
+                    "++clr".into()
+                },
+                eoi: false,
+                stb: None,
+                elapsed_us: start.elapsed().as_micros() as u64,
+            });
+            if was_desync {
+                self.post_timeout_mav_guard_until = Some(Instant::now() + Duration::from_secs(10));
+                self.drain_pending_mav_if_guarded();
+            }
+            return Ok(());
         }
-
-        drop(link);
-        self.desync_suspected = false;
-        self.monitor.broadcast(BusEvent {
-            seq: 0,
-            timestamp: Utc::now(),
-            backend: "prologix".into(),
-            target: self.target_name.clone(),
-            direction: BusDirection::Clear,
-            payload: if send_ifc {
-                "++ifc; ++clr".into()
-            } else {
-                "++clr".into()
-            },
-            eoi: false,
-            stb: None,
-            elapsed_us: start.elapsed().as_micros() as u64,
-        });
-        if was_desync {
-            self.post_timeout_mav_guard_until = Some(Instant::now() + Duration::from_secs(10));
-            self.drain_pending_mav_if_guarded();
-        }
-        Ok(())
+        unreachable!()
     }
 
     /// Explicitly issues adapter-wide Interface Clear (`++ifc`) followed by Selected Device Clear (`++clr`).
@@ -744,48 +903,59 @@ impl GpibSession for PrologixSession {
             self.drain_pending_mav_if_guarded();
         }
 
-        let start = Instant::now();
-        let mut link = self.link.lock();
-        if let Err(e) = link.handle.drain_pending_input() {
-            self.desync_suspected = true;
-            self.emit_error(
-                format!("write `{}` pre-drain failed: {e}", cmd.trim()),
-                start.elapsed(),
-            );
-            return Err(e);
-        }
-        if let Err(e) = self.ensure_addr(&mut link) {
-            self.emit_error(
-                format!("write `{}` failed: {e}", cmd.trim()),
-                start.elapsed(),
-            );
-            return Err(e);
-        }
-
+        validate_prologix_address(self.pad, self.sad)?;
         let payload = escape_prologix_payload(cmd);
-        if let Err(e) = link.handle.write_all(&payload) {
-            self.desync_suspected = true;
-            let err = TransportError::Io(format!("Write error: {}", e));
-            self.emit_error(
-                format!("write `{}` failed: {err}", cmd.trim()),
-                start.elapsed(),
-            );
-            return Err(err);
-        }
-        link.handle.flush().unwrap_or(());
 
-        self.monitor.broadcast(BusEvent {
-            seq: 0,
-            timestamp: Utc::now(),
-            backend: "prologix".into(),
-            target: self.target_name.clone(),
-            direction: BusDirection::Tx,
-            payload: cmd.into(),
-            eoi: false,
-            stb: None,
-            elapsed_us: start.elapsed().as_micros() as u64,
-        });
-        Ok(())
+        let start = Instant::now();
+        for attempt in 0..2 {
+            let io_err: Option<(TransportError, &'static str)> = {
+                let mut link = self.link.lock();
+                if link.broken {
+                    Some((
+                        TransportError::Io("Prologix link is closed".into()),
+                        "link closed",
+                    ))
+                } else if let Err(e) = link.handle.drain_pending_input() {
+                    Some((e, "pre-drain failed"))
+                } else if let Err(e) = self.ensure_addr(&mut link) {
+                    Some((e, "failed"))
+                } else if let Err(e) = link.handle.write_all(&payload) {
+                    Some((TransportError::Io(format!("Write error: {}", e)), "failed"))
+                } else if let Err(e) = link.handle.flush() {
+                    Some((TransportError::Io(format!("Flush error: {}", e)), "failed"))
+                } else {
+                    link.last_used = Instant::now();
+                    None
+                }
+            };
+
+            if let Some((err, stage)) = io_err {
+                if attempt == 0 && self.reconnect_after_stale_io().is_ok() {
+                    continue;
+                }
+                self.invalidate_link();
+                self.desync_suspected = true;
+                self.emit_error(
+                    format!("write `{}` {stage}: {err}", cmd.trim()),
+                    start.elapsed(),
+                );
+                return Err(err);
+            }
+
+            self.monitor.broadcast(BusEvent {
+                seq: 0,
+                timestamp: Utc::now(),
+                backend: "prologix".into(),
+                target: self.target_name.clone(),
+                direction: BusDirection::Tx,
+                payload: cmd.into(),
+                eoi: false,
+                stb: None,
+                elapsed_us: start.elapsed().as_micros() as u64,
+            });
+            return Ok(());
+        }
+        unreachable!()
     }
 
     fn read_bytes_to_eoi(&mut self, timeout: Duration) -> Result<Vec<u8>, TransportError> {
@@ -826,24 +996,54 @@ impl GpibSession for PrologixSession {
 
             let step_res = {
                 let mut link = self.link.lock();
-                if out.is_empty() {
-                    link.handle.drain_pending_input()?;
+                if link.broken {
+                    Err(TransportError::Io("Prologix link is closed".into()))
+                } else {
+                    let pre = if out.is_empty() {
+                        link.handle.drain_pending_input()
+                    } else {
+                        Ok(0)
+                    };
+                    match pre {
+                        Err(e) => Err(e),
+                        Ok(_) => match self.ensure_addr(&mut link) {
+                            Err(e) => Err(e),
+                            Ok(()) => {
+                                let tmo_res = if link.current_tmo_ms != Some(tmo_ms) {
+                                    let cmd = format!("++read_tmo_ms {}\n", tmo_ms);
+                                    link.handle
+                                        .write_all(cmd.as_bytes())
+                                        .map(|()| {
+                                            link.current_tmo_ms = Some(tmo_ms);
+                                        })
+                                        .map_err(|e| {
+                                            TransportError::Io(format!("TMO write error: {}", e))
+                                        })
+                                } else {
+                                    Ok(())
+                                };
+                                match tmo_res {
+                                    Err(e) => Err(e),
+                                    Ok(()) => match link.handle.write_all(b"++read eoi\n") {
+                                        Err(e) => Err(TransportError::Io(format!(
+                                            "Read command error: {}",
+                                            e
+                                        ))),
+                                        Ok(()) => {
+                                            let _ = link.handle.flush();
+                                            let r = self
+                                                .read_until_eot_into(&mut link, step_tmo, &mut out);
+                                            if r.is_ok() {
+                                                link.last_used = Instant::now();
+                                            }
+                                            r
+                                        }
+                                    },
+                                }
+                            }
+                        },
+                    }
                 }
-                self.ensure_addr(&mut link)?;
-
-                if link.current_tmo_ms != Some(tmo_ms) {
-                    let cmd = format!("++read_tmo_ms {}\n", tmo_ms);
-                    link.handle
-                        .write_all(cmd.as_bytes())
-                        .map_err(|e| TransportError::Io(format!("TMO write error: {}", e)))?;
-                    link.current_tmo_ms = Some(tmo_ms);
-                }
-
-                if let Err(e) = link.handle.write_all(b"++read eoi\n") {
-                    return Err(TransportError::Io(format!("Read command error: {}", e)));
-                }
-                link.handle.flush().unwrap_or(());
-                self.read_until_eot_into(&mut link, step_tmo, &mut out)
             };
 
             match step_res {
@@ -884,6 +1084,9 @@ impl GpibSession for PrologixSession {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(e) => {
+                    if matches!(e, TransportError::Io(_)) {
+                        self.invalidate_link();
+                    }
                     self.desync_suspected = true;
                     self.emit_error(format!("read_to_eoi failed: {e}"), overall_start.elapsed());
                     return Err(e);
@@ -905,55 +1108,81 @@ impl GpibSession for PrologixSession {
         if self.desync_suspected {
             return Err(TransportError::DesyncSuspected);
         }
+        validate_prologix_address(self.pad, self.sad)?;
         let start = Instant::now();
-        let mut link = self.link.lock();
-        if let Err(e) = link.handle.drain_pending_input() {
-            self.desync_suspected = true;
-            self.emit_error(format!("read_stb pre-drain failed: {e}"), start.elapsed());
-            return Err(e);
-        }
-        if let Err(e) = self.ensure_addr(&mut link) {
-            self.emit_error(format!("read_stb failed: {e}"), start.elapsed());
-            return Err(e);
-        }
+        let read_tmo = self.io_timeout.max(Duration::from_secs(1));
 
-        if let Err(e) = link.handle.write_all(b"++spoll\n") {
-            self.desync_suspected = true;
-            let err = TransportError::Io(format!("Spoll write error: {}", e));
-            self.emit_error(format!("read_stb failed: {err}"), start.elapsed());
-            return Err(err);
+        for attempt in 0..2 {
+            let step_res: Result<String, (TransportError, bool)> = {
+                let mut link = self.link.lock();
+                if link.broken {
+                    Err((TransportError::Io("Prologix link is closed".into()), true))
+                } else if let Err(e) = link.handle.drain_pending_input() {
+                    Err((e, true))
+                } else if let Err(e) = self.ensure_addr(&mut link) {
+                    Err((e, true))
+                } else if let Err(e) = link.handle.write_all(b"++spoll\n") {
+                    Err((
+                        TransportError::Io(format!("Spoll write error: {}", e)),
+                        true,
+                    ))
+                } else if let Err(e) = link.handle.flush() {
+                    Err((
+                        TransportError::Io(format!("Spoll flush error: {}", e)),
+                        true,
+                    ))
+                } else {
+                    match self.read_line(&mut link, read_tmo) {
+                        Ok(r) => {
+                            link.last_used = Instant::now();
+                            Ok(r)
+                        }
+                        Err(e) => {
+                            let is_io = matches!(e, TransportError::Io(_));
+                            Err((e, is_io))
+                        }
+                    }
+                }
+            };
+
+            let reply = match step_res {
+                Ok(r) => r,
+                Err((err, is_io)) => {
+                    if is_io && attempt == 0 && self.reconnect_after_stale_io().is_ok() {
+                        continue;
+                    }
+                    if is_io {
+                        self.invalidate_link();
+                    }
+                    self.desync_suspected = true;
+                    self.emit_error(format!("read_stb failed: {err}"), start.elapsed());
+                    return Err(err);
+                }
+            };
+
+            let val = match reply.parse::<u8>() {
+                Ok(v) => v,
+                Err(_) => {
+                    let err = TransportError::Io("Invalid spoll response".into());
+                    self.emit_error(format!("read_stb failed: {err}"), start.elapsed());
+                    return Err(err);
+                }
+            };
+
+            self.monitor.broadcast(BusEvent {
+                seq: 0,
+                timestamp: Utc::now(),
+                backend: "prologix".into(),
+                target: self.target_name.clone(),
+                direction: BusDirection::Spoll,
+                payload: reply,
+                eoi: false,
+                stb: Some(val),
+                elapsed_us: start.elapsed().as_micros() as u64,
+            });
+            return Ok(val);
         }
-        link.handle.flush().unwrap_or(());
-
-        let reply = match self.read_line(&mut link, self.io_timeout.max(Duration::from_secs(1))) {
-            Ok(r) => r,
-            Err(e) => {
-                self.desync_suspected = true;
-                self.emit_error(format!("read_stb failed: {e}"), start.elapsed());
-                return Err(e);
-            }
-        };
-        let val = match reply.parse::<u8>() {
-            Ok(v) => v,
-            Err(_) => {
-                let err = TransportError::Io("Invalid spoll response".into());
-                self.emit_error(format!("read_stb failed: {err}"), start.elapsed());
-                return Err(err);
-            }
-        };
-
-        self.monitor.broadcast(BusEvent {
-            seq: 0,
-            timestamp: Utc::now(),
-            backend: "prologix".into(),
-            target: self.target_name.clone(),
-            direction: BusDirection::Spoll,
-            payload: reply,
-            eoi: false,
-            stb: Some(val),
-            elapsed_us: start.elapsed().as_micros() as u64,
-        });
-        Ok(val)
+        unreachable!()
     }
 
     fn clear(&mut self) -> Result<(), TransportError> {
@@ -961,19 +1190,28 @@ impl GpibSession for PrologixSession {
     }
 
     fn go_local(&mut self) -> Result<(), TransportError> {
+        validate_prologix_address(self.pad, self.sad)?;
         let start = Instant::now();
-        let mut link = self.link.lock();
-        if let Err(e) = self.ensure_addr(&mut link) {
-            self.emit_error(format!("go_local failed: {e}"), start.elapsed());
-            return Err(e);
-        }
-
-        if let Err(e) = link.handle.write_all(b"++loc\n") {
-            let err = TransportError::Io(format!("++loc write error: {}", e));
+        let io_err: Option<TransportError> = {
+            let mut link = self.link.lock();
+            if link.broken {
+                Some(TransportError::Io("Prologix link is closed".into()))
+            } else if let Err(e) = self.ensure_addr(&mut link) {
+                Some(e)
+            } else if let Err(e) = link.handle.write_all(b"++loc\n") {
+                Some(TransportError::Io(format!("++loc write error: {}", e)))
+            } else if let Err(e) = link.handle.flush() {
+                Some(TransportError::Io(format!("++loc flush error: {}", e)))
+            } else {
+                link.last_used = Instant::now();
+                None
+            }
+        };
+        if let Some(err) = io_err {
+            self.invalidate_link();
             self.emit_error(format!("go_local failed: {err}"), start.elapsed());
             return Err(err);
         }
-        link.handle.flush().unwrap_or(());
 
         self.monitor.broadcast(BusEvent {
             seq: 0,
@@ -1530,5 +1768,229 @@ mod tests {
         drop(sess);
         drop(pool);
         let _ = srv.join();
+    }
+
+    #[test]
+    fn prologix_pool_evicts_peer_closed_socket_and_reconnects_cleanly() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_srv = accepted.clone();
+
+        // Mock Prologix gateway that handles one query per TCP connection and immediately closes
+        // the socket after replying (simulating a gateway idle timeout / peer reset between polls).
+        let srv = thread::spawn(move || {
+            for conn_idx in 0..2usize {
+                let (mut stream, _) = listener.accept().unwrap();
+                accepted_srv.fetch_add(1, Ordering::SeqCst);
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                // Expect full 7-line Prologix init sequence on EVERY fresh connection.
+                for _ in 0..7 {
+                    line.clear();
+                    assert!(
+                        reader.read_line(&mut line).unwrap() > 0,
+                        "connection {conn_idx}: expected init line"
+                    );
+                    assert!(
+                        line.starts_with("++"),
+                        "expected ++ init line, got `{line}`"
+                    );
+                }
+                let mut last_cmd = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("++read eoi") {
+                        let reply = format!("HP3458A_CONN_{conn_idx}_{last_cmd}\r\n\x04");
+                        stream.write_all(reply.as_bytes()).unwrap();
+                        stream.flush().unwrap();
+                        // Immediately close the peer socket after the first reply on conn 0
+                        // to simulate a peer-closed / reset TCP socket before the next poll.
+                        if conn_idx == 0 {
+                            let _ = stream.shutdown(Shutdown::Both);
+                            break;
+                        }
+                    } else if trimmed.starts_with("++") {
+                        // control directive
+                    } else {
+                        last_cmd = trimmed.to_string();
+                    }
+                }
+            }
+        });
+
+        let pool = SharedPrologixPool::new();
+        let cfg = EndpointConfig::PrologixEthernet {
+            host: "127.0.0.1".into(),
+            port,
+            pad: 22,
+            sad: None,
+        };
+
+        // Poll 1 opens connection #0 and succeeds.
+        let link1 = pool.get_or_connect(&cfg).unwrap();
+        let mut sess1 = PrologixSession::new(
+            "3458A".into(),
+            cfg.clone(),
+            WriteGateMode::ReadOnly,
+            link1,
+            BusMonitor::new(),
+        )
+        .unwrap()
+        .with_pool(pool.clone());
+        let r1 = sess1.query("ID?", Duration::from_secs(1)).unwrap();
+        assert_eq!(r1, "HP3458A_CONN_0_ID?");
+        drop(sess1);
+
+        // Wait briefly for the server's FIN to arrive on the cached socket.
+        thread::sleep(Duration::from_millis(50));
+
+        // Poll 2 gets the cached (now peer-closed) handle from the pool, detects EOF/reset,
+        // evicts the dead socket, transparently reconnects & re-initializes (connection #1),
+        // and succeeds on the first try without app restart.
+        let link2 = pool.get_or_connect(&cfg).unwrap();
+        let mut sess2 = PrologixSession::new(
+            "3458A".into(),
+            cfg.clone(),
+            WriteGateMode::ReadOnly,
+            link2,
+            BusMonitor::new(),
+        )
+        .unwrap()
+        .with_pool(pool.clone());
+        let r2 = sess2.query("ID?", Duration::from_secs(1)).unwrap();
+        assert_eq!(r2, "HP3458A_CONN_1_ID?");
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
+
+        drop(sess2);
+        // Idle disconnect closes the pooled TCP socket cleanly once no session holds it.
+        assert!(pool.disconnect_idle_endpoint(&cfg));
+        assert_eq!(pool.active_connection_count(), 0);
+
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn prologix_pool_idle_disconnect_and_ttl_expiry_release_gateway_socket() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicUsize::new(0));
+        let accepted_srv = accepted.clone();
+        let closed_srv = closed.clone();
+
+        let srv = thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                accepted_srv.fetch_add(1, Ordering::SeqCst);
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                for _ in 0..7 {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                }
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if line.trim().starts_with("++read eoi") {
+                        let _ = stream.write_all(b"HP3458A\r\n\x04");
+                        let _ = stream.flush();
+                    }
+                }
+                closed_srv.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let pool = SharedPrologixPool::with_tcp_idle_ttl(Some(Duration::from_millis(60)));
+        let cfg = EndpointConfig::PrologixEthernet {
+            host: "127.0.0.1".into(),
+            port,
+            pad: 22,
+            sad: None,
+        };
+
+        // Active session prevents premature idle disconnect.
+        let link1 = pool.get_or_connect(&cfg).unwrap();
+        let mut sess1 = PrologixSession::new(
+            "3458A".into(),
+            cfg.clone(),
+            WriteGateMode::ReadOnly,
+            link1,
+            BusMonitor::new(),
+        )
+        .unwrap()
+        .with_pool(pool.clone());
+        assert_eq!(
+            sess1.query("ID?", Duration::from_secs(1)).unwrap(),
+            "HP3458A"
+        );
+        assert!(
+            !pool.disconnect_idle_endpoint(&cfg),
+            "must not disconnect while a PrologixSession still holds the link"
+        );
+        assert_eq!(pool.active_connection_count(), 1);
+        drop(sess1);
+
+        // Once the session is dropped, idle disconnect closes the socket cleanly.
+        assert!(pool.disconnect_idle_endpoint(&cfg));
+        assert_eq!(pool.active_connection_count(), 0);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while closed.load(Ordering::SeqCst) < 1 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+
+        // Next poll opens connection #2 cleanly.
+        let link2 = pool.get_or_connect(&cfg).unwrap();
+        let mut sess2 = PrologixSession::new(
+            "3458A".into(),
+            cfg.clone(),
+            WriteGateMode::ReadOnly,
+            link2,
+            BusMonitor::new(),
+        )
+        .unwrap()
+        .with_pool(pool.clone());
+        assert_eq!(
+            sess2.query("ID?", Duration::from_secs(1)).unwrap(),
+            "HP3458A"
+        );
+        drop(sess2);
+
+        // Sleeping past tcp_idle_ttl causes the next get_or_connect to drop the idle socket
+        // and open connection #3 automatically.
+        thread::sleep(Duration::from_millis(80));
+        let link3 = pool.get_or_connect(&cfg).unwrap();
+        let mut sess3 = PrologixSession::new(
+            "3458A".into(),
+            cfg.clone(),
+            WriteGateMode::ReadOnly,
+            link3,
+            BusMonitor::new(),
+        )
+        .unwrap()
+        .with_pool(pool.clone());
+        assert_eq!(
+            sess3.query("ID?", Duration::from_secs(1)).unwrap(),
+            "HP3458A"
+        );
+        drop(sess3);
+        assert!(pool.disconnect_idle_endpoint(&cfg));
+
+        let _ = srv.join();
+        assert_eq!(accepted.load(Ordering::SeqCst), 3);
+        assert_eq!(closed.load(Ordering::SeqCst), 3);
     }
 }

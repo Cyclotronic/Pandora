@@ -989,6 +989,50 @@ impl Vxi11ConnectionPool {
             .map_or(0, |entry| entry.next_generation.saturating_sub(1))
     }
 
+    /// Closes and invalidates all idle pooled TCP connections (`active_links == 0`) for `host`
+    /// so gateways are not held open indefinitely between scheduled monitor cycles while leaving
+    /// any currently active sessions undisturbed. Returns the number of closed TCP connections.
+    pub fn disconnect_idle_host(&self, host: &str) -> usize {
+        let host_norm = host.trim().to_ascii_lowercase();
+        let mut to_close: Vec<Arc<PooledCoreConnection>> = Vec::new();
+        {
+            let mut hosts = self.inner.hosts.lock();
+            for ((h, _port), entry) in hosts.iter_mut() {
+                if *h != host_norm {
+                    continue;
+                }
+                let mut kept = Vec::with_capacity(entry.connections.len());
+                for conn in entry.connections.drain(..) {
+                    let is_idle = {
+                        let st = conn.state.lock();
+                        st.active_links == 0 || st.broken || st.stream.is_none()
+                    };
+                    if is_idle {
+                        to_close.push(conn);
+                    } else {
+                        kept.push(conn);
+                    }
+                }
+                entry.connections = kept;
+                if !to_close.is_empty() {
+                    entry.next_generation = entry.next_generation.saturating_add(1);
+                }
+            }
+        }
+        let closed = to_close.len();
+        for conn in to_close {
+            let mut st = conn.state.lock();
+            st.broken = true;
+            if let Some(stream) = st.stream.take() {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+            if let Some(srv) = st.intr_server.take() {
+                srv.stop();
+            }
+        }
+        closed
+    }
+
     /// Closes and invalidates all pooled TCP connections across every VXI-11 gateway.
     pub fn disconnect_all(&self) {
         let mut drained: Vec<Arc<PooledCoreConnection>> = Vec::new();

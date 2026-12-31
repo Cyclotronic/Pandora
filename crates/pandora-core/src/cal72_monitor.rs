@@ -217,6 +217,11 @@ pub struct Cal72MonitorConfig {
     /// Unified Laboratory Configuration (`pandora-environmentals`) shared across Pandora apps.
     #[serde(default)]
     pub lab_config: pandora_environmentals::LabConfiguration,
+    /// Optional auto-stop threshold for consecutive failed monitor cycles (`0` = never auto-stop;
+    /// preserve the schedule and keep retrying at every due time with visible fault warnings,
+    /// recovering automatically when the gateway or instrument returns).
+    #[serde(default)]
+    pub max_consecutive_comm_failures: u32,
 }
 
 impl Default for Cal72MonitorConfig {
@@ -253,6 +258,7 @@ impl Cal72MonitorConfig {
             save_all_253_constants: true,
             thp_sensor: Default::default(),
             lab_config: Default::default(),
+            max_consecutive_comm_failures: 0,
         }
     }
 

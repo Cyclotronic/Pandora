@@ -16170,6 +16170,21 @@ impl Cal72MonitorWorker {
         }
 
         self.cycle_in_progress = true;
+        struct ReleaseIdleGatewaysGuard {
+            hub: TransportHub,
+            endpoints: Vec<EndpointConfig>,
+        }
+        impl Drop for ReleaseIdleGatewaysGuard {
+            fn drop(&mut self) {
+                for ep in &self.endpoints {
+                    self.hub.release_idle_endpoint(ep);
+                }
+            }
+        }
+        let _release_gateways_guard = ReleaseIdleGatewaysGuard {
+            hub: self.hub.clone(),
+            endpoints: enabled_slots.iter().map(|s| s.endpoint.clone()).collect(),
+        };
         let poll_mode = self.config.poll_mode;
         let run_noise = self.config.run_noise_probe;
         let noise_nplc = self.config.noise_nplc;
@@ -16456,6 +16471,9 @@ impl Cal72MonitorWorker {
 
             // Phase 2: Shared interruptible parallel ACAL wait across all meters (`0s` on Simulated)
             if poll_mode.runs_acal() && !all_sim && !prepared_units.is_empty() {
+                for (slot, _, _, _, _) in &prepared_units {
+                    self.hub.release_idle_endpoint(&slot.endpoint);
+                }
                 let wait_secs = match poll_mode {
                     Cal72PollMode::AcalDcvAndQuery => self.config.acal_dcv_wait_secs.max(5),
                     Cal72PollMode::AcalAllAndQuery => self.config.acal_all_wait_secs.max(10),
@@ -16880,7 +16898,7 @@ impl Cal72MonitorWorker {
             }
         }
 
-        const MAX_CONSECUTIVE_COMM_FAILURES: u32 = 5;
+        let max_consecutive_comm_failures = self.config.max_consecutive_comm_failures;
         let now = Utc::now();
         self.last_cycle_utc = Some(now);
         let deferred_note = if deferred_busy_count > 0 {
@@ -16889,10 +16907,22 @@ impl Cal72MonitorWorker {
             String::new()
         };
         if polled_count > 0 {
+            if self.consecutive_comm_failures > 0 {
+                self.log(
+                    LogLevel::Info,
+                    format!(
+                        "3458A monitor recovered after {} consecutive failed cycle(s)",
+                        self.consecutive_comm_failures
+                    ),
+                );
+            }
             self.consecutive_comm_failures = 0;
         } else if !ready_slots.is_empty() {
             self.consecutive_comm_failures = self.consecutive_comm_failures.saturating_add(1);
-            if self.active && self.consecutive_comm_failures >= MAX_CONSECUTIVE_COMM_FAILURES {
+            if self.active
+                && max_consecutive_comm_failures > 0
+                && self.consecutive_comm_failures >= max_consecutive_comm_failures
+            {
                 self.active = false;
                 self.next_due_utc = None;
                 self.save_checkpoint();
@@ -16920,11 +16950,18 @@ impl Cal72MonitorWorker {
             self.next_due_utc = Some(compute_next_due_from_start(planned_start, now, secs));
             self.save_checkpoint();
             if polled_count == 0 && !ready_slots.is_empty() {
+                let count_label = if max_consecutive_comm_failures > 0 {
+                    format!(
+                        "{}/{max_consecutive_comm_failures} consecutive faults",
+                        self.consecutive_comm_failures
+                    )
+                } else {
+                    format!("{} consecutive fault(s)", self.consecutive_comm_failures)
+                };
                 self.emit_status(
                     false,
                     format!(
-                        "Cycle failed ({}/{MAX_CONSECUTIVE_COMM_FAILURES} consecutive faults){deferred_note} — schedule preserved; retrying at next due time",
-                        self.consecutive_comm_failures
+                        "Cycle failed ({count_label}){deferred_note} — schedule preserved; retrying at next due time"
                     ),
                 );
             } else {
@@ -22743,5 +22780,144 @@ mod tests {
             let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn cal72_monitor_releases_idle_prologix_between_cycles_and_survives_transient_outage() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicUsize::new(0));
+        let accepted_srv = accepted.clone();
+        let closed_srv = closed.clone();
+
+        // Mock Prologix TCP gateway serving 2 healthy cycles on connections #1 and #2.
+        let srv = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                accepted_srv.fetch_add(1, Ordering::SeqCst);
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                for _ in 0..7 {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                }
+                let mut last_cmd = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("++read eoi") {
+                        let reply = match last_cmd.as_str() {
+                            "ID?" => "HP3458A",
+                            "REV?" => "9,2",
+                            "ERRSTR?" => "0,\"NO ERROR\"",
+                            "CALSTR?" => "0,\"MOCK CAL\"",
+                            "DISP?" => "1",
+                            "TEMP?" => "38.5",
+                            "CAL? 72" => "1.00000123E+00",
+                            "CAL? 73" => "1.00000010E+00",
+                            "CAL? 2" => "4.00000100E+04",
+                            "CAL? 1" => "7.12345678E+00",
+                            "CALNUM?" => "42",
+                            _ => "0",
+                        };
+                        let _ = stream.write_all(format!("{reply}\r\n\x04").as_bytes());
+                        let _ = stream.flush();
+                    } else if trimmed.starts_with("++spoll") {
+                        let _ = stream.write_all(b"16\r\n");
+                        let _ = stream.flush();
+                    } else if trimmed.starts_with("++") {
+                        // adapter control
+                    } else {
+                        last_cmd = trimmed.to_string();
+                    }
+                }
+                closed_srv.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let (dir, mut cfg) = make_cal72_schedule_test_config("prologix_idle_release", 3600);
+        cfg.poll_mode = cal72_monitor::Cal72PollMode::PassiveReadOnly;
+        cfg.save_all_253_constants = false;
+        cfg.run_noise_probe = false;
+        cfg.run_aperture_linearity_probe = false;
+        cfg.io_timeout_secs = 2;
+        cfg.slots[0].endpoint = EndpointConfig::PrologixEthernet {
+            host: "127.0.0.1".into(),
+            port,
+            pad: 22,
+            sad: None,
+        };
+
+        let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
+        let (ev_tx, _ev_rx) = crossbeam_channel::unbounded();
+        let mut worker = Cal72MonitorWorker {
+            hub: TransportHub::new(),
+            cmd_rx,
+            ev_tx,
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            emergency_flag: Arc::new(AtomicBool::new(false)),
+            shutdown_flag: Arc::new(AtomicBool::new(false)),
+            leased_campaign_meter: Arc::new(std::sync::Mutex::new(None)),
+            active: true,
+            cycle_in_progress: false,
+            config: cfg,
+            last_cycle_utc: None,
+            next_due_utc: Some(Utc::now()),
+            histories: std::collections::BTreeMap::new(),
+            total_sample_counts: std::collections::BTreeMap::new(),
+            consecutive_comm_failures: 0,
+            deferred_cmds: std::collections::VecDeque::new(),
+            datalog_active: false,
+            datalog_config: None,
+            datalog_started_utc: None,
+            datalog_next_tick: None,
+            datalog_needs_reconfigure: false,
+            datalog_just_resumed_after_acal: false,
+            datalog_gaps: crate::datalogger::DatalogGapTracker::default(),
+        };
+        drop(cmd_tx);
+
+        // Cycle 1: succeeds and closes the idle Prologix TCP connection immediately afterward.
+        worker.execute_cycle();
+        assert_eq!(worker.histories.get("slot_1").map(|h| h.len()), Some(1));
+        assert_eq!(worker.hub.prologix_pool.active_connection_count(), 0);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while closed.load(Ordering::SeqCst) < 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+
+        // Cycle 2: reconnects cleanly on a fresh TCP socket, captures sample #2, and releases it.
+        worker.execute_cycle();
+        assert_eq!(worker.histories.get("slot_1").map(|h| h.len()), Some(2));
+        assert_eq!(worker.hub.prologix_pool.active_connection_count(), 0);
+        let _ = srv.join();
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
+        assert_eq!(closed.load(Ordering::SeqCst), 2);
+
+        // With default max_consecutive_comm_failures == 0, >5 consecutive failed cycles
+        // (server now stopped) must NOT permanently kill worker.active or next_due_utc.
+        assert_eq!(worker.config.max_consecutive_comm_failures, 0);
+        for expected_faults in 1..=6u32 {
+            worker.execute_cycle();
+            assert_eq!(worker.consecutive_comm_failures, expected_faults);
+            assert!(
+                worker.active,
+                "default config must keep monitor active across transient faults"
+            );
+            assert!(worker.next_due_utc.is_some());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
