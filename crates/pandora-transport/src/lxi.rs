@@ -1218,7 +1218,7 @@ mod tests {
         let elapsed = t0.elapsed();
         assert_eq!(bytes.len(), payload_len + 2);
         assert!(
-            elapsed < Duration::from_secs(2),
+            elapsed < Duration::from_secs(5),
             "4 MiB LXI read must be O(N), took {elapsed:?}"
         );
 

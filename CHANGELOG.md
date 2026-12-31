@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.158] - 2026-12-31
+
+### Changed
+- **Single Windows GUI Executable (`WINDOWS_GUI`) with On-Demand Console Attachment (`pandora-gui`)**:
+  - Restored `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` across `Pandora-3458A`, `Pandora-PPA`, and `Pandora-Gateway` so double-clicking in Windows Explorer opens only the Desktop GUI without spawning a console window, and launching Desktop mode from `cmd.exe` or PowerShell returns the prompt immediately.
+  - Added typed `cli::WindowsConsolePolicy` classification and Win32 on-demand console attachment (`ensure_windows_console_for_args` / `ensure_windows_console_with_policy`):
+    - `--tui` and `--headless` allocate a dedicated console window via `AllocConsole()`, rebind `CONIN$` / `CONOUT$` standard handles, and set the console window title to the application name (preserving redirected stdio for piped `--headless` logs).
+    - Non-interactive CLI flags (`--help`, `--version`, `--validate`, `--smoke`, `--upgrade-records`, `--service-*`, `--mcp`, etc.) preserve already-redirected stdio handles for CI, pipes, and MCP stdio, and otherwise attach to the parent console via `AttachConsole(ATTACH_PARENT_PROCESS)` (falling back to `AllocConsole()` when no parent console or redirected stdio exists).
+  - Added unit test `cli::tests::windows_console_policy_distinguishes_gui_cli_headless_and_tui`.
+- **Drop 32-Bit Windows (`windows-i386`) Release Target (`.github/workflows/publish-release.yml`, `.cargo/config.toml`, `pandora-gui`, docs)**:
+  - Removed `pandora-windows-i386` (`i686-pc-windows-msvc`) from the GitHub Release build matrix, Cargo target configuration, release-notes footer, `README.md`, `DESIGN.md`, `CODE_SIGNING_POLICY.md`, and `updater.rs` asset mapping (`windows-amd64` and all Linux targets `linux-amd64`, `linux-arm64`, `linux-i386`, `linux-armhf` remain intact).
+
 ## [0.6.157] - 2026-12-31
 
 ### Fixed

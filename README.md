@@ -441,7 +441,7 @@ packages are required to launch or run over LAN, USB-serial, or Virtual Bench:
 | :--- | :--- | :--- | :--- |
 | **Windows** | `*-windows-amd64.exe` (`x86_64-pc-windows-msvc`) | Windows 10 or Windows 11 (64-bit) | **None.** MSVC C runtime is statically linked (`+crt-static`); no Visual C++ Redistributable, `.NET`, or Python installation required. Uses built-in Win32 / OpenGL (or WARP over RDP). |
 | **Linux / Raspberry Pi** | `*-linux-amd64` (`x86_64-unknown-linux-gnu`) or `*-linux-arm64` (`aarch64-unknown-linux-gnu`, Raspberry Pi 4 / 5 with a 64-bit OS) | `glibc 2.28+` (Ubuntu 20.04+, Debian 10+, Raspberry Pi OS Bullseye+, RHEL/Rocky/Alma 8+) | **None for `--headless` or `--tui`** (links only `libc`, `libm`, `libgcc_s`). Desktop GUI mode loads standard X11/Wayland + Mesa OpenGL (`libGL`) dynamically at runtime. |
-| **32-bit systems** | `*-windows-i386.exe` (`i686-pc-windows-msvc`), `*-linux-i386` (`i686-unknown-linux-gnu`), `*-linux-armhf` (`armv7-unknown-linux-gnueabihf`, Raspberry Pi 2 / 3 / 4 with a 32-bit OS) | Windows: 32-bit Windows 10 or newer. Linux: `glibc 2.28+` (Raspberry Pi OS Bullseye 32-bit or newer, Debian 10+). ARMv6 boards (Raspberry Pi 1 / Zero) are not supported. | Same as the 64-bit build for that system. A vendor VISA, if used, must be the 32-bit one. |
+| **32-bit Linux** | `*-linux-i386` (`i686-unknown-linux-gnu`), `*-linux-armhf` (`armv7-unknown-linux-gnueabihf`, Raspberry Pi 2 / 3 / 4 with a 32-bit OS) | `glibc 2.28+` (Raspberry Pi OS Bullseye 32-bit or newer, Debian 10+). ARMv6 boards (Raspberry Pi 1 / Zero) are not supported. | Same as the 64-bit Linux build. A vendor VISA, if used, must be the 32-bit one. |
 
 ### Optional hardware & cross-check add-ons (loaded on demand only)
 

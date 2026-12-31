@@ -56,16 +56,8 @@ jobs:
             file_match: "ARM aarch64"
             native_checks: true
             optional: true
-          # 32-bit builds for legacy hosts. They are cross-built on 64-bit runners. The two x86
-          # builds run the test suite; the ARM build is smoke-checked under user-mode emulation.
-          - os: windows-latest
-            artifact_name: pandora-windows-i386
-            ext: ".exe"
-            platform_suffix: windows-i386.exe
-            target: i686-pc-windows-msvc
-            file_match: "PE32 executable"
-            run_tests: true
-            optional: true
+          # 32-bit Linux builds for legacy hosts. They are cross-built on 64-bit runners. The x86
+          # build runs the test suite; the ARM build is smoke-checked under user-mode emulation.
           - os: ubuntu-24.04
             artifact_name: pandora-linux-i386
             ext: ""
@@ -434,7 +426,7 @@ jobs:
           chmod +x Pandora-3458A-linux-arm64 Pandora-PPA-linux-arm64
           ```
 
-          32-bit files for legacy hosts are named `*-windows-i386.exe`, `*-linux-i386` and
+          32-bit Linux files for legacy hosts are named `*-linux-i386` and
           `*-linux-armhf` (ARMv7 with hardware floating point, such as a Raspberry Pi 2 or 3
           running a 32-bit OS; all Linux targets require `glibc 2.28+`). Verify them the same way with their `.sha256` files.
 
