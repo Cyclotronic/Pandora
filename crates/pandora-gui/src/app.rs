@@ -2615,6 +2615,7 @@ impl Cal5700App {
             novice_mode: self.novice_mode,
             selected_adjustment_mode: Some(self.selected_adjustment_mode),
             linearity_sweep: Some(self.service_linearity_ws.linearity.sweep.clone()),
+            linearity_defaults_v2: true,
             ac_flatness_sweep: Some(self.ac_flatness_ws.sweep.clone()),
             wbv_test_sweep: Some(self.wbv_test_ws.sweep.clone()),
         }
@@ -3154,8 +3155,13 @@ impl Cal5700App {
                     self.selected_adjustment_mode = adj_mode;
                 }
             }
-            if let Some(ref lin) = snap.linearity_sweep {
-                self.service_linearity_ws.linearity.sweep = lin.clone();
+            if snap.linearity_defaults_v2 {
+                if let Some(ref lin) = snap.linearity_sweep {
+                    self.service_linearity_ws.linearity.sweep = lin.clone();
+                }
+            } else {
+                self.service_linearity_ws.linearity.sweep =
+                    pandora_core::LinearitySweepConfig::default();
             }
             if let Some(ref ac) = snap.ac_flatness_sweep {
                 self.ac_flatness_ws.sweep = ac.clone();
@@ -3673,7 +3679,8 @@ impl Cal5700App {
         match mode {
             OperationMode::BasicCalibration
             | OperationMode::ExtendedCalibration
-            | OperationMode::DisciplinedCalibration => {
+            | OperationMode::DisciplinedCalibration
+            | OperationMode::QuickCheck => {
                 self.active_preset = ProcedurePreset::AsFoundVerify;
                 self.phase_preflight = true;
                 self.phase_zero = false;
@@ -3819,7 +3826,8 @@ impl Cal5700App {
         match self.config.operation_mode {
             OperationMode::BasicCalibration
             | OperationMode::ExtendedCalibration
-            | OperationMode::DisciplinedCalibration => {
+            | OperationMode::DisciplinedCalibration
+            | OperationMode::QuickCheck => {
                 vec![CalibrationPhase::PerformanceVerification]
             }
             OperationMode::ArtifactAdjustment57xx => {
@@ -4514,7 +4522,17 @@ impl Cal5700App {
     pub fn open_file_with_os_default(path: &Path) {
         #[cfg(target_os = "windows")]
         {
-            let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+            use std::os::windows::process::CommandExt;
+            let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            let mut s = resolved.to_string_lossy().replace('/', "\\");
+            if let Some(stripped) = s.strip_prefix(r"\\?\") {
+                s = stripped.to_string();
+            }
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let _ = std::process::Command::new("cmd.exe")
+                .creation_flags(CREATE_NO_WINDOW)
+                .raw_arg(format!("/C start \"\" \"{s}\""))
+                .spawn();
         }
         #[cfg(target_os = "macos")]
         {
@@ -4659,8 +4677,14 @@ impl Cal5700App {
     pub fn open_path_in_os_file_manager(path: &Path) {
         #[cfg(target_os = "windows")]
         {
+            use std::os::windows::process::CommandExt;
+            let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            let mut s = resolved.to_string_lossy().replace('/', "\\");
+            if let Some(stripped) = s.strip_prefix(r"\\?\") {
+                s = stripped.to_string();
+            }
             let _ = std::process::Command::new("explorer.exe")
-                .arg(format!("/select,\"{}\"", path.display()))
+                .raw_arg(format!("/select,\"{s}\""))
                 .spawn();
         }
         #[cfg(target_os = "macos")]

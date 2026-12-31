@@ -5226,6 +5226,24 @@ impl EngineWorker {
             .format_bus_target("Fluke 57xx", false);
         let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
 
+        // Quick Check mode: same workflow as Basic Calibration with fast run-through
+        // settings (1 NPLC, 2 samples, 0 reject, 0.5 s soak, settling auto-stop off).
+        let mut config = config;
+        if config.operation_mode == crate::OperationMode::QuickCheck {
+            config.nplc = config.nplc.min(1.0);
+            config.readings_per_point = config.readings_per_point.clamp(1, 2);
+            config.discard_first_readings = 0;
+            config.global_soak_delay_secs = Some(0.5);
+            config.samples_to_settle.enabled = false;
+            self.log(
+                LogLevel::Info,
+                format!(
+                    "Quick check mode active: fast run-through settings (NPLC={:.1}, reads={}, reject=0, soak=0.5 s).",
+                    config.nplc, config.readings_per_point
+                ),
+            );
+        }
+
         // Disciplined Transfer Calibration (Multifunction Calibrator as transfer source,
         // Reference DMM to characterize true source output, DUT DMM with source error cancelled).
         if config.operation_mode == crate::OperationMode::DisciplinedCalibration {
@@ -7964,7 +7982,7 @@ impl EngineWorker {
                         pct_of_spec_pre: pct_pre,
                         pct_of_spec_post: None,
                         notes: format!(
-                            "Std: MIL 6010B DCC Bridge (Ratio Rx/Rs={:.9}, Rs={} Ω, Ix={} mA, T={} s, u=±{:.3} ppm)",
+                            "DCC: (Ratio Rx/Rs={:.9}, Rs={} Ω, Ix={} mA, T={} s, u=±{:.3} ppm)",
                             last_ratio,
                             pandora_instruments::units::format_trimmed_value(bridge_cfg.rs_ohms, 6),
                             pandora_instruments::units::format_trimmed_value(bridge_cfg.ix_ma, 3),
@@ -12524,7 +12542,7 @@ impl EngineWorker {
                     pct_of_spec_pre: pct_pre,
                     pct_of_spec_post: None,
                     notes: format!(
-                        "5450A VALUE; R_ref = {:.8} Ω | Std: MIL 6010B DCC Bridge (Ratio Rx/Rs={:.9}, Rs={} Ω, Ix={} mA, T={} s, u=±{:.3} ppm)",
+                        "5450A VALUE; R_ref = {:.8} Ω | DCC: (Ratio Rx/Rs={:.9}, Rs={} Ω, Ix={} mA, T={} s, u=±{:.3} ppm)",
                         r_ref,
                         last_ratio,
                         pandora_instruments::units::format_trimmed_value(bridge_cfg.rs_ohms, 6),
@@ -17390,7 +17408,7 @@ impl EngineWorker {
                         index: idx,
                         completed_at: Utc::now(),
                         phase: CalibrationPhase::PerformanceVerification,
-                        function: format!("{fc} (Disciplined)"),
+                        function: format!("Disciplined {fc}"),
                         range_token: pt.range_token.clone(),
                         point_label: lbl,
                         nominal_setpoint: Some(pt.value),
@@ -17444,7 +17462,7 @@ impl EngineWorker {
                         superseded_post: Vec::new(),
                         env_age_secs: None,
                         point_id: crate::protocol::point_id_for(
-                            &format!("{fc} (Disciplined)"),
+                            &format!("Disciplined {fc}"),
                             &pt.range_token,
                             pt.value,
                             pt.freq_hz,
@@ -17704,7 +17722,7 @@ impl EngineWorker {
                     index: idx,
                     completed_at: Utc::now(),
                     phase: CalibrationPhase::PerformanceVerification,
-                    function: format!("{fc} (Disciplined)"),
+                    function: format!("Disciplined {fc}"),
                     range_token: pt.range_token.clone(),
                     point_label: lbl,
                     nominal_setpoint: Some(pt.value),
@@ -17759,7 +17777,7 @@ impl EngineWorker {
                     superseded_post: Vec::new(),
                     env_age_secs: None,
                     point_id: crate::protocol::point_id_for(
-                        &format!("{fc} (Disciplined)"),
+                        &format!("Disciplined {fc}"),
                         &pt.range_token,
                         pt.value,
                         pt.freq_hz,
@@ -19533,7 +19551,7 @@ impl EngineWorker {
                         pct_of_spec_pre: pct_pre,
                         pct_of_spec_post: None,
                         notes: format!(
-                            "Std: MIL 6010B DCC Bridge (Ratio Rx/Rs={:.9}, Rs={} Ω, Ix={} mA, T={} s, u=±{:.3} ppm)",
+                            "DCC: (Ratio Rx/Rs={:.9}, Rs={} Ω, Ix={} mA, T={} s, u=±{:.3} ppm)",
                             last_ratio,
                             pandora_instruments::units::format_trimmed_value(bridge_cfg.rs_ohms, 6),
                             pandora_instruments::units::format_trimmed_value(bridge_cfg.ix_ma, 3),

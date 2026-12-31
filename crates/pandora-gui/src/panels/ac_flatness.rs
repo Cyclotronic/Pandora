@@ -123,18 +123,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn open_file_in_os(path: &Path) {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer").arg(path).spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(path).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-    }
+    crate::app::Cal5700App::open_file_with_os_default(path);
 }
 
 fn ac_cal_range_choices(func: &str, is_datron: bool) -> &'static [(&'static str, &'static str)] {

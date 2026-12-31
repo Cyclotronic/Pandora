@@ -3641,7 +3641,8 @@ fn handle_http_connection(
                 let phases = match eff_mode {
                     OperationMode::BasicCalibration
                     | OperationMode::ExtendedCalibration
-                    | OperationMode::DisciplinedCalibration => {
+                    | OperationMode::DisciplinedCalibration
+                    | OperationMode::QuickCheck => {
                         vec![CalibrationPhase::PerformanceVerification]
                     }
                     OperationMode::ArtifactAdjustment57xx => {

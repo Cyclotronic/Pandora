@@ -158,6 +158,10 @@ pub struct BlockDiagramState {
     last_bench_signature: String,
     /// Selected instrument footprint in the right-hand Inspector.
     pub selected_footprint: Option<FootprintId>,
+    /// Multi-selected instrument footprints (populated via right-click drag selection box).
+    pub selected_footprints: Vec<FootprintId>,
+    /// Active right-click drag marquee selection origin in screen coordinates.
+    marquee_select_origin: Option<Pos2>,
     /// Selected wire edge ID in the right-hand Inspector.
     pub selected_edge_id: Option<String>,
     /// Footprint currently being dragged on the canvas.
@@ -217,6 +221,8 @@ impl Default for BlockDiagramState {
             lock_custom_wiring: false,
             last_bench_signature: String::new(),
             selected_footprint: None,
+            selected_footprints: Vec::new(),
+            marquee_select_origin: None,
             selected_edge_id: None,
             dragging_footprint: None,
             dragging_wire_pivot: None,
@@ -1070,15 +1076,29 @@ impl BlockDiagramState {
     /// Adds a new instance of any registered IAL driver (Instrument, Interface, or Interconnect)
     /// from the draw.io-style left Library Pane onto the Block Diagram canvas.
     pub fn add_driver_instance(&mut self, meta: &InstrumentDriverMeta) -> FootprintId {
-        let prefix = match meta.family {
-            InstrumentFamily::Interface => "FP_IFACE",
-            InstrumentFamily::Interconnect => "FP_LEAD",
-            InstrumentFamily::Calibrator | InstrumentFamily::Source => "FP_SRC",
-            InstrumentFamily::Smu => "FP_SMU",
-            InstrumentFamily::Electrometer => "FP_ELEC",
-            InstrumentFamily::Multimeter | InstrumentFamily::Voltmeter => "FP_DMM",
-            InstrumentFamily::FixedPointStandard => "FP_STD",
-            InstrumentFamily::ManualDevice => "FP_MAN",
+        let is_aux_driver = meta.driver_id == "arroyo_5300"
+            || (!meta.supported_functions.is_empty()
+                && meta.supported_functions.iter().all(|f| {
+                    matches!(
+                        f,
+                        pandora_instruments::ial::DriverFunction::Temperature
+                            | pandora_instruments::ial::DriverFunction::Humidity
+                            | pandora_instruments::ial::DriverFunction::Pressure
+                    )
+                }));
+        let prefix = if is_aux_driver {
+            "FP_AUX"
+        } else {
+            match meta.family {
+                InstrumentFamily::Interface => "FP_IFACE",
+                InstrumentFamily::Interconnect => "FP_LEAD",
+                InstrumentFamily::Calibrator | InstrumentFamily::Source => "FP_SRC",
+                InstrumentFamily::Smu => "FP_SMU",
+                InstrumentFamily::Electrometer => "FP_ELEC",
+                InstrumentFamily::Multimeter | InstrumentFamily::Voltmeter => "FP_DMM",
+                InstrumentFamily::FixedPointStandard => "FP_STD",
+                InstrumentFamily::ManualDevice => "FP_MAN",
+            }
         };
         let short_drv: String = meta
             .driver_id
@@ -1097,17 +1117,21 @@ impl BlockDiagramState {
             }
             idx += 1;
         };
-        let inst_type = match meta.family {
-            InstrumentFamily::Calibrator | InstrumentFamily::Source | InstrumentFamily::Smu => {
-                InstrumentType::Dut
+        let inst_type = if is_aux_driver {
+            InstrumentType::Auxiliary
+        } else {
+            match meta.family {
+                InstrumentFamily::Calibrator | InstrumentFamily::Source | InstrumentFamily::Smu => {
+                    InstrumentType::Dut
+                }
+                InstrumentFamily::Multimeter
+                | InstrumentFamily::Voltmeter
+                | InstrumentFamily::Electrometer => InstrumentType::MeasurementReference,
+                InstrumentFamily::FixedPointStandard => InstrumentType::Standard,
+                InstrumentFamily::ManualDevice
+                | InstrumentFamily::Interconnect
+                | InstrumentFamily::Interface => InstrumentType::Auxiliary,
             }
-            InstrumentFamily::Multimeter
-            | InstrumentFamily::Voltmeter
-            | InstrumentFamily::Electrometer => InstrumentType::MeasurementReference,
-            InstrumentFamily::FixedPointStandard => InstrumentType::Standard,
-            InstrumentFamily::ManualDevice
-            | InstrumentFamily::Interconnect
-            | InstrumentFamily::Interface => InstrumentType::Auxiliary,
         };
         let display_tag = if meta.family == InstrumentFamily::Interconnect {
             meta.model.clone()
@@ -1789,30 +1813,47 @@ impl BlockDiagramPanel {
                 let filter = app.block_diagram.library_filter.trim().to_ascii_lowercase();
                 let mut add_meta: Option<InstrumentDriverMeta> = None;
 
-                let categories: &[(&str, &[InstrumentFamily], bool)] = &[
+                let is_aux_meta = |m: &InstrumentDriverMeta| -> bool {
+                    m.driver_id == "arroyo_5300"
+                        || (!m.supported_functions.is_empty()
+                            && m.supported_functions.iter().all(|f| {
+                                matches!(
+                                    f,
+                                    pandora_instruments::ial::DriverFunction::Temperature
+                                        | pandora_instruments::ial::DriverFunction::Humidity
+                                        | pandora_instruments::ial::DriverFunction::Pressure
+                                )
+                            }))
+                };
+                let categories: &[(&str, &[InstrumentFamily], bool, bool)] = &[
                     (
                         "Interfaces (Backends)",
                         &[InstrumentFamily::Interface],
                         true,
+                        false,
                     ),
                     (
                         "Interconnects (12 Types)",
                         &[InstrumentFamily::Interconnect],
                         true,
+                        false,
                     ),
                     (
                         "Calibrators & Sources",
                         &[InstrumentFamily::Calibrator, InstrumentFamily::Source],
+                        false,
                         false,
                     ),
                     (
                         "Multimeters & Voltmeters",
                         &[InstrumentFamily::Multimeter, InstrumentFamily::Voltmeter],
                         false,
+                        false,
                     ),
                     (
                         "SMUs & Electrometers",
                         &[InstrumentFamily::Smu, InstrumentFamily::Electrometer],
+                        false,
                         false,
                     ),
                     (
@@ -1822,19 +1863,27 @@ impl BlockDiagramPanel {
                             InstrumentFamily::ManualDevice,
                         ],
                         false,
+                        false,
                     ),
+                    ("Auxiliary", &[], false, true),
                 ];
 
                 egui::ScrollArea::vertical()
                     .id_salt("block_diagram_library_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for (cat_name, families, default_open) in categories {
+                        for (cat_name, families, default_open, aux_only) in categories {
                             let mut items: Vec<&InstrumentDriverMeta> = app
                                 .driver_registry
                                 .all()
                                 .map(|d| d.metadata())
-                                .filter(|m| families.contains(&m.family))
+                                .filter(|m| {
+                                    if *aux_only {
+                                        is_aux_meta(m)
+                                    } else {
+                                        !is_aux_meta(m) && families.contains(&m.family)
+                                    }
+                                })
                                 .filter(|m| {
                                     filter.is_empty()
                                         || m.model.to_ascii_lowercase().contains(&filter)
@@ -2743,7 +2792,17 @@ impl BlockDiagramPanel {
                     );
                     let is_interconnect = fam == Some(InstrumentFamily::Interconnect);
                     let is_interface = fam == Some(InstrumentFamily::Interface);
-                    let is_dut = matches!(inst.instrument_type, InstrumentType::Dut);
+                    // Classify base pin side strictly by InstrumentFamily so switching
+                    // InstrumentType (Standard / DUT / Reference / Auxiliary) never jumps terminals.
+                    let is_source_side = matches!(
+                        fam,
+                        Some(
+                            InstrumentFamily::Calibrator
+                                | InstrumentFamily::Source
+                                | InstrumentFamily::Smu
+                                | InstrumentFamily::FixedPointStandard
+                        )
+                    );
                     let has_rear_ports = terms
                         .iter()
                         .any(|t| t.to_ascii_uppercase().starts_with("REAR_"));
@@ -2762,7 +2821,7 @@ impl BlockDiagramPanel {
                                 PinSide::Right
                             }
                         } else {
-                            classify_pin_side(t, is_dut, is_interface, has_rear_ports)
+                            classify_pin_side(t, is_source_side, is_interface, has_rear_ports)
                         };
                         match base_side.rotate_cw(rot_deg) {
                             PinSide::Left => left_terms.push(t),
@@ -2773,7 +2832,7 @@ impl BlockDiagramPanel {
                     }
 
                     let side_rows = left_terms.len().max(right_terms.len()).max(1);
-                    let top_pad_h = if top_terms.is_empty() { 0.0 } else { 22.0 };
+                    let top_pad_h = if top_terms.is_empty() { 0.0 } else { 28.0 };
                     let bottom_pad_h = if bottom_terms.is_empty() { 14.0 } else { 36.0 };
                     let min_h =
                         (62.0 + top_pad_h + (side_rows as f64) * 19.5 + bottom_pad_h).max(node.height);
@@ -3039,6 +3098,7 @@ impl BlockDiagramPanel {
                 }
                 if response.clicked() {
                     if let Some(pos) = response.interact_pointer_pos() {
+                        app.block_diagram.selected_footprints.clear();
                         if let Some(hit) = find_block_at(pos) {
                             app.block_diagram.selected_footprint = Some(hit);
                             app.block_diagram.selected_edge_id = None;
@@ -3049,7 +3109,75 @@ impl BlockDiagramPanel {
                         ) {
                             app.block_diagram.selected_edge_id = Some(eid);
                             app.block_diagram.selected_footprint = None;
+                        } else {
+                            app.block_diagram.selected_footprint = None;
+                            app.block_diagram.selected_edge_id = None;
                         }
+                    }
+                }
+                // Right-click drag marquee selection box (like draw.io)
+                if response.drag_started_by(egui::PointerButton::Secondary) {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        app.block_diagram.marquee_select_origin = Some(pos);
+                        app.block_diagram.selected_footprints.clear();
+                    }
+                }
+                if response.dragged_by(egui::PointerButton::Secondary) {
+                    if let (Some(start), Some(cur)) = (
+                        app.block_diagram.marquee_select_origin,
+                        response.interact_pointer_pos(),
+                    ) {
+                        let sel_rect = Rect::from_two_pos(start, cur);
+                        app.block_diagram.selected_footprints = block_rects
+                            .iter()
+                            .filter_map(|(fp_id, &br)| {
+                                sel_rect.intersects(br).then_some(fp_id.clone())
+                            })
+                            .collect();
+                        if let Some(first) = app.block_diagram.selected_footprints.first() {
+                            app.block_diagram.selected_footprint = Some(first.clone());
+                            app.block_diagram.selected_edge_id = None;
+                        }
+                    }
+                }
+                if response.drag_stopped_by(egui::PointerButton::Secondary) {
+                    app.block_diagram.marquee_select_origin = None;
+                }
+                // Keyboard Delete removes currently selected wire or instrument block(s)
+                if !ui.ctx().wants_keyboard_input()
+                    && ui.input(|i| i.key_pressed(egui::Key::Delete))
+                {
+                    if let Some(eid) = app.block_diagram.selected_edge_id.take() {
+                        app.block_diagram
+                            .active_netlist
+                            .edges
+                            .retain(|e| e.id != eid);
+                        app.block_diagram.user_customized = true;
+                        app.block_diagram.status_banner =
+                            Some((false, format!("Deleted wire {eid}.")));
+                        netlist_or_bench_changed = true;
+                    } else if !app.block_diagram.selected_footprints.is_empty() {
+                        let to_del =
+                            std::mem::take(&mut app.block_diagram.selected_footprints);
+                        let count = to_del.len();
+                        for fp_id in to_del {
+                            app.block_diagram.remove_footprint(&fp_id);
+                        }
+                        app.block_diagram.status_banner = Some((
+                            false,
+                            format!("Deleted {count} selected element(s) from Block Diagram."),
+                        ));
+                        netlist_or_bench_changed = true;
+                    } else if let Some(fp_id) = app.block_diagram.selected_footprint.take() {
+                        app.block_diagram.remove_footprint(&fp_id);
+                        app.block_diagram.status_banner = Some((
+                            false,
+                            format!(
+                                "Deleted {} from Block Diagram.",
+                                display_footprint_id(fp_id.as_str())
+                            ),
+                        ));
+                        netlist_or_bench_changed = true;
                     }
                 }
                 if response.secondary_clicked() {
@@ -3134,23 +3262,6 @@ impl BlockDiagramPanel {
                         pal.is_dark,
                     );
 
-                    // Draw pivot handles when selected or when waypoints exist
-                    for &wp in &wps {
-                        painter.circle_filled(wp, 4.0 * zoom, base_col);
-                        painter.circle_stroke(
-                            wp,
-                            4.0 * zoom,
-                            Stroke::new(
-                                1.0_f32,
-                                if pal.is_dark {
-                                    Color32::BLACK
-                                } else {
-                                    Color32::WHITE
-                                },
-                            ),
-                        );
-                    }
-
                     let lbl = edge.label.clone().unwrap_or_else(|| {
                         if let Some(ref via) = edge.via_interconnect {
                             format!("{} ({via})", edge.signal_role.pps_code())
@@ -3219,7 +3330,11 @@ impl BlockDiagramPanel {
                         badge_col = Color32::from_rgb(71, 85, 105);
                     }
                     let is_selected = app.block_diagram.selected_footprint.as_ref()
-                        == Some(&inst.footprint_id);
+                        == Some(&inst.footprint_id)
+                        || app
+                            .block_diagram
+                            .selected_footprints
+                            .contains(&inst.footprint_id);
 
                     painter.rect_filled(r, CornerRadius::same(8), fill);
                     painter.rect_stroke(
@@ -3229,8 +3344,18 @@ impl BlockDiagramPanel {
                         StrokeKind::Inside,
                     );
 
+                    // Reserve dedicated top clearance when ports are rotated to the top side so
+                    // top pins and labels never overlap the role header or instrument title.
+                    let has_top_pins = terminal_side
+                        .iter()
+                        .any(|((fp_k, _), &s)| fp_k == &inst.footprint_id && s == PinSide::Top);
+                    let hdr_y_off = if has_top_pins { 26.0 * zoom } else { 0.0 };
+
                     // Top role header bar
-                    let hdr_rect = Rect::from_min_size(r.min, Vec2::new(r.width(), 24.0 * zoom));
+                    let hdr_rect = Rect::from_min_size(
+                        Pos2::new(r.left(), r.top() + hdr_y_off),
+                        Vec2::new(r.width(), 24.0 * zoom),
+                    );
                     painter.rect_filled(hdr_rect, CornerRadius::same(6), badge_col);
                     let role_txt = if inst.enabled {
                         format!(
@@ -3266,7 +3391,7 @@ impl BlockDiagramPanel {
                         .unwrap_or_else(|| inst.footprint_id.as_str().to_string());
 
                     painter.text(
-                        Pos2::new(r.left() + 10.0 * zoom, r.top() + 34.0 * zoom),
+                        Pos2::new(r.left() + 10.0 * zoom, r.top() + hdr_y_off + 34.0 * zoom),
                         Align2::LEFT_CENTER,
                         title,
                         FontId::proportional((13.0 * zoom).clamp(10.0, 16.0)),
@@ -3286,7 +3411,7 @@ impl BlockDiagramPanel {
                             display_footprint_id(inst.footprint_id.as_str()).to_string()
                         });
                     painter.text(
-                        Pos2::new(r.left() + 10.0 * zoom, r.top() + 47.0 * zoom),
+                        Pos2::new(r.left() + 10.0 * zoom, r.top() + hdr_y_off + 47.0 * zoom),
                         Align2::LEFT_CENTER,
                         meta_line,
                         FontId::monospace((9.5 * zoom).clamp(8.0, 12.0)),
@@ -3395,7 +3520,10 @@ impl BlockDiagramPanel {
                             painter.text(
                                 Pos2::new(mid_x, (p1.y + p2.y) * 0.5 - 10.0 * zoom),
                                 Align2::CENTER_CENTER,
-                                format!("Connect {from_term} -> {to_fp}:{to_term}"),
+                                format!(
+                                    "Connect {from_term} -> {}:{to_term}",
+                                    display_footprint_id(to_fp.as_str())
+                                ),
                                 FontId::monospace(11.0 * zoom),
                                 pal.good,
                             );
@@ -3403,11 +3531,30 @@ impl BlockDiagramPanel {
                     }
                 }
 
+                // Draw right-click drag marquee selection box (draw.io style)
+                if let (Some(start), Some(cur)) = (
+                    app.block_diagram.marquee_select_origin,
+                    ui.ctx().pointer_latest_pos(),
+                ) {
+                    let sel_rect = Rect::from_two_pos(start, cur);
+                    painter.rect_filled(
+                        sel_rect,
+                        CornerRadius::same(2),
+                        pal.accent.gamma_multiply(0.14),
+                    );
+                    painter.rect_stroke(
+                        sel_rect,
+                        CornerRadius::same(2),
+                        Stroke::new(1.4_f32, pal.accent),
+                        StrokeKind::Inside,
+                    );
+                }
+
                 // Subtle interaction hint along the bottom edge of the canvas
                 painter.text(
                     Pos2::new(rect.center().x, rect.bottom() - 16.0),
                     Align2::CENTER_CENTER,
-                    "Drag pin-to-pin to wire • Drag middle of any wire to add rounded-corner pivot • Drag blocks to move • Right-click to edit",
+                    "Drag pin-to-pin to wire • Drag wire to bend • Right-drag to box-select • Delete key removes selection • Right-click to edit",
                     FontId::proportional(11.5),
                     pal.text_secondary,
                 );
@@ -4329,7 +4476,7 @@ mod tests {
             .iter()
             .find(|n| n.footprint_id.as_str() == "FP_DMM_1281_A")
             .expect("Datron 1281 node");
-        assert_eq!(dmm_node.x, 615.0);
+        assert_eq!(dmm_node.x, 940.0);
     }
 
     #[test]

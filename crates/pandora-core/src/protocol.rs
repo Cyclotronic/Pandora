@@ -4008,6 +4008,14 @@ pub struct RunConfiguration {
     /// (required for `SynchronousParallel`; in `Aba`/`Ab` mode, falls back to `meter_endpoint` if unset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disciplined_dut_endpoint: Option<EndpointConfig>,
+    /// Whether the separate Disciplined Calibration DUT/reference DMM endpoint is enabled.
+    #[serde(default = "default_true")]
+    pub disciplined_dut_enabled: bool,
+    /// When `false` (default), Instrument A is treated as Standard and Instrument B as DUT.
+    /// When `true`, roles are reversed (Instrument A = DUT, Instrument B = Standard) and TUR
+    /// evaluation matches the reversed definition.
+    #[serde(default)]
+    pub swap_standard_dut_roles: bool,
     #[serde(default = "default_io_timeout_secs")]
     pub io_timeout_secs: u64,
     #[serde(default)]
@@ -4477,6 +4485,8 @@ impl Default for RunConfiguration {
             disciplined_transfer_mode: crate::DisciplinedTransferMode::Aba,
             disciplined_dut_dmm: PrimaryReferenceDmm::Datron1281,
             disciplined_dut_endpoint: None,
+            disciplined_dut_enabled: true,
+            swap_standard_dut_roles: false,
             io_timeout_secs: default_io_timeout_secs(),
             io_timeout_ms: None,
             serial_override: None,

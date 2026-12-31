@@ -394,6 +394,11 @@ pub struct LastSessionSnapshot {
     pub selected_adjustment_mode: Option<OperationMode>,
     #[serde(default)]
     pub linearity_sweep: Option<pandora_core::LinearitySweepConfig>,
+    /// Schema marker set when saving v0.8.20+ Linearity Sweep defaults so older profiles
+    /// carrying stale pre-0.8.18 defaults (7.5 digits, 21 pts sequential, pre-cal OFF)
+    /// cleanly upgrade to the new defaults on load.
+    #[serde(default)]
+    pub linearity_defaults_v2: bool,
     #[serde(default)]
     pub ac_flatness_sweep: Option<pandora_core::AcFlatnessSweepConfig>,
     #[serde(default)]

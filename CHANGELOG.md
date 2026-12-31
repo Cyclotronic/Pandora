@@ -4,6 +4,46 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.20] - 2026-12-31
+
+### Added
+- **Quick Check Calibration Mode & Restyled Mode Selector (`pandora-core`, `pandora-gui`)**:
+  - Added `OperationMode::QuickCheck` (**Quick check** — *"verify all steps for instruments and connections"*), running the Basic verification workflow with fast run-through settings (1 NPLC, 2 samples, 0 reject, 0.5 s soak, settling auto-stop disabled).
+  - Restyled the 4 verification mode cards (**Basic**, **Disciplined**, **Advanced**, **Quick check**) with large mode titles and inline summary subtitles, removing noisy per-instrument `VERIFY • ... STD` pills.
+- **Bench Connections IAL Management, Disciplined DMM Endpoint & Reversible Standard/DUT Roles (`pandora-core`, `pandora-gui`)**:
+  - Added a **Disciplined Transfer DMM** configuration card in **Bench Connections** whenever Disciplined mode is active (enable/disable, model selector, and VISA / VXI-11 LAN / Prologix Ethernet / Simulated interface & PAD controls).
+  - Added **+ Add Instrument** and **Remove Instrument** controls directly in **Bench Connections** (backed by the IAL driver registry and synced with Block Diagram).
+  - Added a **Swap Standard / DUT** toggle between Instrument A and Instrument B, with reversible TUR evaluation (`swap_standard_dut_roles`) in the uncertainty budget engine.
+- **Block Diagram Multi-Selection & Keyboard Delete (`pandora-gui`)**:
+  - Added right-click drag marquee box selection and `Delete` key removal for selected wires and instrument blocks.
+- **Verdict Context Tooltips & Procedure Hints (`pandora-gui`)**:
+  - Added descriptive ILAC-G8 / guardband hover tooltips on every **Calibration Results** verdict badge (`PASS`, `PASS*`, `INDET`, `FAIL*`, `FAIL`, `N/T`), clarified **Soak / Settling (s)** labeling, and added save-location/format guidance on **Save Procedure**.
+
+### Changed
+- **Styled Uncertainty Calculation PDF Report & Direct Windows PDF Launch (`pandora-core`, `pandora-gui`)**:
+  - Upgraded `write_uncertainty_budget_pdf_report` from plain monospace text to a styled Landscape A4 Vector PDF with navy header banner, metadata summary card, dark-slate table header bar, alternating zebra rows, row dividers, and absolute SI limits on zero points.
+  - Fixed Windows file opening (`open_file_with_os_default` / `open_path_in_os_file_manager`) so **Export Uncertainty Calculation PDF** and **Open File** launch the generated PDF directly in the default OS viewer instead of opening `"This PC"`.
+- **Theme Contrast, Light-Mode Live Readout Bezels & Unabbreviated Table Headers (`pandora-gui`)**:
+  - Added WCAG luminance-based automatic foreground contrast (`contrast_fg_for`) in `draw_pill` so bright green, amber, and cyan badges never render unreadable white-on-light text.
+  - Updated all four `DisplayTheme` live readout bezel palettes (`VFD: Teal`, `VFD: Amber`, `VFD: Cyan`, `LCD: Crisp`) to adapt cleanly to Light Mode as well as Dark Mode.
+  - Spelled out abbreviated table column headers in the Uncertainty Editor (`Function`, `Applied Value`, `Frequency`, `Printed Source`, `Effective Source`, `Absolute Tolerance`, `Printed Reference`, `Combined Reference`, etc.) and Calibration Results table, and displayed absolute SI units on zero-point uncertainty rows.
+- **Bench Connections, Function Filtering & Notes Cleanup (`pandora-core`, `pandora-gui`)**:
+  - Stripped internal `FP_` footprint prefixes from user-facing Bench Connections titles and Block Diagram connection previews.
+  - Scoped **Instrument C (Fluke 5790A)** and **Instrument D (MIL 6010B DCC Bridge)** to appear only when **Advanced** mode is active, when enabled, or when explicitly added in Block Diagram.
+  - Hid unsupported functions (DCV/ACV/DCI/ACI) from Calibration Parameters when **Fluke 5450A** is selected, and scoped **Datron 4600 Solo Mode** strictly to Datron 4708/4808 setups.
+  - Replaced `"default"` placeholders in the Test Points Editor (`Samples`, `Reject`) with actual resolved values, prefixed Disciplined mode test functions with `"Disciplined "`, and shortened DCC bridge note prefixes from `"Std: MIL 6010B DCC Bridge"` to `"DCC:"`.
+- **IAL Driver Classification & Terminal Definitions (`pandora-instruments`, `pandora-gui`)**:
+  - Reclassified **Arroyo 5300 TECSource** as an **Auxiliary** instrument (and moved it into a dedicated **Auxiliary** library category instead of **Calibrators & Sources**).
+  - Updated front-panel terminal definitions for **Keithley 262** (added 4-wire `SENSE HI` / `SENSE LO`), **Fluke 732B** (added `EARTH`), and **Fluke 752A** (added `REFERENCE HI/LO`, `NULL DETECTOR HI/LO`, and `EARTH / CHASSIS` per OEM manual).
+- **Block Diagram Layout & Wire Pivot Rendering (`pandora-core`, `pandora-gui`)**:
+  - Reserved dedicated top clearance when ports are rotated to the top side of a block so pins never overlap the role header or instrument title.
+  - Increased `default_layout_for_bench` column and row spacing so wire labels fit cleanly between blocks after **Regenerate System**.
+  - Classified base pin sides by `InstrumentFamily` rather than `InstrumentType` so switching Standard/DUT roles never moves terminal positions, and removed the marker dot drawn on dragged wire pivot bends.
+
+### Fixed
+- **Linearity Sweep Default Settings Upgrade (`pandora-gui`)**:
+  - Added a `linearity_defaults_v2` profile schema marker so existing saved profiles carrying stale pre-0.8.18 defaults (`7.5` source digits, `pre-cal OFF`, `±100 %FS`, `21` sequential points) cleanly upgrade to the current `LinearitySweepConfig::default()` values on load, and kept `6.5` default source digits when switching functions.
+
 ## [0.8.19] - 2026-12-31
 
 ### Changed

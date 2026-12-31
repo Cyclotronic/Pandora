@@ -15,18 +15,7 @@ use pandora_core::{EngineCommand, SpecGrade};
 use std::path::Path;
 
 fn open_path_in_os(path: &Path) {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer").arg(path).spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(path).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-    }
+    crate::app::Cal5700App::open_file_with_os_default(path);
 }
 
 fn func_filter_label(code: &str) -> &'static str {
@@ -55,20 +44,20 @@ pub fn verdict_color(verdict: pandora_core::ConformanceVerdict, pal: &Palette) -
 pub const RESULTS_COL_HEADERS: &[&str] = &[
     "#",
     "Function",
-    "Test Point",
+    "Applied Point",
     "Calibrator Output",
-    "Cal Range",
-    "DMM Range",
+    "Calibrator Range",
+    "Reference Range",
     "Standard Reading",
     "Error",
-    "DMM Uncert.",
-    "UUT Spec",
+    "Reference Uncertainty",
+    "UUT Specification",
     "% Total",
     "Total Uncertainty",
     "TUR",
-    "Temp (°C)",
-    "RH (%)",
-    "Press (hPa)",
+    "Temperature (°C)",
+    "Humidity (%)",
+    "Pressure (hPa)",
     "Verdict",
     "Flags / Notes",
     "Annotation",
@@ -1322,7 +1311,19 @@ impl ResultsPanel {
                                                         ),
                                                     }
                                                 };
-                                                draw_pill(ui, v_lbl, v_fg, v_bg);
+                                                let v_tip = match v_lbl {
+                                                    "PASS" => "PASS: Measured error is within tolerance with full guardband margin (ILAC-G8 / ASME B89.7.3.1).",
+                                                    "PASS*" => "PASS* (Conditional Pass): Measured error is within tolerance, but the expanded uncertainty band overlaps the tolerance boundary.",
+                                                    "INDET" => "INDET (Indeterminate): Test Uncertainty Ratio (TUR) is too low to establish pass/fail conformance reliably.",
+                                                    "FAIL*" => "FAIL* (Conditional Fail): Measured error exceeds tolerance, but the expanded uncertainty band still touches the tolerance boundary.",
+                                                    "FAIL" => "FAIL: Measured error exceeds tolerance beyond the expanded uncertainty guardband.",
+                                                    "N/T" => "N/T (Not Tested): Point was skipped or faulted before a valid reading was captured.",
+                                                    _ => "No measurement data recorded for this stage.",
+                                                };
+                                                let pill_resp = ui.scope(|ui| {
+                                                    draw_pill(ui, v_lbl, v_fg, v_bg);
+                                                });
+                                                pill_resp.response.on_hover_text(v_tip);
                                             });
                                             grid.cell(&resp, r, view_c);
                                         }
@@ -1520,20 +1521,20 @@ mod tests {
         assert_eq!(RESULTS_COL_TIPS.len(), 19);
         assert_eq!(RESULTS_COL_HEADERS[0], "#");
         assert_eq!(RESULTS_COL_HEADERS[1], "Function");
-        assert_eq!(RESULTS_COL_HEADERS[2], "Test Point");
+        assert_eq!(RESULTS_COL_HEADERS[2], "Applied Point");
         assert_eq!(RESULTS_COL_HEADERS[3], "Calibrator Output");
-        assert_eq!(RESULTS_COL_HEADERS[4], "Cal Range");
-        assert_eq!(RESULTS_COL_HEADERS[5], "DMM Range");
+        assert_eq!(RESULTS_COL_HEADERS[4], "Calibrator Range");
+        assert_eq!(RESULTS_COL_HEADERS[5], "Reference Range");
         assert_eq!(RESULTS_COL_HEADERS[6], "Standard Reading");
         assert_eq!(RESULTS_COL_HEADERS[7], "Error");
-        assert_eq!(RESULTS_COL_HEADERS[8], "DMM Uncert.");
-        assert_eq!(RESULTS_COL_HEADERS[9], "UUT Spec");
+        assert_eq!(RESULTS_COL_HEADERS[8], "Reference Uncertainty");
+        assert_eq!(RESULTS_COL_HEADERS[9], "UUT Specification");
         assert_eq!(RESULTS_COL_HEADERS[10], "% Total");
         assert_eq!(RESULTS_COL_HEADERS[11], "Total Uncertainty");
         assert_eq!(RESULTS_COL_HEADERS[12], "TUR");
-        assert_eq!(RESULTS_COL_HEADERS[13], "Temp (°C)");
-        assert_eq!(RESULTS_COL_HEADERS[14], "RH (%)");
-        assert_eq!(RESULTS_COL_HEADERS[15], "Press (hPa)");
+        assert_eq!(RESULTS_COL_HEADERS[13], "Temperature (°C)");
+        assert_eq!(RESULTS_COL_HEADERS[14], "Humidity (%)");
+        assert_eq!(RESULTS_COL_HEADERS[15], "Pressure (hPa)");
         assert_eq!(RESULTS_COL_HEADERS[16], "Verdict");
         assert_eq!(RESULTS_COL_HEADERS[17], "Flags / Notes");
         assert_eq!(RESULTS_COL_HEADERS[18], "Annotation");

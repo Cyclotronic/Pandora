@@ -706,15 +706,10 @@ impl SequencerPanel {
             };
         }
         match mode {
-            OperationMode::BasicCalibration => match dmm {
-                pandora_core::PrimaryReferenceDmm::Hp3458A => "CALIBRATE • 3458A STD",
-                pandora_core::PrimaryReferenceDmm::Datron1281 => "CALIBRATE • 1281 STD",
-                pandora_core::PrimaryReferenceDmm::Datron1271 => "CALIBRATE • 1271 STD",
-                pandora_core::PrimaryReferenceDmm::Fluke8508a => "CALIBRATE • 8508A STD",
-                _ => "CALIBRATE • REF DMM",
-            },
-            OperationMode::ExtendedCalibration => "CALIBRATE • 752A / 5790A / SHUNTS",
-            OperationMode::DisciplinedCalibration => "TRANSFER • REF DMM -> DUT DMM",
+            OperationMode::BasicCalibration => "BASIC",
+            OperationMode::ExtendedCalibration => "ADVANCED",
+            OperationMode::DisciplinedCalibration => "DISCIPLINED",
+            OperationMode::QuickCheck => "QUICK CHECK",
             OperationMode::ArtifactAdjustment57xx => "ADJUST 4708/4808 • W1 / C2",
             OperationMode::FullRangeAdjustment57xx => "ADJUST • SEC 8 AUTOCAL",
             OperationMode::ArtifactAdjustment3458A => "ADJUST DMM",
@@ -765,9 +760,10 @@ impl SequencerPanel {
             return mode.title();
         }
         match mode {
-            OperationMode::BasicCalibration => "Basic Calibration",
-            OperationMode::ExtendedCalibration => "Extended Calibration",
-            OperationMode::DisciplinedCalibration => "Disciplined Calibration",
+            OperationMode::BasicCalibration => "Basic",
+            OperationMode::ExtendedCalibration => "Advanced",
+            OperationMode::DisciplinedCalibration => "Disciplined",
+            OperationMode::QuickCheck => "Quick check",
             OperationMode::ArtifactAdjustment57xx => "Master Ref & Zero for 4708/4808",
             OperationMode::FullRangeAdjustment57xx => "Section 8 Autocal for 4708/4808",
             OperationMode::ArtifactAdjustment3458A => "Reference DMM Adjustment",
@@ -806,15 +802,14 @@ impl SequencerPanel {
             };
         }
         match mode {
-            OperationMode::BasicCalibration => {
-                "Calibrates (verifies without NVM writes) Datron 4708 / 4808 Section 7 output ranges (RS1/RS2/RS3) against the active reference DMM. Read-only."
-            }
+            OperationMode::BasicCalibration => "direct verification with REF and DUT",
             OperationMode::ExtendedCalibration => {
-                "Calibrates (verifies without NVM writes) Datron 4708 / 4808 ranges using external transfer standards (752A divider, 5790A ACV, precision shunts). Read-only."
+                "advanced verification with manual standards for best uncertainty"
             }
             OperationMode::DisciplinedCalibration => {
-                "Transfer calibration using Datron 4708 / 4808 as source, Reference DMM to characterize true source output (A-B-A, A-B, or Synchronous/Parallel), and DUT DMM with source error cancelled."
+                "advanced verification with reference detector for improved uncertainty"
             }
+            OperationMode::QuickCheck => "verify all steps for instruments and connections",
             OperationMode::ArtifactAdjustment57xx => {
                 "Datron zero/precal (C3) and master reference (C2) adjustment (requires rear ENABLE key). Take a backup in 8. Service & Backups first."
             }
@@ -843,12 +838,14 @@ impl SequencerPanel {
         } else {
             Stroke::new(1.0_f32, pal.border)
         };
+        let is_verify_mode = !mode.writes_nvm();
         let (badge_fg, badge_bg) = match mode {
             OperationMode::BasicCalibration => (Color32::WHITE, pal.good),
             OperationMode::ExtendedCalibration => (Color32::WHITE, pal.pass),
             OperationMode::DisciplinedCalibration => {
                 (Color32::WHITE, Color32::from_rgb(14, 116, 144))
             }
+            OperationMode::QuickCheck => (Color32::WHITE, pal.weak),
             OperationMode::ArtifactAdjustment57xx => (Color32::WHITE, pal.weak),
             OperationMode::FullRangeAdjustment57xx => (Color32::WHITE, pal.accent),
             OperationMode::ArtifactAdjustment3458A => {
@@ -863,28 +860,49 @@ impl SequencerPanel {
             .inner_margin(Margin::symmetric(10, 9))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.set_min_height(62.0);
-                ui.horizontal_wrapped(|ui| {
-                    draw_pill(
-                        ui,
-                        Self::mode_badge_for(mode, is_datron, dmm),
-                        badge_fg,
-                        badge_bg,
-                    );
-                });
-                ui.add_space(4.0);
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(Self::mode_title_for(mode, is_datron, dmm))
-                            .size(13.8)
-                            .strong()
-                            .color(if selected {
-                                pal.accent_fg()
-                            } else {
-                                pal.text_primary
-                            }),
-                    );
-                });
+                ui.set_min_height(68.0);
+                if is_verify_mode {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(Self::mode_title_for(mode, is_datron, dmm))
+                                .size(17.5)
+                                .strong()
+                                .color(if selected {
+                                    pal.accent_fg()
+                                } else {
+                                    pal.text_primary
+                                }),
+                        );
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(Self::mode_summary_for(mode, is_datron, dmm))
+                                .size(11.6)
+                                .color(pal.text_secondary),
+                        );
+                    });
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        draw_pill(
+                            ui,
+                            Self::mode_badge_for(mode, is_datron, dmm),
+                            badge_fg,
+                            badge_bg,
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(Self::mode_title_for(mode, is_datron, dmm))
+                                .size(13.8)
+                                .strong()
+                                .color(if selected {
+                                    pal.accent_fg()
+                                } else {
+                                    pal.text_primary
+                                }),
+                        );
+                    });
+                }
             })
             .response
             .interact(egui::Sense::click());
@@ -1083,8 +1101,9 @@ impl SequencerPanel {
                 } else {
                     match (app.config.operation_mode, is_datron) {
                         (OperationMode::BasicCalibration, _) => "Start Basic Calibration",
-                        (OperationMode::ExtendedCalibration, _) => "Start Extended Calibration",
+                        (OperationMode::ExtendedCalibration, _) => "Start Advanced Calibration",
                         (OperationMode::DisciplinedCalibration, _) => "Start Disciplined Calibration",
+                        (OperationMode::QuickCheck, _) => "Start Quick Check",
                         (OperationMode::ArtifactAdjustment57xx, true) => {
                             "Start 4708/4808 Master Ref Adj"
                         }
@@ -1355,17 +1374,6 @@ impl SequencerPanel {
             app.fn_acv = false;
             app.fn_dci = false;
             app.fn_aci = false;
-            let disabled_tip = "Disabled: Fluke 5450A is a resistance-only calibrator (SHORT + 17 cardinal outputs 1 Ω .. 100 MΩ).";
-            ui.add_enabled(
-                false,
-                egui::Checkbox::new(&mut app.fn_dcv, "DC Voltage (DCV)  —  N/A on Fluke 5450A"),
-            )
-            .on_disabled_hover_text(disabled_tip);
-            ui.add_enabled(
-                false,
-                egui::Checkbox::new(&mut app.fn_acv, "AC Voltage (ACV)  —  N/A on Fluke 5450A"),
-            )
-            .on_disabled_hover_text(disabled_tip);
             ui.add_enabled(
                 m3458a_on,
                 egui::Checkbox::new(
@@ -1390,16 +1398,6 @@ impl SequencerPanel {
                 ),
             )
             .on_disabled_hover_text(dcc_disabled_tip);
-            ui.add_enabled(
-                false,
-                egui::Checkbox::new(&mut app.fn_dci, "DC Current (DCI)  —  N/A on Fluke 5450A"),
-            )
-            .on_disabled_hover_text(disabled_tip);
-            ui.add_enabled(
-                false,
-                egui::Checkbox::new(&mut app.fn_aci, "AC Current (ACI)  —  N/A on Fluke 5450A"),
-            )
-            .on_disabled_hover_text(disabled_tip);
 
             ui.add_space(6.0);
             egui::CollapsingHeader::new(
@@ -2189,11 +2187,12 @@ impl SequencerPanel {
                             .color(pal.good),
                     );
                     ui.add_space(4.0);
-                    ui.columns(3, |cols| {
+                    ui.columns(4, |cols| {
                         for (idx, mode) in [
                             OperationMode::BasicCalibration,
-                            OperationMode::ExtendedCalibration,
                             OperationMode::DisciplinedCalibration,
+                            OperationMode::ExtendedCalibration,
+                            OperationMode::QuickCheck,
                         ]
                         .into_iter()
                         .enumerate()
@@ -2421,41 +2420,43 @@ impl SequencerPanel {
                                 }
                             });
                         }
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new("External 4600 Solo Mode:")
-                                    .size(12.2)
-                                    .color(pal.text_secondary),
-                            );
-                            let mut solo_on = app.config.current_post.is_datron_4600_solo();
-                            if ui
-                                .checkbox(
-                                    &mut solo_on,
-                                    "Datron 4600 Solo (1 A/V standalone, <= 11 A)",
-                                )
-                                .on_hover_text(
-                                    "Host calibrator drives 0..±11 V DC / 0.9..11 V AC into 4600 HI/LO INPUT (4W Remote Sense ON, Local Guard). Enforces hard |V_ref| <= 11.0 V software clamp.",
-                                )
-                                .changed()
-                            {
-                                app.config.current_post = if solo_on {
-                                    CurrentPostChoice::Datron4600Solo
-                                } else {
-                                    CurrentPostChoice::Aux
-                                };
+                            if is_datron {
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new("External 4600 Solo Mode:")
+                                            .size(12.2)
+                                            .color(pal.text_secondary),
+                                    );
+                                    let mut solo_on = app.config.current_post.is_datron_4600_solo();
+                                    if ui
+                                        .checkbox(
+                                            &mut solo_on,
+                                            "Datron 4600 Solo (1 A/V standalone, <= 11 A)",
+                                        )
+                                        .on_hover_text(
+                                            "Host calibrator drives 0..±11 V DC / 0.9..11 V AC into 4600 HI/LO INPUT (4W Remote Sense ON, Local Guard). Enforces hard |V_ref| <= 11.0 V software clamp.",
+                                        )
+                                        .changed()
+                                    {
+                                        app.config.current_post = if solo_on {
+                                            CurrentPostChoice::Datron4600Solo
+                                        } else {
+                                            CurrentPostChoice::Aux
+                                        };
+                                    }
+                                    if app.config.current_post.is_datron_4600_solo() {
+                                        draw_pill(ui, "|V_ref| <= 11.0 V CLAMP", Color32::WHITE, Color32::from_rgb(217, 119, 6));
+                                        ui.label(
+                                            RichText::new(
+                                                "Manual 4600 front-panel output ON/OFF • <= 2 V compliance • Bond Load LO -> 4600 INPUT GND for AC",
+                                            )
+                                            .size(11.6)
+                                            .color(pal.text_muted),
+                                        );
+                                    }
+                                });
                             }
-                            if app.config.current_post.is_datron_4600_solo() {
-                                draw_pill(ui, "|V_ref| <= 11.0 V CLAMP", Color32::WHITE, Color32::from_rgb(217, 119, 6));
-                                ui.label(
-                                    RichText::new(
-                                        "Manual 4600 front-panel output ON/OFF • <= 2 V compliance • Bond Load LO -> 4600 INPUT GND for AC",
-                                    )
-                                    .size(11.6)
-                                    .color(pal.text_muted),
-                                );
-                            }
-                        });
                         ui.add_space(4.0);
 
                         Self::show_function_checkboxes(app, ui, pal, is_datron);
@@ -4137,6 +4138,9 @@ impl SequencerPanel {
                         let can_save = !app.workflow_preset_name_input.trim().is_empty();
                         if ui
                             .add_enabled(can_save, egui::Button::new("Save Procedure"))
+                            .on_hover_text(
+                                "Saves this procedure preset into your local Pandora profiles store (.local.json) in the application data folder. Use 'Export .pps' to save a standalone Pandora Protocol Spell file.",
+                            )
                             .clicked()
                         {
                             app.save_current_workflow_preset();
@@ -4222,7 +4226,7 @@ impl SequencerPanel {
                     Self::DccOrient => "Orientation",
                     Self::DccMeasM => "Meas M",
                     Self::DccStatJ => "Stat J",
-                    Self::Soak => "Soak (s)",
+                    Self::Soak => "Soak / Settling (s)",
                     Self::DmmRange => "DMM Range",
                     Self::Samples => "Samples",
                     Self::Reject => "Reject",
@@ -4638,14 +4642,14 @@ impl SequencerPanel {
                     Some(r) => crate::grid::Cell::number(r.to_string(), r, ""),
                     None => crate::grid::Cell::empty("Auto"),
                 },
-                ProtocolCol::Samples => match pt.samples_override {
-                    Some(s) => crate::grid::Cell::number(s.to_string(), s as f64, ""),
-                    None => crate::grid::Cell::empty("default"),
-                },
-                ProtocolCol::Reject => match pt.reject_override {
-                    Some(rej) => crate::grid::Cell::number(rej.to_string(), rej as f64, ""),
-                    None => crate::grid::Cell::empty("default"),
-                },
+                ProtocolCol::Samples => {
+                    let s = pt.samples_override.unwrap_or(global_reads);
+                    crate::grid::Cell::number(s.to_string(), s as f64, "")
+                }
+                ProtocolCol::Reject => {
+                    let rej = pt.reject_override.unwrap_or(global_reject);
+                    crate::grid::Cell::number(rej.to_string(), rej as f64, "")
+                }
                 ProtocolCol::Retries => {
                     crate::grid::Cell::number(pt.max_retries.to_string(), pt.max_retries as f64, "")
                 }
@@ -5338,7 +5342,7 @@ impl SequencerPanel {
                                             if let Some(ref mut s) = pt.samples_override {
                                                 ui.add(egui::DragValue::new(s));
                                             } else {
-                                                ui.weak("default");
+                                                ui.weak(format!("{global_reads}"));
                                             }
                                         });
                                     }
@@ -5355,7 +5359,7 @@ impl SequencerPanel {
                                             if let Some(ref mut r) = pt.reject_override {
                                                 ui.add(egui::DragValue::new(r));
                                             } else {
-                                                ui.weak("default");
+                                                ui.weak(format!("{global_reject}"));
                                             }
                                         });
                                     }
@@ -8529,7 +8533,7 @@ impl SequencerPanel {
                                         pdf_path.display()
                                     ),
                                 );
-                                Cal5700App::open_path_in_os_file_manager(&pdf_path);
+                                Cal5700App::open_file_with_os_default(&pdf_path);
                             }
                             Err(e) => {
                                 app.push_log(
@@ -8915,17 +8919,17 @@ impl SequencerPanel {
                         .min_col_width(64.0)
                         .show(ui, |ui| {
                             for h in [
-                                "Func",
-                                "Nominal",
-                                "Freq",
-                                "Printed Src",
-                                "Src Override",
-                                "Eff. Src",
-                                "Abs. Tol.",
-                                "Printed Ref",
-                                "Ref Override",
-                                "Extra Ov.",
-                                "Comb. Ref",
+                                "Function",
+                                "Applied Value",
+                                "Frequency",
+                                "Printed Source",
+                                "Source Override",
+                                "Effective Source",
+                                "Absolute Tolerance",
+                                "Printed Reference",
+                                "Reference Override",
+                                "Extra Override",
+                                "Combined Reference",
                                 "TUR",
                                 "Formula",
                             ] {
@@ -8935,10 +8939,35 @@ impl SequencerPanel {
 
                             for row in &breakdowns {
                                 let is_zero = row.nominal_si.abs() <= 1e-15;
-                                let rel_fmt = |opt: Option<f64>| -> String {
+                                let src_abs_fmt = || -> String {
+                                    row.source_tolerance_abs_si
+                                        .map(|v| {
+                                            format!("±{}", format_engineering_si(v, &row.unit))
+                                        })
+                                        .unwrap_or_else(|| "—".to_string())
+                                };
+                                let ref_abs_fmt = || -> String {
+                                    row.ref_tolerance_abs_si
+                                        .map(|v| {
+                                            format!("±{}", format_engineering_si(v, &row.unit))
+                                        })
+                                        .unwrap_or_else(|| "—".to_string())
+                                };
+                                let rel_fmt_src = |opt: Option<f64>| -> String {
+                                    if is_zero {
+                                        return src_abs_fmt();
+                                    }
                                     match opt {
                                         Some(v) => format_ppm_or_percent(v),
-                                        None if is_zero => "— (zero)".to_string(),
+                                        None => "—".to_string(),
+                                    }
+                                };
+                                let rel_fmt_ref = |opt: Option<f64>| -> String {
+                                    if is_zero {
+                                        return ref_abs_fmt();
+                                    }
+                                    match opt {
+                                        Some(v) => format_ppm_or_percent(v),
                                         None => "—".to_string(),
                                     }
                                 };
@@ -8949,7 +8978,7 @@ impl SequencerPanel {
                                 } else {
                                     "DC".to_string()
                                 });
-                                ui.label(rel_fmt(row.source_printed_ppm));
+                                ui.label(rel_fmt_src(row.source_printed_ppm));
 
                                 // Editable per-point Source Override
                                 let mut src_ov = app
@@ -8979,7 +9008,9 @@ impl SequencerPanel {
                                     any_override_changed = true;
                                 }
 
-                                ui.label(RichText::new(rel_fmt(row.effective_source_ppm)).strong());
+                                ui.label(
+                                    RichText::new(rel_fmt_src(row.effective_source_ppm)).strong(),
+                                );
 
                                 // Engineering absolute tolerance column (essential for zero points!)
                                 let abs_tol_text = row
@@ -9000,7 +9031,7 @@ impl SequencerPanel {
                                     ));
                                 }
 
-                                ui.label(rel_fmt(row.ref_printed_ppm));
+                                ui.label(rel_fmt_ref(row.ref_printed_ppm));
 
                                 // Editable per-point Reference Override
                                 let mut ref_ov = app
@@ -9058,7 +9089,7 @@ impl SequencerPanel {
                                     any_override_changed = true;
                                 }
 
-                                ui.label(rel_fmt(row.combined_ref_ppm));
+                                ui.label(rel_fmt_ref(row.combined_ref_ppm));
 
                                 let tur_text = row
                                     .tur

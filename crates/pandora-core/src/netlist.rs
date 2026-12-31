@@ -287,15 +287,15 @@ pub fn default_layout_for_bench(
 
     let has_mid = !mid_col.is_empty();
     let left_x = 60.0;
-    let mid_x = 390.0;
-    let right_x = if has_mid { 720.0 } else { 500.0 };
+    let mid_x = 500.0;
+    let right_x = if has_mid { 940.0 } else { 620.0 };
 
     let mut nodes = Vec::new();
     for (row, fp) in left_col.into_iter().enumerate() {
         nodes.push(NetlistNodeLayout {
             footprint_id: fp,
             x: left_x,
-            y: 70.0 + (row as f64) * 165.0,
+            y: 70.0 + (row as f64) * 240.0,
             width: 240.0,
             height: 112.0,
             port_rotation_deg: 0,
@@ -305,7 +305,7 @@ pub fn default_layout_for_bench(
         nodes.push(NetlistNodeLayout {
             footprint_id: fp,
             x: mid_x,
-            y: 70.0 + (row as f64) * 165.0,
+            y: 70.0 + (row as f64) * 240.0,
             width: 230.0,
             height: 104.0,
             port_rotation_deg: 0,
@@ -315,7 +315,7 @@ pub fn default_layout_for_bench(
         nodes.push(NetlistNodeLayout {
             footprint_id: fp,
             x: right_x,
-            y: 70.0 + (row as f64) * 165.0,
+            y: 70.0 + (row as f64) * 240.0,
             width: 240.0,
             height: 112.0,
             port_rotation_deg: 0,

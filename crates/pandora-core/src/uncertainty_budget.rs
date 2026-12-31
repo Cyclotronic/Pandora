@@ -1210,12 +1210,22 @@ pub fn evaluate_point_uncertainty(
             .map(|p| p * 1.0e-6 * pt.value.abs())
             .filter(|v| v.is_finite() && *v > 0.0)
     };
-    let tur = match (effective_source_ppm, combined_ref_ppm) {
-        (Some(s), Some(r)) => compute_tur(s, r),
-        _ => match (source_tolerance_abs_si, ref_tolerance_abs_si) {
-            (Some(s_abs), Some(r_abs)) if r_abs > 0.0 => Some(s_abs / r_abs),
-            _ => None,
-        },
+    let tur = if cfg.swap_standard_dut_roles {
+        match (combined_ref_ppm, effective_source_ppm) {
+            (Some(r), Some(s)) => compute_tur(r, s),
+            _ => match (ref_tolerance_abs_si, source_tolerance_abs_si) {
+                (Some(r_abs), Some(s_abs)) if s_abs > 0.0 => Some(r_abs / s_abs),
+                _ => None,
+            },
+        }
+    } else {
+        match (effective_source_ppm, combined_ref_ppm) {
+            (Some(s), Some(r)) => compute_tur(s, r),
+            _ => match (source_tolerance_abs_si, ref_tolerance_abs_si) {
+                (Some(s_abs), Some(r_abs)) if r_abs > 0.0 => Some(s_abs / r_abs),
+                _ => None,
+            },
+        }
     };
 
     // 4. Human-readable formula summary for manual review & PDF report
@@ -1380,6 +1390,44 @@ pub fn write_uncertainty_budget_pdf_report(
     }
     let total_pages = page_slices.len();
 
+    let draw_filled_rect = |layer: &printpdf::PdfLayerReference,
+                            x: f32,
+                            y_bot: f32,
+                            w: f32,
+                            h: f32,
+                            rgb: (f32, f32, f32)| {
+        let pts = vec![
+            (printpdf::Point::new(Mm(x), Mm(y_bot)), false),
+            (printpdf::Point::new(Mm(x + w), Mm(y_bot)), false),
+            (printpdf::Point::new(Mm(x + w), Mm(y_bot + h)), false),
+            (printpdf::Point::new(Mm(x), Mm(y_bot + h)), false),
+        ];
+        let poly = printpdf::Polygon {
+            rings: vec![pts],
+            mode: printpdf::path::PaintMode::Fill,
+            winding_order: printpdf::path::WindingOrder::NonZero,
+        };
+        layer.set_fill_color(Color::Rgb(Rgb::new(rgb.0, rgb.1, rgb.2, None)));
+        layer.add_polygon(poly);
+    };
+
+    let draw_hline = |layer: &printpdf::PdfLayerReference,
+                      x1: f32,
+                      x2: f32,
+                      y_pos: f32,
+                      rgb: (f32, f32, f32)| {
+        let line = printpdf::Line {
+            points: vec![
+                (printpdf::Point::new(Mm(x1), Mm(y_pos)), false),
+                (printpdf::Point::new(Mm(x2), Mm(y_pos)), false),
+            ],
+            is_closed: false,
+        };
+        layer.set_outline_color(Color::Rgb(Rgb::new(rgb.0, rgb.1, rgb.2, None)));
+        layer.set_outline_thickness(0.4);
+        layer.add_line(line);
+    };
+
     for (page_idx, &(start, end)) in page_slices.iter().enumerate() {
         let layer = if page_idx == 0 {
             doc.get_page(page1).get_layer(layer1)
@@ -1388,46 +1436,59 @@ pub fn write_uncertainty_budget_pdf_report(
             doc.get_page(p).get_layer(l)
         };
 
-        let mut y = 198.0_f32;
-        crate::report::draw_pandora_pdf_mark(&layer, 275.0, 193.0, 9.0);
-        layer.set_fill_color(Color::Rgb(Rgb::new(0.0, 0.0, 0.0, None)));
+        // Top navy banner matching Pandora Results PDF certificate style
+        draw_filled_rect(&layer, 0.0, 192.0, 297.0, 18.0, (0.06, 0.11, 0.20));
+        crate::report::draw_pandora_pdf_mark(&layer, 278.0, 195.5, 9.5);
+        layer.set_fill_color(Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None)));
         layer.use_text(
-            "PANDORA — DETAILED UNCERTAINTY CALCULATION & SPECIFICATION REVIEW REPORT",
+            "PANDORA  —  UNCERTAINTY CALCULATION & SPECIFICATION REVIEW REPORT",
             11.0,
             Mm(10.0),
-            Mm(y),
+            Mm(199.0),
             &font,
         );
+        layer.set_fill_color(Color::Rgb(Rgb::new(0.78, 0.85, 0.94, None)));
         layer.use_text(
-            format!("Page {} / {}  |  {}", page_idx + 1, total_pages, ts),
-            7.5,
-            Mm(220.0),
-            Mm(y),
+            format!("Page {} / {}   |   {}", page_idx + 1, total_pages, ts),
+            7.4,
+            Mm(210.0),
+            Mm(199.5),
             &font,
         );
-        y -= 6.0;
+        let mut y = 186.5_f32;
 
         if page_idx == 0 {
+            // Subtle metadata summary panel
+            draw_filled_rect(&layer, 10.0, 166.5, 277.0, 22.0, (0.95, 0.97, 0.99));
+            draw_hline(&layer, 10.0, 287.0, 188.5, (0.76, 0.82, 0.89));
+            draw_hline(&layer, 10.0, 287.0, 166.5, (0.76, 0.82, 0.89));
+            layer.set_fill_color(Color::Rgb(Rgb::new(0.08, 0.12, 0.18, None)));
+
             let basis_note = if cfg.ref_spec_interval == CalInterval::Hours24 {
                 "Short-term (<=24h): Relative-to-Standards"
             } else {
                 "Long-term (90d/1y/2y): Absolute Limits"
             };
+            let role_note = if cfg.swap_standard_dut_roles {
+                "Roles: A=Standard / B=DUT"
+            } else {
+                "Roles: A=DUT / B=Standard"
+            };
             layer.use_text(
                 format!(
-                    "Source Calibrator: {}  |  Reference: {}  |  Interval: {}  |  Confidence: {}  |  {}",
+                    "Source: {}  |  Reference: {}  |  Interval: {}  |  Confidence: {}  |  {}  |  {}",
                     cfg.calibrator_family.label(),
                     budget.reference_instrument.label(),
                     cfg.ref_spec_interval.as_str(),
                     budget.spec_confidence.label(),
-                    basis_note
+                    basis_note,
+                    role_note,
                 ),
-                7.5,
-                Mm(10.0),
-                Mm(y),
+                7.0,
+                Mm(12.5),
+                Mm(183.5),
                 &font,
             );
-            y -= 4.5;
 
             layer.use_text(
                 format!(
@@ -1441,21 +1502,20 @@ pub fn write_uncertainty_budget_pdf_report(
                     budget.per_point_ref_overrides.len(),
                     budget.per_point_extra_overrides.len(),
                 ),
-                7.0,
-                Mm(10.0),
-                Mm(y),
+                6.7,
+                Mm(12.5),
+                Mm(178.0),
                 &font,
             );
-            y -= 4.5;
 
+            layer.set_fill_color(Color::Rgb(Rgb::new(0.25, 0.33, 0.44, None)));
             layer.use_text(
-                "Formulas: U_src(ppm) = ppm_output + (floor_SI / |V|)*1e6 [RSS w/ CalStd if applicable]; U_ref_comb = sqrt(U_ref^2 + sum(U_extra_i^2)); TUR = U_src / U_ref_comb",
-                6.8,
-                Mm(10.0),
-                Mm(y),
+                "Formulas: U_src(ppm) = ppm_output + (floor_SI / |V|)*1e6 [RSS w/ CalStd]; U_ref_comb = sqrt(U_ref^2 + sum(U_extra_i^2)); TUR = U_DUT / U_STD (absolute SI on zero points)",
+                6.4,
+                Mm(12.5),
+                Mm(172.8),
                 &font,
             );
-            y -= 5.0;
 
             let active_extras: Vec<&UncertaintyContributor> = budget
                 .extra_contributors
@@ -1480,68 +1540,98 @@ pub fn write_uncertainty_budget_pdf_report(
                     .collect::<Vec<_>>()
                     .join(" ; ");
                 layer.use_text(
-                    format!("Active Extra Contributors: {}", truncate_chars(&desc, 148)),
-                    6.5,
-                    Mm(10.0),
-                    Mm(y),
+                    format!("Active Extra Contributors: {}", truncate_chars(&desc, 144)),
+                    6.3,
+                    Mm(12.5),
+                    Mm(168.3),
                     &font,
                 );
-                y -= 4.5;
             }
-            y -= 2.0;
+            y = 161.5;
         }
 
-        // Table header
+        // Styled dark-slate table header bar
+        draw_filled_rect(&layer, 10.0, y - 1.8, 277.0, 6.2, (0.14, 0.22, 0.34));
+        layer.set_fill_color(Color::Rgb(Rgb::new(1.0, 1.0, 1.0, None)));
         let header = format!(
-            "{:<5} {:<13} {:<9} {:>9} {:>9} {:>9} {:>8} {:>9} {:>7}  {}",
+            "{:<6} {:<13} {:<9} {:>10} {:>10} {:>10} {:>8} {:>10} {:>8}  {}",
             "FUNC",
-            "NOMINAL",
+            "APPLIED",
             "FREQ",
-            "SRC_PRT",
-            "SRC_EFF",
-            "REF_BASE",
-            "EXT_RSS",
-            "REF_COMB",
+            "PRINT SRC",
+            "EFF SRC",
+            "PRINT REF",
+            "EXT RSS",
+            "COMB REF",
             "TUR",
-            "CALCULATION FORMULA (ppm)"
+            "CALCULATION FORMULA"
         );
-        layer.use_text(header, 6.6, Mm(10.0), Mm(y), &font);
-        y -= 3.5;
-        layer.use_text("-".repeat(162), 6.2, Mm(10.0), Mm(y), &font);
-        y -= 4.0;
+        layer.use_text(header, 6.4, Mm(11.5), Mm(y), &font);
+        y -= 6.2;
 
         if breakdowns.is_empty() {
+            layer.set_fill_color(Color::Rgb(Rgb::new(0.25, 0.30, 0.38, None)));
             layer.use_text(
                 "No enabled test points in active verification plan.",
                 8.0,
-                Mm(10.0),
+                Mm(12.0),
                 Mm(y),
                 &font,
             );
         } else {
-            for row in &breakdowns[start..end] {
+            for (row_i, row) in breakdowns[start..end].iter().enumerate() {
+                if row_i % 2 == 1 {
+                    draw_filled_rect(&layer, 10.0, y - 1.5, 277.0, 4.7, (0.96, 0.97, 0.99));
+                }
+                let is_zero = row.nominal_si.abs() <= 1e-15;
+                let src_prt_s = if is_zero {
+                    row.source_tolerance_abs_si
+                        .map(|v| format!("±{}", fmt_nominal(v, &row.unit)))
+                        .unwrap_or_else(|| "—".to_string())
+                } else {
+                    fmt_opt_ppm(row.source_printed_ppm)
+                };
+                let src_eff_s = if is_zero {
+                    src_prt_s.clone()
+                } else {
+                    fmt_opt_ppm(row.effective_source_ppm)
+                };
+                let ref_prt_s = if is_zero {
+                    row.ref_tolerance_abs_si
+                        .map(|v| format!("±{}", fmt_nominal(v, &row.unit)))
+                        .unwrap_or_else(|| "—".to_string())
+                } else {
+                    fmt_opt_ppm(row.ref_override_ppm.or(row.ref_printed_ppm))
+                };
+                let ref_comb_s = if is_zero {
+                    ref_prt_s.clone()
+                } else {
+                    fmt_opt_ppm(row.combined_ref_ppm)
+                };
                 let tur_s = match row.tur {
                     Some(t) if t.is_finite() => format!("{t:.2}:1"),
                     _ => "—".to_string(),
                 };
+                layer.set_fill_color(Color::Rgb(Rgb::new(0.08, 0.11, 0.16, None)));
                 let line = format!(
-                    "{:<5} {:<13} {:<9} {:>9} {:>9} {:>9} {:>8} {:>9} {:>7}  {}",
-                    truncate_chars(&row.function, 5),
+                    "{:<6} {:<13} {:<9} {:>10} {:>10} {:>10} {:>8} {:>10} {:>8}  {}",
+                    truncate_chars(&row.function, 6),
                     truncate_chars(&fmt_nominal(row.nominal_si, &row.unit), 13),
                     truncate_chars(&fmt_freq(row.freq_hz), 9),
-                    fmt_opt_ppm(row.source_printed_ppm),
-                    fmt_opt_ppm(row.effective_source_ppm),
-                    fmt_opt_ppm(row.ref_override_ppm.or(row.ref_printed_ppm)),
+                    truncate_chars(&src_prt_s, 10),
+                    truncate_chars(&src_eff_s, 10),
+                    truncate_chars(&ref_prt_s, 10),
                     if row.extra_rss_ppm > 0.0 {
                         format!("{:.2}", row.extra_rss_ppm)
                     } else {
                         "0.00".to_string()
                     },
-                    fmt_opt_ppm(row.combined_ref_ppm),
+                    truncate_chars(&ref_comb_s, 10),
                     tur_s,
-                    truncate_chars(&row.formula_summary, 58),
+                    truncate_chars(&row.formula_summary, 52),
                 );
-                layer.use_text(line, 6.4, Mm(10.0), Mm(y), &font);
+                layer.use_text(line, 6.2, Mm(11.5), Mm(y), &font);
+                draw_hline(&layer, 10.0, 287.0, y - 1.5, (0.88, 0.91, 0.95));
                 y -= 4.7;
             }
         }

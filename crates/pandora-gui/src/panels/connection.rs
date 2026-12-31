@@ -966,16 +966,97 @@ impl ConnectionPanel {
                     pandora_core::PrimaryReferenceDmm::Keithley2182 => "FP_NVM_2182A_A",
                     pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => "FP_DMM_SDM3065X_A",
                 };
+                let inst_a_role = if app.config.swap_standard_dut_roles {
+                    "Standard"
+                } else {
+                    "DUT"
+                };
+                let inst_b_role = if app.config.swap_standard_dut_roles {
+                    "DUT"
+                } else {
+                    "Standard"
+                };
                 let inst_a_title = format!(
-                    "Instrument A  •  {}  [{}]",
+                    "Instrument A ({inst_a_role})  •  {}  [{}]",
                     app.config.calibrator_family.label(),
-                    cal_fp_id
+                    cal_fp_id.strip_prefix("FP_").unwrap_or(cal_fp_id)
                 );
                 let inst_b_title = format!(
-                    "Instrument B  •  {}  [{}]",
+                    "Instrument B ({inst_b_role})  •  {}  [{}]",
                     app.config.primary_dmm.label(),
-                    dmm_fp_id
+                    dmm_fp_id.strip_prefix("FP_").unwrap_or(dmm_fp_id)
                 );
+
+                // Role Assignment & IAL Instrument Management Bar
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Roles: Instrument A = {inst_a_role}  •  Instrument B = {inst_b_role}"
+                        ))
+                        .size(12.2)
+                        .strong()
+                        .color(pal.text_secondary),
+                    );
+                    if ui
+                        .button("Swap Standard / DUT")
+                        .on_hover_text(
+                            "Reverse Standard and DUT roles between Instrument A and Instrument B (updates TUR calculation accordingly)",
+                        )
+                        .clicked()
+                    {
+                        app.config.swap_standard_dut_roles = !app.config.swap_standard_dut_roles;
+                        meta_changed = true;
+                    }
+                    ui.separator();
+                    let mut add_ial_meta: Option<pandora_instruments::ial::InstrumentDriverMeta> =
+                        None;
+                    ui.menu_button("+ Add Instrument", |ui| {
+                        ui.set_min_width(240.0);
+                        let mut drivers: Vec<_> = app
+                            .driver_registry
+                            .all()
+                            .map(pandora_instruments::InstrumentDriver::metadata)
+                            .filter(|m| {
+                                !matches!(
+                                    m.family,
+                                    pandora_instruments::InstrumentFamily::Interconnect
+                                        | pandora_instruments::InstrumentFamily::Interface
+                                )
+                            })
+                            .collect();
+                        drivers.sort_by(|a, b| a.model.cmp(&b.model));
+                        egui::ScrollArea::vertical()
+                            .max_height(320.0)
+                            .show(ui, |ui| {
+                                for m in drivers {
+                                    let lbl = format!(
+                                        "{} {} ({})",
+                                        m.manufacturer,
+                                        m.model,
+                                        m.family.label()
+                                    );
+                                    if ui.button(lbl).clicked() {
+                                        add_ial_meta = Some(m.clone());
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                    });
+                    if let Some(meta) = add_ial_meta {
+                        let fp_id = app.block_diagram.add_driver_instance(&meta);
+                        app.push_log(
+                            pandora_core::LogLevel::Info,
+                            format!(
+                                "Added {} {} ({}) to Bench Connections & Block Diagram.",
+                                meta.manufacturer,
+                                meta.model,
+                                fp_id.as_str().strip_prefix("FP_").unwrap_or(fp_id.as_str())
+                            ),
+                        );
+                        meta_changed = true;
+                    }
+                });
+                ui.add_space(4.0);
 
                 let (cal_changed, cal_h) = Self::show_endpoint_card_with_extras(
                     ui,
@@ -1430,6 +1511,250 @@ impl ConnectionPanel {
                     });
                 }
 
+                // Disciplined Calibration Reference / DUT DMM Block (only shown in Disciplined mode)
+                if app.config.operation_mode == pandora_core::OperationMode::DisciplinedCalibration {
+                    ui.add_space(8.0);
+                    card_frame(pal).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Disciplined Transfer DMM  •  {}  [DMM_DISCIPLINED_B]",
+                                        app.config.disciplined_dut_dmm.label()
+                                    ))
+                                    .size(15.5)
+                                    .strong(),
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        "Additional multimeter endpoint for Disciplined Calibration (A-B-A / A-B / Synchronous Parallel)",
+                                    )
+                                    .size(12.0)
+                                    .color(pal.text_muted),
+                                );
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                draw_pill(
+                                    ui,
+                                    if app.config.disciplined_dut_enabled {
+                                        "Enabled"
+                                    } else {
+                                        "Disabled"
+                                    },
+                                    if app.config.disciplined_dut_enabled {
+                                        Color32::WHITE
+                                    } else {
+                                        pal.text_muted
+                                    },
+                                    if app.config.disciplined_dut_enabled {
+                                        pal.good
+                                    } else {
+                                        pal.card_alt_bg
+                                    },
+                                );
+                            });
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .checkbox(
+                                    &mut app.config.disciplined_dut_enabled,
+                                    RichText::new("Enable Separate Disciplined DMM Endpoint")
+                                        .size(12.8)
+                                        .strong(),
+                                )
+                                .changed()
+                            {
+                                if !app.config.disciplined_dut_enabled {
+                                    app.config.disciplined_dut_endpoint = None;
+                                } else if app.config.disciplined_dut_endpoint.is_none() {
+                                    app.config.disciplined_dut_endpoint = Some(
+                                        pandora_transport::EndpointConfig::Simulated {
+                                            profile: "3458a".to_string(),
+                                            pad: 23,
+                                        },
+                                    );
+                                }
+                                meta_changed = true;
+                            }
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("Model:").strong().size(12.2));
+                            crate::theme::combo_box("conn_disciplined_dut_model_cb")
+                                .selected_text(app.config.disciplined_dut_dmm.label())
+                                .width(200.0)
+                                .show_ui(ui, |ui| {
+                                    for dmm in pandora_core::PrimaryReferenceDmm::ALL {
+                                        if ui
+                                            .selectable_value(
+                                                &mut app.config.disciplined_dut_dmm,
+                                                dmm,
+                                                dmm.label(),
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                    }
+                                });
+                        });
+                        if app.config.disciplined_dut_enabled {
+                            ui.add_space(4.0);
+                            let ep = app.config.disciplined_dut_endpoint.get_or_insert_with(|| {
+                                pandora_transport::EndpointConfig::Simulated {
+                                    profile: "3458a".to_string(),
+                                    pad: 23,
+                                }
+                            });
+                            let mut ep_kind = match ep {
+                                pandora_transport::EndpointConfig::Visa { .. } => 0usize,
+                                pandora_transport::EndpointConfig::Vxi11Lan { .. } => 1usize,
+                                pandora_transport::EndpointConfig::PrologixEthernet { .. } => {
+                                    2usize
+                                }
+                                pandora_transport::EndpointConfig::Simulated { .. } => 3usize,
+                                _ => 0usize,
+                            };
+                            let ep_labels = [
+                                "VISA (NI/Keysight)",
+                                "VXI-11 LAN (E5810A)",
+                                "Prologix Ethernet",
+                                "Simulated",
+                            ];
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Interface:").strong().size(12.2));
+                                let prev_kind = ep_kind;
+                                crate::theme::combo_box("conn_disciplined_ep_kind")
+                                    .selected_text(ep_labels[ep_kind])
+                                    .width(180.0)
+                                    .show_ui(ui, |ui| {
+                                        for (i, lbl) in ep_labels.iter().enumerate() {
+                                            ui.selectable_value(&mut ep_kind, i, *lbl);
+                                        }
+                                    });
+                                if ep_kind != prev_kind {
+                                    *ep = match ep_kind {
+                                        0 => pandora_transport::EndpointConfig::Visa {
+                                            resource: "GPIB0::23::INSTR".to_string(),
+                                        },
+                                        1 => pandora_transport::EndpointConfig::Vxi11Lan {
+                                            host: "192.0.2.10".to_string(),
+                                            interface: "gpib0".to_string(),
+                                            pad: 23,
+                                            sad: None,
+                                        },
+                                        2 => pandora_transport::EndpointConfig::PrologixEthernet {
+                                            host: "192.0.2.10".to_string(),
+                                            port: 1234,
+                                            pad: 23,
+                                            sad: None,
+                                        },
+                                        _ => pandora_transport::EndpointConfig::Simulated {
+                                            profile: "3458a".to_string(),
+                                            pad: 23,
+                                        },
+                                    };
+                                    meta_changed = true;
+                                }
+                                match ep {
+                                    pandora_transport::EndpointConfig::Visa { resource } => {
+                                        ui.label("Resource:");
+                                        if ui
+                                            .add(
+                                                egui::TextEdit::singleline(resource)
+                                                    .desired_width(180.0),
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                    }
+                                    pandora_transport::EndpointConfig::Vxi11Lan {
+                                        host,
+                                        interface,
+                                        pad,
+                                        ..
+                                    } => {
+                                        ui.label("Host:");
+                                        if ui
+                                            .add(
+                                                egui::TextEdit::singleline(host)
+                                                    .desired_width(120.0),
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                        ui.label("Iface:");
+                                        if ui
+                                            .add(
+                                                egui::TextEdit::singleline(interface)
+                                                    .desired_width(64.0),
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                        ui.label("PAD:");
+                                        if ui
+                                            .add(egui::DragValue::new(pad).range(0..=30))
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                    }
+                                    pandora_transport::EndpointConfig::PrologixEthernet {
+                                        host,
+                                        port,
+                                        pad,
+                                        ..
+                                    } => {
+                                        ui.label("Host:");
+                                        if ui
+                                            .add(
+                                                egui::TextEdit::singleline(host)
+                                                    .desired_width(120.0),
+                                            )
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                        ui.label("Port:");
+                                        if ui.add(egui::DragValue::new(port)).changed() {
+                                            meta_changed = true;
+                                        }
+                                        ui.label("PAD:");
+                                        if ui
+                                            .add(egui::DragValue::new(pad).range(0..=30))
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                    }
+                                    pandora_transport::EndpointConfig::Simulated { pad, .. } => {
+                                        ui.label("Sim PAD:");
+                                        if ui
+                                            .add(egui::DragValue::new(pad).range(0..=30))
+                                            .changed()
+                                        {
+                                            meta_changed = true;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            });
+                        }
+                    });
+                }
+
+                let show_inst_c = app.config.operation_mode
+                    == pandora_core::OperationMode::ExtendedCalibration
+                    || app.meter_5790a_enabled
+                    || app.block_diagram.bench_setup.instances.iter().any(|i| {
+                        i.footprint_id.as_str() == "FP_DMM_5790A_A"
+                            || i.footprint_id.as_str() == "FP_AC_5790A_A"
+                    });
+                if show_inst_c {
                 ui.add_space(8.0);
 
                 // Instrument C — Fluke 5790A / 5790B AC Measurement Standard (flat same-layer row)
@@ -1448,7 +1773,7 @@ impl ConnectionPanel {
                 let m5790_val_res = app.validation_results.get("dmm_5790a").cloned();
                 let m5790_val_pending = app.validation_pending.contains("dmm_5790a");
                 let inst_c_title = format!(
-                    "Instrument C  •  {}  [FP_DMM_5790A_A]",
+                    "Instrument C  •  {}  [DMM_5790A_A]",
                     app.config.fluke_5790_model.display_name()
                 );
                 let prev_5790_en = app.meter_5790a_enabled;
@@ -1538,7 +1863,16 @@ impl ConnectionPanel {
                         }
                     }
                 }
+                } // end if show_inst_c
 
+                let show_inst_d = app.config.operation_mode
+                    == pandora_core::OperationMode::ExtendedCalibration
+                    || app.config.mil6010b_enabled
+                    || app.block_diagram.bench_setup.instances.iter().any(|i| {
+                        i.footprint_id.as_str() == "FP_BRG_6010B_A"
+                            || i.footprint_id.as_str() == "FP_DCC_6010B_A"
+                    });
+                if show_inst_d {
                 ui.add_space(8.0);
 
                 // Instrument D — MIL 6010B DCC Resistance Bridge (flat same-layer row with right-side Test/Validate & collapsible Details)
@@ -1548,7 +1882,7 @@ impl ConnectionPanel {
                         ui.vertical(|ui| {
                             ui.label(
                                 RichText::new(
-                                    "Instrument D  •  MIL 6010B DCC Bridge  [FP_BRG_6010B_A]",
+                                    "Instrument D  •  MIL 6010B DCC Bridge  [BRG_6010B_A]",
                                 )
                                 .size(15.5)
                                 .strong(),
@@ -1890,6 +2224,7 @@ impl ConnectionPanel {
                         }); // end MIL 6010B collapsible Details
                     }
                 });
+                } // end if show_inst_d
 
                 // Additional IAL Instruments (Instrument E, F, ...) added via Block Diagram Library
                 let extra_fps: Vec<(pandora_instruments::FootprintId, pandora_instruments::InstrumentFootprint, pandora_instruments::InstrumentType, bool)> = app
@@ -1922,8 +2257,14 @@ impl ConnectionPanel {
                     })
                     .collect();
 
+                let mut remove_extra_fp: Option<pandora_instruments::FootprintId> = None;
                 for (extra_idx, (fp_id, fp, role, enabled)) in extra_fps.into_iter().enumerate() {
                     let letter = (b'E' + (extra_idx as u8).min(21)) as char;
+                    let clean_fp_id = fp_id
+                        .as_str()
+                        .strip_prefix("FP_")
+                        .unwrap_or(fp_id.as_str())
+                        .to_string();
                     ui.add_space(8.0);
                     card_frame(pal).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -1931,8 +2272,8 @@ impl ConnectionPanel {
                             ui.vertical(|ui| {
                                 ui.label(
                                     RichText::new(format!(
-                                        "Instrument {letter}  •  {}  [{}]",
-                                        fp.display_tag, fp_id
+                                        "Instrument {letter}  •  {}  [{clean_fp_id}]",
+                                        fp.display_tag
                                     ))
                                     .size(15.5)
                                     .strong(),
@@ -1949,6 +2290,15 @@ impl ConnectionPanel {
                                 );
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui
+                                    .button("Remove Instrument")
+                                    .on_hover_text(
+                                        "Remove this instrument from Bench Connections and Block Diagram",
+                                    )
+                                    .clicked()
+                                {
+                                    remove_extra_fp = Some(fp_id.clone());
+                                }
                                 draw_pill(
                                     ui,
                                     if enabled { "Active (IAL)" } else { "Disabled" },
@@ -1967,8 +2317,7 @@ impl ConnectionPanel {
                         .show(ui, |ui| {
                             ui.label(
                                 RichText::new(format!(
-                                    "Footprint ID: {}  •  Serial: {}",
-                                    fp_id,
+                                    "ID: {clean_fp_id}  •  Serial: {}",
                                     if fp.serial_number.is_empty() {
                                         "(unassigned)"
                                     } else {
@@ -1984,6 +2333,10 @@ impl ConnectionPanel {
                             }
                         });
                     });
+                }
+                if let Some(rm_fp) = remove_extra_fp {
+                    app.block_diagram.remove_footprint(&rm_fp);
+                    meta_changed = true;
                 }
 
                 if app.cal_ep_form != cal_form_before {

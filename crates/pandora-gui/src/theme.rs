@@ -114,57 +114,123 @@ pub struct VfdPalette {
 impl DisplayTheme {
     pub fn vfd_palette(self, app_pal: &Palette) -> VfdPalette {
         match self {
-            Self::ClassicTealVfd => VfdPalette {
-                bezel_bg: Color32::from_rgb(13, 18, 20),
-                bezel_stroke: Color32::from_rgb(56, 86, 84),
-                glass_bg: Color32::from_rgb(5, 14, 13),
-                glass_stroke: Color32::from_rgb(28, 72, 66),
-                divider: Color32::from_rgb(24, 62, 57),
-                source_primary: Color32::from_rgb(72, 255, 208),
-                meter_primary: Color32::from_rgb(86, 246, 255),
-                secondary: Color32::from_rgb(255, 198, 74),
-                label_muted: Color32::from_rgb(116, 168, 160),
-                title_fg: Color32::from_rgb(214, 236, 232),
-                tile_bg: Color32::from_rgb(9, 20, 19),
-                tile_stroke: Color32::from_rgb(30, 58, 55),
-                tile_active_bg: Color32::from_rgb(12, 46, 40),
-                tile_active_stroke: Color32::from_rgb(52, 211, 153),
-                tile_active_fg: Color32::from_rgb(167, 255, 228),
-            },
-            Self::HpAmberPlasma => VfdPalette {
-                bezel_bg: Color32::from_rgb(20, 16, 12),
-                bezel_stroke: Color32::from_rgb(96, 72, 42),
-                glass_bg: Color32::from_rgb(14, 9, 4),
-                glass_stroke: Color32::from_rgb(84, 56, 22),
-                divider: Color32::from_rgb(72, 48, 20),
-                source_primary: Color32::from_rgb(255, 184, 48),
-                meter_primary: Color32::from_rgb(255, 198, 82),
-                secondary: Color32::from_rgb(255, 226, 154),
-                label_muted: Color32::from_rgb(178, 146, 104),
-                title_fg: Color32::from_rgb(242, 226, 202),
-                tile_bg: Color32::from_rgb(22, 15, 9),
-                tile_stroke: Color32::from_rgb(68, 48, 26),
-                tile_active_bg: Color32::from_rgb(54, 34, 10),
-                tile_active_stroke: Color32::from_rgb(245, 158, 11),
-                tile_active_fg: Color32::from_rgb(254, 232, 168),
-            },
-            Self::ModernLab => VfdPalette {
-                bezel_bg: Color32::from_rgb(16, 20, 26),
-                bezel_stroke: Color32::from_rgb(72, 92, 120),
-                glass_bg: Color32::from_rgb(9, 13, 19),
-                glass_stroke: Color32::from_rgb(44, 62, 88),
-                divider: Color32::from_rgb(38, 52, 74),
-                source_primary: Color32::from_rgb(251, 191, 36),
-                meter_primary: Color32::from_rgb(56, 189, 248),
-                secondary: Color32::from_rgb(226, 232, 240),
-                label_muted: Color32::from_rgb(148, 163, 184),
-                title_fg: Color32::from_rgb(226, 232, 240),
-                tile_bg: Color32::from_rgb(15, 21, 30),
-                tile_stroke: Color32::from_rgb(44, 56, 74),
-                tile_active_bg: Color32::from_rgb(17, 46, 74),
-                tile_active_stroke: Color32::from_rgb(56, 189, 248),
-                tile_active_fg: Color32::from_rgb(224, 242, 254),
-            },
+            Self::ClassicTealVfd => {
+                if app_pal.is_dark {
+                    VfdPalette {
+                        bezel_bg: Color32::from_rgb(13, 18, 20),
+                        bezel_stroke: Color32::from_rgb(56, 86, 84),
+                        glass_bg: Color32::from_rgb(5, 14, 13),
+                        glass_stroke: Color32::from_rgb(28, 72, 66),
+                        divider: Color32::from_rgb(24, 62, 57),
+                        source_primary: Color32::from_rgb(72, 255, 208),
+                        meter_primary: Color32::from_rgb(86, 246, 255),
+                        secondary: Color32::from_rgb(255, 198, 74),
+                        label_muted: Color32::from_rgb(116, 168, 160),
+                        title_fg: Color32::from_rgb(214, 236, 232),
+                        tile_bg: Color32::from_rgb(9, 20, 19),
+                        tile_stroke: Color32::from_rgb(30, 58, 55),
+                        tile_active_bg: Color32::from_rgb(12, 46, 40),
+                        tile_active_stroke: Color32::from_rgb(52, 211, 153),
+                        tile_active_fg: Color32::from_rgb(167, 255, 228),
+                    }
+                } else {
+                    VfdPalette {
+                        bezel_bg: Color32::from_rgb(236, 246, 244),
+                        bezel_stroke: Color32::from_rgb(45, 122, 114),
+                        glass_bg: Color32::from_rgb(220, 238, 235),
+                        glass_stroke: Color32::from_rgb(70, 138, 130),
+                        divider: Color32::from_rgb(138, 184, 178),
+                        source_primary: Color32::from_rgb(6, 78, 59),
+                        meter_primary: Color32::from_rgb(12, 74, 110),
+                        secondary: Color32::from_rgb(146, 64, 14),
+                        label_muted: Color32::from_rgb(45, 88, 84),
+                        title_fg: Color32::from_rgb(15, 39, 36),
+                        tile_bg: Color32::from_rgb(228, 242, 240),
+                        tile_stroke: Color32::from_rgb(120, 166, 160),
+                        tile_active_bg: Color32::from_rgb(187, 247, 208),
+                        tile_active_stroke: Color32::from_rgb(5, 122, 85),
+                        tile_active_fg: Color32::from_rgb(6, 78, 59),
+                    }
+                }
+            }
+            Self::HpAmberPlasma => {
+                if app_pal.is_dark {
+                    VfdPalette {
+                        bezel_bg: Color32::from_rgb(20, 16, 12),
+                        bezel_stroke: Color32::from_rgb(96, 72, 42),
+                        glass_bg: Color32::from_rgb(14, 9, 4),
+                        glass_stroke: Color32::from_rgb(84, 56, 22),
+                        divider: Color32::from_rgb(72, 48, 20),
+                        source_primary: Color32::from_rgb(255, 184, 48),
+                        meter_primary: Color32::from_rgb(255, 198, 82),
+                        secondary: Color32::from_rgb(255, 226, 154),
+                        label_muted: Color32::from_rgb(178, 146, 104),
+                        title_fg: Color32::from_rgb(242, 226, 202),
+                        tile_bg: Color32::from_rgb(22, 15, 9),
+                        tile_stroke: Color32::from_rgb(68, 48, 26),
+                        tile_active_bg: Color32::from_rgb(54, 34, 10),
+                        tile_active_stroke: Color32::from_rgb(245, 158, 11),
+                        tile_active_fg: Color32::from_rgb(254, 232, 168),
+                    }
+                } else {
+                    VfdPalette {
+                        bezel_bg: Color32::from_rgb(252, 245, 235),
+                        bezel_stroke: Color32::from_rgb(168, 118, 52),
+                        glass_bg: Color32::from_rgb(247, 236, 218),
+                        glass_stroke: Color32::from_rgb(180, 128, 60),
+                        divider: Color32::from_rgb(212, 178, 130),
+                        source_primary: Color32::from_rgb(120, 53, 15),
+                        meter_primary: Color32::from_rgb(146, 64, 14),
+                        secondary: Color32::from_rgb(92, 44, 12),
+                        label_muted: Color32::from_rgb(112, 80, 44),
+                        title_fg: Color32::from_rgb(54, 32, 10),
+                        tile_bg: Color32::from_rgb(244, 232, 214),
+                        tile_stroke: Color32::from_rgb(196, 156, 104),
+                        tile_active_bg: Color32::from_rgb(254, 243, 199),
+                        tile_active_stroke: Color32::from_rgb(180, 83, 9),
+                        tile_active_fg: Color32::from_rgb(120, 53, 15),
+                    }
+                }
+            }
+            Self::ModernLab => {
+                if app_pal.is_dark {
+                    VfdPalette {
+                        bezel_bg: Color32::from_rgb(16, 20, 26),
+                        bezel_stroke: Color32::from_rgb(72, 92, 120),
+                        glass_bg: Color32::from_rgb(9, 13, 19),
+                        glass_stroke: Color32::from_rgb(44, 62, 88),
+                        divider: Color32::from_rgb(38, 52, 74),
+                        source_primary: Color32::from_rgb(251, 191, 36),
+                        meter_primary: Color32::from_rgb(56, 189, 248),
+                        secondary: Color32::from_rgb(226, 232, 240),
+                        label_muted: Color32::from_rgb(148, 163, 184),
+                        title_fg: Color32::from_rgb(226, 232, 240),
+                        tile_bg: Color32::from_rgb(15, 21, 30),
+                        tile_stroke: Color32::from_rgb(44, 56, 74),
+                        tile_active_bg: Color32::from_rgb(17, 46, 74),
+                        tile_active_stroke: Color32::from_rgb(56, 189, 248),
+                        tile_active_fg: Color32::from_rgb(224, 242, 254),
+                    }
+                } else {
+                    VfdPalette {
+                        bezel_bg: Color32::from_rgb(241, 246, 252),
+                        bezel_stroke: Color32::from_rgb(90, 118, 152),
+                        glass_bg: Color32::from_rgb(228, 238, 248),
+                        glass_stroke: Color32::from_rgb(112, 138, 170),
+                        divider: Color32::from_rgb(164, 184, 208),
+                        source_primary: Color32::from_rgb(154, 52, 18),
+                        meter_primary: Color32::from_rgb(3, 84, 166),
+                        secondary: Color32::from_rgb(15, 23, 42),
+                        label_muted: Color32::from_rgb(51, 65, 85),
+                        title_fg: Color32::from_rgb(15, 23, 42),
+                        tile_bg: Color32::from_rgb(234, 242, 250),
+                        tile_stroke: Color32::from_rgb(148, 170, 196),
+                        tile_active_bg: Color32::from_rgb(214, 234, 253),
+                        tile_active_stroke: Color32::from_rgb(2, 106, 199),
+                        tile_active_fg: Color32::from_rgb(7, 45, 92),
+                    }
+                }
+            }
             Self::HighContrastLcd => {
                 if app_pal.is_dark {
                     VfdPalette {
@@ -712,16 +778,37 @@ pub fn time_gradient_color(frac_0_to_1: f32, is_dark: bool) -> Color32 {
 }
 
 /// Pill badge helper for crisp atomic status chips (never wraps mid-pill inside `horizontal_wrapped`).
+/// Returns a high-contrast foreground color (dark ink or crisp white) for text rendered on `bg`
+/// so badges and colored buttons remain readable across both Dark and Light themes.
+pub fn contrast_fg_for(bg: Color32) -> Color32 {
+    let r = bg.r() as f32 / 255.0;
+    let g = bg.g() as f32 / 255.0;
+    let b = bg.b() as f32 / 255.0;
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if lum > 0.45 {
+        Color32::from_rgb(10, 15, 24)
+    } else {
+        Color32::WHITE
+    }
+}
+
 pub fn draw_pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
+    let eff_fg = if fg == Color32::WHITE {
+        contrast_fg_for(bg)
+    } else {
+        fg
+    };
     let font_id = egui::FontId::new(12.0, egui::FontFamily::Proportional);
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font_id, fg);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font_id, eff_fg);
     let pad = egui::vec2(8.0, 3.0);
     let desired = galley.size() + pad * 2.0;
     let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         p.rect_filled(rect, CornerRadius::same(5), bg);
-        p.galley(rect.min + pad, galley, fg);
+        p.galley(rect.min + pad, galley, eff_fg);
     }
 }
 

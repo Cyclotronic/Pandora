@@ -25,18 +25,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn open_file_in_os(path: &Path) {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer").arg(path).spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(path).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-    }
+    crate::app::Cal5700App::open_file_with_os_default(path);
 }
 
 /// Functional group used to split CalCheck / Calibration Shift trend charts into per-function plots.
@@ -2911,19 +2900,7 @@ impl LinearitySweepPanel {
                             let active = self.sweep.function.eq_ignore_ascii_case(f);
                             if ui.selectable_label(active, f).clicked() && !active {
                                 self.apply_function_defaults(f, is_datron, config.primary_dmm);
-                                let cal_fn = match self.sweep.function.to_ascii_uppercase().as_str() {
-                                    "ACV" => CalFunction::AcVolts,
-                                    "OHM" => CalFunction::Resistance4W,
-                                    "DCI" => CalFunction::DcCurrent,
-                                    "ACI" => CalFunction::AcCurrent,
-                                    _ => CalFunction::DcVolts,
-                                };
-                                self.sweep.source_digits =
-                                    pandora_instruments::units::default_source_digits(
-                                        is_datron,
-                                        cal_fn,
-                                        &self.sweep.range_token,
-                                    );
+                                self.sweep.source_digits = 6.5;
                             }
                         }
                     });

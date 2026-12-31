@@ -173,6 +173,9 @@ pub enum OperationMode {
     /// reference multimeter characterizes true source output (A-B-A, A-B, or Synchronous/Parallel),
     /// and DUT multimeter is measured with source error cancelled out and full REF+DUT audit trail.
     DisciplinedCalibration,
+    /// Fast functional verification of all steps, instruments, and connections (same workflow as
+    /// Basic Calibration with reduced integration, settling, and sample counts for rapid checkouts).
+    QuickCheck,
     /// Fluke 5700A/5720A/5730A external `10 V`, `10 kΩ`, `1 Ω` artifact adjustment (with pre-cal report readout).
     ArtifactAdjustment57xx,
     /// Full per-range adjustment of 5700A/5720A/5730A range constants (`CAL_RNG ... STORE`).
@@ -182,10 +185,11 @@ pub enum OperationMode {
 }
 
 impl OperationMode {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::BasicCalibration,
         Self::ExtendedCalibration,
         Self::DisciplinedCalibration,
+        Self::QuickCheck,
         Self::ArtifactAdjustment57xx,
         Self::FullRangeAdjustment57xx,
         Self::ArtifactAdjustment3458A,
@@ -193,9 +197,10 @@ impl OperationMode {
 
     pub const fn title(self) -> &'static str {
         match self {
-            Self::BasicCalibration => "Basic Calibration",
-            Self::ExtendedCalibration => "Extended Calibration",
-            Self::DisciplinedCalibration => "Disciplined Calibration",
+            Self::BasicCalibration => "Basic",
+            Self::ExtendedCalibration => "Advanced",
+            Self::DisciplinedCalibration => "Disciplined",
+            Self::QuickCheck => "Quick check",
             Self::ArtifactAdjustment57xx => "Artifact Adjustment for 57xx",
             Self::FullRangeAdjustment57xx => "Full range-adjustment for 57xx",
             Self::ArtifactAdjustment3458A => "Artifact adjustment for 3458A",
@@ -204,9 +209,10 @@ impl OperationMode {
 
     pub const fn badge(self) -> &'static str {
         match self {
-            Self::BasicCalibration => "VERIFY • 3458A STD",
-            Self::ExtendedCalibration => "VERIFY • 752A / 5790A / SHUNTS",
-            Self::DisciplinedCalibration => "TRANSFER • REF DMM -> DUT DMM",
+            Self::BasicCalibration => "BASIC",
+            Self::ExtendedCalibration => "ADVANCED",
+            Self::DisciplinedCalibration => "DISCIPLINED",
+            Self::QuickCheck => "QUICK CHECK",
             Self::ArtifactAdjustment57xx => "ADJUST 57XX • 10V / 10K / 1R",
             Self::FullRangeAdjustment57xx => "ADJUST 57XX • CAL_RNG",
             Self::ArtifactAdjustment3458A => "ADJUST 3458A • CAL 0 / 10V / 10K",
@@ -215,15 +221,14 @@ impl OperationMode {
 
     pub const fn summary(self) -> &'static str {
         match self {
-            Self::BasicCalibration => {
-                "Verifies 57xx output ranges directly against a characterized golden 3458A standard. Read-only (no EEPROM writes)."
-            }
+            Self::BasicCalibration => "direct verification with REF and DUT",
             Self::ExtendedCalibration => {
-                "Verifies 57xx using fixed standards & transfer setups (752A + 3458A / null-meter for DCV, 5790A for ACV, fixed resistors/shunts for DCI/ACI & 5725A)."
+                "advanced verification with manual standards for best uncertainty"
             }
             Self::DisciplinedCalibration => {
-                "Transfer calibration using a multifunction calibrator as source, a Reference DMM to characterize true source output (A-B-A, A-B, or Synchronous/Parallel), and a DUT DMM with source error cancelled and full REF+DUT audit trail."
+                "advanced verification with reference detector for improved uncertainty"
             }
+            Self::QuickCheck => "verify all steps for instruments and connections",
             Self::ArtifactAdjustment57xx => {
                 "Reads out CAL_RPT? CHECK & CAL_RPT? CAL to preserve history, sends CAL_TEMP from the configured THP sensor, transfers certified +10 V, -10 V, 10 kΩ, and 1 Ω artifacts (CAL_REF -> CAL_ADJ), and reviews shifts before CAL_STORE (does not execute CAL_ZERO)."
             }
