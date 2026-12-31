@@ -720,11 +720,27 @@ pub enum WriteGateMode {
     BridgeMeasurement,
 }
 
+impl std::fmt::Display for WriteGateMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReadOnly => write!(f, "Read-Only"),
+            Self::VerificationOutput { .. } => write!(f, "Verification"),
+            Self::ExtendedStandardOutput { .. } => write!(f, "Extended Verification"),
+            Self::CalibrationUnlocked { .. } => write!(f, "Calibration/Adjustment"),
+            Self::Meter3458AArtifactCalUnlocked => write!(f, "3458A Artifact Calibration"),
+            Self::MeterDatron1281CalUnlocked => write!(f, "1281 Calibration"),
+            Self::Meter3458ACalRamWriteUnlocked => write!(f, "3458A CalRAM Write"),
+            Self::InteractiveConsole { .. } => write!(f, "Interactive Console"),
+            Self::BridgeMeasurement => write!(f, "Bridge Measurement"),
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum TransportError {
     #[error("VISA runtime not available or failed to open: {0}")]
     VisaUnavailable(String),
-    #[error("command guard refused `{cmd}` in mode {mode:?}: {reason}")]
+    #[error("command guard refused `{cmd}` in {mode} mode: {reason}")]
     GateRefused {
         cmd: String,
         mode: WriteGateMode,

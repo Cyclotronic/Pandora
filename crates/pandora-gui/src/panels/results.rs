@@ -462,35 +462,82 @@ impl ResultsPanel {
                     pdf_request = Some(None);
                 }
                 if let Some(stage) = pdf_request {
-                    app.sync_config_from_forms();
-                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
-                    let pdf_path = app
-                        .config
-                        .output_dir
-                        .join(if stage == Some(CertificateStage::AsReturned) {
+                    use std::hash::{Hash, Hasher};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    format!("{stage:?}").hash(&mut hasher);
+                    app.completed_results.len().hash(&mut hasher);
+                    for r in &app.completed_results {
+                        r.index.hash(&mut hasher);
+                        r.nominal.to_bits().hash(&mut hasher);
+                        r.pre_stats.mean.to_bits().hash(&mut hasher);
+                        r.post_stats.as_ref().map(|s| s.mean.to_bits()).hash(&mut hasher);
+                        r.annotation.hash(&mut hasher);
+                    }
+                    let fp = hasher.finish();
+                    let is_dup = app
+                        .last_pdf_report_fingerprint
+                        .as_ref()
+                        .is_some_and(|(prev_fp, _)| *prev_fp == fp);
+                    if is_dup && app.duplicate_report_warn_fp != Some(fp) {
+                        let prev_name = app
+                            .last_pdf_report_fingerprint
+                            .as_ref()
+                            .map(|(_, n)| n.as_str())
+                            .unwrap_or("previous report");
+                        app.duplicate_report_warn_fp = Some(fp);
+                        app.last_export_banner = Some((
+                            false,
+                            format!(
+                                "Duplicate report detected: identical data was already exported as `{prev_name}`. Click Save PDF again to confirm creating another copy."
+                            ),
+                            Vec::new(),
+                        ));
+                    } else {
+                        app.duplicate_report_warn_fp = None;
+                        app.sync_config_from_forms();
+                        let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                        let fname = if stage == Some(CertificateStage::AsReturned) {
                             format!("cal5700_as_returned_{ts}.pdf")
                         } else {
                             format!("cal5700_as_found_{ts}.pdf")
+                        };
+                        app.last_pdf_report_fingerprint = Some((fp, fname.clone()));
+                        let pdf_path = app.config.output_dir.join(&fname);
+                        app.last_export_banner = Some((
+                            true,
+                            format!(
+                                "Generating PDF certificate in {}...",
+                                app.config.output_dir.display()
+                            ),
+                            Vec::new(),
+                        ));
+                        app.sync_ial_context_to_config();
+                        let cal_id = app.formatted_calibrator_id();
+                        let meter_id = app.formatted_meter_id(false);
+                        let _ = app.channels.cmd_tx.send(EngineCommand::GeneratePdfReport {
+                            results: app.completed_results.clone(),
+                            config: app.config.clone(),
+                            calibrator_id: cal_id,
+                            meter_id,
+                            output_path: pdf_path,
+                            stage,
                         });
-                    app.last_export_banner = Some((
-                        true,
-                        format!(
-                            "Generating PDF certificate in {}...",
-                            app.config.output_dir.display()
-                        ),
-                        Vec::new(),
-                    ));
-                    app.sync_ial_context_to_config();
-                    let cal_id = app.formatted_calibrator_id();
-                    let meter_id = app.formatted_meter_id(false);
-                    let _ = app.channels.cmd_tx.send(EngineCommand::GeneratePdfReport {
-                        results: app.completed_results.clone(),
-                        config: app.config.clone(),
-                        calibrator_id: cal_id,
-                        meter_id,
-                        output_path: pdf_path,
-                        stage,
-                    });
+                    }
+                }
+
+                let unit_toggle_lbl = if app.results_show_abs_units {
+                    "Error Units: µV / SI"
+                } else {
+                    "Error Units: ppm"
+                };
+                if ui
+                    .selectable_label(app.results_show_abs_units, unit_toggle_lbl)
+                    .on_hover_text(
+                        "Toggle the Error column between relative (ppm / %) and absolute SI units (µV, mV, µA, mΩ)",
+                    )
+                    .clicked()
+                {
+                    app.results_show_abs_units = !app.results_show_abs_units;
                 }
 
                 if ui
@@ -1194,7 +1241,13 @@ impl ResultsPanel {
                                         7 => {
                                             let resp = grid.column(&mut row, false, |ui| {
                                                 let err_str = measured_stats
-                                                    .map(|s| res.format_error_with_unit(s, false))
+                                                    .map(|s| {
+                                                        if app.results_show_abs_units {
+                                                            res.format_error_abs_unit(s, false)
+                                                        } else {
+                                                            res.format_error_with_unit(s, false)
+                                                        }
+                                                    })
                                                     .unwrap_or_else(|| "—".to_string());
                                                 ui.label(RichText::new(err_str).monospace());
                                             });

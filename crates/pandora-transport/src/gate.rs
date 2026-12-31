@@ -634,6 +634,8 @@ fn check_single_subcommand(
                 "VAL?",
                 "MEAS?",
                 "CAL_SPEC?",
+                "C?",
+                "C LAST_RDG",
                 "REF?",
                 "DELTA?",
                 "DFILT?",
@@ -671,6 +673,7 @@ fn check_single_subcommand(
                 "DDQ?",
                 "X?",
                 "RDG?",
+                "C?",
             ];
             let prefix_allowed = [
                 "EXPLAIN?",
@@ -682,6 +685,7 @@ fn check_single_subcommand(
                 "CAL_SHIFT?",
                 "CAL_SPEC? ",
                 "MREAD ",
+                "RMATH ",
             ];
             let ok = exact_allowed.contains(&uc.as_str())
                 || prefix_allowed.iter().any(|p| uc.starts_with(p))
@@ -764,6 +768,8 @@ fn check_single_subcommand(
                 "ACAL",
                 "DISP",
                 "MATH",
+                "RMATH",
+                "SUB_C",
                 "CSB",
                 "INPUT",
                 "SELFCORR",
@@ -858,6 +864,8 @@ fn check_single_subcommand(
                 "VAL?",
                 "MEAS?",
                 "CAL_SPEC?",
+                "C?",
+                "C LAST_RDG",
                 "REF?",
                 "DELTA?",
                 "DFILT?",
@@ -927,7 +935,7 @@ fn check_single_subcommand(
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
                     mode,
-                    reason: format!("`{base}` is blocked in VerificationOutput mode"),
+                    reason: format!("`{base}` is blocked in {mode} mode"),
                 });
             }
             if !allow_hv_above_42v
@@ -1005,6 +1013,8 @@ fn check_single_subcommand(
                 "ACAL",
                 "DISP",
                 "MATH",
+                "RMATH",
+                "SUB_C",
                 "CSB",
                 "INPUT",
                 "SELFCORR",
@@ -1099,6 +1109,8 @@ fn check_single_subcommand(
                 "VAL?",
                 "MEAS?",
                 "CAL_SPEC?",
+                "C?",
+                "C LAST_RDG",
                 "REF?",
                 "DELTA?",
                 "DFILT?",
@@ -1167,7 +1179,7 @@ fn check_single_subcommand(
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
                     mode,
-                    reason: format!("`{base}` is blocked in ExtendedStandardOutput mode"),
+                    reason: format!("`{base}` is blocked in {mode} mode"),
                 });
             }
             if !allow_hv_above_42v && commands_high_voltage(&uc, &raw_tokens) {
@@ -1360,6 +1372,8 @@ fn check_single_subcommand(
                 "ACAL",
                 "DISP",
                 "MATH",
+                "RMATH",
+                "SUB_C",
                 "CSB",
                 "INPUT",
                 "SELFCORR",
@@ -1439,6 +1453,8 @@ fn check_single_subcommand(
                 "VAL?",
                 "MEAS?",
                 "CAL_SPEC?",
+                "C?",
+                "C LAST_RDG",
                 "REF?",
                 "DELTA?",
                 "DFILT?",
@@ -1684,6 +1700,12 @@ fn is_safe_keithley_dmm_readonly(uc: &str) -> bool {
             | ":READ?"
             | ":SENS:DATA:LAT?"
             | ":SENS:DATA:FRES?"
+            | ":SENS:VOLT:DC:REF?"
+            | ":SENS:VOLT:AC:REF?"
+            | ":SENS:CURR:DC:REF?"
+            | ":SENS:CURR:AC:REF?"
+            | ":SENS:RES:REF?"
+            | ":SENS:FRES:REF?"
     )
 }
 
@@ -1725,7 +1747,9 @@ fn is_safe_keithley_dmm_config(uc: &str, base: &str) -> bool {
                 || rest.contains(":DET:FUNC")
                 || rest.contains(":DET:BAND")
                 || rest.contains(":PRE:STAT")
-                || rest.contains(":PRE:FILT"))
+                || rest.contains(":PRE:FILT")
+                || rest.contains(":REF:ACQ")
+                || rest.contains(":REF:STAT"))
         {
             return !uc.contains(":CAL:");
         }
@@ -4712,5 +4736,39 @@ mod tests {
                 "`{blocked}` must be blocked in BridgeMeasurement mode"
             );
         }
+    }
+
+    #[test]
+    fn zero_null_commands_allowed_and_refusal_omits_hv_debug_struct() {
+        let ver = WriteGateMode::VerificationOutput {
+            allow_hv_above_42v: true,
+        };
+        for cmd in [
+            "MATH OFF",
+            "MATH NULL",
+            "RMATH OFFSET",
+            "SUB_C OFF",
+            "SUB_C ON",
+            "C LAST_RDG",
+            "C?",
+            ":SENS:VOLT:DC:REF:ACQ",
+            ":SENS:VOLT:DC:REF:STAT ON",
+            ":SENS:VOLT:DC:REF:STAT OFF",
+            ":SENS:VOLT:DC:REF?",
+            ":SENS:FRES:REF:ACQ",
+            ":SENS:FRES:REF:STAT ON",
+            ":SENS:FRES:REF?",
+        ] {
+            assert!(
+                check_gate(cmd, ver).is_ok(),
+                "`{cmd}` must pass Verification mode"
+            );
+        }
+        // Non-HV refusal must render human-readable mode without leaking `allow_hv_above_42v`
+        let err = check_gate("CAL_STORE", ver).unwrap_err().to_string();
+        assert!(
+            !err.contains("allow_hv_above_42v") && err.contains("Verification mode"),
+            "unexpected refusal formatting: {err}"
+        );
     }
 }

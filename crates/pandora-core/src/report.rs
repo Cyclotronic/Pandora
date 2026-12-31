@@ -4463,20 +4463,16 @@ pub fn write_linearity_pdf_report(
         let fs = sweep.full_scale_value.abs().max(1e-9);
         let mut x_min = (sweep.start_pct_fs.min(sweep.stop_pct_fs) / 100.0) * fs;
         let mut x_max = (sweep.start_pct_fs.max(sweep.stop_pct_fs) / 100.0) * fs;
-        for r in records {
-            x_min = x_min.min(r.nominal);
-            x_max = x_max.max(r.nominal);
-        }
         if (x_max - x_min).abs() < 1e-12 {
             x_min -= 1.0;
             x_max += 1.0;
         }
-        let x_pad = (x_max - x_min) * 0.03;
-        let x_lo = x_min - x_pad;
-        let x_hi = x_max + x_pad;
+        // Keep x-axis strictly within user-defined sweep bounds (no overshoot padding).
+        let x_lo = x_min;
+        let x_hi = x_max;
 
-        let mut y_lo_data = -0.10_f64;
-        let mut y_hi_data = 0.10_f64;
+        let mut y_lo_data = -0.05_f64;
+        let mut y_hi_data = 0.05_f64;
         for r in records {
             let y = r.inl_residual_ppm_fs;
             let sig = r.stdev_ppm_fs.abs();
@@ -4489,7 +4485,9 @@ pub fn write_linearity_pdf_report(
                 y_hi_data = y_hi_data.max(ay + asig);
             }
         }
-        let y_half = y_lo_data.abs().max(y_hi_data.abs()).max(0.05) * 1.18;
+        let y_half = crate::RangePointResult::nice_standard_symmetric_bound(
+            y_lo_data.abs().max(y_hi_data.abs()),
+        );
         let y_lo = -y_half;
         let y_hi = y_half;
 

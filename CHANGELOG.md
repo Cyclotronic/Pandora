@@ -4,6 +4,32 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.21] - 2026-12-31
+
+### Added
+- **Fluke 5450A Adjustments Page & Selectable SPCAL Reference Measurement (`pandora-core`, `pandora-gui`)**:
+  - Relocated all Fluke 5450A adjustment workflows (*Volatile 2-Wire Enhancement*, *Non-Volatile SPCAL EAROM Adjustment*, and *PERSONALITY*) from **Calibration Parameters** to the **Adjustments** workspace whenever Fluke 5450A is selected as the calibrator.
+  - Added selectable SPCAL reference measurement methods (**Manual Entry**, **Reference DMM (3458A)**, or **DCC Bridge (MIL 6010B)** for supported `1 Ω .. 100 kΩ` cardinals) with an automated **Measure Actual via Selected Reference** action that outputs the selected cardinal, measures true resistance, parks the 5450A back to `OPEN;`, and populates the SPCAL Actual (Ω) input for review.
+- **Calibration Results Error Unit Toggle & Duplicate Report Detection (`pandora-core`, `pandora-gui`)**:
+  - Added an **Error Units: ppm / µV / SI** toggle in the **Calibration Results** toolbar so users can switch the Error column between relative (`ppm` / `%`) and absolute SI units (`nV`/`µV`/`mV`, `nA`/`µA`/`mA`, `mΩ`/`Ω`).
+  - Added duplicate-report detection on **Save PDF** that fingerprints the current stage and dataset and warns before exporting a duplicate certificate for unchanged data.
+
+### Changed
+- **Linearity Sweep Stratified Random Sampling, Standard Y-Axis Ticks & Strict X-Axis Bounds (`pandora-core`, `pandora-gui`)**:
+  - Replaced pure i.i.d. random draws in randomized linearity sweeps with stratified random sampling across `step_count` equal range strata followed by a Fisher-Yates shuffle, ensuring uniform coverage across the entire user-defined span even with modest step counts.
+  - Snapped auto-scaled linearity y-axis bounds in both the GUI plot and exported PDF report to standard symmetric metrology limits (`±0.05`, `±0.1`, `±0.2`, `±0.25`, `±0.5`, `±1.0`, `±2.0`, `±2.5`, `±5.0`, ...) instead of irregular bounds.
+  - Clamped linearity x-axis bounds strictly to the user-defined sweep span without overshoot padding.
+- **Human-Readable Command Guard Mode Messages (`pandora-transport`)**:
+  - Implemented `Display` for `WriteGateMode` so transport guard refusal messages report clean mode names (`Verification mode`, `Read-Only mode`, `Calibration/Adjustment mode`, etc.) and no longer print internal `allow_hv_above_42v` struct fields on non-HV refusals.
+
+### Fixed
+- **Zero NULL Execution Order & Multi-DMM Command Guard Support (`pandora-core`, `pandora-transport`)**:
+  - Fixed per-point **Enable Zero NULL** execution order across Fluke 57xx, Datron 4708/4808, and Disciplined Calibration loops so the calibrator is always programmed to the test point's output (`OUT ...; OPER;`) and settled/soaked *before* engaging DMM hardware Zero NULL (`MATH NULL` / `SUB_C` / `:SENS:*:REF:ACQ`), and recorded the readback `zero_null_offset` in emitted results.
+  - Allowed read-only HP 3458A `RMATH` register queries (such as `RMATH OFFSET` readback after `MATH NULL`), Datron 1281 subtraction null commands (`SUB_C ON/OFF`, `C LAST_RDG`, `C?`), and Keithley 2002 SCPI relative reference commands (`:SENS:<func>:REF:ACQ`, `:SENS:<func>:REF:STAT`, `:SENS:<func>:REF?`) in Verification and Extended Verification gate modes.
+- **2-Wire Voltage & HV DC Shielded Guard Wiring Diagrams (`pandora-gui`)**:
+  - Added the shielded `GUARD` lead to 2-wire voltage (`Rs1TwoWire`) and 2-wire High Voltage (`DmmHighVoltage2WireLeads`, `Rs2HighVoltage`) wiring diagrams.
+  - Fixed Datron HV diagram routing so DC High Voltage gates always display the reference DMM (HP 3458A) rather than Fluke 5790A.
+
 ## [0.8.20] - 2026-12-31
 
 ### Added

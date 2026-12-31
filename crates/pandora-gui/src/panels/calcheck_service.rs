@@ -4125,24 +4125,23 @@ impl LinearitySweepPanel {
                 }
             };
 
-            let mut x_min_nom = if self.plot_x_pct_fs {
+            // Strictly respect the user-defined sweep x-axis bounds (no 3% overshoot).
+            let x_lo_bound = if self.plot_x_pct_fs {
                 self.sweep.start_pct_fs.min(self.sweep.stop_pct_fs)
             } else {
                 (self.sweep.start_pct_fs.min(self.sweep.stop_pct_fs) / 100.0) * fs
             };
-            let mut x_max_nom = if self.plot_x_pct_fs {
+            let x_hi_bound = if self.plot_x_pct_fs {
                 self.sweep.start_pct_fs.max(self.sweep.stop_pct_fs)
             } else {
                 (self.sweep.start_pct_fs.max(self.sweep.stop_pct_fs) / 100.0) * fs
             };
-            for r in &sorted_pts {
-                let xv = x_of(r);
-                x_min_nom = x_min_nom.min(xv);
-                x_max_nom = x_max_nom.max(xv);
-            }
-            let x_span = (x_max_nom - x_min_nom).abs().max(1e-6);
-            let x_lo_bound = x_min_nom - x_span * 0.03;
-            let x_hi_bound = x_max_nom + x_span * 0.03;
+            let (x_lo_bound, x_hi_bound) = if (x_hi_bound - x_lo_bound).abs() < 1e-12 {
+                (x_lo_bound - 1.0, x_hi_bound + 1.0)
+            } else {
+                (x_lo_bound, x_hi_bound)
+            };
+            let x_span = (x_hi_bound - x_lo_bound).abs().max(1e-6);
 
             let raw_curve: Vec<[f64; 2]> = sorted_pts
                 .iter()
@@ -4186,12 +4185,14 @@ impl LinearitySweepPanel {
                 y_lo = -0.20;
                 y_hi = 0.20;
             }
-            // Exact [min_datapoint - 10%, max_datapoint + 10%] vertical bounds without jumping when ±1σ is unchecked
-            let y_pad = ((y_hi - y_lo).abs() * 0.10).max(0.015);
+            // Snap auto y-axis limits to standard symmetric metrology bounds (±0.5, ±1, ±2, ±2.5, ±5, ...)
             let (fit_y0, fit_y1) = if self.custom_y_bounds && self.y_max_ppm > self.y_min_ppm {
                 (self.y_min_ppm, self.y_max_ppm)
             } else {
-                (y_lo - y_pad, y_hi + y_pad)
+                let y_std = pandora_core::RangePointResult::nice_standard_symmetric_bound(
+                    y_lo.abs().max(y_hi.abs()),
+                );
+                (-y_std, y_std)
             };
 
             let lin_plot_nonce = self.reset_bounds_nonce

@@ -773,8 +773,15 @@ pub struct Cal5700App {
     pub fluke5450a_spcal_actual_input: String,
     pub fluke5450a_spcal_two_wire: bool,
     pub fluke5450a_spcal_armed: bool,
+    pub fluke5450a_spcal_ref: pandora_core::Fluke5450aSpcalReference,
     pub fluke5450a_personality_input: String,
     pub fluke5450a_last_action_msg: Option<(bool, String)>,
+    /// Toggle Calibration Results table Error column between `ppm` (false) and absolute SI units like `µV`/`µA`/`mΩ` (true).
+    pub results_show_abs_units: bool,
+    /// Fingerprint `(hash, filename)` of the last generated PDF certificate to detect duplicate unchanged exports.
+    pub last_pdf_report_fingerprint: Option<(u64, String)>,
+    /// Pending duplicate-report fingerprint awaiting explicit second click confirmation.
+    pub duplicate_report_warn_fp: Option<u64>,
     // MIL 6010B DCC Resistance Bridge state
     pub mil6010b_ep_form: EndpointFormState,
     pub mil6010b_state: pandora_instruments::Mil6010bLiveState,
@@ -1608,8 +1615,12 @@ impl Cal5700App {
             fluke5450a_spcal_actual_input: "10000.000".to_string(),
             fluke5450a_spcal_two_wire: false,
             fluke5450a_spcal_armed: false,
+            fluke5450a_spcal_ref: pandora_core::Fluke5450aSpcalReference::Hp3458ADmm,
             fluke5450a_personality_input: "5450A".to_string(),
             fluke5450a_last_action_msg: None,
+            results_show_abs_units: false,
+            last_pdf_report_fingerprint: None,
+            duplicate_report_warn_fp: None,
             mil6010b_ep_form: EndpointFormState::default_mil6010b(true),
             mil6010b_state: pandora_instruments::Mil6010bLiveState::default(),
             mil6010b_samples: Vec::new(),
@@ -8167,6 +8178,23 @@ impl Cal5700App {
                     self.push_log(
                         LogLevel::Error,
                         format!("Fluke 5450A 2-Wire Enhancement failed: {e}"),
+                    );
+                }
+            },
+            EngineEvent::Fluke5450aReferenceMeasured(res) => match res {
+                Ok((nom, meas, src)) => {
+                    self.fluke5450a_spcal_actual_input = format!("{meas:.8}");
+                    let msg = format!(
+                        "Measured {nom} Ω via {src}: {meas:.8} Ω (populated Actual field — review & arm to write SPCAL EAROM)"
+                    );
+                    self.fluke5450a_last_action_msg = Some((true, msg.clone()));
+                    self.push_log(LogLevel::Success, format!("Fluke 5450A: {msg}"));
+                }
+                Err(e) => {
+                    self.fluke5450a_last_action_msg = Some((false, e.clone()));
+                    self.push_log(
+                        LogLevel::Error,
+                        format!("Fluke 5450A SPCAL reference measurement failed: {e}"),
                     );
                 }
             },

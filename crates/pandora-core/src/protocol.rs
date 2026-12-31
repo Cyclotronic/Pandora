@@ -6040,6 +6040,66 @@ impl RangePointResult {
         }
     }
 
+    /// Formats test point deviation in absolute SI units (`µV`, `mV`, `µA`, `mΩ`, etc.) regardless
+    /// of whether the point is zero or non-zero (for the Results table `µV / ppm` toggle).
+    pub fn format_error_abs_unit(&self, stats: &SampleBurstStats, ascii_units: bool) -> String {
+        if self.is_zero_point() {
+            return self.format_error_with_unit(stats, ascii_units);
+        }
+        let delta = stats.mean - self.nominal;
+        let abs_d = delta.abs();
+        let base_u = match self.unit.trim().to_ascii_uppercase().as_str() {
+            "V" | "VOLT" | "VOLTS" => "V",
+            "A" | "AMP" | "AMPS" => "A",
+            "OHM" | "OHMS" | "Ω" => {
+                if ascii_units {
+                    "Ohm"
+                } else {
+                    "Ω"
+                }
+            }
+            _ => self.unit.trim(),
+        };
+        let mu = if ascii_units { "u" } else { "µ" };
+        let (scale, prefix, dec) = if abs_d < 1.0e-6 {
+            (1.0e-9, "n", 2)
+        } else if abs_d < 1.0e-3 {
+            (1.0e-6, mu, 2)
+        } else if abs_d < 1.0 {
+            (1.0e-3, "m", 3)
+        } else if abs_d < 1.0e3 {
+            (1.0, "", 4)
+        } else {
+            (1.0e3, "k", 4)
+        };
+        let v = delta / scale;
+        format!("{v:+.dec$} {prefix}{base_u}")
+    }
+
+    /// Rounds a positive peak amplitude up to a standard metrology axis bound (`1, 2, 2.5, 5 × 10^k`)
+    /// so linearity y-axes use clean standard limits (e.g. `±0.5`, `±1.0`, `±2.0`, `±2.5`, `±5.0`).
+    pub fn nice_standard_symmetric_bound(peak_abs: f64) -> f64 {
+        let target = (peak_abs.abs() * 1.12).max(0.05);
+        if !target.is_finite() {
+            return 1.0;
+        }
+        let exp = target.log10().floor();
+        let base = 10.0_f64.powf(exp);
+        let frac = target / base;
+        let nice_frac = if frac <= 1.0 {
+            1.0
+        } else if frac <= 2.0 {
+            2.0
+        } else if frac <= 2.5 {
+            2.5
+        } else if frac <= 5.0 {
+            5.0
+        } else {
+            10.0
+        };
+        nice_frac * base
+    }
+
     /// Formats DMM/standard measurement uncertainty ($k=2$) with explicit unit (`µV`/`mΩ`/`nA`, `%`, or `ppm`).
     pub fn format_dmm_unc_with_unit(&self, stats: &SampleBurstStats, ascii_units: bool) -> String {
         let Some(u_ppm) = self.measurement_uncert_ppm(stats) else {
@@ -7769,6 +7829,13 @@ pub enum EngineCommand {
         actual_ohms: f64,
         two_wire: bool,
     },
+    /// Measure a Fluke 5450A cardinal resistance via HP 3458A DMM or MIL 6010B DCC Bridge to populate SPCAL EAROM adjustment.
+    Fluke5450aMeasureReference {
+        config: Box<RunConfiguration>,
+        nominal_ohms: f64,
+        two_wire: bool,
+        reference: Fluke5450aSpcalReference,
+    },
     /// Program the 8-character power-up/status `PERSONALITY` string on a Fluke 5450A.
     Fluke5450aSetPersonality {
         config: Box<RunConfiguration>,
@@ -7778,6 +7845,33 @@ pub enum EngineCommand {
     ResolveNetworkRecovery {
         action: NetworkRecoveryAction,
     },
+}
+
+/// Reference measurement method for Fluke 5450A SPCAL EAROM adjustment routines.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum Fluke5450aSpcalReference {
+    /// Operator enters the certified resistance value manually.
+    Manual,
+    /// Measure the 5450A cardinal automatically using the configured primary reference DMM (e.g. HP 3458A).
+    #[default]
+    Hp3458ADmm,
+    /// Measure the 5450A cardinal automatically using the MIL 6010B DCC Resistance Bridge (1 Ω .. 100 kΩ).
+    DccBridge,
+}
+
+impl Fluke5450aSpcalReference {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "Manual Entry",
+            Self::Hp3458ADmm => "Reference DMM (3458A)",
+            Self::DccBridge => "DCC Bridge (MIL 6010B)",
+        }
+    }
+
+    /// Returns `true` when a Fluke 5450A nominal resistance point is within the MIL 6010B DCC Bridge range (`1 Ω .. 100 kΩ`).
+    pub fn dcc_bridge_supports_point(nominal_ohms: f64) -> bool {
+        (1.0..=100_000.0).contains(&nominal_ohms)
+    }
 }
 
 /// Operator action chosen in the global "Network connection lost" modal.
@@ -8022,6 +8116,8 @@ pub enum EngineEvent {
         Result<pandora_instruments::Fluke5450aTwoWireEnhancementResult, String>,
     ),
     Fluke5450aSpcalAdjustDone(Result<pandora_instruments::Fluke5450aSpcalStepResult, String>),
+    /// Measured actual resistance `(nominal_ohms, measured_ohms, ref_label)` from 3458A or DCC Bridge for 5450A SPCAL.
+    Fluke5450aReferenceMeasured(Result<(f64, f64, String), String>),
     /// Emitted globally when an OS network error interrupts an active hardware operation.
     /// The engine pauses and awaits [`NetworkRecoveryAction`] instead of aborting.
     NetworkConnectionLost {
@@ -11880,5 +11976,24 @@ mod tests {
         assert!(cfg
             .live_adjustment_block_reason(&[CalibrationPhase::Meter3458AArtifactCal])
             .is_none());
+    }
+
+    #[test]
+    fn linearity_standard_y_bound_and_5450a_dcc_range() {
+        assert_eq!(RangePointResult::nice_standard_symmetric_bound(0.02), 0.05);
+        assert_eq!(RangePointResult::nice_standard_symmetric_bound(1.75), 2.0);
+        assert_eq!(RangePointResult::nice_standard_symmetric_bound(1.94), 2.5);
+        assert_eq!(RangePointResult::nice_standard_symmetric_bound(4.1), 5.0);
+        assert!(Fluke5450aSpcalReference::dcc_bridge_supports_point(1.0));
+        assert!(Fluke5450aSpcalReference::dcc_bridge_supports_point(
+            10_000.0
+        ));
+        assert!(Fluke5450aSpcalReference::dcc_bridge_supports_point(
+            100_000.0
+        ));
+        assert!(!Fluke5450aSpcalReference::dcc_bridge_supports_point(0.0));
+        assert!(!Fluke5450aSpcalReference::dcc_bridge_supports_point(
+            1_000_000.0
+        ));
     }
 }

@@ -704,20 +704,22 @@ pub(crate) fn draw_wiring_diagram(
             WiringGroup::DmmHighVoltage2WireLeads => {
                 act_out_hi = true;
                 act_out_lo = true;
-                let (r_hi, r_lo, _, _, _, _) = draw_dmm_3458a_posts(
-                    &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                act_guard = true;
+                let (r_hi, r_lo, r_grd, _, _, _) = draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, false,
                     false,
                 );
                 draw_lead_channel(&painter, l_out_hi, r_hi, gap_c1, col_hi);
                 draw_lead_channel(&painter, l_out_lo, r_lo, gap_c1, col_lo);
+                draw_lead_channel(&painter, l_guard, r_grd, gap_c2, col_grd);
                 draw_dmm_3458a_posts(
-                    &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                    &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, false,
                     false,
                 );
                 painter.text(
                     Pos2::new(rect.center().x, rect.bottom() - 22.0),
                     Align2::CENTER_CENTER,
-                    "UNPLUG 4W SENSE! (≤ 200 Vpk)",
+                    "UNPLUG 4W SENSE! (<= 200 Vpk) • CONNECT SHIELDED GUARD",
                     caption_font.clone(),
                     Color32::from_rgb(248, 113, 113),
                 );
@@ -1418,7 +1420,11 @@ fn infer_datron_diagram_setup(
             DatronDiagramSetup::Rs2HighVoltage { use_5790a: true }
         }
         WiringGroup::DmmHighVoltage2WireLeads => DatronDiagramSetup::Rs2HighVoltage {
-            use_5790a: i_up.contains("5790A"),
+            use_5790a: i_up.contains("5790A")
+                && !t_up.contains("DCV")
+                && !t_up.contains("DC ")
+                && !i_up.contains("DCV")
+                && !i_up.contains("DC VOLTAGE"),
         },
         WiringGroup::DmmVoltageLeads => DatronDiagramSetup::Rs1TwoWire,
         WiringGroup::DmmResistance4WLeads => DatronDiagramSetup::Rs1Ohm4W,
@@ -1437,7 +1443,11 @@ fn infer_datron_diagram_setup(
                 || i_up.contains("RS2")
             {
                 DatronDiagramSetup::Rs2HighVoltage {
-                    use_5790a: i_up.contains("5790A"),
+                    use_5790a: i_up.contains("5790A")
+                        && !t_up.contains("DCV")
+                        && !t_up.contains("DC ")
+                        && !i_up.contains("DCV")
+                        && !i_up.contains("DC VOLTAGE"),
                 }
             } else if (t_up.contains("4-WIRE") || t_up.contains("4W"))
                 && (t_up.contains("RES") || t_up.contains("OHM") || i_up.contains("F4"))
@@ -1634,14 +1644,16 @@ pub(crate) fn draw_datron_wiring_diagram(
         DatronDiagramSetup::Rs1TwoWire => {
             act_hi = true;
             act_lo = true;
-            let (r_hi, r_lo, _, _, _, _) = draw_dmm_3458a_posts(
-                &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+            act_guard = true;
+            let (r_hi, r_lo, r_grd, _, _, _) = draw_dmm_3458a_posts(
+                &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, false,
                 false,
             );
             route_lower(d_hi, 34.0, ch2, r_hi, col_hi);
+            draw_lead_channel(&painter, d_guard, r_grd, ch3, col_grd);
             route_lower(d_lo, 46.0, ch4, r_lo, col_lo);
             draw_dmm_3458a_posts(
-                &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, false,
                 false,
             );
             painter.text(
@@ -1720,14 +1732,16 @@ pub(crate) fn draw_datron_wiring_diagram(
                     Color32::from_rgb(254, 202, 202),
                 );
             } else {
-                let (r_hi, r_lo, _, _, _, _) = draw_dmm_3458a_posts(
-                    &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                act_guard = true;
+                let (r_hi, r_lo, r_grd, _, _, _) = draw_dmm_3458a_posts(
+                    &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, false,
                     false,
                 );
                 route_lower(d_hi, 34.0, ch2, r_hi, col_hi);
+                draw_lead_channel(&painter, d_guard, r_grd, ch3, col_grd);
                 route_lower(d_lo, 46.0, ch4, r_lo, col_lo);
                 draw_dmm_3458a_posts(
-                    &painter, right_box, col_hi, col_lo, col_dim, col_dim, col_dim, col_dim, false,
+                    &painter, right_box, col_hi, col_lo, col_grd, col_dim, col_dim, col_dim, false,
                     false,
                 );
             }

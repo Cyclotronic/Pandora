@@ -4098,6 +4098,19 @@ impl EngineWorker {
             } => {
                 self.handle_fluke5450a_spcal_adjust(&config, nominal_ohms, actual_ohms, two_wire);
             }
+            EngineCommand::Fluke5450aMeasureReference {
+                config,
+                nominal_ohms,
+                two_wire,
+                reference,
+            } => {
+                self.handle_fluke5450a_measure_reference(
+                    &config,
+                    nominal_ohms,
+                    two_wire,
+                    reference,
+                );
+            }
             EngineCommand::Fluke5450aSetPersonality { config, text } => {
                 self.handle_fluke5450a_set_personality(&config, &text);
             }
@@ -8898,8 +8911,6 @@ impl EngineWorker {
                         continue;
                     }
                 };
-                let _point_zero_null_offset =
-                    self.apply_zero_null_action(dmm, row.zero_null_action, &point_label);
                 if let Some((std_label, std_val, std_uncert_ppm)) = self
                     .resolve_fixed_point_standard_for_row(
                         config,
@@ -8946,6 +8957,8 @@ impl EngineWorker {
                         .unwrap_or(config.discard_first_readings)
                         .min(eff_reads.saturating_sub(1));
                     let eff_nplc = row.nplc_override.unwrap_or(config.nplc);
+                    let _point_zero_null_offset =
+                        self.apply_zero_null_action(dmm, row.zero_null_action, &point_label);
                     let raw_readings = dmm
                         .read_burst_streaming_cancellable(
                             eff_reads,
@@ -9256,6 +9269,8 @@ impl EngineWorker {
                     .unwrap_or(config.ac_aperture_secs)
                     .clamp(5.0e-7, 1.0);
                 dmm_ref.set_ac_aperture_secs(eff_aper);
+                let point_zero_null_offset =
+                    self.apply_zero_null_action(dmm_ref, row.zero_null_action, &point_label);
                 let (readings, burst_env) = match self.acquire_streaming_burst_scaled(
                     fluke,
                     dmm_ref,
@@ -9422,7 +9437,7 @@ impl EngineWorker {
                     env_age_secs: None,
                     capture_context: None,
                     disciplined_audit: None,
-                    zero_null_offset: None,
+                    zero_null_offset: point_zero_null_offset,
                 });
             }
         }
@@ -12144,6 +12159,167 @@ impl EngineWorker {
         let _ = self.ev_tx.send(EngineEvent::Fluke5450aSpcalAdjustDone(res));
     }
 
+    fn handle_fluke5450a_measure_reference(
+        &mut self,
+        config: &RunConfiguration,
+        nominal_ohms: f64,
+        two_wire: bool,
+        reference: crate::Fluke5450aSpcalReference,
+    ) {
+        let tmo = config.io_timeout();
+        let is_sim = matches!(config.calibrator_endpoint, EndpointConfig::Simulated { .. });
+        let cal_tgt = config.calibrator_endpoint.format_bus_target("5450A", false);
+        let res: Result<(f64, f64, String), String> = (|| {
+            let mut cal_sess = self
+                .hub
+                .open_session_with_timeout(
+                    &cal_tgt,
+                    config.calibrator_endpoint.clone(),
+                    WriteGateMode::VerificationOutput {
+                        allow_hv_above_42v: false,
+                    },
+                    tmo,
+                )
+                .map_err(|e| format!("Fluke 5450A connect failed: {e}"))?;
+            let mut f5450 =
+                pandora_instruments::Fluke5450aDriver::new(&mut *cal_sess).with_timeout(tmo);
+            let _ = f5450.set_two_wire_comp(two_wire);
+            if nominal_ohms <= 0.0 {
+                f5450.select_short().map_err(|e| e.to_string())?;
+            } else {
+                f5450
+                    .select_resistance(nominal_ohms)
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Ok(st) = f5450.poll_live_state() {
+                let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                    Self::synthesize_fluke5450a_live_state(&st),
+                ));
+                let _ = self.ev_tx.send(EngineEvent::Fluke5450aState(st));
+            }
+            thread::sleep(Duration::from_millis(if is_sim { 50 } else { 1500 }));
+
+            let meas_out: Result<(f64, String), String> = match reference {
+                crate::Fluke5450aSpcalReference::DccBridge => {
+                    if !crate::Fluke5450aSpcalReference::dcc_bridge_supports_point(nominal_ohms) {
+                        Err(format!(
+                            "MIL 6010B DCC Bridge supports 1 Ω .. 100 kΩ (selected {nominal_ohms} Ω is out of range)"
+                        ))
+                    } else {
+                        let brg_ep = config.mil6010b_endpoint.clone().ok_or_else(|| {
+                            "MIL 6010B DCC Bridge endpoint is not configured".to_string()
+                        })?;
+                        let brg_tgt = brg_ep.format_bus_target("MIL 6010B", false);
+                        let brg_sess = self
+                            .hub
+                            .open_session_with_timeout(
+                                &brg_tgt,
+                                brg_ep,
+                                WriteGateMode::BridgeMeasurement,
+                                tmo.max(Duration::from_secs(15)),
+                            )
+                            .map_err(|e| format!("MIL 6010B connect failed: {e}"))?;
+                        let mut bridge = pandora_instruments::Mil6010bDriver::new(brg_sess)
+                            .with_io_timeout(tmo.max(Duration::from_secs(15)));
+                        let mut bcfg = config.mil6010b_config.clone();
+                        bcfg.rx_nominal_ohms = nominal_ohms;
+                        bcfg.meas_count = 5;
+                        let mut samples = Vec::with_capacity(5);
+                        let run_res: Result<(), String> = (|| {
+                            bridge.ensure_standby().map_err(|e| e.to_string())?;
+                            bridge.configure(&bcfg).map_err(|e| e.to_string())?;
+                            bridge
+                                .start_measurement(bcfg.stat_count)
+                                .map_err(|e| e.to_string())?;
+                            for _ in 0..5 {
+                                let s = bridge.read_next_sample().map_err(|e| e.to_string())?;
+                                samples.push(s.rx_ohms);
+                            }
+                            Ok(())
+                        })();
+                        let _ = bridge.standby();
+                        run_res?;
+                        let kept = if samples.len() > 1 {
+                            &samples[1..]
+                        } else {
+                            &samples[..]
+                        };
+                        let mean = kept.iter().sum::<f64>() / (kept.len().max(1) as f64);
+                        Ok((mean, "MIL 6010B DCC Bridge".to_string()))
+                    }
+                }
+                crate::Fluke5450aSpcalReference::Hp3458ADmm
+                | crate::Fluke5450aSpcalReference::Manual => {
+                    let is_3458 = config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A;
+                    let dmm_tgt = config
+                        .meter_endpoint
+                        .format_bus_target(config.primary_dmm.short_label(), is_3458);
+                    let dmm_sess = self
+                        .hub
+                        .open_session_with_timeout(
+                            &dmm_tgt,
+                            config.meter_endpoint.clone(),
+                            WriteGateMode::VerificationOutput {
+                                allow_hv_above_42v: false,
+                            },
+                            tmo,
+                        )
+                        .map_err(|e| {
+                            format!("{} connect failed: {e}", config.primary_dmm.short_label())
+                        })?;
+                    let mut dmm = PrimaryDmmSession::new(dmm_sess, config, tmo);
+                    dmm.initialize_for_metrology(config.nplc)
+                        .map_err(|e| e.to_string())?;
+                    let cfn = if two_wire {
+                        CalFunction::Resistance2W
+                    } else {
+                        CalFunction::Resistance4W
+                    };
+                    dmm.configure_measurement_with_freq(cfn, nominal_ohms.max(10.0), None)
+                        .map_err(|e| e.to_string())?;
+                    let nreads = config.readings_per_point.clamp(3, 10);
+                    let raw = dmm
+                        .read_burst_streaming_cancellable(
+                            nreads,
+                            config.nplc,
+                            || false,
+                            |_, _, _| std::ops::ControlFlow::Continue(()),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    dmm.release_to_free_run();
+                    let discard = config
+                        .discard_first_readings
+                        .min(raw.len().saturating_sub(1));
+                    let kept = &raw[discard..];
+                    let mean = kept.iter().sum::<f64>() / (kept.len().max(1) as f64);
+                    Ok((
+                        mean,
+                        format!(
+                            "{} ({})",
+                            config.primary_dmm.short_label(),
+                            if two_wire { "2W OHM" } else { "4W OHMF" }
+                        ),
+                    ))
+                }
+            };
+
+            let _ = f5450.select_open();
+            let (measured_ohms, src_label) = meas_out?;
+            Ok((nominal_ohms, measured_ohms, src_label))
+        })();
+
+        match &res {
+            Ok((nom, meas, src)) => self.log(
+                LogLevel::Success,
+                format!("Fluke 5450A SPCAL reference measured ({nom} Ω via {src}): {meas:.8} Ω"),
+            ),
+            Err(e) => self.emit_error("Fluke 5450A SPCAL Reference Measure", e.clone()),
+        }
+        let _ = self
+            .ev_tx
+            .send(EngineEvent::Fluke5450aReferenceMeasured(res));
+    }
+
     fn handle_fluke5450a_set_personality(&mut self, config: &RunConfiguration, text: &str) {
         if !matches!(config.calibrator_endpoint, EndpointConfig::Simulated { .. })
             && !crate::CalibratorFamily::Fluke5450A.oem_calibration_validated()
@@ -14420,8 +14596,10 @@ impl EngineWorker {
         }
 
         // Build sweep plan `(step_index, pct_fs, truncated_nominal)`
-        // In randomized mode (#24), draw genuinely uniform random values across [start_pct_fs, stop_pct_fs]
-        // and truncate to `sweep.source_digits` resolution!
+        // In randomized mode (#24), use stratified random sampling across `step_n` equal strata
+        // spanning `[start_pct_fs, stop_pct_fs]` followed by a Fisher-Yates shuffle so every
+        // region of the user-defined range is uniformly covered even with modest step counts,
+        // while keeping acquisition order randomized and strictly within user bounds.
         let step_n = sweep.step_count.clamp(2, 2001);
         let mut planned_steps: Vec<(usize, f64, f64)> = Vec::with_capacity(step_n);
         if sweep.randomized_order {
@@ -14432,19 +14610,29 @@ impl EngineWorker {
             let mut rng_state = nanos ^ 0xD1B5_4A32_D192_ED03;
             let lo_pct = sweep.start_pct_fs.min(sweep.stop_pct_fs);
             let hi_pct = sweep.start_pct_fs.max(sweep.stop_pct_fs);
+            let lo_nom = sweep.full_scale_value * (lo_pct / 100.0);
+            let hi_nom = sweep.full_scale_value * (hi_pct / 100.0);
+            let stratum_w = (hi_pct - lo_pct) / (step_n as f64);
             for idx in 0..step_n {
-                let mut chosen_pct = lo_pct;
+                let s_lo = lo_pct + (idx as f64) * stratum_w;
+                let s_hi = if idx + 1 == step_n {
+                    hi_pct
+                } else {
+                    s_lo + stratum_w
+                };
+                let mut chosen_pct = s_lo;
                 let mut chosen_nom = 0.0;
                 for _attempt in 0..16 {
                     let u01 = ((splitmix64_next(&mut rng_state) >> 11) as f64)
                         * (1.0 / ((1u64 << 53) as f64));
-                    let p = lo_pct + (hi_pct - lo_pct) * u01;
+                    let p = s_lo + (s_hi - s_lo) * u01;
                     let raw_nom = sweep.full_scale_value * (p / 100.0);
                     let trunc_nom = truncate_to_source_digits(
                         raw_nom,
                         sweep.full_scale_value,
                         sweep.source_digits,
-                    );
+                    )
+                    .clamp(lo_nom.min(hi_nom), lo_nom.max(hi_nom));
                     let min_ac_ok = !(func_up == "ACV" || func_up == "ACI") || trunc_nom > 0.0;
                     let min_5790_ok = !use_5790a
                         || a40b_r.map_or(trunc_nom.abs(), |rs| (trunc_nom * rs).abs())
@@ -14456,6 +14644,14 @@ impl EngineWorker {
                     }
                 }
                 planned_steps.push((idx, chosen_pct, chosen_nom));
+            }
+            // Fisher-Yates shuffle acquisition order while keeping stratified range coverage
+            for i in (1..planned_steps.len()).rev() {
+                let j = (splitmix64_next(&mut rng_state) as usize) % (i + 1);
+                planned_steps.swap(i, j);
+            }
+            for (order_idx, entry) in planned_steps.iter_mut().enumerate() {
+                entry.0 = order_idx;
             }
         } else {
             for step_idx in 0..step_n {
@@ -17324,12 +17520,12 @@ impl EngineWorker {
                     let lbl = format!("{} {}", pt.value, pt.unit);
                     let _ = ref_dmm.configure_measurement_with_freq(cfn, rng, freq_opt);
                     let _ = dut_dmm.configure_measurement_with_freq(cfn, rng, freq_opt);
-                    let ref_null =
-                        self.apply_zero_null_action(&mut ref_dmm, pt.zero_null_action, &lbl);
-                    let dut_null = self.apply_zero_null_action(dut_dmm, pt.zero_null_action, &lbl);
                     let prog_nom =
                         program_source(&mut fluke_src, &mut datron_sess, cfn, pt.value, pt.freq_hz)
                             .map_err(CampaignAbort::Error)?;
+                    let ref_null =
+                        self.apply_zero_null_action(&mut ref_dmm, pt.zero_null_action, &lbl);
+                    let dut_null = self.apply_zero_null_action(dut_dmm, pt.zero_null_action, &lbl);
                     let nreads = pt
                         .samples_override
                         .unwrap_or(config.readings_per_point)
@@ -17515,10 +17711,10 @@ impl EngineWorker {
                 let rng = pt.dmm_range_override.unwrap_or(pt.value.abs().max(0.1));
                 let lbl = format!("{} {}", pt.value, pt.unit);
                 let _ = ref_dmm.configure_measurement_with_freq(cfn, rng, freq_opt);
-                let _ = self.apply_zero_null_action(&mut ref_dmm, pt.zero_null_action, &lbl);
                 let prog_nom =
                     program_source(&mut fluke_src, &mut datron_sess, cfn, pt.value, pt.freq_hz)
                         .map_err(CampaignAbort::Error)?;
+                let _ = self.apply_zero_null_action(&mut ref_dmm, pt.zero_null_action, &lbl);
                 let nreads = pt
                     .samples_override
                     .unwrap_or(config.readings_per_point)
@@ -17589,9 +17785,9 @@ impl EngineWorker {
                 let lbl = format!("{} {}", pt.value, pt.unit);
                 let active_dut = separate_dut_dmm.as_mut().unwrap_or(&mut ref_dmm);
                 let _ = active_dut.configure_measurement_with_freq(cfn, rng, freq_opt);
-                let null_off = self.apply_zero_null_action(active_dut, pt.zero_null_action, &lbl);
                 let _ = program_source(&mut fluke_src, &mut datron_sess, cfn, pt.value, pt.freq_hz)
                     .map_err(CampaignAbort::Error)?;
+                let null_off = self.apply_zero_null_action(active_dut, pt.zero_null_action, &lbl);
                 let nreads = pt
                     .samples_override
                     .unwrap_or(config.readings_per_point)
@@ -19715,8 +19911,6 @@ impl EngineWorker {
                         continue;
                     }
                     dmm.emit_live_state(&self.ev_tx);
-                    let _datron_zero_null_offset =
-                        self.apply_zero_null_action(dmm, row_ovr.zero_null_action, &point_label);
                 }
 
                 let use_live_datron = matches!(
@@ -19868,6 +20062,7 @@ impl EngineWorker {
                 let mut rds = Vec::with_capacity(total_reads);
                 let mut meas_freq = pt.frequency_hz;
                 let ref_uncert_ppm: Option<f64>;
+                let mut datron_zero_null_offset: Option<f64> = None;
 
                 if use_live_5790a {
                     let mut live_5790_u: Option<f64> = None;
@@ -20013,6 +20208,8 @@ impl EngineWorker {
                         .unwrap_or(config.ac_aperture_secs)
                         .clamp(5.0e-7, 1.0);
                     dmm.set_ac_aperture_secs(eff_aper);
+                    datron_zero_null_offset =
+                        self.apply_zero_null_action(dmm, row_ovr.zero_null_action, &point_label);
                     let stop_ref = &self.emergency_stop;
                     let ev_tx_ref = &self.ev_tx;
                     let rd_res = dmm.read_burst_streaming_with_live_state(
@@ -20220,7 +20417,7 @@ impl EngineWorker {
                     env_age_secs: None,
                     capture_context: None,
                     disciplined_audit: None,
-                    zero_null_offset: None,
+                    zero_null_offset: datron_zero_null_offset,
                 });
                 measured_pts += 1;
                 completed_pts += 1;
