@@ -503,6 +503,8 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
             failed_attempts: Vec::new(),
             env_age_secs: None,
             capture_context: None,
+            disciplined_audit: None,
+            zero_null_offset: None,
         });
 
         let neg_stats = pandora_core::SampleBurstStats::compute_with_discard(
@@ -566,6 +568,8 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
             failed_attempts: Vec::new(),
             env_age_secs: None,
             capture_context: None,
+            disciplined_audit: None,
+            zero_null_offset: None,
         });
 
         let hf_stats = pandora_core::SampleBurstStats::compute_with_discard(
@@ -629,6 +633,8 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
             failed_attempts: Vec::new(),
             env_age_secs: None,
             capture_context: None,
+            disciplined_audit: None,
+            zero_null_offset: None,
         });
 
         let cert_pdf = out_dir.join(format!("{}_certificate.pdf", flavor.bin_name()));

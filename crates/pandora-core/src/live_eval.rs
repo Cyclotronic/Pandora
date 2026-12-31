@@ -1096,14 +1096,23 @@ pub fn recalculate_range_point(
         }
     }
 
-    // 3. Recompute TUR, % of Spec, and SpecGrade (skipping placeholder rows without measurements)
+    // 3. Recompute burst full_meas_uncert_ppm, TUR, % of Spec, and SpecGrade
+    //    (skipping grade updates on placeholder rows without measurements)
     if outcome.updated {
         if !new_spec_source.is_empty() {
             record.spec_source = new_spec_source.join(" | ");
         }
-        record.tur = record
-            .ref_uncert_ppm
-            .and_then(|u| compute_tur(record.spec_ppm, u));
+        record
+            .pre_stats
+            .recompute_full_meas_uncert_ppm(record.ref_uncert_ppm);
+        if let Some(ref mut post) = record.post_stats {
+            post.recompute_full_meas_uncert_ppm(record.ref_uncert_ppm);
+        }
+        record.tur = record.stage_tur(&record.pre_stats).or_else(|| {
+            record
+                .ref_uncert_ppm
+                .and_then(|u| compute_tur(record.spec_ppm, u))
+        });
         if record.skipped_reason.is_none() && record.spec_ppm > 0.0 && record.spec_ppm.is_finite() {
             let pct_pre = (record.pre_stats.mean_ppm.abs() / record.spec_ppm) * 100.0;
             record.pct_of_spec_pre = pct_pre;
@@ -1463,6 +1472,8 @@ mod tests {
             readback_at: None,
             failed_attempts: Vec::new(),
             capture_context: Some(ctx),
+            disciplined_audit: None,
+            zero_null_offset: None,
         }
     }
 

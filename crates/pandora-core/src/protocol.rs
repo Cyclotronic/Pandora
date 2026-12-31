@@ -796,6 +796,13 @@ pub struct EditableTestPoint {
     /// Optional per-point MIL 6010B DCC bridge settings override when `detector_override == Mil6010bDcc`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mil6010b_override: Option<pandora_instruments::Mil6010bConfig>,
+    /// Optional fixed-point standard footprint ID (e.g. `"FP_STD_742A_10K"`) used as the
+    /// reference source for this point instead of the active multifunction calibrator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_footprint_id: Option<String>,
+    /// Optional per-point hardware Zero NULL (`MATH NULL` / `REL` / `SUB_C`) action.
+    #[serde(default)]
+    pub zero_null_action: crate::ZeroNullAction,
 }
 
 impl EditableTestPoint {
@@ -845,6 +852,8 @@ impl EditableTestPoint {
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
             mil6010b_override: None,
+            source_footprint_id: None,
+            zero_null_action: Default::default(),
         }
     }
 }
@@ -1137,6 +1146,8 @@ pub fn default_editable_points_for_profile(
         parallel_triggers: Vec::new(),
         sense_mode: SenseModeChoice::Auto,
         mil6010b_override: None,
+        source_footprint_id: None,
+        zero_null_action: Default::default(),
     };
     match profile {
         VerificationPointProfile::Fluke5790AAcv => {
@@ -1189,6 +1200,8 @@ pub fn default_editable_points_for_profile(
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
                     mil6010b_override: None,
+                    source_footprint_id: None,
+                    zero_null_action: Default::default(),
                 });
             }
             out.extend(
@@ -1219,6 +1232,8 @@ pub fn default_editable_points_for_profile(
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
                     mil6010b_override: None,
+                    source_footprint_id: None,
+                    zero_null_action: Default::default(),
                 });
             }
             out.extend(
@@ -1249,6 +1264,8 @@ pub fn default_editable_points_for_profile(
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
                     mil6010b_override: None,
+                    source_footprint_id: None,
+                    zero_null_action: Default::default(),
                 });
             }
             for r in ACV_3_23 {
@@ -1274,6 +1291,8 @@ pub fn default_editable_points_for_profile(
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
                     mil6010b_override: None,
+                    source_footprint_id: None,
+                    zero_null_action: Default::default(),
                 });
             }
             let dci_zeroes = crate::manual_specs::zero_verify_points_for_function("DCI");
@@ -1307,6 +1326,8 @@ pub fn default_editable_points_for_profile(
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
                     mil6010b_override: None,
+                    source_footprint_id: None,
+                    zero_null_action: Default::default(),
                 });
             }
             for r in ACI_VERIFY {
@@ -1332,6 +1353,8 @@ pub fn default_editable_points_for_profile(
                     parallel_triggers: Vec::new(),
                     sense_mode: SenseModeChoice::Auto,
                     mil6010b_override: None,
+                    source_footprint_id: None,
+                    zero_null_action: Default::default(),
                 });
             }
             insert_required_protocol_gates(out)
@@ -3974,6 +3997,17 @@ pub struct RunConfiguration {
     pub keep_display_name: InstrumentKeepDisplayFlags,
     #[serde(default)]
     pub operation_mode: OperationMode,
+    /// Transfer methodology used when `operation_mode == OperationMode::DisciplinedCalibration`
+    /// (`Aba`, `Ab`, or `SynchronousParallel`).
+    #[serde(default)]
+    pub disciplined_transfer_mode: crate::DisciplinedTransferMode,
+    /// Under-test (DUT) multimeter model when `operation_mode == OperationMode::DisciplinedCalibration`.
+    #[serde(default)]
+    pub disciplined_dut_dmm: PrimaryReferenceDmm,
+    /// Optional separate transport endpoint for the DUT multimeter in Disciplined Calibration
+    /// (required for `SynchronousParallel`; in `Aba`/`Ab` mode, falls back to `meter_endpoint` if unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disciplined_dut_endpoint: Option<EndpointConfig>,
     #[serde(default = "default_io_timeout_secs")]
     pub io_timeout_secs: u64,
     #[serde(default)]
@@ -4440,6 +4474,9 @@ impl Default for RunConfiguration {
             user_tags: InstrumentUserTags::default(),
             keep_display_name: InstrumentKeepDisplayFlags::default(),
             operation_mode: OperationMode::BasicCalibration,
+            disciplined_transfer_mode: crate::DisciplinedTransferMode::Aba,
+            disciplined_dut_dmm: PrimaryReferenceDmm::Datron1281,
+            disciplined_dut_endpoint: None,
             io_timeout_secs: default_io_timeout_secs(),
             io_timeout_ms: None,
             serial_override: None,
@@ -4807,6 +4844,8 @@ pub fn import_editable_points_csv(path: &Path) -> Result<Vec<EditableTestPoint>,
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
             mil6010b_override: None,
+            source_footprint_id: None,
+            zero_null_action: Default::default(),
         });
     }
     Ok(pts)
@@ -5181,6 +5220,107 @@ pub struct RangePointResult {
     /// the live post-capture uncertainty recalculation engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_context: Option<crate::live_eval::CaptureHardwareContext>,
+    /// Complete audit trail for points captured in [`OperationMode::DisciplinedCalibration`],
+    /// preserving raw REF (and optional REF_POST) statistics, true source value, applied source
+    /// correction, and transfer stability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disciplined_audit: Option<DisciplinedTransferAudit>,
+    /// Stored hardware Zero NULL offset read back from the DMM when `ZeroNullAction::Enable`
+    /// was executed on or carried into this point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zero_null_offset: Option<f64>,
+}
+
+/// Auditable transfer record stored on [`RangePointResult`] when captured in
+/// [`OperationMode::DisciplinedCalibration`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DisciplinedTransferAudit {
+    pub transfer_mode: crate::DisciplinedTransferMode,
+    /// Reference DMM pre-pass (or synchronous) burst statistics measuring the transfer source.
+    pub ref_stats: SampleBurstStats,
+    /// Optional Reference DMM post-pass burst statistics for A-B-A drift bracketing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_post_stats: Option<SampleBurstStats>,
+    /// True source value determined by the Reference DMM (interpolated midpoint for A-B-A).
+    pub ref_true_value: f64,
+    /// Source error relative to nominal in ppm cancelled out of the DUT reading.
+    pub source_correction_ppm: f64,
+    /// Footprint ID or label of the Reference DMM used for source characterization.
+    #[serde(default)]
+    pub ref_footprint_id: String,
+    /// Measured A-B-A transfer drift `|REF_POST - REF_PRE|` in ppm (0 for single-pass / sync).
+    #[serde(default)]
+    pub transfer_stability_ppm: f64,
+}
+
+impl DisciplinedTransferAudit {
+    /// Computes a disciplined transfer result from raw Reference DMM burst(s) and DUT DMM raw
+    /// readings, returning `(corrected_dut_stats, combined_ref_uncert_ppm, audit)`.
+    ///
+    /// * `Aba`: `V_true = 0.5 * (REF_PRE.mean + REF_POST.mean)` and
+    ///   `u_stability = |REF_POST.mean - REF_PRE.mean| / (|V_true| * sqrt(12)) * 1e6` (k=1 -> *2 for k=2).
+    /// * `Ab` / `SynchronousParallel`: `V_true = REF.mean` and `u_stability = 0` (or caller's floor).
+    /// * Combined transfer uncertainty (k=2, ppm):
+    ///   `sqrt(u_ref_meter^2 + u_typeA_ref^2 + u_transfer_stability_k2^2)` (DUT Type A is folded in
+    ///   by `SampleBurstStats::compute_with_type_b_and_scale`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_transfer(
+        transfer_mode: crate::DisciplinedTransferMode,
+        nominal: f64,
+        ref_stats: SampleBurstStats,
+        ref_post_stats: Option<SampleBurstStats>,
+        dut_raw_readings: Vec<f64>,
+        discard_first: usize,
+        ref_meter_uncert_ppm: Option<f64>,
+        ref_footprint_id: impl Into<String>,
+    ) -> (SampleBurstStats, Option<f64>, Self) {
+        let (v_true, stability_ppm) = match &ref_post_stats {
+            Some(post) if transfer_mode == crate::DisciplinedTransferMode::Aba => {
+                let mid = 0.5 * (ref_stats.mean + post.mean);
+                let drift = if mid.abs() > 1e-15 {
+                    ((post.mean - ref_stats.mean).abs() / mid.abs()) * 1e6
+                } else {
+                    0.0
+                };
+                (mid, drift)
+            }
+            _ => (ref_stats.mean, 0.0),
+        };
+        let source_correction_ppm = if nominal.abs() > 1e-15 {
+            ((v_true - nominal) / nominal.abs()) * 1e6
+        } else {
+            0.0
+        };
+        // Expanded k=2 transfer uncertainty excluding DUT Type A (which compute_with_type_b adds):
+        // u_transfer_k2 = sqrt(u_ref_meter_k2^2 + u_typeA_ref_k2^2 + (2 * stability / sqrt(12))^2)
+        let u_ref_a_k2 = match &ref_post_stats {
+            Some(post) if transfer_mode == crate::DisciplinedTransferMode::Aba => {
+                0.5 * ref_stats.expanded_u_k2_ppm.hypot(post.expanded_u_k2_ppm)
+            }
+            _ => ref_stats.expanded_u_k2_ppm,
+        };
+        let u_stab_k2 = 2.0 * (stability_ppm / 12.0_f64.sqrt());
+        let combined_ref_uncert_ppm =
+            ref_meter_uncert_ppm.map(|u_ref_m| u_ref_m.hypot(u_ref_a_k2).hypot(u_stab_k2));
+
+        let dut_stats = SampleBurstStats::compute_with_discard_and_scale(
+            v_true,
+            None,
+            dut_raw_readings,
+            discard_first,
+            combined_ref_uncert_ppm,
+        );
+        let audit = Self {
+            transfer_mode,
+            ref_stats,
+            ref_post_stats,
+            ref_true_value: v_true,
+            source_correction_ppm,
+            ref_footprint_id: ref_footprint_id.into(),
+            transfer_stability_ppm: stability_ppm,
+        };
+        (dut_stats, combined_ref_uncert_ppm, audit)
+    }
 }
 
 /// One failed try of a point.
@@ -5544,37 +5684,20 @@ impl RangePointResult {
         }
     }
 
-    /// Conformance verdict evaluated per ILAC-G8:09/2019 §4.2 with guard band `w = U`.
+    /// Conformance verdict evaluated directly against the RSS-combined Total Uncertainty
+    /// (`sqrt(UUT_Spec^2 + DMM_Meas_Uncert^2)`, i.e. `|En| <= 1.0`):
+    /// `|err| <= total_uncertainty_ppm` -> `Pass`, otherwise `Fail`.
+    /// TUR is kept as informational telemetry without forcing low-TUR points to `INDET`.
     pub fn stage_verdict(&self, stats: &SampleBurstStats) -> crate::ConformanceVerdict {
         if self.is_skipped() {
             return crate::ConformanceVerdict::NotTested;
         }
         let err = stats.effective_mean_ppm().abs();
-        let spec = self.spec_ppm.abs();
-        if let Some(u) = self.measurement_uncert_ppm(stats) {
-            if u >= spec {
-                if err <= spec {
-                    crate::ConformanceVerdict::IndeterminateLowTur
-                } else if err <= spec + u {
-                    crate::ConformanceVerdict::ConditionalFail
-                } else {
-                    crate::ConformanceVerdict::Fail
-                }
-            } else if err <= spec - u {
-                crate::ConformanceVerdict::Pass
-            } else if err <= spec {
-                crate::ConformanceVerdict::ConditionalPass
-            } else if err <= spec + u {
-                crate::ConformanceVerdict::ConditionalFail
-            } else {
-                crate::ConformanceVerdict::Fail
-            }
+        let total_u = self.total_uncertainty_ppm(stats);
+        if err <= total_u {
+            crate::ConformanceVerdict::Pass
         } else {
-            if err <= spec {
-                crate::ConformanceVerdict::IndeterminateLowTur
-            } else {
-                crate::ConformanceVerdict::Fail
-            }
+            crate::ConformanceVerdict::Fail
         }
     }
 
@@ -8080,6 +8203,8 @@ pub fn default_editable_points_for_datron_profile(
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
                 mil6010b_override: None,
+                source_footprint_id: None,
+                zero_null_action: Default::default(),
             })
             .collect(),
     )
@@ -8133,6 +8258,8 @@ pub fn default_editable_points_for_ohm_dcc(is_datron: bool) -> Vec<EditableTestP
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::FourWire,
             mil6010b_override: None,
+            source_footprint_id: None,
+            zero_null_action: Default::default(),
         })
         .collect()
 }
@@ -8326,6 +8453,8 @@ pub fn default_editable_points_for_fluke5450a(
                 SenseModeChoice::FourWire
             },
             mil6010b_override: None,
+            source_footprint_id: None,
+            zero_null_action: Default::default(),
         };
         out.push(pt);
     }
@@ -8458,6 +8587,8 @@ pub fn datron_5790a_acv_points() -> Vec<EditableTestPoint> {
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
                 mil6010b_override: None,
+                source_footprint_id: None,
+                zero_null_action: Default::default(),
             });
         }
     }
@@ -8574,6 +8705,8 @@ pub fn fluke_5790a_alternate_acv_points(
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
                 mil6010b_override: None,
+                source_footprint_id: None,
+                zero_null_action: Default::default(),
             });
         }
     }
@@ -8806,6 +8939,8 @@ pub fn fluke_5790a_granular_acv_points(
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
                 mil6010b_override: None,
+                source_footprint_id: None,
+                zero_null_action: Default::default(),
             });
         }
     }
@@ -8878,6 +9013,8 @@ pub fn fluke_5790a_granular_aci_points(is_datron: bool) -> Vec<EditableTestPoint
                 parallel_triggers: Vec::new(),
                 sense_mode: SenseModeChoice::Auto,
                 mil6010b_override: None,
+                source_footprint_id: None,
+                zero_null_action: Default::default(),
             });
         }
     }
@@ -10488,6 +10625,8 @@ mod tests {
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
             mil6010b_override: None,
+            source_footprint_id: None,
+            zero_null_action: Default::default(),
         }];
 
         let path = std::env::temp_dir().join("cal5700_test_editable_points_v066.csv");
@@ -10591,6 +10730,8 @@ mod tests {
             failed_attempts: Vec::new(),
             env_age_secs: None,
             capture_context: None,
+            disciplined_audit: None,
+            zero_null_offset: None,
         };
         assert!(zero_pt.is_zero_point());
         assert_eq!(zero_pt.human_cal_range(false), "220 mV");
@@ -10692,6 +10833,8 @@ mod tests {
             parallel_triggers: Vec::new(),
             sense_mode: SenseModeChoice::Auto,
             mil6010b_override: None,
+            source_footprint_id: None,
+            zero_null_action: Default::default(),
         }];
         backfill_missing_custom_point_functions(
             &mut partial,
@@ -11081,6 +11224,8 @@ mod tests {
             failed_attempts: Vec::new(),
             env_age_secs: None,
             capture_context: None,
+            disciplined_audit: None,
+            zero_null_offset: None,
         }
     }
 
@@ -11293,26 +11438,28 @@ mod tests {
             }
         }
 
-        // ILAC-G8:09/2019 §4.2 with guard band w = U when U >= T:
-        // T < |err| <= T + U -> ConditionalFail; |err| > T + U -> Fail.
-        for (u, err_cf) in [
-            (10.0_f64, 14.142_1_f64),
-            (10.0, 19.999_98),
-            (15.0, 18.027_8),
-            (15.0, 24.999_98),
-        ] {
+        // Verdict is evaluated against RSS-combined Total Uncertainty (|En| <= 1.0),
+        // even when TUR <= 1:1 (u >= spec), without producing IndeterminateLowTur.
+        for u in [2.5_f64, 10.0, 15.0] {
+            let total_u = 10.0_f64.hypot(u);
             let mut st = pt.pre_stats.clone();
-            st.mean_ppm = err_cf;
-            st.trimmed_mean_ppm = err_cf;
             st.full_meas_uncert_ppm = Some(u);
+            st.mean_ppm = total_u - 0.01;
+            st.trimmed_mean_ppm = st.mean_ppm;
             assert_eq!(
                 pt.stage_verdict(&st),
-                crate::ConformanceVerdict::ConditionalFail,
-                "expected ConditionalFail for T=10, U={u}, err={err_cf}"
+                crate::ConformanceVerdict::Pass,
+                "expected Pass for T=10, U={u}, total_u={total_u}, err={}",
+                st.mean_ppm
             );
-            st.mean_ppm = 10.0 + u + 0.01;
+            st.mean_ppm = total_u + 0.01;
             st.trimmed_mean_ppm = st.mean_ppm;
-            assert_eq!(pt.stage_verdict(&st), crate::ConformanceVerdict::Fail);
+            assert_eq!(
+                pt.stage_verdict(&st),
+                crate::ConformanceVerdict::Fail,
+                "expected Fail for T=10, U={u}, total_u={total_u}, err={}",
+                st.mean_ppm
+            );
         }
     }
 
@@ -11488,6 +11635,8 @@ mod tests {
             failed_attempts: Vec::new(),
             env_age_secs: None,
             capture_context: None,
+            disciplined_audit: None,
+            zero_null_offset: None,
         };
         assert_eq!(r.clean_test_point(false), "0 Ω (10 Ω)");
         assert_eq!(r.clean_test_point(true), "0 Ohm (10 Ω)");

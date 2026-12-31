@@ -5018,6 +5018,8 @@ mod tests {
             failed_attempts: Vec::new(),
             env_age_secs: None,
             capture_context: None,
+            disciplined_audit: None,
+            zero_null_offset: None,
         }
     }
 
@@ -6118,6 +6120,7 @@ mod tests {
             pdf_report_sha256: None,
             cal_report_id: None,
             interconnect: None,
+            fixed_point_standard: None,
         });
         inv.upsert(InstrumentFootprint {
             footprint_id: FootprintId::new("FP_1281_A").unwrap(),
@@ -6132,6 +6135,7 @@ mod tests {
             pdf_report_sha256: None,
             cal_report_id: None,
             interconnect: None,
+            fixed_point_standard: None,
         });
         inv.upsert(InstrumentFootprint {
             footprint_id: FootprintId::new("FP_LEAD_01").unwrap(),
@@ -6152,6 +6156,7 @@ mod tests {
                 thermal_emf_uv: Some(0.15),
                 lead_resistance_ohm: Some(0.018),
             }),
+            fixed_point_standard: None,
         });
 
         let setup = BenchSetup {

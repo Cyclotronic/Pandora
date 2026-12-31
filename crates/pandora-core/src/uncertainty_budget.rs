@@ -1580,6 +1580,8 @@ mod tests {
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
             mil6010b_override: None,
+            source_footprint_id: None,
+            zero_null_action: Default::default(),
         }
     }
 

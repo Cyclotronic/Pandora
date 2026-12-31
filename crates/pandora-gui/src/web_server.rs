@@ -3314,6 +3314,8 @@ fn handle_http_connection(
                             parallel_triggers: Vec::new(),
                             sense_mode: pandora_core::SenseModeChoice::Auto,
                             mil6010b_override: None,
+                            source_footprint_id: None,
+                            zero_null_action: Default::default(),
                         });
                         if let Err(msg) = validate_editable_test_point(&mut pt) {
                             let body = serde_json::json!({ "error": msg }).to_string();
@@ -3637,7 +3639,9 @@ fn handle_http_connection(
                 g.mcp_config_dirty = true;
                 g.campaign_paused = false;
                 let phases = match eff_mode {
-                    OperationMode::BasicCalibration | OperationMode::ExtendedCalibration => {
+                    OperationMode::BasicCalibration
+                    | OperationMode::ExtendedCalibration
+                    | OperationMode::DisciplinedCalibration => {
                         vec![CalibrationPhase::PerformanceVerification]
                     }
                     OperationMode::ArtifactAdjustment57xx => {
@@ -6512,6 +6516,8 @@ mod tests {
                 failed_attempts: Vec::new(),
                 env_age_secs: None,
                 capture_context: None,
+                disciplined_audit: None,
+                zero_null_offset: None,
             });
             g.ac_flatness_records
                 .push(pandora_core::AcFlatnessPointRecord {
@@ -7445,6 +7451,8 @@ mod tests {
                 failed_attempts: Vec::new(),
                 env_age_secs: None,
                 capture_context: None,
+                disciplined_audit: None,
+                zero_null_offset: None,
             });
         }
 
@@ -7890,6 +7898,8 @@ mod tests {
                 failed_attempts: Vec::new(),
                 env_age_secs: None,
                 capture_context: None,
+                disciplined_audit: None,
+                zero_null_offset: None,
             });
             g.apply_engine_event(&EngineEvent::Bus(BusEvent {
                 seq: 42,

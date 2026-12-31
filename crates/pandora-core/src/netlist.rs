@@ -131,6 +131,20 @@ pub struct NetlistNodeLayout {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// Clockwise port rotation in degrees (`0`, `90`, `180`, or `270`).
+    #[serde(default)]
+    pub port_rotation_deg: u16,
+}
+
+/// Normalizes legacy terminal ID aliases (e.g. `INPUT_HI` -> `HI`, `INPUT_LO` -> `LO`,
+/// `AUX` -> `AUX_I`) to canonical IAL terminal IDs so blocks never show duplicate pins.
+pub fn canonicalize_terminal_id(raw: &str) -> String {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "INPUT_HI" | "OUTPUT_HI" => "HI".to_string(),
+        "INPUT_LO" | "OUTPUT_LO" => "LO".to_string(),
+        "AUX" => "AUX_I".to_string(),
+        _ => raw.trim().to_string(),
+    }
 }
 
 /// Single point-to-point electrical connection between two instrument terminals.
@@ -227,24 +241,17 @@ impl ConnectionNetlist {
     }
 }
 
-/// Computes a clean grid layout for all active non-interconnect instruments in `bench`.
+/// Computes a clean grid layout for all active instruments (including default Interconnects
+/// placed in the middle column between Source and Multimeter) in `bench`.
 ///
 /// Places DUT/Source/Calibrator blocks in the left column, Measurement References in the right
-/// column, and Standards/Auxiliaries in middle/lower slots so 1-instrument through 8+ instrument
-/// setups remain legible without overlapping blocks.
+/// column, and Standards/Auxiliaries/Interconnects in middle/lower slots so 1-instrument through
+/// 8+ instrument setups remain legible without overlapping blocks.
 pub fn default_layout_for_bench(
     bench: &BenchSetup,
     inventory: &FootprintInventory,
 ) -> Vec<NetlistNodeLayout> {
-    let active: Vec<_> = bench
-        .active_instances()
-        .into_iter()
-        .filter(|inst| {
-            inventory
-                .get(&inst.footprint_id)
-                .map_or(true, |f| f.family != InstrumentFamily::Interconnect)
-        })
-        .collect();
+    let active: Vec<_> = bench.active_instances();
 
     if active.len() == 1 {
         return vec![NetlistNodeLayout {
@@ -253,6 +260,7 @@ pub fn default_layout_for_bench(
             y: 120.0,
             width: 260.0,
             height: 112.0,
+            port_rotation_deg: 0,
         }];
     }
 
@@ -261,6 +269,13 @@ pub fn default_layout_for_bench(
     let mut right_col = Vec::new();
 
     for inst in active {
+        let is_interface = inventory
+            .get(&inst.footprint_id)
+            .is_some_and(|f| f.family == InstrumentFamily::Interface);
+        if is_interface {
+            mid_col.push(inst.footprint_id.clone());
+            continue;
+        }
         match inst.instrument_type {
             InstrumentType::Dut => left_col.push(inst.footprint_id.clone()),
             InstrumentType::MeasurementReference => right_col.push(inst.footprint_id.clone()),
@@ -283,6 +298,7 @@ pub fn default_layout_for_bench(
             y: 70.0 + (row as f64) * 165.0,
             width: 240.0,
             height: 112.0,
+            port_rotation_deg: 0,
         });
     }
     for (row, fp) in mid_col.into_iter().enumerate() {
@@ -292,6 +308,7 @@ pub fn default_layout_for_bench(
             y: 70.0 + (row as f64) * 165.0,
             width: 230.0,
             height: 104.0,
+            port_rotation_deg: 0,
         });
     }
     for (row, fp) in right_col.into_iter().enumerate() {
@@ -301,6 +318,7 @@ pub fn default_layout_for_bench(
             y: 70.0 + (row as f64) * 165.0,
             width: 240.0,
             height: 112.0,
+            port_rotation_deg: 0,
         });
     }
     nodes
@@ -481,6 +499,45 @@ pub fn synthesize_netlist_for_wiring_group(
                         to_term: &str,
                         role: SignalRole,
                         label: Option<&str>| {
+        let ic_pair = match to_term {
+            "HI" => Some(("A_HI", "B_HI")),
+            "LO" => Some(("A_LO", "B_LO")),
+            "SENSE_HI" => Some(("A_SENSE_HI", "B_SENSE_HI")),
+            "SENSE_LO" => Some(("A_SENSE_LO", "B_SENSE_LO")),
+            _ => None,
+        };
+        if let (Some(ic_fp), Some((a_term, b_term))) = (&default_interconnect, ic_pair) {
+            if from_fp != ic_fp && to_fp != ic_fp {
+                if let (Ok(f1), Ok(t1), Ok(f2), Ok(t2)) = (
+                    TerminalRef::new(from_fp.clone(), from_term),
+                    TerminalRef::new(ic_fp.clone(), a_term),
+                    TerminalRef::new(ic_fp.clone(), b_term),
+                    TerminalRef::new(to_fp.clone(), to_term),
+                ) {
+                    edges.push(NetlistEdge {
+                        id: format!("W{next_edge}"),
+                        from: f1,
+                        to: t1,
+                        via_interconnect: Some(ic_fp.clone()),
+                        signal_role: role.clone(),
+                        label: label.map(str::to_string),
+                        waypoints: Vec::new(),
+                    });
+                    next_edge += 1;
+                    edges.push(NetlistEdge {
+                        id: format!("W{next_edge}"),
+                        from: f2,
+                        to: t2,
+                        via_interconnect: Some(ic_fp.clone()),
+                        signal_role: role,
+                        label: label.map(str::to_string),
+                        waypoints: Vec::new(),
+                    });
+                    next_edge += 1;
+                    return;
+                }
+            }
+        }
         if let (Ok(from), Ok(to)) = (
             TerminalRef::new(from_fp.clone(), from_term),
             TerminalRef::new(to_fp.clone(), to_term),
@@ -505,12 +562,12 @@ pub fn synthesize_netlist_for_wiring_group(
         ),
         WiringGroup::DmmVoltageLeads => {
             if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
-                add_edge(src, "HI", dst, "INPUT_HI", SignalRole::ForceHi, None);
-                add_edge(src, "LO", dst, "INPUT_LO", SignalRole::ForceLo, None);
+                add_edge(src, "HI", dst, "HI", SignalRole::ForceHi, None);
+                add_edge(src, "LO", dst, "LO", SignalRole::ForceLo, None);
             }
             (
                 "2-Wire Voltage Leads (<= 200 V)".to_string(),
-                "Source HI/LO connected directly to Reference INPUT HI/LO.".to_string(),
+                "Source HI/LO connected to Reference HI/LO.".to_string(),
             )
         }
         WiringGroup::DmmHighVoltage2WireLeads => {
@@ -519,7 +576,7 @@ pub fn synthesize_netlist_for_wiring_group(
                     src,
                     "HI",
                     dst,
-                    "INPUT_HI",
+                    "HI",
                     SignalRole::ForceHi,
                     Some("1000V HV HI"),
                 );
@@ -527,7 +584,7 @@ pub fn synthesize_netlist_for_wiring_group(
                     src,
                     "LO",
                     dst,
-                    "INPUT_LO",
+                    "LO",
                     SignalRole::ForceLo,
                     Some("1000V HV LO"),
                 );
@@ -539,8 +596,8 @@ pub fn synthesize_netlist_for_wiring_group(
         }
         WiringGroup::DmmResistance4WLeads => {
             if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
-                add_edge(src, "HI", dst, "INPUT_HI", SignalRole::ForceHi, None);
-                add_edge(src, "LO", dst, "INPUT_LO", SignalRole::ForceLo, None);
+                add_edge(src, "HI", dst, "HI", SignalRole::ForceHi, None);
+                add_edge(src, "LO", dst, "LO", SignalRole::ForceLo, None);
                 add_edge(src, "SENSE_HI", dst, "SENSE_HI", SignalRole::SenseHi, None);
                 add_edge(src, "SENSE_LO", dst, "SENSE_LO", SignalRole::SenseLo, None);
             }
@@ -551,8 +608,8 @@ pub fn synthesize_netlist_for_wiring_group(
         }
         WiringGroup::DmmHighResistance2WGuarded => {
             if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
-                add_edge(src, "HI", dst, "INPUT_HI", SignalRole::ForceHi, None);
-                add_edge(src, "LO", dst, "INPUT_LO", SignalRole::ForceLo, None);
+                add_edge(src, "HI", dst, "HI", SignalRole::ForceHi, None);
+                add_edge(src, "LO", dst, "LO", SignalRole::ForceLo, None);
                 add_edge(src, "GUARD", dst, "GUARD", SignalRole::Guard, Some("Guard Shield"));
             }
             (
@@ -564,11 +621,11 @@ pub fn synthesize_netlist_for_wiring_group(
             if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
                 if let Some(shunt_r) = external_shunt_ohms {
                     let lbl = format!("Via {shunt_r} Ohm Shunt");
-                    add_edge(src, "AUX_I", dst, "INPUT_HI", SignalRole::CurrentHi, Some(&lbl));
-                    add_edge(src, "LO", dst, "INPUT_LO", SignalRole::CurrentLo, Some("Shunt Sense LO"));
+                    add_edge(src, "AUX_I", dst, "HI", SignalRole::CurrentHi, Some(&lbl));
+                    add_edge(src, "LO", dst, "LO", SignalRole::CurrentLo, Some("Shunt Sense LO"));
                 } else {
                     add_edge(src, "AUX_I", dst, "AMPS_I", SignalRole::CurrentHi, None);
-                    add_edge(src, "LO", dst, "INPUT_LO", SignalRole::CurrentLo, None);
+                    add_edge(src, "LO", dst, "LO", SignalRole::CurrentLo, None);
                 }
             }
             let title = match external_shunt_ohms {
@@ -582,8 +639,8 @@ pub fn synthesize_netlist_for_wiring_group(
         }
         WiringGroup::DmmPentahose5Wire => {
             if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
-                add_edge(src, "HI", dst, "INPUT_HI", SignalRole::ForceHi, None);
-                add_edge(src, "LO", dst, "INPUT_LO", SignalRole::ForceLo, None);
+                add_edge(src, "HI", dst, "HI", SignalRole::ForceHi, None);
+                add_edge(src, "LO", dst, "LO", SignalRole::ForceLo, None);
                 add_edge(src, "SENSE_HI", dst, "SENSE_HI", SignalRole::SenseHi, None);
                 add_edge(src, "SENSE_LO", dst, "SENSE_LO", SignalRole::SenseLo, None);
                 add_edge(src, "AUX_I", dst, "AMPS_I", SignalRole::CurrentHi, None);
@@ -595,8 +652,8 @@ pub fn synthesize_netlist_for_wiring_group(
         }
         WiringGroup::DmmHexahose6Wire => {
             if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
-                add_edge(src, "HI", dst, "INPUT_HI", SignalRole::ForceHi, None);
-                add_edge(src, "LO", dst, "INPUT_LO", SignalRole::ForceLo, None);
+                add_edge(src, "HI", dst, "HI", SignalRole::ForceHi, None);
+                add_edge(src, "LO", dst, "LO", SignalRole::ForceLo, None);
                 add_edge(src, "SENSE_HI", dst, "SENSE_HI", SignalRole::SenseHi, None);
                 add_edge(src, "SENSE_LO", dst, "SENSE_LO", SignalRole::SenseLo, None);
                 add_edge(src, "AUX_I", dst, "AMPS_I", SignalRole::CurrentHi, None);
@@ -859,15 +916,12 @@ pub fn export_drawio_xml(
     let _ = writeln!(out, "        <mxCell id=\"0\" />");
     let _ = writeln!(out, "        <mxCell id=\"1\" parent=\"0\" />");
 
-    // Emit one draw.io <object> block per active non-interconnect instrument instance.
+    // Emit one draw.io <object> block per active instrument, interconnect, or interface instance.
     let mut cell_id_by_fp: BTreeMap<FootprintId, String> = BTreeMap::new();
     let mut next_id = 2usize;
 
     for (idx, inst) in bench.active_instances().iter().enumerate() {
         let fp = inventory.get(&inst.footprint_id);
-        if fp.is_some_and(|f| f.family == InstrumentFamily::Interconnect) {
-            continue;
-        }
         let cell_id = format!("inst_{next_id}");
         next_id += 1;
         cell_id_by_fp.insert(inst.footprint_id.clone(), cell_id.clone());
@@ -893,17 +947,17 @@ pub fn export_drawio_xml(
             )
         };
 
-        let (x, y, w, h) = if let Some(lay) = layout_map.get(&inst.footprint_id) {
-            (lay.x, lay.y, lay.width, lay.height)
+        let (x, y, w, h, rot) = if let Some(lay) = layout_map.get(&inst.footprint_id) {
+            (lay.x, lay.y, lay.width, lay.height, lay.port_rotation_deg)
         } else {
             let col = (idx % 3) as f64;
             let row = (idx / 3) as f64;
-            (80.0 + col * 320.0, 80.0 + row * 180.0, 220.0, 96.0)
+            (80.0 + col * 320.0, 80.0 + row * 180.0, 220.0, 96.0, 0)
         };
 
         let _ = writeln!(
             out,
-            "        <object id=\"{cell_id}\" label=\"{}\" pandora_kind=\"instrument\" pandora_footprint_id=\"{}\" pandora_driver_id=\"{}\" pandora_type=\"{}\" pandora_family=\"{}\">",
+            "        <object id=\"{cell_id}\" label=\"{}\" pandora_kind=\"instrument\" pandora_footprint_id=\"{}\" pandora_driver_id=\"{}\" pandora_type=\"{}\" pandora_family=\"{}\" pandora_port_rotation=\"{rot}\">",
             xml_escape(&label),
             xml_escape(inst.footprint_id.as_str()),
             xml_escape(driver_id),
@@ -1129,12 +1183,18 @@ pub fn import_drawio_xml(xml: &str) -> Result<ImportedDrawioDiagram, String> {
                     .get("height")
                     .and_then(|v| v.parse::<f64>().ok())
                     .unwrap_or(96.0);
+                let port_rotation_deg = obj_attrs
+                    .get("pandora_port_rotation")
+                    .and_then(|v| v.parse::<u16>().ok())
+                    .map(|deg| (deg / 90 * 90) % 360)
+                    .unwrap_or(0);
                 let layout = NetlistNodeLayout {
                     footprint_id: fp_id.clone(),
                     x,
                     y,
                     width,
                     height,
+                    port_rotation_deg,
                 };
                 let instrument_type = obj_attrs
                     .get("pandora_type")
@@ -1193,16 +1253,20 @@ pub fn import_drawio_xml(xml: &str) -> Result<ImportedDrawioDiagram, String> {
             continue;
         };
 
-        let from_term = obj_attrs
-            .get("pandora_from_terminal")
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .unwrap_or_else(|| "HI".to_string());
-        let to_term = obj_attrs
-            .get("pandora_to_terminal")
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .unwrap_or_else(|| "HI".to_string());
+        let from_term = canonicalize_terminal_id(
+            obj_attrs
+                .get("pandora_from_terminal")
+                .filter(|s| !s.is_empty())
+                .map(String::as_str)
+                .unwrap_or("HI"),
+        );
+        let to_term = canonicalize_terminal_id(
+            obj_attrs
+                .get("pandora_to_terminal")
+                .filter(|s| !s.is_empty())
+                .map(String::as_str)
+                .unwrap_or("HI"),
+        );
         let via_interconnect = obj_attrs
             .get("pandora_via_interconnect")
             .filter(|s| !s.is_empty())
@@ -1265,6 +1329,7 @@ mod tests {
             pdf_report_sha256: None,
             cal_report_id: None,
             interconnect: None,
+            fixed_point_standard: None,
         });
         inv.upsert(InstrumentFootprint {
             footprint_id: fp_dmm.clone(),
@@ -1279,6 +1344,7 @@ mod tests {
             pdf_report_sha256: None,
             cal_report_id: None,
             interconnect: None,
+            fixed_point_standard: None,
         });
         inv.upsert(InstrumentFootprint {
             footprint_id: fp_lead.clone(),
@@ -1293,6 +1359,7 @@ mod tests {
             pdf_report_sha256: None,
             cal_report_id: None,
             interconnect: None,
+            fixed_point_standard: None,
         });
 
         let bench = BenchSetup {
@@ -1336,6 +1403,7 @@ mod tests {
                     y: 120.0,
                     width: 220.0,
                     height: 96.0,
+                    port_rotation_deg: 0,
                 },
                 NetlistNodeLayout {
                     footprint_id: fp_dmm.clone(),
@@ -1343,6 +1411,7 @@ mod tests {
                     y: 120.0,
                     width: 220.0,
                     height: 96.0,
+                    port_rotation_deg: 0,
                 },
             ],
             edges: vec![
@@ -1404,7 +1473,7 @@ mod tests {
         let edited_xml = xml.replace("x=\"520.0\"", "x=\"640.0\"");
         let imported = import_drawio_xml(&edited_xml).expect("import draw.io XML");
         assert!(imported.warnings.is_empty());
-        assert_eq!(imported.nodes.len(), 2);
+        assert_eq!(imported.nodes.len(), 3);
         assert_eq!(imported.netlist.edges.len(), 2);
         assert_eq!(imported.netlist.nodes[1].x, 640.0);
         assert_eq!(
@@ -1434,6 +1503,7 @@ mod tests {
             pdf_report_sha256: None,
             cal_report_id: None,
             interconnect: None,
+            fixed_point_standard: None,
         });
         let bench = BenchSetup {
             name: "Standalone Self-Test".into(),
@@ -1469,7 +1539,7 @@ mod tests {
             &inv,
             crate::CableHarnessMode::IndividualLeads,
         );
-        assert_eq!(net_2w.edges.len(), 2);
+        assert_eq!(net_2w.edges.len(), 4);
         let xml = export_drawio_xml(&net_2w, &bench, &inv);
         assert!(!xml.contains("3458A"));
         assert!(!xml.contains("5720A"));
@@ -1480,10 +1550,10 @@ mod tests {
             &inv,
             crate::CableHarnessMode::Pentahose5Wire,
         );
-        assert_eq!(net_5w.edges.len(), 5);
+        assert_eq!(net_5w.edges.len(), 9);
         let diff = net_2w.diff(&net_5w);
         assert!(diff.requires_operator_gate());
-        assert_eq!(diff.edges_to_connect.len(), 3);
+        assert_eq!(diff.edges_to_connect.len(), 5);
         assert!(diff.edges_to_disconnect.is_empty());
 
         let net_6w = synthesize_netlist_for_wiring_group(
@@ -1492,7 +1562,7 @@ mod tests {
             &inv,
             crate::CableHarnessMode::Hexahose6WireGuard,
         );
-        assert_eq!(net_6w.edges.len(), 6);
+        assert_eq!(net_6w.edges.len(), 10);
     }
 
     #[test]

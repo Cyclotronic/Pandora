@@ -1600,6 +1600,8 @@ mod tests {
                     parallel_triggers: vec!["3458A".to_string()],
                     sense_mode: crate::protocol::SenseModeChoice::Auto,
                     mil6010b_override: None,
+                    source_footprint_id: None,
+                    zero_null_action: Default::default(),
                 },
                 EditableTestPoint::new_gate("Orphaned gate for disabled OHM"),
                 EditableTestPoint {
@@ -1624,6 +1626,8 @@ mod tests {
                     parallel_triggers: Vec::new(),
                     sense_mode: crate::protocol::SenseModeChoice::Auto,
                     mil6010b_override: None,
+                    source_footprint_id: None,
+                    zero_null_action: Default::default(),
                 },
             ],
             ..Default::default()

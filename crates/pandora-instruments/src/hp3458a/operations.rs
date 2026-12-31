@@ -974,4 +974,27 @@ impl Hp3458ADriver {
 
         Ok(readings)
     }
+
+    /// Acquires and enables HP 3458A real-time `MATH NULL` (`03458-90014` pp. 118-120, 230):
+    /// disables any prior math (`MATH OFF`), enables `MATH NULL`, triggers one single reading
+    /// (`TARM SGL`) which populates the `OFFSET` register, and returns the stored `RMATH OFFSET` value.
+    pub fn enable_zero_null(&mut self) -> Result<f64, MeterError> {
+        let t_cmd = self.io_timeout.max(Duration::from_secs(15));
+        self.session.write("MATH OFF", t_cmd)?;
+        self.session.write("MATH NULL", t_cmd)?;
+        self.session.write("TARM SGL", t_cmd)?;
+        let _first = self.session.read_to_eoi(t_cmd)?;
+        let raw_off = self.session.query("RMATH OFFSET", t_cmd)?;
+        let offset = raw_off.trim().parse::<f64>().map_err(|e| {
+            MeterError::Parse(format!("RMATH OFFSET parse failed ({raw_off:?}): {e}"))
+        })?;
+        Ok(offset)
+    }
+
+    /// Disables HP 3458A real-time math nulling (`MATH OFF`, `03458-90014` p. 118).
+    pub fn disable_zero_null(&mut self) -> Result<(), MeterError> {
+        let t_cmd = self.io_timeout.max(Duration::from_secs(15));
+        self.session.write("MATH OFF", t_cmd)?;
+        Ok(())
+    }
 }

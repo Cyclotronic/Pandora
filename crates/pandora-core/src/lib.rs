@@ -97,6 +97,68 @@ pub enum CalibrationPhase {
     Meter3458AArtifactCal,
 }
 
+/// Transfer acquisition methodology used in [`OperationMode::DisciplinedCalibration`].
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DisciplinedTransferMode {
+    /// A-B-A drift-bracketed transfer (`REF_PRE -> DUT -> REF_POST`), linearly interpolating
+    /// true source output and recording transfer stability `|REF_POST - REF_PRE|`.
+    #[default]
+    Aba,
+    /// Simpler single-pass A-B transfer (`REF -> DUT`) when short-term calibrator drift over the
+    /// measurement window is negligible.
+    Ab,
+    /// Synchronous/parallel capture where Reference and DUT meters are wired in parallel for
+    /// voltage/current transfer points.
+    SynchronousParallel,
+}
+
+impl DisciplinedTransferMode {
+    pub const ALL: [Self; 3] = [Self::Aba, Self::Ab, Self::SynchronousParallel];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Aba => "A-B-A (Drift Bracketed)",
+            Self::Ab => "A-B (Single Pass)",
+            Self::SynchronousParallel => "Synchronous / Parallel (V & I)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Aba => "A-B-A",
+            Self::Ab => "A-B",
+            Self::SynchronousParallel => "Sync/Parallel",
+        }
+    }
+}
+
+/// Per-point DMM hardware Zero NULL (`MATH NULL` / `REL` / `SUB_C`) action for low-level signals.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ZeroNullAction {
+    /// Leave the instrument's current Zero NULL / REL state unchanged (persisting any active null).
+    #[default]
+    None,
+    /// Acquire a fresh zero reference reading and enable instrument math NULL / REL, keeping it
+    /// active for subsequent points until explicitly disabled.
+    Enable,
+    /// Disable and clear instrument math NULL / REL.
+    Disable,
+}
+
+impl ZeroNullAction {
+    pub const ALL: [Self; 3] = [Self::None, Self::Enable, Self::Disable];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "Keep",
+            Self::Enable => "Enable NULL",
+            Self::Disable => "Disable NULL",
+        }
+    }
+}
+
 /// Primary metrology operation mode in `57xxCal`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -107,6 +169,10 @@ pub enum OperationMode {
     /// Verification using external primary/transfer standards (`752A` divider + null-meter / 3458A,
     /// `5790A` for ACV up to 1000 V, fixed standard resistors / shunts for current & `5725A`).
     ExtendedCalibration,
+    /// Disciplined transfer calibration: multifunction calibrator serves as transfer source,
+    /// reference multimeter characterizes true source output (A-B-A, A-B, or Synchronous/Parallel),
+    /// and DUT multimeter is measured with source error cancelled out and full REF+DUT audit trail.
+    DisciplinedCalibration,
     /// Fluke 5700A/5720A/5730A external `10 V`, `10 kΩ`, `1 Ω` artifact adjustment (with pre-cal report readout).
     ArtifactAdjustment57xx,
     /// Full per-range adjustment of 5700A/5720A/5730A range constants (`CAL_RNG ... STORE`).
@@ -116,9 +182,10 @@ pub enum OperationMode {
 }
 
 impl OperationMode {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::BasicCalibration,
         Self::ExtendedCalibration,
+        Self::DisciplinedCalibration,
         Self::ArtifactAdjustment57xx,
         Self::FullRangeAdjustment57xx,
         Self::ArtifactAdjustment3458A,
@@ -128,6 +195,7 @@ impl OperationMode {
         match self {
             Self::BasicCalibration => "Basic Calibration",
             Self::ExtendedCalibration => "Extended Calibration",
+            Self::DisciplinedCalibration => "Disciplined Calibration",
             Self::ArtifactAdjustment57xx => "Artifact Adjustment for 57xx",
             Self::FullRangeAdjustment57xx => "Full range-adjustment for 57xx",
             Self::ArtifactAdjustment3458A => "Artifact adjustment for 3458A",
@@ -138,6 +206,7 @@ impl OperationMode {
         match self {
             Self::BasicCalibration => "VERIFY • 3458A STD",
             Self::ExtendedCalibration => "VERIFY • 752A / 5790A / SHUNTS",
+            Self::DisciplinedCalibration => "TRANSFER • REF DMM -> DUT DMM",
             Self::ArtifactAdjustment57xx => "ADJUST 57XX • 10V / 10K / 1R",
             Self::FullRangeAdjustment57xx => "ADJUST 57XX • CAL_RNG",
             Self::ArtifactAdjustment3458A => "ADJUST 3458A • CAL 0 / 10V / 10K",
@@ -151,6 +220,9 @@ impl OperationMode {
             }
             Self::ExtendedCalibration => {
                 "Verifies 57xx using fixed standards & transfer setups (752A + 3458A / null-meter for DCV, 5790A for ACV, fixed resistors/shunts for DCI/ACI & 5725A)."
+            }
+            Self::DisciplinedCalibration => {
+                "Transfer calibration using a multifunction calibrator as source, a Reference DMM to characterize true source output (A-B-A, A-B, or Synchronous/Parallel), and a DUT DMM with source error cancelled and full REF+DUT audit trail."
             }
             Self::ArtifactAdjustment57xx => {
                 "Reads out CAL_RPT? CHECK & CAL_RPT? CAL to preserve history, sends CAL_TEMP from the configured THP sensor, transfers certified +10 V, -10 V, 10 kΩ, and 1 Ω artifacts (CAL_REF -> CAL_ADJ), and reviews shifts before CAL_STORE (does not execute CAL_ZERO)."
@@ -919,15 +991,24 @@ impl SampleBurstStats {
         stats.discarded_errors_ppm = discarded_errors_ppm;
         stats.full_discarded_readings = full_discarded_readings;
 
-        if let Some(u_ref) = ref_uncert_ppm {
+        stats.recompute_full_meas_uncert_ppm(ref_uncert_ppm);
+        stats
+    }
+
+    /// Recomputes `full_meas_uncert_ppm` by combining the supplied expanded ($k=2$, 95%) Type B
+    /// reference uncertainty with this burst's Type A repeatability using Welch-Satterthwaite
+    /// effective degrees of freedom. Used both at capture time and during live uncertainty
+    /// recalculation when the reference instrument's calibration interval or spec tier changes.
+    pub fn recompute_full_meas_uncert_ppm(&mut self, ref_uncert_ppm: Option<f64>) {
+        if let Some(u_ref) = ref_uncert_ppm.filter(|u| u.is_finite() && *u >= 0.0) {
             // Type B reference standard limit L_ref is treated as a 95% (k=2) expanded specification -> u_B = L_ref / 2.0
             let u_b = u_ref / 2.0;
             // Type A repeatability of the mean has standard uncertainty u_A = stdev / sqrt(n_clean)
             // with df_A = n_clean - 1 over the EXACT same outlier-free sample set used for
             // `outlier_free_stdev_ppm` and `effective_mean_ppm()`.
-            let n_clean = stats.effective_clean_count();
+            let n_clean = self.effective_clean_count();
             let u_a = if n_clean >= 2 {
-                stats.outlier_free_stdev_ppm / (n_clean as f64).sqrt()
+                self.outlier_free_stdev_ppm / (n_clean as f64).sqrt()
             } else {
                 0.0
             };
@@ -943,11 +1024,10 @@ impl SampleBurstStats {
             };
 
             let k_eff = student_t_crit_95(nu_eff).max(2.0);
-            stats.full_meas_uncert_ppm = Some(k_eff * u_c);
+            self.full_meas_uncert_ppm = Some(k_eff * u_c);
         } else {
-            stats.full_meas_uncert_ppm = None;
+            self.full_meas_uncert_ppm = None;
         }
-        stats
     }
 
     pub fn compute(nominal: f64, readings: Vec<f64>) -> Self {

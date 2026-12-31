@@ -345,6 +345,8 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
             mil6010b_override: None,
+            source_footprint_id: None,
+            zero_null_action: Default::default(),
         });
     }
 
@@ -499,6 +501,8 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
         parallel_triggers,
         sense_mode,
         mil6010b_override: None,
+        source_footprint_id: None,
+        zero_null_action: Default::default(),
     })
 }
 
@@ -1086,6 +1090,8 @@ mod tests {
                 parallel_triggers: vec!["3458A".to_string(), "5790A".to_string()],
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
                 mil6010b_override: None,
+                source_footprint_id: None,
+                zero_null_action: Default::default(),
             },
             EditableTestPoint {
                 enabled: false,
@@ -1109,6 +1115,8 @@ mod tests {
                 parallel_triggers: Vec::new(),
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
                 mil6010b_override: None,
+                source_footprint_id: None,
+                zero_null_action: Default::default(),
             },
         ];
 

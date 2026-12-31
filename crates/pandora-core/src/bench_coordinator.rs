@@ -470,6 +470,7 @@ mod tests {
             cal_report_id: None,
             interconnect: (family == InstrumentFamily::Interconnect)
                 .then(InterconnectMetadata::default),
+            fixed_point_standard: None,
         }
     }
 
@@ -541,6 +542,8 @@ mod tests {
             units_basis: None,
             failed_attempts: Vec::new(),
             capture_context: None,
+            disciplined_audit: None,
+            zero_null_offset: None,
         }
     }
 

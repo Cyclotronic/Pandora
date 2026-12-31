@@ -4,6 +4,42 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.17] - 2026-12-31
+
+### Added
+- **Disciplined Calibration Mode (`pandora-core`, `pandora-gui`)**:
+  - Added `OperationMode::DisciplinedCalibration` as a third calibration mode alongside Basic Calibration and Extended Calibration, using a multifunction calibrator as transfer source, a Reference DMM to characterize true source output, and a DUT DMM with source error cancelled out and full REF+DUT audit trail (`DisciplinedTransferAudit`).
+  - Supports user-selectable transfer methods: **A-B-A (Drift Bracketed)** (`REF_PRE -> DUT -> REF_POST` with linear midpoint interpolation and transfer-stability RSS contribution), **A-B (Single Pass)** (`REF -> DUT`), and **Synchronous / Parallel** for voltage and current points.
+  - Tags captured Disciplined points with `" (Disciplined)"` (e.g., `DCV (Disciplined)`), groups passes by function/wiring group, and stores raw Reference and DUT bursts, true source value, applied source correction, and transfer stability in results and RAW exports.
+- **Manual Fixed Point Resistance Standards (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added `FixedPointStandardMetadata` to `InstrumentFootprint` (Manufacturer, Model, Serial Number, Source Point nominal/calibrated value, Uncertainty, TC alpha, TC beta, Calibration Date, Maximum Power) with live temperature-corrected value `R(T)` and temperature-uncertainty propagation, plus a generic `manual_fixed_resistor` IAL driver and Block Diagram Inspector editor.
+  - Added a per-point **Source** footprint selector column in **Test Points Editor** plus a one-click **Bind Matching Fixed Standards** helper that matches enabled fixed standards to resistance test points; during execution, bound points place the calibrator in standby, guide operator connection, and evaluate against `R(T)`.
+- **Per-Point Hardware Zero NULL Operation (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added OEM-manual-verified `enable_zero_null()` and `disable_zero_null()` operations on **HP / Keysight 3458A** (`MATH NULL` + `TARM SGL` + `RMATH OFFSET` / `MATH OFF`), **Keithley 2002** (`:SENS:<func>:REF:ACQ` + `:SENS:<func>:REF:STAT ON` / `OFF`), and **Datron 1281** (`SUB_C OFF` + `X?` + `C LAST_RDG` + `SUB_C ON` + `C?` / `SUB_C OFF`).
+  - Added a **Zero NULL** column (`Keep` / `Enable NULL` / `Disable NULL`) in **Test Points Editor**, persisting active nulling across subsequent points until explicitly disabled and recording the stored offset on `RangePointResult`.
+- **Block Diagram "Rotate Ports (90°)" & Wiring Lock (`pandora-core`, `pandora-gui`)**:
+  - Added `port_rotation_deg` (`0` / `90` / `180` / `270`, persisted as `pandora_port_rotation` in `.drawio` XML), `PinSide::Top`, and a **"Rotate Ports (90°)"** action in the instrument right-click menu.
+  - Added a **Lock Custom Wiring** toggle so Block Diagram wiring automatically regenerates whenever Bench Connection endpoints or Test Point configurations change while preserving custom block positions and port rotations.
+
+### Changed
+- **Conformance Verdicts Evaluated Against RSS Total Uncertainty (`pandora-core`)**:
+  - Updated `RangePointResult::stage_verdict()` to evaluate measured error directly against RSS-combined Total Uncertainty (`sqrt(UUT_Spec^2 + DMM_Meas_Uncert^2)`): `|err| <= total_uncertainty_ppm` -> `Pass`, `|err| > total_uncertainty_ppm` -> `Fail`. TUR remains computed and displayed as informational telemetry without forcing low-TUR points to `INDET` or turning PDF certificates into `OVERALL: INDETERMINATE`.
+- **Uncertainty Editor Dropdowns & Auxiliary Exclusion (`pandora-gui`)**:
+  - Replaced horizontal toggle button rows for **Calibration Interval** and **Specification Grade / Options** in the Test Points Uncertainty Editor with compact dropdown combo boxes.
+  - Excluded `InstrumentType::Auxiliary` instruments (as well as Interconnects and Interfaces) from Calibration Interval and Specification Grade selectors across the Uncertainty Editor and Calibration Specifications panels.
+- **Block Diagram Cleanup & Interconnect / Interface Routing (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Stripped internal `FP_` prefixes from Block Diagram block labels and right-click menu headers while keeping serialized `FootprintId` keys stable.
+  - Unified canonical terminal IDs (`HI`, `LO`, `SENSE_HI`, `SENSE_LO`, `GUARD`, `AMPS_I`, `AUX_I`) across IAL drivers, netlist synthesis, and `.drawio` import alias normalization, eliminating duplicate `INPUT_HI`/`INPUT_LO` vs. `HI`/`LO` terminals on HP 3458A and other DMMs.
+  - Placed the default Auxiliary Interconnect block in the middle column between Source and Multimeter and synthesized two-hop wires through its `A_*`/`B_*` terminals.
+  - Placed `RS232` (alongside `IEEE-488`, `LAN`, `USB`) on the communications edge of instrument blocks rather than mixing it with analog signal ports.
+  - Included all active transport endpoints and test-point wiring requirements in `BlockDiagramState::bench_signature()` so shared VXI-11 gateway / GPIB PAD changes immediately reconcile deduplicated Interface blocks and `IEEE-488` bus edges.
+
+### Fixed
+- **Live Reference Meter Interval Recalculation (`pandora-core`)**:
+  - Extracted `SampleBurstStats::recompute_full_meas_uncert_ppm()` and invoked it inside `recalculate_range_point()` for both `pre_stats` and `post_stats`, fixing the bug where changing the Reference Meter calibration interval updated `ref_uncert_ppm` but left capture-time `full_meas_uncert_ppm` shadowing `DMM Uncert.`, `Total Uncertainty`, `% Total`, `TUR`, and plot error bars.
+- **Fluke 57xx Resistance Fixed-Point `OUT?` Readback Verification (`pandora-instruments`)**:
+  - Skipped the hardcoded `±1%` amplitude readback tolerance check in `Fluke5700Driver::program_and_verify_output_with_options()` when sourcing resistance (`is_res`), accepting finite characterized NVRAM `OHM` readbacks (such as `0.9895 OHM` on `1 OHM` and `1.8804 OHM` on `1.9 OHM`) directly as the reference value while retaining unit, finiteness, and `EXTSENSE` checks.
+
 ## [0.8.16] - 2026-12-31
 
 ### Fixed

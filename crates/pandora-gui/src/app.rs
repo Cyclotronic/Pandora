@@ -1823,6 +1823,9 @@ impl Cal5700App {
         use pandora_instruments::ial::{InstrumentFamily, InstrumentType};
 
         for inst in self.block_diagram.bench_setup.active_instances() {
+            if inst.instrument_type == InstrumentType::Auxiliary {
+                continue;
+            }
             let Some(fp) = self.block_diagram.inventory.get(&inst.footprint_id) else {
                 continue;
             };
@@ -3668,7 +3671,9 @@ impl Cal5700App {
         }
         self.custom_phases_override = false;
         match mode {
-            OperationMode::BasicCalibration | OperationMode::ExtendedCalibration => {
+            OperationMode::BasicCalibration
+            | OperationMode::ExtendedCalibration
+            | OperationMode::DisciplinedCalibration => {
                 self.active_preset = ProcedurePreset::AsFoundVerify;
                 self.phase_preflight = true;
                 self.phase_zero = false;
@@ -3812,7 +3817,9 @@ impl Cal5700App {
 
     pub fn selected_phases(&self) -> Vec<CalibrationPhase> {
         match self.config.operation_mode {
-            OperationMode::BasicCalibration | OperationMode::ExtendedCalibration => {
+            OperationMode::BasicCalibration
+            | OperationMode::ExtendedCalibration
+            | OperationMode::DisciplinedCalibration => {
                 vec![CalibrationPhase::PerformanceVerification]
             }
             OperationMode::ArtifactAdjustment57xx => {
@@ -4980,6 +4987,8 @@ impl Cal5700App {
                 failed_attempts: Vec::new(),
                 env_age_secs: None,
                 capture_context: None,
+                disciplined_audit: None,
+                zero_null_offset: None,
             });
         }
         self.resync_result_selection();
@@ -9689,6 +9698,8 @@ mod tests {
             failed_attempts: Vec::new(),
             env_age_secs: None,
             capture_context: None,
+            disciplined_audit: None,
+            zero_null_offset: None,
         };
         let fixed_yaml = std::env::temp_dir().join("pandora_corpus_pt08_fixed.yaml");
         pandora_core::gum_mc::export_suncal_yaml_stage(&pt_real, Some(false), &fixed_yaml)

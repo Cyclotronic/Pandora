@@ -292,6 +292,8 @@ fn new_default_custom_point(is_datron: bool) -> EditableTestPoint {
         parallel_triggers: Vec::new(),
         sense_mode: pandora_core::SenseModeChoice::Auto,
         mil6010b_override: None,
+        source_footprint_id: None,
+        zero_null_action: Default::default(),
     }
 }
 
@@ -712,6 +714,7 @@ impl SequencerPanel {
                 _ => "CALIBRATE • REF DMM",
             },
             OperationMode::ExtendedCalibration => "CALIBRATE • 752A / 5790A / SHUNTS",
+            OperationMode::DisciplinedCalibration => "TRANSFER • REF DMM -> DUT DMM",
             OperationMode::ArtifactAdjustment57xx => "ADJUST 4708/4808 • W1 / C2",
             OperationMode::FullRangeAdjustment57xx => "ADJUST • SEC 8 AUTOCAL",
             OperationMode::ArtifactAdjustment3458A => "ADJUST DMM",
@@ -764,6 +767,7 @@ impl SequencerPanel {
         match mode {
             OperationMode::BasicCalibration => "Basic Calibration",
             OperationMode::ExtendedCalibration => "Extended Calibration",
+            OperationMode::DisciplinedCalibration => "Disciplined Calibration",
             OperationMode::ArtifactAdjustment57xx => "Master Ref & Zero for 4708/4808",
             OperationMode::FullRangeAdjustment57xx => "Section 8 Autocal for 4708/4808",
             OperationMode::ArtifactAdjustment3458A => "Reference DMM Adjustment",
@@ -808,6 +812,9 @@ impl SequencerPanel {
             OperationMode::ExtendedCalibration => {
                 "Calibrates (verifies without NVM writes) Datron 4708 / 4808 ranges using external transfer standards (752A divider, 5790A ACV, precision shunts). Read-only."
             }
+            OperationMode::DisciplinedCalibration => {
+                "Transfer calibration using Datron 4708 / 4808 as source, Reference DMM to characterize true source output (A-B-A, A-B, or Synchronous/Parallel), and DUT DMM with source error cancelled."
+            }
             OperationMode::ArtifactAdjustment57xx => {
                 "Datron zero/precal (C3) and master reference (C2) adjustment (requires rear ENABLE key). Take a backup in 8. Service & Backups first."
             }
@@ -839,6 +846,9 @@ impl SequencerPanel {
         let (badge_fg, badge_bg) = match mode {
             OperationMode::BasicCalibration => (Color32::WHITE, pal.good),
             OperationMode::ExtendedCalibration => (Color32::WHITE, pal.pass),
+            OperationMode::DisciplinedCalibration => {
+                (Color32::WHITE, Color32::from_rgb(14, 116, 144))
+            }
             OperationMode::ArtifactAdjustment57xx => (Color32::WHITE, pal.weak),
             OperationMode::FullRangeAdjustment57xx => (Color32::WHITE, pal.accent),
             OperationMode::ArtifactAdjustment3458A => {
@@ -1074,6 +1084,7 @@ impl SequencerPanel {
                     match (app.config.operation_mode, is_datron) {
                         (OperationMode::BasicCalibration, _) => "Start Basic Calibration",
                         (OperationMode::ExtendedCalibration, _) => "Start Extended Calibration",
+                        (OperationMode::DisciplinedCalibration, _) => "Start Disciplined Calibration",
                         (OperationMode::ArtifactAdjustment57xx, true) => {
                             "Start 4708/4808 Master Ref Adj"
                         }
@@ -2177,10 +2188,11 @@ impl SequencerPanel {
                             .color(pal.good),
                     );
                     ui.add_space(4.0);
-                    ui.columns(2, |cols| {
+                    ui.columns(3, |cols| {
                         for (idx, mode) in [
                             OperationMode::BasicCalibration,
                             OperationMode::ExtendedCalibration,
+                            OperationMode::DisciplinedCalibration,
                         ]
                         .into_iter()
                         .enumerate()
@@ -2199,6 +2211,38 @@ impl SequencerPanel {
                             }
                         }
                     });
+                    if app.config.operation_mode == OperationMode::DisciplinedCalibration {
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Transfer Method:").strong().size(12.0));
+                            egui::ComboBox::from_id_salt("disciplined_transfer_mode_cb")
+                                .width(210.0)
+                                .selected_text(app.config.disciplined_transfer_mode.label())
+                                .show_ui(ui, |ui| {
+                                    for tm in pandora_core::DisciplinedTransferMode::ALL {
+                                        ui.selectable_value(
+                                            &mut app.config.disciplined_transfer_mode,
+                                            tm,
+                                            tm.label(),
+                                        );
+                                    }
+                                });
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("DUT Multimeter:").strong().size(12.0));
+                            egui::ComboBox::from_id_salt("disciplined_dut_dmm_cb")
+                                .width(190.0)
+                                .selected_text(app.config.disciplined_dut_dmm.label())
+                                .show_ui(ui, |ui| {
+                                    for dmm in pandora_core::PrimaryReferenceDmm::ALL {
+                                        ui.selectable_value(
+                                            &mut app.config.disciplined_dut_dmm,
+                                            dmm,
+                                            dmm.label(),
+                                        );
+                                    }
+                                });
+                        });
+                    }
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(Self::mode_summary_for(
@@ -4124,6 +4168,8 @@ impl SequencerPanel {
             Unit,
             Freq,
             Detector,
+            Source,
+            ZeroNull,
             Sense,
             NplcAper,
             DccRs,
@@ -4152,6 +4198,8 @@ impl SequencerPanel {
                     Self::Unit => "Unit",
                     Self::Freq => "Freq (Hz)",
                     Self::Detector => "Detector",
+                    Self::Source => "Source",
+                    Self::ZeroNull => "Zero NULL",
                     Self::Sense => "Sense",
                     Self::NplcAper => match group {
                         ProtocolTableGroup::Acv | ProtocolTableGroup::Aci => "APER (s)",
@@ -4187,6 +4235,8 @@ impl SequencerPanel {
                     Self::Unit => Column::initial(44.0),
                     Self::Freq => Column::initial(84.0),
                     Self::Detector => Column::initial(124.0),
+                    Self::Source => Column::initial(128.0),
+                    Self::ZeroNull => Column::initial(96.0),
                     Self::Sense => Column::initial(62.0),
                     Self::NplcAper => Column::initial(96.0),
                     Self::DccRs => Column::initial(98.0),
@@ -4268,6 +4318,52 @@ impl SequencerPanel {
                     active_group.set_suite_enabled(app, suite_on);
                 }
             }
+            let fixed_std_count = app
+                .block_diagram
+                .inventory
+                .footprints
+                .values()
+                .filter(|f| {
+                    f.family == pandora_instruments::ial::InstrumentFamily::FixedPointStandard
+                        && f.fixed_point_standard.is_some()
+                })
+                .count();
+            if fixed_std_count > 0
+                && ui
+                    .button(format!("Bind Matching Fixed Standards ({fixed_std_count})"))
+                    .on_hover_text(
+                        "Automatically bind matching manual Fixed Point Standards from the lab inventory to matching test points by function & nominal value.",
+                    )
+                    .clicked()
+            {
+                let stds: Vec<(String, pandora_instruments::ial::FixedPointStandardMetadata)> = app
+                    .block_diagram
+                    .inventory
+                    .footprints
+                    .values()
+                    .filter_map(|f| {
+                        (f.family
+                            == pandora_instruments::ial::InstrumentFamily::FixedPointStandard)
+                            .then(|| {
+                                f.fixed_point_standard
+                                    .clone()
+                                    .map(|m| (f.footprint_id.as_str().to_string(), m))
+                            })
+                            .flatten()
+                    })
+                    .collect();
+                for pt in &mut app.config.custom_points {
+                    if pt.is_gate_row() {
+                        continue;
+                    }
+                    if let Some((fp_id, _)) = stds
+                        .iter()
+                        .find(|(_, m)| m.matches_point(&pt.function, pt.value))
+                    {
+                        pt.source_footprint_id = Some(fp_id.clone());
+                    }
+                }
+            }
         });
         ui.add_space(4.0);
 
@@ -4307,6 +4403,8 @@ impl SequencerPanel {
                 ProtocolCol::Range,
                 ProtocolCol::Value,
                 ProtocolCol::Unit,
+                ProtocolCol::Source,
+                ProtocolCol::ZeroNull,
                 ProtocolCol::Sense,
                 ProtocolCol::NplcAper,
                 ProtocolCol::Soak,
@@ -4323,6 +4421,8 @@ impl SequencerPanel {
                 ProtocolCol::Value,
                 ProtocolCol::Unit,
                 ProtocolCol::Detector,
+                ProtocolCol::Source,
+                ProtocolCol::ZeroNull,
                 ProtocolCol::Sense,
                 ProtocolCol::NplcAper,
                 ProtocolCol::Soak,
@@ -4340,6 +4440,7 @@ impl SequencerPanel {
                 ProtocolCol::Unit,
                 ProtocolCol::Freq,
                 ProtocolCol::Detector,
+                ProtocolCol::ZeroNull,
                 ProtocolCol::Sense,
                 ProtocolCol::NplcAper,
                 ProtocolCol::Soak,
@@ -4358,6 +4459,8 @@ impl SequencerPanel {
                 ProtocolCol::Unit,
                 ProtocolCol::Freq,
                 ProtocolCol::Detector,
+                ProtocolCol::Source,
+                ProtocolCol::ZeroNull,
                 ProtocolCol::Sense,
                 ProtocolCol::NplcAper,
                 ProtocolCol::Soak,
@@ -4447,6 +4550,10 @@ impl SequencerPanel {
                     }
                 }
                 ProtocolCol::Detector => crate::grid::Cell::text(pt.detector_override.label()),
+                ProtocolCol::Source => crate::grid::Cell::text(
+                    pt.source_footprint_id.as_deref().unwrap_or("Calibrator"),
+                ),
+                ProtocolCol::ZeroNull => crate::grid::Cell::text(pt.zero_null_action.label()),
                 ProtocolCol::Sense => crate::grid::Cell::text(pt.sense_mode.label()),
                 ProtocolCol::NplcAper => {
                     if pt.is_gate_row() {
@@ -4862,6 +4969,67 @@ impl SequencerPanel {
                                                         &mut pt.detector_override,
                                                         det,
                                                         det.label(),
+                                                    );
+                                                }
+                                            });
+                                    }
+                                    ProtocolCol::Source => {
+                                        let avail_stds: Vec<(String, String)> = app
+                                            .block_diagram
+                                            .inventory
+                                            .footprints
+                                            .values()
+                                            .filter(|f| {
+                                                f.family
+                                                    == pandora_instruments::ial::InstrumentFamily::FixedPointStandard
+                                            })
+                                            .map(|f| {
+                                                let lbl = if !f.display_tag.is_empty() {
+                                                    f.display_tag.clone()
+                                                } else {
+                                                    f.footprint_id.as_str().to_string()
+                                                };
+                                                (f.footprint_id.as_str().to_string(), lbl)
+                                            })
+                                            .collect();
+                                        let cur_lbl = pt
+                                            .source_footprint_id
+                                            .as_deref()
+                                            .and_then(|id| {
+                                                avail_stds
+                                                    .iter()
+                                                    .find(|(k, _)| k == id)
+                                                    .map(|(_, l)| l.as_str())
+                                            })
+                                            .unwrap_or("Calibrator");
+                                        crate::theme::combo_box(("cust_pt_src", gi))
+                                            .selected_text(cur_lbl)
+                                            .width(116.0)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    &mut pt.source_footprint_id,
+                                                    None,
+                                                    "Calibrator (Active)",
+                                                );
+                                                for (fp_id, lbl) in &avail_stds {
+                                                    ui.selectable_value(
+                                                        &mut pt.source_footprint_id,
+                                                        Some(fp_id.clone()),
+                                                        lbl.as_str(),
+                                                    );
+                                                }
+                                            });
+                                    }
+                                    ProtocolCol::ZeroNull => {
+                                        crate::theme::combo_box(("cust_pt_znull", gi))
+                                            .selected_text(pt.zero_null_action.label())
+                                            .width(86.0)
+                                            .show_ui(ui, |ui| {
+                                                for za in pandora_core::ZeroNullAction::ALL {
+                                                    ui.selectable_value(
+                                                        &mut pt.zero_null_action,
+                                                        za,
+                                                        za.label(),
                                                     );
                                                 }
                                             });
@@ -8377,6 +8545,14 @@ impl SequencerPanel {
                 (CalInterval::Years2, "2y (Abs.)"),
             ];
 
+            let interval_label = |iv: CalInterval| -> &'static str {
+                intervals
+                    .iter()
+                    .find(|(k, _)| *k == iv)
+                    .map(|(_, l)| *l)
+                    .unwrap_or("1y (Abs.)")
+            };
+
             egui::Grid::new("per_instrument_spec_grade_grid")
                 .striped(true)
                 .num_columns(4)
@@ -8392,33 +8568,41 @@ impl SequencerPanel {
                     {
                         draw_pill(ui, "Source / Calibrator", pal.accent_fg(), pal.accent_soft_bg);
                         ui.label(RichText::new(app.config.calibrator_family.label()).strong());
-                        ui.horizontal_wrapped(|ui| {
-                            for (intv, lbl) in intervals {
-                                if ui
-                                    .selectable_value(
-                                        &mut app.config.cal_spec_interval,
-                                        intv,
-                                        lbl,
-                                    )
-                                    .changed()
-                                {
-                                    any_spec_changed = true;
+                        egui::ComboBox::from_id_salt("uncert_ed_cal_interval")
+                            .width(150.0)
+                            .selected_text(interval_label(app.config.cal_spec_interval))
+                            .show_ui(ui, |ui| {
+                                for (intv, lbl) in intervals {
+                                    if ui
+                                        .selectable_value(
+                                            &mut app.config.cal_spec_interval,
+                                            intv,
+                                            lbl,
+                                        )
+                                        .changed()
+                                    {
+                                        any_spec_changed = true;
+                                    }
                                 }
-                            }
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            for conf in SpecConfidence::ALL {
-                                if ui
-                                    .selectable_value(
-                                        &mut app.config.uncertainty_budget.spec_confidence,
-                                        conf,
-                                        conf.label(),
-                                    )
-                                    .changed()
-                                {
-                                    any_spec_changed = true;
-                                }
-                            }
+                            });
+                        ui.horizontal(|ui| {
+                            egui::ComboBox::from_id_salt("uncert_ed_cal_conf")
+                                .width(130.0)
+                                .selected_text(app.config.uncertainty_budget.spec_confidence.label())
+                                .show_ui(ui, |ui| {
+                                    for conf in SpecConfidence::ALL {
+                                        if ui
+                                            .selectable_value(
+                                                &mut app.config.uncertainty_budget.spec_confidence,
+                                                conf,
+                                                conf.label(),
+                                            )
+                                            .changed()
+                                        {
+                                            any_spec_changed = true;
+                                        }
+                                    }
+                                });
                             if is_datron
                                 && ui
                                     .checkbox(
@@ -8440,53 +8624,64 @@ impl SequencerPanel {
                     if app.config.meter_3458a_enabled {
                         draw_pill(ui, "Reference Meter", pal.good, pal.card_alt_bg);
                         ui.label(RichText::new(app.config.primary_dmm.label()).strong());
-                        ui.horizontal_wrapped(|ui| {
-                            for (intv, lbl) in intervals {
-                                if ui
-                                    .selectable_value(
-                                        &mut app.config.ref_spec_interval,
-                                        intv,
-                                        lbl,
-                                    )
-                                    .changed()
-                                {
-                                    any_spec_changed = true;
-                                }
-                            }
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            if app.config.primary_dmm == pandora_core::PrimaryReferenceDmm::Hp3458A {
-                                for tier in [
-                                    pandora_core::manual_specs::Meter3458ARefTier::Standard,
-                                    pandora_core::manual_specs::Meter3458ARefTier::Opt002,
-                                    pandora_core::manual_specs::Meter3458ARefTier::Hfl,
-                                ] {
+                        egui::ComboBox::from_id_salt("uncert_ed_ref_interval")
+                            .width(150.0)
+                            .selected_text(interval_label(app.config.ref_spec_interval))
+                            .show_ui(ui, |ui| {
+                                for (intv, lbl) in intervals {
                                     if ui
                                         .selectable_value(
-                                            &mut app.config.meter_ref_tier,
-                                            tier,
-                                            tier.short_label(),
+                                            &mut app.config.ref_spec_interval,
+                                            intv,
+                                            lbl,
                                         )
                                         .changed()
                                     {
                                         any_spec_changed = true;
                                     }
                                 }
-                            } else {
-                                for conf in SpecConfidence::ALL {
-                                    if ui
-                                        .selectable_value(
-                                            &mut app.config.uncertainty_budget.spec_confidence,
-                                            conf,
-                                            conf.label(),
-                                        )
-                                        .changed()
-                                    {
-                                        any_spec_changed = true;
+                            });
+                        if app.config.primary_dmm == pandora_core::PrimaryReferenceDmm::Hp3458A {
+                            egui::ComboBox::from_id_salt("uncert_ed_ref_tier")
+                                .width(130.0)
+                                .selected_text(app.config.meter_ref_tier.short_label())
+                                .show_ui(ui, |ui| {
+                                    for tier in [
+                                        pandora_core::manual_specs::Meter3458ARefTier::Standard,
+                                        pandora_core::manual_specs::Meter3458ARefTier::Opt002,
+                                        pandora_core::manual_specs::Meter3458ARefTier::Hfl,
+                                    ] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut app.config.meter_ref_tier,
+                                                tier,
+                                                tier.short_label(),
+                                            )
+                                            .changed()
+                                        {
+                                            any_spec_changed = true;
+                                        }
                                     }
-                                }
-                            }
-                        });
+                                });
+                        } else {
+                            egui::ComboBox::from_id_salt("uncert_ed_ref_conf")
+                                .width(130.0)
+                                .selected_text(app.config.uncertainty_budget.spec_confidence.label())
+                                .show_ui(ui, |ui| {
+                                    for conf in SpecConfidence::ALL {
+                                        if ui
+                                            .selectable_value(
+                                                &mut app.config.uncertainty_budget.spec_confidence,
+                                                conf,
+                                                conf.label(),
+                                            )
+                                            .changed()
+                                        {
+                                            any_spec_changed = true;
+                                        }
+                                    }
+                                });
+                        }
                         ui.end_row();
                     }
 
@@ -8501,20 +8696,23 @@ impl SequencerPanel {
                             pandora_instruments::Fluke5790Model::Fluke5790B => "Fluke 5790B",
                         };
                         ui.label(RichText::new(m5790).strong());
-                        ui.horizontal_wrapped(|ui| {
-                            for (intv, lbl) in intervals {
-                                if ui
-                                    .selectable_value(
-                                        &mut app.config.ref_spec_interval,
-                                        intv,
-                                        lbl,
-                                    )
-                                    .changed()
-                                {
-                                    any_spec_changed = true;
+                        egui::ComboBox::from_id_salt("uncert_ed_5790_interval")
+                            .width(150.0)
+                            .selected_text(interval_label(app.config.ref_spec_interval))
+                            .show_ui(ui, |ui| {
+                                for (intv, lbl) in intervals {
+                                    if ui
+                                        .selectable_value(
+                                            &mut app.config.ref_spec_interval,
+                                            intv,
+                                            lbl,
+                                        )
+                                        .changed()
+                                    {
+                                        any_spec_changed = true;
+                                    }
                                 }
-                            }
-                        });
+                            });
                         ui.label(
                             RichText::new("Active for ACV/ACI/WBV points")
                                 .size(11.5)
@@ -8524,14 +8722,26 @@ impl SequencerPanel {
                     }
 
                     // 4. Additional IAL instances in the active bench setup
+                    //    (excluding Auxiliary instruments, Interconnects, and Interfaces)
                     let fp_ids: Vec<(pandora_instruments::ial::FootprintId, String, String, String)> = app
                         .block_diagram
                         .bench_setup
                         .instances
                         .iter()
-                        .filter(|inst| inst.enabled)
+                        .filter(|inst| {
+                            inst.enabled
+                                && inst.instrument_type
+                                    != pandora_instruments::ial::InstrumentType::Auxiliary
+                        })
                         .filter_map(|inst| {
                             let fp = app.block_diagram.inventory.get(&inst.footprint_id)?;
+                            if matches!(
+                                fp.family,
+                                pandora_instruments::ial::InstrumentFamily::Interconnect
+                                    | pandora_instruments::ial::InstrumentFamily::Interface
+                            ) {
+                                return None;
+                            }
                             let d = fp.driver_id.to_ascii_lowercase();
                             if d.contains("5700")
                                 || d.contains("5720")
@@ -8571,31 +8781,37 @@ impl SequencerPanel {
                             });
                         draw_pill(ui, &role_lbl, pal.text_primary, pal.card_alt_bg);
                         ui.label(RichText::new(&name_lbl).strong());
-                        ui.horizontal_wrapped(|ui| {
-                            let mut cur_intv = match prof.selection {
-                                pandora_core::FootprintSpecSelection::PublishedInterval(iv) => iv,
-                                _ => CalInterval::Year1,
-                            };
-                            for (intv, lbl) in intervals {
-                                if ui.selectable_value(&mut cur_intv, intv, lbl).changed() {
-                                    prof.selection =
-                                        pandora_core::FootprintSpecSelection::PublishedInterval(
-                                            cur_intv,
-                                        );
-                                    any_spec_changed = true;
+                        let mut cur_intv = match prof.selection {
+                            pandora_core::FootprintSpecSelection::PublishedInterval(iv) => iv,
+                            _ => CalInterval::Year1,
+                        };
+                        egui::ComboBox::from_id_salt(("uncert_ed_ial_iv", fp_id.as_str()))
+                            .width(150.0)
+                            .selected_text(interval_label(cur_intv))
+                            .show_ui(ui, |ui| {
+                                for (intv, lbl) in intervals {
+                                    if ui.selectable_value(&mut cur_intv, intv, lbl).changed() {
+                                        prof.selection =
+                                            pandora_core::FootprintSpecSelection::PublishedInterval(
+                                                cur_intv,
+                                            );
+                                        any_spec_changed = true;
+                                    }
                                 }
-                            }
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            for conf in SpecConfidence::ALL {
-                                if ui
-                                    .selectable_value(&mut prof.spec_confidence, conf, conf.label())
-                                    .changed()
-                                {
-                                    any_spec_changed = true;
+                            });
+                        egui::ComboBox::from_id_salt(("uncert_ed_ial_conf", fp_id.as_str()))
+                            .width(130.0)
+                            .selected_text(prof.spec_confidence.label())
+                            .show_ui(ui, |ui| {
+                                for conf in SpecConfidence::ALL {
+                                    if ui
+                                        .selectable_value(&mut prof.spec_confidence, conf, conf.label())
+                                        .changed()
+                                    {
+                                        any_spec_changed = true;
+                                    }
                                 }
-                            }
-                        });
+                            });
                         ui.end_row();
                     }
                 });
@@ -8888,6 +9104,8 @@ mod test_point_context_menu_tests {
                 detector_override: PointDetectorChoice::Auto,
                 sense_mode: pandora_core::SenseModeChoice::Auto,
                 mil6010b_override: None,
+                source_footprint_id: None,
+                zero_null_action: Default::default(),
                 custom_ref_uncert_ppm: None,
                 dmm_range_override: None,
                 range_lock_from: None,

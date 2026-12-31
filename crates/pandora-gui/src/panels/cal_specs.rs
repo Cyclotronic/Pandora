@@ -102,6 +102,9 @@ impl CalibrationSpecsPanel {
             .active_instances()
             .into_iter()
             .filter_map(|inst| {
+                if inst.instrument_type == InstrumentType::Auxiliary {
+                    return None;
+                }
                 let fp = app.block_diagram.inventory.get(&inst.footprint_id)?;
                 if matches!(
                     fp.family,
@@ -598,6 +601,8 @@ mod tests {
             readback_at: None,
             failed_attempts: Vec::new(),
             capture_context: Some(datron_ctx(10.0, "10V", "10 V")),
+            disciplined_audit: None,
+            zero_null_offset: None,
         }
     }
 

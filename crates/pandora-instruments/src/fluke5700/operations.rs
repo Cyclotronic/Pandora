@@ -456,11 +456,19 @@ impl Fluke5700Driver {
                 actual: read_out.trim().to_string(),
             });
         }
-        // On resistance, OUT? returns the characterized standard value (within ~0.2% of nominal);
-        // on V/A, OUT? matches programmed setpoint tightly.
-        let tol = if is_res { 0.01 } else { 1e-5 };
-        if value.abs() == 0.0 {
-            let abs_tol = if is_res || unit.eq_ignore_ascii_case("V") {
+        // On resistance, OUT? returns the actual characterized internal standard value stored in
+        // NVRAM (low-ohm fixed resistors like 1 OHM / 1.9 OHM routinely sit >1% from nominal), so
+        // skip the relative amplitude tolerance check and accept the finite OHM readback directly
+        // as the reference value. On V/A, OUT? must match the programmed setpoint tightly.
+        if is_res {
+            if !rb_val.is_finite() {
+                return Err(FlukeError::Verification {
+                    expected: format!("{value} {unit}"),
+                    actual: format!("{rb_val} {rb_unit}"),
+                });
+            }
+        } else if value.abs() == 0.0 {
+            let abs_tol = if unit.eq_ignore_ascii_case("V") {
                 1e-4
             } else {
                 1e-6
@@ -471,7 +479,7 @@ impl Fluke5700Driver {
                     actual: format!("{rb_val} {rb_unit}"),
                 });
             }
-        } else if ((rb_val - value).abs() / value.abs()) > tol {
+        } else if ((rb_val - value).abs() / value.abs()) > 1e-5 {
             return Err(FlukeError::Verification {
                 expected: format!("{value} {unit}"),
                 actual: format!("{rb_val} {rb_unit}"),

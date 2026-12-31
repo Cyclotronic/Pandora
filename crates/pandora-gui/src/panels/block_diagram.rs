@@ -151,6 +151,9 @@ pub struct BlockDiagramState {
     pub confirmed_netlist: ConnectionNetlist,
     /// True once the user drags blocks, edits wires, or imports a `.drawio` diagram.
     pub user_customized: bool,
+    /// When true, automatic wiring regeneration on Bench Connection / Test Point changes is paused
+    /// (block positions and port rotations are always preserved regardless).
+    pub lock_custom_wiring: bool,
     /// Fingerprint of the bench config last synced so config changes in Bench Connection auto-sync.
     last_bench_signature: String,
     /// Selected instrument footprint in the right-hand Inspector.
@@ -211,6 +214,7 @@ impl Default for BlockDiagramState {
             active_netlist: ConnectionNetlist::default(),
             confirmed_netlist: ConnectionNetlist::default(),
             user_customized: false,
+            lock_custom_wiring: false,
             last_bench_signature: String::new(),
             selected_footprint: None,
             selected_edge_id: None,
@@ -355,25 +359,47 @@ fn dmm_footprint_meta(
     }
 }
 
+/// Strips any internal `FP_` prefix when displaying a footprint identifier on Block Diagram blocks
+/// and menus while keeping the serialized `FootprintId` key unchanged.
+fn display_footprint_id(id: &str) -> &str {
+    id.strip_prefix("FP_").unwrap_or(id)
+}
+
 impl BlockDiagramState {
     fn bench_signature(
         config: &pandora_core::RunConfiguration,
         meter_5790a_enabled: bool,
         mil6010b_active: bool,
     ) -> String {
+        let fixed_stds: Vec<&str> = config
+            .custom_points
+            .iter()
+            .filter(|p| p.enabled)
+            .filter_map(|p| p.source_footprint_id.as_deref())
+            .collect();
         format!(
-            "{:?}|{}|{:?}|{}|{}|{:?}",
+            "{:?}|{}|{:?}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             config.calibrator_family,
             config.meter_3458a_enabled,
             config.primary_dmm,
             meter_5790a_enabled,
             mil6010b_active,
             config.cable_harness,
+            config.calibrator_endpoint,
+            config.meter_endpoint,
+            config.meter_5790a_endpoint,
+            config.mil6010b_endpoint,
+            config.operation_mode,
+            config.disciplined_dut_dmm,
+            config.disciplined_dut_endpoint,
+            config.enabled_functions,
+            fixed_stds,
         )
     }
 
     /// Rebuilds the active zero-bleed `BenchSetup` and `FootprintInventory` from the currently
-    /// enabled instruments in `config` (preserving any user-added interconnect footprints).
+    /// enabled instruments in `config` (preserving user-added interconnect & fixed-standard footprints
+    /// as well as custom block positions and port rotations).
     pub fn sync_from_config(
         &mut self,
         config: &pandora_core::RunConfiguration,
@@ -389,13 +415,27 @@ impl BlockDiagramState {
         }
         self.last_bench_signature = sig;
 
-        // Preserve any user-created interconnect footprints across bench resyncs.
+        // Preserve any user-created interconnect & fixed-point standard footprints across resyncs.
         let preserved_interconnects: Vec<InstrumentFootprint> = self
             .inventory
             .footprints
             .values()
             .filter(|f| f.family == InstrumentFamily::Interconnect)
             .cloned()
+            .collect();
+        let preserved_fixed_stds: Vec<InstrumentFootprint> = self
+            .inventory
+            .footprints
+            .values()
+            .filter(|f| f.family == InstrumentFamily::FixedPointStandard)
+            .cloned()
+            .collect();
+        // Always preserve existing block positions & port rotations across automatic resyncs.
+        let prev_nodes: std::collections::BTreeMap<FootprintId, NetlistNodeLayout> = self
+            .active_netlist
+            .nodes
+            .iter()
+            .map(|n| (n.footprint_id.clone(), n.clone()))
             .collect();
 
         let mut inv = FootprintInventory::default();
@@ -418,6 +458,7 @@ impl BlockDiagramState {
                 pdf_report_sha256: None,
                 cal_report_id: None,
                 interconnect: None,
+                fixed_point_standard: None,
             });
             instances.push(InstrumentInstance {
                 footprint_id: cal_fp,
@@ -447,6 +488,7 @@ impl BlockDiagramState {
                     pdf_report_sha256: None,
                     cal_report_id: None,
                     interconnect: None,
+                    fixed_point_standard: None,
                 });
                 instances.push(InstrumentInstance {
                     footprint_id: dmm_fp,
@@ -475,6 +517,7 @@ impl BlockDiagramState {
                     pdf_report_sha256: None,
                     cal_report_id: None,
                     interconnect: None,
+                    fixed_point_standard: None,
                 });
                 instances.push(InstrumentInstance {
                     footprint_id: ac_fp,
@@ -503,6 +546,7 @@ impl BlockDiagramState {
                     pdf_report_sha256: None,
                     cal_report_id: None,
                     interconnect: None,
+                    fixed_point_standard: None,
                 });
                 instances.push(InstrumentInstance {
                     footprint_id: dcc_fp,
@@ -537,6 +581,7 @@ impl BlockDiagramState {
                         thermal_emf_uv: Some(0.5),
                         lead_resistance_ohm: Some(0.05),
                     }),
+                    fixed_point_standard: None,
                 });
                 instances.push(InstrumentInstance {
                     footprint_id: lead_fp,
@@ -560,6 +605,19 @@ impl BlockDiagramState {
                     endpoint_override: None,
                 });
             }
+        }
+
+        for fs in preserved_fixed_stds {
+            let id = fs.footprint_id.clone();
+            inv.upsert(fs);
+            instances.push(InstrumentInstance {
+                footprint_id: id,
+                instrument_type: InstrumentType::Standard,
+                enabled: true,
+                selected_spec_interval: None,
+                pre_commands: None,
+                endpoint_override: None,
+            });
         }
 
         // 6. Communications Transport Backend Interface blocks (deduplicated by backend key so
@@ -650,6 +708,7 @@ impl BlockDiagramState {
                         pdf_report_sha256: None,
                         cal_report_id: None,
                         interconnect: None,
+                        fixed_point_standard: None,
                     });
                     instances.push(InstrumentInstance {
                         footprint_id: fp_id.clone(),
@@ -716,18 +775,45 @@ impl BlockDiagramState {
             }
         }
 
-        if force || !self.user_customized {
-            let default_group = if config.meter_3458a_enabled {
-                WiringGroup::DmmVoltageLeads
-            } else {
+        if force || !self.lock_custom_wiring {
+            let default_group = if !config.meter_3458a_enabled {
                 WiringGroup::OpenTerminals
+            } else if config
+                .enabled_functions
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case("OHM") || f.eq_ignore_ascii_case("OHM4W"))
+            {
+                WiringGroup::DmmResistance4WLeads
+            } else if config
+                .enabled_functions
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case("DCI") || f.eq_ignore_ascii_case("ACI"))
+            {
+                WiringGroup::DmmCurrentLeads {
+                    external_shunt_ohms: config.external_shunt_ohms,
+                }
+            } else {
+                WiringGroup::DmmVoltageLeads
             };
-            self.active_netlist = synthesize_netlist_for_wiring_group(
+            let mut next_netlist = synthesize_netlist_for_wiring_group(
                 default_group,
                 &self.bench_setup,
                 &self.inventory,
                 config.cable_harness,
             );
+            // Preserve operator's block positions and port rotations unless `force` reset was clicked.
+            if !force && !prev_nodes.is_empty() {
+                for node in &mut next_netlist.nodes {
+                    if let Some(prev) = prev_nodes.get(&node.footprint_id) {
+                        node.x = prev.x;
+                        node.y = prev.y;
+                        node.width = prev.width;
+                        node.height = prev.height;
+                        node.port_rotation_deg = prev.port_rotation_deg;
+                    }
+                }
+            }
+            self.active_netlist = next_netlist;
             // Attach thin golden/blue InterfaceBus edges from each Interface block to its instruments.
             for (bus_idx, (iface_fp, inst_fp, pad_lbl)) in iface_links.into_iter().enumerate() {
                 if let (Ok(from), Ok(to)) = (
@@ -747,6 +833,29 @@ impl BlockDiagramState {
             }
             if force {
                 self.user_customized = false;
+                self.lock_custom_wiring = false;
+            }
+        } else {
+            // Even when custom analog wiring is locked, always reconcile Bench Connection
+            // InterfaceBus edges so shared VXI-11 / GPIB PAD changes stay in sync.
+            self.active_netlist
+                .edges
+                .retain(|e| e.signal_role != SignalRole::InterfaceBus);
+            for (bus_idx, (iface_fp, inst_fp, pad_lbl)) in iface_links.into_iter().enumerate() {
+                if let (Ok(from), Ok(to)) = (
+                    TerminalRef::new(iface_fp, "IEEE-488"),
+                    TerminalRef::new(inst_fp, "IEEE-488"),
+                ) {
+                    self.active_netlist.edges.push(NetlistEdge {
+                        id: format!("BUS{}", bus_idx + 1),
+                        from,
+                        to,
+                        via_interconnect: None,
+                        signal_role: SignalRole::InterfaceBus,
+                        label: Some(pad_lbl),
+                        waypoints: Vec::new(),
+                    });
+                }
             }
         }
 
@@ -1028,6 +1137,8 @@ impl BlockDiagramState {
                     lead_resistance_ohm: None,
                 }
             }),
+            fixed_point_standard: (meta.family == InstrumentFamily::FixedPointStandard)
+                .then(pandora_instruments::ial::FixedPointStandardMetadata::default),
         });
         self.bench_setup.instances.push(InstrumentInstance {
             footprint_id: fp_id.clone(),
@@ -1053,6 +1164,7 @@ impl BlockDiagramState {
             y,
             width: w,
             height: 112.0,
+            port_rotation_deg: 0,
         });
         self.selected_footprint = Some(fp_id.clone());
         self.user_customized = true;
@@ -1236,6 +1348,7 @@ impl BlockDiagramState {
                     pdf_report_sha256: None,
                     cal_report_id: None,
                     interconnect: None,
+                    fixed_point_standard: None,
                 });
             }
             if !self
@@ -2079,6 +2192,11 @@ impl BlockDiagramPanel {
                         app.block_diagram.show_library = !app.block_diagram.show_library;
                     }
 
+                    ui.checkbox(&mut app.block_diagram.lock_custom_wiring, "Lock Custom Wiring")
+                        .on_hover_text(
+                            "When unchecked (default), wiring automatically regenerates when Bench Connection or Test Points change while preserving block positions and port rotations.",
+                        );
+
                     if ui
                         .button("Regenerate System")
                         .on_hover_text(
@@ -2087,6 +2205,7 @@ impl BlockDiagramPanel {
                         .clicked()
                     {
                         app.block_diagram.user_customized = false;
+                        app.block_diagram.lock_custom_wiring = false;
                         app.block_diagram.last_bench_signature.clear();
                         let cal_sn = app
                             .calibrator_state
@@ -2514,6 +2633,7 @@ impl BlockDiagramPanel {
                                 y,
                                 width: w,
                                 height: 112.0,
+                                port_rotation_deg: 0,
                             });
                     }
                 }
@@ -2523,8 +2643,24 @@ impl BlockDiagramPanel {
                 #[derive(Clone, Copy, PartialEq, Eq)]
                 enum PinSide {
                     Left,
+                    Top,
                     Right,
                     Bottom,
+                }
+                impl PinSide {
+                    fn rotate_cw(self, deg: u16) -> Self {
+                        let steps = (deg / 90) % 4;
+                        let mut s = self;
+                        for _ in 0..steps {
+                            s = match s {
+                                Self::Left => Self::Top,
+                                Self::Top => Self::Right,
+                                Self::Right => Self::Bottom,
+                                Self::Bottom => Self::Left,
+                            };
+                        }
+                        s
+                    }
                 }
                 let classify_pin_side = |term: &str,
                                          is_dut: bool,
@@ -2536,12 +2672,15 @@ impl BlockDiagramPanel {
                     if up.starts_with("REAR_") {
                         return PinSide::Right;
                     }
-                    // IEEE-488, Earth, and Guard signals sit on the bottom edge of interface & instrument blocks.
+                    // Communications (IEEE-488, RS232, LAN, USB) plus Earth and Guard always group
+                    // together on the communications/bottom edge (not mixed with analog signal ports).
                     if up == "IEEE-488"
+                        || up == "RS232"
+                        || up == "LAN"
+                        || up == "USB"
                         || up == "EARTH"
                         || up == "GND"
                         || up == "GUARD"
-                        || (is_interface && up == "RS232")
                     {
                         return PinSide::Bottom;
                     }
@@ -2586,35 +2725,40 @@ impl BlockDiagramPanel {
                     let has_rear_ports = terms
                         .iter()
                         .any(|t| t.to_ascii_uppercase().starts_with("REAR_"));
+                    let rot_deg = node.port_rotation_deg;
 
                     let mut left_terms: Vec<&String> = Vec::new();
+                    let mut top_terms: Vec<&String> = Vec::new();
                     let mut right_terms: Vec<&String> = Vec::new();
                     let mut bottom_terms: Vec<&String> = Vec::new();
 
-                    if is_interconnect {
-                        for t in &terms {
+                    for t in &terms {
+                        let base_side = if is_interconnect {
                             if t.starts_with("A_") || t.as_str() == "END_A" {
-                                left_terms.push(t);
+                                PinSide::Left
                             } else {
-                                right_terms.push(t);
+                                PinSide::Right
                             }
-                        }
-                    } else {
-                        for t in &terms {
-                            match classify_pin_side(t, is_dut, is_interface, has_rear_ports) {
-                                PinSide::Left => left_terms.push(t),
-                                PinSide::Right => right_terms.push(t),
-                                PinSide::Bottom => bottom_terms.push(t),
-                            }
+                        } else {
+                            classify_pin_side(t, is_dut, is_interface, has_rear_ports)
+                        };
+                        match base_side.rotate_cw(rot_deg) {
+                            PinSide::Left => left_terms.push(t),
+                            PinSide::Top => top_terms.push(t),
+                            PinSide::Right => right_terms.push(t),
+                            PinSide::Bottom => bottom_terms.push(t),
                         }
                     }
 
                     let side_rows = left_terms.len().max(right_terms.len()).max(1);
+                    let top_pad_h = if top_terms.is_empty() { 0.0 } else { 22.0 };
                     let bottom_pad_h = if bottom_terms.is_empty() { 14.0 } else { 36.0 };
-                    let min_h = (62.0 + (side_rows as f64) * 19.5 + bottom_pad_h).max(node.height);
-                    let min_w = if has_rear_ports {
+                    let min_h =
+                        (62.0 + top_pad_h + (side_rows as f64) * 19.5 + bottom_pad_h).max(node.height);
+                    let horiz_max = top_terms.len().max(bottom_terms.len());
+                    let min_w = if has_rear_ports || horiz_max >= 4 {
                         node.width.max(276.0)
-                    } else if bottom_terms.len() >= 3 {
+                    } else if horiz_max >= 3 {
                         node.width.max(230.0)
                     } else {
                         node.width
@@ -2625,7 +2769,7 @@ impl BlockDiagramPanel {
                     );
                     block_rects.insert(inst.footprint_id.clone(), r);
 
-                    let top_pad = 58.0 * zoom;
+                    let top_pad = (58.0 + top_pad_h as f32) * zoom;
                     let bot_reserve = if bottom_terms.is_empty() {
                         12.0 * zoom
                     } else {
@@ -2633,6 +2777,22 @@ impl BlockDiagramPanel {
                     };
                     let usable_h = (r.height() - top_pad - bot_reserve).max(16.0 * zoom);
 
+                    if !top_terms.is_empty() {
+                        let n_t = top_terms.len() as f32;
+                        let usable_w = (r.width() - 24.0 * zoom).max(24.0 * zoom);
+                        let sp_t = usable_w / n_t;
+                        for (t_idx, term) in top_terms.iter().enumerate() {
+                            let px = r.left() + 12.0 * zoom + (t_idx as f32 + 0.5) * sp_t;
+                            terminal_pos.insert(
+                                (inst.footprint_id.clone(), (*term).clone()),
+                                Pos2::new(px, r.top()),
+                            );
+                            terminal_side.insert(
+                                (inst.footprint_id.clone(), (*term).clone()),
+                                PinSide::Top,
+                            );
+                        }
+                    }
                     if !left_terms.is_empty() {
                         let sp_l = (usable_h / (left_terms.len() as f32))
                             .clamp(14.0 * zoom, 24.0 * zoom);
@@ -3132,13 +3292,16 @@ impl BlockDiagramPanel {
 
                     let meta_line = fp
                         .map(|f| {
+                            let clean_id = display_footprint_id(f.footprint_id.as_str());
                             if f.serial_number.trim().is_empty() {
-                                f.footprint_id.as_str().to_string()
+                                clean_id.to_string()
                             } else {
-                                format!("{} • S/N {}", f.footprint_id, f.serial_number)
+                                format!("{clean_id} • S/N {}", f.serial_number)
                             }
                         })
-                        .unwrap_or_else(|| inst.footprint_id.as_str().to_string());
+                        .unwrap_or_else(|| {
+                            display_footprint_id(inst.footprint_id.as_str()).to_string()
+                        });
                     painter.text(
                         Pos2::new(r.left() + 10.0 * zoom, r.top() + 47.0 * zoom),
                         Align2::LEFT_CENTER,
@@ -3205,6 +3368,10 @@ impl BlockDiagramPanel {
                                 PinSide::Left => (
                                     Pos2::new(pin_pos.x + 9.0 * zoom, pin_pos.y),
                                     Align2::LEFT_CENTER,
+                                ),
+                                PinSide::Top => (
+                                    Pos2::new(pin_pos.x, pin_pos.y + 9.0 * zoom),
+                                    Align2::CENTER_TOP,
                                 ),
                                 PinSide::Bottom => (
                                     Pos2::new(pin_pos.x, pin_pos.y - 9.0 * zoom),
@@ -3291,9 +3458,28 @@ impl BlockDiagramPanel {
                             .map(|i| (i.enabled, i.instrument_type))
                             .unwrap_or((true, InstrumentType::Auxiliary));
 
-                        ui.label(RichText::new(format!("{fp_tag} ({fp_id})")).strong());
+                        ui.label(
+                            RichText::new(format!(
+                                "{fp_tag} ({})",
+                                display_footprint_id(fp_id.as_str())
+                            ))
+                            .strong(),
+                        );
                         ui.separator();
 
+                        if ui.button("Rotate Ports (90°)").clicked() {
+                            if let Some(node) = app
+                                .block_diagram
+                                .active_netlist
+                                .nodes
+                                .iter_mut()
+                                .find(|n| &n.footprint_id == fp_id)
+                            {
+                                node.port_rotation_deg = (node.port_rotation_deg + 90) % 360;
+                                app.block_diagram.user_customized = true;
+                            }
+                            ui.close_menu();
+                        }
                         if ui.button("Rename Footprint…").clicked() {
                             app.block_diagram.edit_modal = Some(FootprintEditModal::Rename {
                                 footprint_id: fp_id.clone(),
@@ -3536,6 +3722,7 @@ impl BlockDiagramPanel {
                                                 thermal_emf_uv: None,
                                                 lead_resistance_ohm: None,
                                             }),
+                                            fixed_point_standard: None,
                                         });
                                         if !app
                                             .block_diagram
@@ -3832,7 +4019,167 @@ impl BlockDiagramPanel {
                         ui.separator();
                         ui.add_space(6.0);
 
-                        // C. Interconnect Footprints (cables, harnesses, low-thermal leads)
+                        // C. Manual Fixed Point Resistance Standards
+                        let fixed_std_ids: Vec<FootprintId> = app
+                            .block_diagram
+                            .inventory
+                            .footprints
+                            .values()
+                            .filter(|f| f.family == InstrumentFamily::FixedPointStandard)
+                            .map(|f| f.footprint_id.clone())
+                            .collect();
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Fixed Point Standards ({})",
+                                    fixed_std_ids.len()
+                                ))
+                                .strong()
+                                .size(13.5),
+                            );
+                            if ui.small_button("+ Add Resistor Std").clicked() {
+                                let n = fixed_std_ids.len() + 1;
+                                if let Ok(fp_id) =
+                                    FootprintId::new(format!("FP_STD_RES_{n}"))
+                                {
+                                    app.block_diagram.inventory.upsert(InstrumentFootprint {
+                                        footprint_id: fp_id.clone(),
+                                        display_tag: format!("10 kΩ Standard #{n}"),
+                                        serial_number: String::new(),
+                                        manufacturer: "Fluke".to_string(),
+                                        model: "742A-10k".to_string(),
+                                        family: InstrumentFamily::FixedPointStandard,
+                                        driver_id: "manual_fixed_resistor".to_string(),
+                                        user_notes: String::new(),
+                                        pdf_report_path: None,
+                                        pdf_report_sha256: None,
+                                        cal_report_id: None,
+                                        interconnect: None,
+                                        fixed_point_standard: Some(
+                                            pandora_instruments::ial::FixedPointStandardMetadata::default(),
+                                        ),
+                                    });
+                                    app.block_diagram.bench_setup.instances.push(
+                                        InstrumentInstance {
+                                            footprint_id: fp_id.clone(),
+                                            instrument_type: InstrumentType::Standard,
+                                            enabled: true,
+                                            selected_spec_interval: None,
+                                            pre_commands: None,
+                                            endpoint_override: None,
+                                        },
+                                    );
+                                    app.block_diagram.selected_footprint = Some(fp_id);
+                                    app.sync_ial_context_to_config();
+                                }
+                            }
+                        });
+                        for fs_id in &fixed_std_ids {
+                            let hdr = app
+                                .block_diagram
+                                .inventory
+                                .get(fs_id)
+                                .map(|f| {
+                                    format!(
+                                        "{} {} ({})",
+                                        f.manufacturer,
+                                        f.model,
+                                        display_footprint_id(f.footprint_id.as_str())
+                                    )
+                                })
+                                .unwrap_or_else(|| fs_id.as_str().to_string());
+                            egui::CollapsingHeader::new(hdr)
+                                .id_salt(("fixed_std_ed", fs_id.as_str()))
+                                .show(ui, |ui| {
+                                    if let Some(fp) =
+                                        app.block_diagram.inventory.footprints.get_mut(fs_id)
+                                    {
+                                        let meta = fp.fixed_point_standard.get_or_insert_with(
+                                            pandora_instruments::ial::FixedPointStandardMetadata::default,
+                                        );
+                                        egui::Grid::new(("fixed_std_grid", fs_id.as_str()))
+                                            .num_columns(2)
+                                            .spacing([6.0, 4.0])
+                                            .show(ui, |ui| {
+                                                ui.label("Manufacturer:");
+                                                ui.text_edit_singleline(&mut fp.manufacturer);
+                                                ui.end_row();
+                                                ui.label("Model:");
+                                                ui.text_edit_singleline(&mut fp.model);
+                                                ui.end_row();
+                                                ui.label("Serial Number:");
+                                                ui.text_edit_singleline(&mut fp.serial_number);
+                                                ui.end_row();
+                                                ui.label("Source Point (Ω):");
+                                                ui.add(
+                                                    egui::DragValue::new(&mut meta.nominal_value_si)
+                                                        .speed(1.0)
+                                                        .max_decimals(6),
+                                                );
+                                                ui.end_row();
+                                                ui.label("Calibrated Val (Ω):");
+                                                ui.add(
+                                                    egui::DragValue::new(
+                                                        &mut meta.calibrated_value_si,
+                                                    )
+                                                    .speed(0.001)
+                                                    .max_decimals(9),
+                                                );
+                                                ui.end_row();
+                                                ui.label("Uncertainty (ppm, k=2):");
+                                                ui.add(
+                                                    egui::DragValue::new(&mut meta.uncertainty_ppm)
+                                                        .speed(0.05)
+                                                        .range(0.0..=1e5),
+                                                );
+                                                ui.end_row();
+                                                ui.label("TC alpha (ppm/°C):");
+                                                ui.add(
+                                                    egui::DragValue::new(
+                                                        &mut meta.tc_alpha_ppm_per_c,
+                                                    )
+                                                    .speed(0.01),
+                                                );
+                                                ui.end_row();
+                                                ui.label("TC beta (ppm/°C²):");
+                                                ui.add(
+                                                    egui::DragValue::new(
+                                                        &mut meta.tc_beta_ppm_per_c2,
+                                                    )
+                                                    .speed(0.001),
+                                                );
+                                                ui.end_row();
+                                                ui.label("Calibration Date:");
+                                                ui.text_edit_singleline(&mut meta.calibration_date);
+                                                ui.end_row();
+                                                ui.label("Max Power (W):");
+                                                let mut p_w = meta.max_power_w.unwrap_or(0.1);
+                                                if ui
+                                                    .add(
+                                                        egui::DragValue::new(&mut p_w)
+                                                            .speed(0.01)
+                                                            .range(0.0..=100.0),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    meta.max_power_w = (p_w > 0.0).then_some(p_w);
+                                                }
+                                                ui.end_row();
+                                            });
+                                        fp.display_tag =
+                                            format!("{} {}", fp.manufacturer, fp.model)
+                                                .trim()
+                                                .to_string();
+                                    }
+                                    app.sync_ial_context_to_config();
+                                });
+                        }
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+
+                        // D. Interconnect Footprints (cables, harnesses, low-thermal leads)
                         let interconnects: Vec<InstrumentFootprint> = app
                             .block_diagram
                             .inventory
@@ -3914,6 +4261,7 @@ impl BlockDiagramPanel {
                                                 thermal_emf_uv: None,
                                                 lead_resistance_ohm: None,
                                             }),
+                                            fixed_point_standard: None,
                                         });
                                         if !app
                                             .block_diagram
@@ -3989,7 +4337,7 @@ mod tests {
             .iter()
             .filter(|e| e.signal_role == SignalRole::InterfaceBus)
             .count();
-        assert_eq!(signal_edges, 2);
+        assert_eq!(signal_edges, 4);
         assert_eq!(bus_edges, 2);
         let dmm_node = app
             .block_diagram
@@ -4035,7 +4383,7 @@ mod tests {
         );
 
         assert_eq!(app.active_workspace, WorkspaceTab::BlockDiagram);
-        assert_eq!(app.block_diagram.active_netlist.edges.len(), 4);
+        assert_eq!(app.block_diagram.active_netlist.edges.len(), 8);
         assert!(
             !app.last_modal_rects.contains_key("safety_gate"),
             "WiringChange gate must NOT render as a floating modal popup"

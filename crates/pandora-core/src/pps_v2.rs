@@ -269,6 +269,7 @@ fn finish_footprint(
         pdf_report_sha256: fields.get("pdf_sha256").cloned(),
         cal_report_id: fields.get("cal_report_id").cloned(),
         interconnect,
+        fixed_point_standard: None,
     });
     fields.clear();
     Ok(())

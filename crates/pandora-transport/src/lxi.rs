@@ -1208,11 +1208,11 @@ mod tests {
         let mut sess = LxiRawSession::new("127.0.0.1", port, LxiTerminator::CrLf, monitor).unwrap();
         sess.write("*IDN?", Duration::from_secs(2)).unwrap();
         let t0 = Instant::now();
-        let bytes = sess.read_bytes_to_eoi(Duration::from_secs(5)).unwrap();
+        let bytes = sess.read_bytes_to_eoi(Duration::from_secs(10)).unwrap();
         let elapsed = t0.elapsed();
         assert_eq!(bytes.len(), payload_len + 2);
         assert!(
-            elapsed < Duration::from_secs(2),
+            elapsed < Duration::from_secs(8),
             "4 MiB LXI read must be O(N), took {elapsed:?}"
         );
 

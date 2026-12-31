@@ -5226,6 +5226,12 @@ impl EngineWorker {
             .format_bus_target("Fluke 57xx", false);
         let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
 
+        // Disciplined Transfer Calibration (Multifunction Calibrator as transfer source,
+        // Reference DMM to characterize true source output, DUT DMM with source error cancelled).
+        if config.operation_mode == crate::OperationMode::DisciplinedCalibration {
+            return self.run_disciplined_calibration(&config, is_both_sim);
+        }
+
         // Standalone Reference DMM adjustment (HP 3458A `CAL 0`/`10`/`10E3`/`SCAL`/`CALSTR`
         // or Datron 1281 Service Manual `ENBCAL`/`*CAL?`/`ZERO?`/`CAL <val>`/`SELFCORR`)
         // operates directly on the active primary reference DMM without requiring a calibrator.
@@ -6523,7 +6529,7 @@ impl EngineWorker {
             let mut pt_notes = String::new();
             if let Some(t) = tur.filter(|&t| t < 1.0) {
                 let msg = format!(
-                    "Low TUR ({t:.2}:1 < 1.0) on `{}` — conformance verdict is IndeterminateLowTur",
+                    "Low TUR ({t:.2}:1 < 1.0) on `{}` (informational; verdict evaluated against RSS total uncertainty)",
                     pt.range_token
                 );
                 self.log(LogLevel::Warn, msg);
@@ -6695,6 +6701,8 @@ impl EngineWorker {
                 failed_attempts: Vec::new(),
                 env_age_secs: None,
                 capture_context: None,
+                disciplined_audit: None,
+                zero_null_offset: None,
             });
         }
 
@@ -6731,6 +6739,8 @@ impl EngineWorker {
             soak_override_secs: Option<f64>,
             detector_override: PointDetectorChoice,
             mil6010b_override: Option<pandora_instruments::Mil6010bConfig>,
+            source_footprint_id: Option<String>,
+            zero_null_action: crate::ZeroNullAction,
             sense_mode: crate::protocol::SenseModeChoice,
             max_retries: usize,
             gate_before: Option<String>,
@@ -6805,6 +6815,8 @@ impl EngineWorker {
                             soak_override_secs: None,
                             detector_override: PointDetectorChoice::Auto,
                             mil6010b_override: None,
+                            source_footprint_id: None,
+                            zero_null_action: Default::default(),
                             sense_mode: crate::protocol::SenseModeChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
                             gate_before: None,
@@ -6846,6 +6858,8 @@ impl EngineWorker {
                                 soak_override_secs: None,
                                 detector_override: PointDetectorChoice::Mil6010bDcc,
                                 mil6010b_override: None,
+                                source_footprint_id: None,
+                                zero_null_action: Default::default(),
                                 sense_mode: crate::protocol::SenseModeChoice::FourWire,
                                 max_retries: crate::protocol::default_point_retries(),
                                 gate_before: None,
@@ -6914,6 +6928,8 @@ impl EngineWorker {
                             soak_override_secs: None,
                             detector_override: PointDetectorChoice::Auto,
                             mil6010b_override: None,
+                            source_footprint_id: None,
+                            zero_null_action: Default::default(),
                             sense_mode: crate::protocol::SenseModeChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
                             gate_before: None,
@@ -6960,6 +6976,8 @@ impl EngineWorker {
                                 soak_override_secs: None,
                                 detector_override: PointDetectorChoice::Mil6010bDcc,
                                 mil6010b_override: None,
+                                source_footprint_id: None,
+                                zero_null_action: Default::default(),
                                 sense_mode: crate::protocol::SenseModeChoice::FourWire,
                                 max_retries: crate::protocol::default_point_retries(),
                                 gate_before: None,
@@ -7013,6 +7031,8 @@ impl EngineWorker {
                             soak_override_secs: None,
                             detector_override: PointDetectorChoice::Auto,
                             mil6010b_override: None,
+                            source_footprint_id: None,
+                            zero_null_action: Default::default(),
                             sense_mode: crate::protocol::SenseModeChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
                             gate_before: None,
@@ -7073,6 +7093,8 @@ impl EngineWorker {
                             soak_override_secs: cp.soak_delay_secs,
                             detector_override: PointDetectorChoice::Fluke5790A,
                             mil6010b_override: None,
+                            source_footprint_id: None,
+                            zero_null_action: Default::default(),
                             sense_mode: crate::protocol::SenseModeChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
                             gate_before: None,
@@ -7113,6 +7135,8 @@ impl EngineWorker {
                             soak_override_secs: cp.soak_delay_secs,
                             detector_override: PointDetectorChoice::Fluke5790A,
                             mil6010b_override: None,
+                            source_footprint_id: None,
+                            zero_null_action: Default::default(),
                             sense_mode: crate::protocol::SenseModeChoice::Auto,
                             max_retries: crate::protocol::default_point_retries(),
                             gate_before: None,
@@ -7176,6 +7200,8 @@ impl EngineWorker {
                         soak_override_secs: cp.soak_delay_secs,
                         detector_override: cp.detector_override,
                         mil6010b_override: cp.mil6010b_override.clone(),
+                        source_footprint_id: cp.source_footprint_id.clone(),
+                        zero_null_action: cp.zero_null_action,
                         sense_mode: cp.sense_mode,
                         max_retries: cp.max_retries,
                         gate_before: cp.gate_before.clone(),
@@ -7252,6 +7278,8 @@ impl EngineWorker {
                         soak_override_secs: cp.soak_delay_secs,
                         detector_override: PointDetectorChoice::Fluke5790A,
                         mil6010b_override: None,
+                        source_footprint_id: None,
+                        zero_null_action: Default::default(),
                         sense_mode: cp.sense_mode,
                         max_retries: cp.max_retries,
                         gate_before: cp.gate_before.clone(),
@@ -7292,6 +7320,8 @@ impl EngineWorker {
                         soak_override_secs: cp.soak_delay_secs,
                         detector_override: PointDetectorChoice::Fluke5790A,
                         mil6010b_override: None,
+                        source_footprint_id: None,
+                        zero_null_action: Default::default(),
                         sense_mode: cp.sense_mode,
                         max_retries: cp.max_retries,
                         gate_before: cp.gate_before.clone(),
@@ -7450,6 +7480,8 @@ impl EngineWorker {
                             failed_attempts: Vec::new(),
                             env_age_secs: None,
                             capture_context: None,
+                            disciplined_audit: None,
+                            zero_null_offset: None,
                         });
                     };
 
@@ -7704,6 +7736,8 @@ impl EngineWorker {
                             failed_attempts: failed,
                             env_age_secs: None,
                             capture_context: None,
+                            disciplined_audit: None,
+                            zero_null_offset: None,
                         });
                         Ok(())
                     } else {
@@ -7966,6 +8000,8 @@ impl EngineWorker {
                         failed_attempts: Vec::new(),
                         env_age_secs: None,
                         capture_context: None,
+                        disciplined_audit: None,
+                        zero_null_offset: None,
                     });
                     continue;
                 }
@@ -8545,6 +8581,8 @@ impl EngineWorker {
                         failed_attempts,
                         env_age_secs: None,
                         capture_context: None,
+                        disciplined_audit: None,
+                        zero_null_offset: None,
                     });
                     continue;
                 }
@@ -8842,6 +8880,140 @@ impl EngineWorker {
                         continue;
                     }
                 };
+                let _point_zero_null_offset =
+                    self.apply_zero_null_action(dmm, row.zero_null_action, &point_label);
+                if let Some((std_label, std_val, std_uncert_ppm)) = self
+                    .resolve_fixed_point_standard_for_row(
+                        config,
+                        row.source_footprint_id.as_deref(),
+                    )
+                {
+                    let _ = fluke.standby();
+                    if !auto_gate {
+                        let gate_msg = format!(
+                            "Connect manual Fixed Point Standard `{std_label}` (R(T) = {std_val:.9} Ω, u = ±{std_uncert_ppm:.2} ppm) to {} for {point_label}",
+                            config.primary_dmm.short_label()
+                        );
+                        match self.await_meter_only_gate(
+                            OperatorGate::WiringChange {
+                                group: req_group,
+                                title: format!("Fixed Point Standard: {std_label}"),
+                                instructions: gate_msg,
+                            },
+                            false,
+                            self.gate_context(GateCalibrator::Fluke57xx, true),
+                        )? {
+                            GateDecision::AbortToStandby => {
+                                let _ = fluke.standby();
+                                return Err(CampaignAbort::GateAborted);
+                            }
+                            GateDecision::SkipStep => {
+                                emit_skipped(
+                                    self,
+                                    point_counter,
+                                    format!("Operator skipped fixed standard {std_label}"),
+                                    None,
+                                );
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let eff_reads = row
+                        .samples_override
+                        .unwrap_or(config.readings_per_point)
+                        .max(1);
+                    let eff_reject = row
+                        .reject_override
+                        .unwrap_or(config.discard_first_readings)
+                        .min(eff_reads.saturating_sub(1));
+                    let eff_nplc = row.nplc_override.unwrap_or(config.nplc);
+                    let raw_readings = dmm
+                        .read_burst_streaming_cancellable(
+                            eff_reads,
+                            eff_nplc,
+                            || self.is_aborted_flag_or_epoch(),
+                            |_, _, _| std::ops::ControlFlow::Continue(()),
+                        )
+                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                    let pre_stats = SampleBurstStats::compute_with_discard_and_scale(
+                        std_val,
+                        None,
+                        raw_readings,
+                        eff_reject,
+                        Some(std_uncert_ppm),
+                    );
+                    let spec_ppm = row.spec_fallback_ppm.max(1e-6);
+                    let tur = pre_stats
+                        .full_meas_uncert_ppm
+                        .and_then(|u| manual_specs::compute_tur(spec_ppm, u));
+                    let pct_pre = (pre_stats.mean_ppm.abs() / spec_ppm) * 100.0;
+                    let pre_grade = SpecGrade::from_pct_of_spec(pct_pre);
+                    let idx = *point_counter;
+                    *point_counter += 1;
+                    self.emit_point(RangePointResult {
+                        index: idx,
+                        completed_at: Utc::now(),
+                        phase: CalibrationPhase::PerformanceVerification,
+                        function: func_code.to_string(),
+                        range_token: row.range_token.clone(),
+                        point_label,
+                        nominal_setpoint: Some(row.nominal),
+                        nominal: std_val,
+                        unit: row.unit_str.clone(),
+                        freq_hz: 0.0,
+                        spec_ppm,
+                        ref_uncert_ppm: Some(std_uncert_ppm),
+                        tur,
+                        pre_stats,
+                        post_stats: None,
+                        applied_adjustment: None,
+                        pre_grade,
+                        post_grade: None,
+                        pct_of_spec_pre: pct_pre,
+                        pct_of_spec_post: None,
+                        notes: format!(
+                            "Fixed Point Standard: {std_label} (T-corrected R={std_val:.9} Ω, u=±{std_uncert_ppm:.3} ppm)"
+                        ),
+                        spec_source: format!("Fixed Standard: {std_label}"),
+                        skipped_reason: None,
+                        env_temp_c: None,
+                        env_rh_pct: None,
+                        env_pressure_hpa: None,
+                        env_temp_std_c: None,
+                        env_rh_std_pct: None,
+                        env_pressure_std_hpa: None,
+                        env_sample_count: 0,
+                        env_temp_samples_c: Vec::new(),
+                        env_rh_samples_pct: Vec::new(),
+                        env_pressure_samples_hpa: Vec::new(),
+                        measured_freq_hz: None,
+                        annotation: None,
+                        dmm_range_label: Some(format!("{active_zero_dmm_rng}")),
+                        run_id: None,
+                        attempt: Some(1),
+                        capture_stage: Some(config.capture_stage),
+                        units_basis: None,
+                        readback_source: None,
+                        instrument_roles: None,
+                        post_run_id: None,
+                        post_attempt: None,
+                        superseded_post: Vec::new(),
+                        env_age_secs: None,
+                        point_id: crate::protocol::point_id_for(
+                            func_code,
+                            &row.range_token,
+                            row.nominal,
+                            0.0,
+                        ),
+                        readback_at: Some(Utc::now()),
+                        failed_attempts: Vec::new(),
+                        capture_context: None,
+                        disciplined_audit: None,
+                        zero_null_offset: _point_zero_null_offset,
+                    });
+                    continue;
+                }
 
                 self.check_abort(fluke)?;
                 let is_ac_func = matches!(func_code, "ACV" | "ACI");
@@ -9231,6 +9403,8 @@ impl EngineWorker {
                     failed_attempts: Vec::new(),
                     env_age_secs: None,
                     capture_context: None,
+                    disciplined_audit: None,
+                    zero_null_offset: None,
                 });
             }
         }
@@ -12393,6 +12567,8 @@ impl EngineWorker {
                     failed_attempts: Vec::new(),
                     env_age_secs: None,
                     capture_context: None,
+                    disciplined_audit: None,
+                    zero_null_offset: None,
                 });
                 continue;
             }
@@ -12538,6 +12714,8 @@ impl EngineWorker {
                 failed_attempts: Vec::new(),
                 env_age_secs: None,
                 capture_context: None,
+                disciplined_audit: None,
+                zero_null_offset: None,
             });
         }
 
@@ -12776,6 +12954,8 @@ impl EngineWorker {
                 failed_attempts: Vec::new(),
                 env_age_secs: None,
                 capture_context: None,
+                disciplined_audit: None,
+                zero_null_offset: None,
             }));
         }
 
@@ -16769,6 +16949,963 @@ impl EngineWorker {
         Ok(records)
     }
 
+    /// Executes a per-point hardware Zero NULL (`Enable` / `Disable`) action on the active DMM,
+    /// returning the stored null offset read back from the instrument when enabled.
+    fn apply_zero_null_action(
+        &mut self,
+        dmm: &mut PrimaryDmmSession,
+        action: crate::ZeroNullAction,
+        point_label: &str,
+    ) -> Option<f64> {
+        match action {
+            crate::ZeroNullAction::None => None,
+            crate::ZeroNullAction::Enable => match dmm.enable_zero_null() {
+                Ok(offset) => {
+                    self.log(
+                        LogLevel::Info,
+                        format!(
+                            "Zero NULL enabled on {} for {point_label} (stored offset = {offset:.9e})",
+                            dmm.kind().short_label()
+                        ),
+                    );
+                    Some(offset)
+                }
+                Err(e) => {
+                    self.log(
+                        LogLevel::Warn,
+                        format!(
+                            "Zero NULL Enable skipped on {} for {point_label}: {e}",
+                            dmm.kind().short_label()
+                        ),
+                    );
+                    None
+                }
+            },
+            crate::ZeroNullAction::Disable => {
+                match dmm.disable_zero_null() {
+                    Ok(()) => self.log(
+                        LogLevel::Info,
+                        format!(
+                            "Zero NULL disabled on {} for {point_label}",
+                            dmm.kind().short_label()
+                        ),
+                    ),
+                    Err(e) => self.log(
+                        LogLevel::Warn,
+                        format!(
+                            "Zero NULL Disable skipped on {} for {point_label}: {e}",
+                            dmm.kind().short_label()
+                        ),
+                    ),
+                }
+                None
+            }
+        }
+    }
+
+    /// Resolves a manual `FixedPointStandard` footprint bound to a test point, returning
+    /// `(display_label, temperature_corrected_value_si, uncertainty_k2_ppm)`.
+    fn resolve_fixed_point_standard_for_row(
+        &self,
+        config: &RunConfiguration,
+        source_fp_id: Option<&str>,
+    ) -> Option<(String, f64, f64)> {
+        let raw_id = source_fp_id?.trim();
+        if raw_id.is_empty() {
+            return None;
+        }
+        let inv = config.footprint_inventory.as_ref()?;
+        let fp_id = pandora_instruments::ial::FootprintId::new(raw_id).ok()?;
+        let fp = inv.get(&fp_id)?;
+        if fp.family != pandora_instruments::ial::InstrumentFamily::FixedPointStandard {
+            return None;
+        }
+        let meta = fp.fixed_point_standard.as_ref()?;
+        let temp_c = config.ambient_temp_c;
+        let val = meta.value_at_temp(temp_c);
+        let unc = meta.uncertainty_at_temp_ppm(temp_c, 0.2).max(1e-6);
+        let lbl = if !fp.manufacturer.is_empty() || !fp.model.is_empty() {
+            let sn = if fp.serial_number.is_empty() {
+                String::new()
+            } else {
+                format!(" S/N {}", fp.serial_number)
+            };
+            format!("{} {}{sn}", fp.manufacturer, fp.model)
+                .trim()
+                .to_string()
+        } else {
+            fp.display_tag.clone()
+        };
+        Some((lbl, val, unc))
+    }
+
+    /// Executes `OperationMode::DisciplinedCalibration` (transfer calibration using a
+    /// multifunction calibrator as source, Reference DMM to characterize true source output,
+    /// and DUT DMM with source error cancelled out and full REF+DUT audit trail).
+    fn run_disciplined_calibration(
+        &mut self,
+        config: &RunConfiguration,
+        is_both_sim: bool,
+    ) -> Result<String, CampaignAbort> {
+        let tmo = config.io_timeout();
+        let auto_gate = is_both_sim && config.auto_confirm_gates_in_sim;
+        let transfer_mode = config.disciplined_transfer_mode;
+        let is_datron_cal = config.calibrator_family.is_datron();
+
+        if !config.meter_3458a_enabled {
+            return Err(CampaignAbort::Error(
+                "Reference DMM is disabled in 1. Bench Connection; enable it before starting Disciplined Calibration."
+                    .to_string(),
+            ));
+        }
+
+        self.log(
+            LogLevel::Info,
+            format!(
+                "Starting Disciplined Calibration ({}) — Source: {}, REF DMM: {}, DUT DMM: {}",
+                transfer_mode.label(),
+                config.calibrator_family.label(),
+                config.primary_dmm.label(),
+                config.disciplined_dut_dmm.label(),
+            ),
+        );
+
+        let points: Vec<crate::protocol::EditableTestPoint> = if !config.custom_points.is_empty() {
+            config
+                .custom_points
+                .iter()
+                .filter(|p| {
+                    p.enabled
+                        && !p.is_gate_row()
+                        && config
+                            .enabled_functions
+                            .iter()
+                            .any(|ef| ef.eq_ignore_ascii_case(p.function.trim()))
+                })
+                .cloned()
+                .collect()
+        } else {
+            crate::protocol::default_editable_points_for_profile(config.point_profile)
+                .into_iter()
+                .filter(|p| {
+                    p.enabled
+                        && !p.is_gate_row()
+                        && config
+                            .enabled_functions
+                            .iter()
+                            .any(|ef| ef.eq_ignore_ascii_case(p.function.trim()))
+                })
+                .collect()
+        };
+
+        if points.is_empty() {
+            return Err(CampaignAbort::Error(
+                "No enabled test points for Disciplined Calibration.".to_string(),
+            ));
+        }
+
+        // Open transfer source calibrator session (Fluke 57xx or Datron 4708/4808)
+        let cal_gate = WriteGateMode::VerificationOutput {
+            allow_hv_above_42v: config.allow_hv_above_100v,
+        };
+        let cal_tgt = config
+            .calibrator_endpoint
+            .format_bus_target(config.calibrator_family.short_label(), false);
+        let mut fluke_src: Option<Fluke5700Driver> = None;
+        let mut datron_sess: Option<Box<dyn pandora_transport::GpibSession>> = None;
+        if is_datron_cal {
+            let mut sess = self
+                .hub
+                .open_session_with_timeout(
+                    &cal_tgt,
+                    config.calibrator_endpoint.clone(),
+                    cal_gate,
+                    tmo,
+                )
+                .map_err(|e| CampaignAbort::Error(format!("Datron source connect failed: {e}")))?;
+            {
+                let mut drv = Datron4708Driver::with_timeout(&mut *sess, tmo);
+                let _ = drv.standby();
+            }
+            datron_sess = Some(sess);
+        } else {
+            let sess = self
+                .hub
+                .open_session_with_timeout(
+                    &cal_tgt,
+                    config.calibrator_endpoint.clone(),
+                    cal_gate,
+                    tmo,
+                )
+                .map_err(|e| {
+                    CampaignAbort::Error(format!("Fluke 57xx source connect failed: {e}"))
+                })?;
+            let mut drv = Fluke5700Driver::new(sess).with_io_timeout(tmo);
+            let _ = drv.standby();
+            fluke_src = Some(drv);
+        }
+
+        let standby_source =
+            |f: &mut Option<Fluke5700Driver>,
+             d: &mut Option<Box<dyn pandora_transport::GpibSession>>| {
+                if let Some(fl) = f.as_mut() {
+                    let _ = fl.standby();
+                }
+                if let Some(ds) = d.as_mut() {
+                    let mut dt = Datron4708Driver::with_timeout(&mut **ds, tmo);
+                    let _ = dt.standby();
+                }
+            };
+
+        let program_source = |f: &mut Option<Fluke5700Driver>,
+                              d: &mut Option<Box<dyn pandora_transport::GpibSession>>,
+                              cal_fn: CalFunction,
+                              val: f64,
+                              freq_hz: f64|
+         -> Result<f64, String> {
+            if let Some(fl) = f.as_mut() {
+                let ext_sense = cal_fn == CalFunction::Resistance4W;
+                let verified = fl
+                    .program_and_verify_output(cal_fn, val, freq_hz, ext_sense, false, false)
+                    .map_err(|e| e.to_string())?;
+                fl.operate().map_err(|e| e.to_string())?;
+                Ok(
+                    if matches!(
+                        cal_fn,
+                        CalFunction::Resistance4W | CalFunction::Resistance2W
+                    ) && verified.output_value.is_finite()
+                        && verified.output_value > 0.0
+                    {
+                        verified.output_value
+                    } else {
+                        val
+                    },
+                )
+            } else if let Some(ds) = d.as_mut() {
+                let mut dt = Datron4708Driver::with_timeout(&mut **ds, tmo);
+                let dfn = match cal_fn {
+                    CalFunction::DcVolts => {
+                        pandora_instruments::datron4708::DatronFunction::DcVolts
+                    }
+                    CalFunction::AcVolts | CalFunction::WidebandAc => {
+                        pandora_instruments::datron4708::DatronFunction::AcVolts
+                    }
+                    CalFunction::DcCurrent => {
+                        pandora_instruments::datron4708::DatronFunction::DcCurrent
+                    }
+                    CalFunction::AcCurrent => {
+                        pandora_instruments::datron4708::DatronFunction::AcCurrent
+                    }
+                    CalFunction::Resistance4W | CalFunction::Resistance2W => {
+                        pandora_instruments::datron4708::DatronFunction::Resistance
+                    }
+                };
+                let mag = val.abs();
+                let range_code = match dfn {
+                    pandora_instruments::datron4708::DatronFunction::DcVolts => {
+                        if mag <= 0.1999 {
+                            4
+                        } else if mag <= 1.999 {
+                            5
+                        } else if mag <= 19.99 {
+                            6
+                        } else if mag <= 199.9 {
+                            7
+                        } else {
+                            8
+                        }
+                    }
+                    pandora_instruments::datron4708::DatronFunction::AcVolts => {
+                        if mag <= 0.1999 {
+                            4
+                        } else if mag <= 1.999 {
+                            5
+                        } else if mag <= 19.99 {
+                            6
+                        } else if mag <= 199.9 {
+                            7
+                        } else {
+                            8
+                        }
+                    }
+                    pandora_instruments::datron4708::DatronFunction::DcCurrent
+                    | pandora_instruments::datron4708::DatronFunction::AcCurrent => {
+                        if mag <= 1.999e-4 {
+                            2
+                        } else if mag <= 1.999e-3 {
+                            3
+                        } else if mag <= 1.999e-2 {
+                            4
+                        } else if mag <= 1.999e-1 {
+                            5
+                        } else {
+                            6
+                        }
+                    }
+                    pandora_instruments::datron4708::DatronFunction::Resistance => {
+                        if mag <= 15.0 {
+                            2
+                        } else if mag <= 150.0 {
+                            3
+                        } else if mag <= 1.5e3 {
+                            4
+                        } else if mag <= 15.0e3 {
+                            5
+                        } else if mag <= 150.0e3 {
+                            6
+                        } else if mag <= 1.5e6 {
+                            7
+                        } else {
+                            8
+                        }
+                    }
+                };
+                let is_res = dfn == pandora_instruments::datron4708::DatronFunction::Resistance;
+                let req = pandora_instruments::datron4708::DatronOutputRequest {
+                    function: dfn,
+                    range_code,
+                    amplitude: (!is_res).then_some(val),
+                    cardinal: is_res.then_some(if mag <= 1e-12 { 0 } else { 1 }),
+                    frequency_hz: (freq_hz > 0.0).then_some(freq_hz),
+                    remote_sense: cal_fn == CalFunction::Resistance4W,
+                    remote_guard: false,
+                    override_hv_delay: false,
+                    engage_output: true,
+                };
+                let verified = dt
+                    .program_and_verify_output(&req)
+                    .map_err(|e| e.to_string())?;
+                Ok(
+                    if is_res
+                        && verified.readback_value.is_finite()
+                        && verified.readback_value > 0.0
+                    {
+                        verified.readback_value
+                    } else {
+                        val
+                    },
+                )
+            } else {
+                Err("No transfer source calibrator session open".to_string())
+            }
+        };
+
+        // Open Reference DMM session
+        let ref_tgt = config
+            .meter_endpoint
+            .format_bus_target(config.primary_dmm.short_label(), true);
+        let ref_sess = self
+            .hub
+            .open_session_with_timeout(
+                &ref_tgt,
+                config.meter_endpoint.clone(),
+                WriteGateMode::ReadOnly,
+                tmo,
+            )
+            .map_err(|e| {
+                standby_source(&mut fluke_src, &mut datron_sess);
+                CampaignAbort::Error(format!("Reference DMM connect failed: {e}"))
+            })?;
+        let mut ref_dmm = PrimaryDmmSession::new(ref_sess, config, tmo);
+
+        // Open DUT DMM session if a separate endpoint is configured
+        let mut dut_cfg = config.clone();
+        dut_cfg.primary_dmm = config.disciplined_dut_dmm;
+        let mut separate_dut_dmm: Option<PrimaryDmmSession> = if let Some(dut_ep) =
+            config.disciplined_dut_endpoint.clone()
+        {
+            let dut_tgt = dut_ep.format_bus_target(config.disciplined_dut_dmm.short_label(), true);
+            let s = self
+                .hub
+                .open_session_with_timeout(&dut_tgt, dut_ep, WriteGateMode::ReadOnly, tmo)
+                .map_err(|e| {
+                    standby_source(&mut fluke_src, &mut datron_sess);
+                    CampaignAbort::Error(format!("DUT DMM connect failed: {e}"))
+                })?;
+            Some(PrimaryDmmSession::new(s, &dut_cfg, tmo))
+        } else {
+            None
+        };
+
+        // Group points by function (preserving order) so REF->DUT swaps stay short and natural.
+        let mut fn_groups: Vec<(String, Vec<crate::protocol::EditableTestPoint>)> = Vec::new();
+        for pt in points {
+            let fc = pt.function.trim().to_ascii_uppercase();
+            if let Some(entry) = fn_groups.iter_mut().find(|(k, _)| k == &fc) {
+                entry.1.push(pt);
+            } else {
+                fn_groups.push((fc, vec![pt]));
+            }
+        }
+
+        let mut point_idx = 0usize;
+        let total_pts: usize = fn_groups.iter().map(|(_, v)| v.len()).sum();
+        let ref_fp_label = config.primary_dmm.label().to_string();
+
+        for (fc, group_pts) in fn_groups {
+            let is_vi = matches!(fc.as_str(), "DCV" | "ACV" | "DCI" | "ACI");
+            let eff_mode = if transfer_mode == crate::DisciplinedTransferMode::SynchronousParallel
+                && (!is_vi || separate_dut_dmm.is_none())
+            {
+                self.log(
+                    LogLevel::Info,
+                    format!(
+                        "Disciplined {fc}: Synchronous/Parallel requires V/I + separate DUT endpoint; using A-B-A for this group."
+                    ),
+                );
+                crate::DisciplinedTransferMode::Aba
+            } else {
+                transfer_mode
+            };
+
+            let cal_fn_for = |pt: &crate::protocol::EditableTestPoint| -> CalFunction {
+                match fc.as_str() {
+                    "DCV" => CalFunction::DcVolts,
+                    "ACV" => CalFunction::AcVolts,
+                    "DCI" => CalFunction::DcCurrent,
+                    "ACI" => CalFunction::AcCurrent,
+                    "OHM2W" | "RES2W" => CalFunction::Resistance2W,
+                    _ => {
+                        if pt.sense_mode == crate::protocol::SenseModeChoice::TwoWire
+                            || pt.value.abs() >= 50e6
+                        {
+                            CalFunction::Resistance2W
+                        } else {
+                            CalFunction::Resistance4W
+                        }
+                    }
+                }
+            };
+
+            let wg = match fc.as_str() {
+                "OHM" | "OHM4W" => WiringGroup::DmmResistance4WLeads,
+                "OHM2W" | "RES2W" => WiringGroup::DmmHighResistance2WGuarded,
+                "DCI" | "ACI" => WiringGroup::DmmCurrentLeads {
+                    external_shunt_ohms: None,
+                },
+                _ => WiringGroup::DmmVoltageLeads,
+            };
+
+            let gate_cal = if is_datron_cal {
+                GateCalibrator::Datron
+            } else {
+                GateCalibrator::Fluke57xx
+            };
+
+            if eff_mode == crate::DisciplinedTransferMode::SynchronousParallel {
+                standby_source(&mut fluke_src, &mut datron_sess);
+                if !auto_gate {
+                    let instr = format!(
+                        "Connect {} (Source) simultaneously to {} (REF) and {} (DUT) for {fc} Synchronous/Parallel Disciplined Calibration.",
+                        config.calibrator_family.label(),
+                        config.primary_dmm.label(),
+                        config.disciplined_dut_dmm.label()
+                    );
+                    if matches!(
+                        self.await_meter_only_gate(
+                            OperatorGate::WiringChange {
+                                group: wg,
+                                title: format!(
+                                    "Disciplined {fc} — Connect Source -> REF + DUT (Parallel)"
+                                ),
+                                instructions: instr,
+                            },
+                            false,
+                            self.gate_context(gate_cal, true),
+                        )?,
+                        GateDecision::AbortToStandby
+                    ) {
+                        standby_source(&mut fluke_src, &mut datron_sess);
+                        return Err(CampaignAbort::GateAborted);
+                    }
+                }
+
+                let dut_dmm = separate_dut_dmm.as_mut().unwrap();
+                for pt in &group_pts {
+                    if self.is_aborted_flag_or_epoch() {
+                        standby_source(&mut fluke_src, &mut datron_sess);
+                        return Err(CampaignAbort::EmergencyStop);
+                    }
+                    let cfn = cal_fn_for(pt);
+                    let freq_opt = (pt.freq_hz > 0.0).then_some(pt.freq_hz);
+                    let rng = pt.dmm_range_override.unwrap_or(pt.value.abs().max(0.1));
+                    let lbl = format!("{} {}", pt.value, pt.unit);
+                    let _ = ref_dmm.configure_measurement_with_freq(cfn, rng, freq_opt);
+                    let _ = dut_dmm.configure_measurement_with_freq(cfn, rng, freq_opt);
+                    let ref_null =
+                        self.apply_zero_null_action(&mut ref_dmm, pt.zero_null_action, &lbl);
+                    let dut_null = self.apply_zero_null_action(dut_dmm, pt.zero_null_action, &lbl);
+                    let prog_nom =
+                        program_source(&mut fluke_src, &mut datron_sess, cfn, pt.value, pt.freq_hz)
+                            .map_err(CampaignAbort::Error)?;
+                    let nreads = pt
+                        .samples_override
+                        .unwrap_or(config.readings_per_point)
+                        .max(1);
+                    let reject = pt
+                        .reject_override
+                        .unwrap_or(config.discard_first_readings)
+                        .min(nreads.saturating_sub(1));
+                    let nplc = pt.nplc_override.unwrap_or(config.nplc);
+                    let ref_raw = ref_dmm
+                        .read_burst_streaming_cancellable(
+                            nreads,
+                            nplc,
+                            || self.is_aborted_flag_or_epoch(),
+                            |_, _, _| std::ops::ControlFlow::Continue(()),
+                        )
+                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                    let dut_raw = dut_dmm
+                        .read_burst_streaming_cancellable(
+                            nreads,
+                            nplc,
+                            || self.is_aborted_flag_or_epoch(),
+                            |_, _, _| std::ops::ControlFlow::Continue(()),
+                        )
+                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                    standby_source(&mut fluke_src, &mut datron_sess);
+
+                    let ref_u = crate::primary_dmm::primary_dmm_uncertainty_ppm(
+                        config.primary_dmm,
+                        &fc,
+                        prog_nom,
+                        pt.freq_hz,
+                        config.ref_spec_interval,
+                        config.meter_ref_tier,
+                        pt.dmm_range_override,
+                    );
+                    let dut_spec_ppm = crate::primary_dmm::primary_dmm_uncertainty_ppm(
+                        config.disciplined_dut_dmm,
+                        &fc,
+                        prog_nom,
+                        pt.freq_hz,
+                        config.cal_spec_interval,
+                        config.meter_ref_tier,
+                        pt.dmm_range_override,
+                    )
+                    .unwrap_or(10.0)
+                    .max(1e-6);
+                    let ref_stats = SampleBurstStats::compute_with_discard_and_scale(
+                        prog_nom, None, ref_raw, reject, ref_u,
+                    );
+                    let (dut_stats, combined_u, audit) =
+                        crate::protocol::DisciplinedTransferAudit::evaluate_transfer(
+                            eff_mode,
+                            prog_nom,
+                            ref_stats,
+                            None,
+                            dut_raw,
+                            reject,
+                            ref_u,
+                            &ref_fp_label,
+                        );
+                    let tur = dut_stats
+                        .full_meas_uncert_ppm
+                        .and_then(|u| manual_specs::compute_tur(dut_spec_ppm, u));
+                    let pct_pre = (dut_stats.effective_mean_ppm().abs() / dut_spec_ppm) * 100.0;
+                    let pre_grade = SpecGrade::from_pct_of_spec(pct_pre);
+                    let idx = point_idx;
+                    point_idx += 1;
+                    self.emit_phase(
+                        Some(CalibrationPhase::PerformanceVerification),
+                        &format!("Disciplined {fc} (Sync): {lbl} [{point_idx}/{total_pts}]"),
+                        point_idx as f32 / total_pts.max(1) as f32,
+                        true,
+                    );
+                    self.emit_point(RangePointResult {
+                        index: idx,
+                        completed_at: Utc::now(),
+                        phase: CalibrationPhase::PerformanceVerification,
+                        function: format!("{fc} (Disciplined)"),
+                        range_token: pt.range_token.clone(),
+                        point_label: lbl,
+                        nominal_setpoint: Some(pt.value),
+                        nominal: audit.ref_true_value,
+                        unit: pt.unit.clone(),
+                        freq_hz: pt.freq_hz,
+                        spec_ppm: dut_spec_ppm,
+                        ref_uncert_ppm: combined_u,
+                        tur,
+                        pre_stats: dut_stats,
+                        post_stats: None,
+                        applied_adjustment: None,
+                        pre_grade,
+                        post_grade: None,
+                        pct_of_spec_pre: pct_pre,
+                        pct_of_spec_post: None,
+                        notes: format!(
+                            "Disciplined ({}) — REF true={:.9}, src corr={:+.3} ppm",
+                            eff_mode.short_label(),
+                            audit.ref_true_value,
+                            audit.source_correction_ppm
+                        ),
+                        spec_source: format!(
+                            "DUT: {} | REF: {} ({})",
+                            config.disciplined_dut_dmm.short_label(),
+                            config.primary_dmm.short_label(),
+                            eff_mode.short_label()
+                        ),
+                        skipped_reason: None,
+                        env_temp_c: None,
+                        env_rh_pct: None,
+                        env_pressure_hpa: None,
+                        env_temp_std_c: None,
+                        env_rh_std_pct: None,
+                        env_pressure_std_hpa: None,
+                        env_sample_count: 0,
+                        env_temp_samples_c: Vec::new(),
+                        env_rh_samples_pct: Vec::new(),
+                        env_pressure_samples_hpa: Vec::new(),
+                        measured_freq_hz: None,
+                        annotation: None,
+                        dmm_range_label: Some(format!("{rng}")),
+                        run_id: None,
+                        attempt: Some(1),
+                        capture_stage: Some(config.capture_stage),
+                        units_basis: None,
+                        readback_source: None,
+                        instrument_roles: None,
+                        post_run_id: None,
+                        post_attempt: None,
+                        superseded_post: Vec::new(),
+                        env_age_secs: None,
+                        point_id: crate::protocol::point_id_for(
+                            &format!("{fc} (Disciplined)"),
+                            &pt.range_token,
+                            pt.value,
+                            pt.freq_hz,
+                        ),
+                        readback_at: Some(Utc::now()),
+                        failed_attempts: Vec::new(),
+                        capture_context: None,
+                        disciplined_audit: Some(audit),
+                        zero_null_offset: dut_null.or(ref_null),
+                    });
+                }
+                continue;
+            }
+
+            // Sequential A-B or A-B-A pass:
+            // Step 1: REF_PRE pass
+            standby_source(&mut fluke_src, &mut datron_sess);
+            if !auto_gate {
+                let instr = format!(
+                    "Step 1 (REF Pass): Connect {} (Source) to {} (Reference DMM) for {fc} ({} points).",
+                    config.calibrator_family.label(),
+                    config.primary_dmm.label(),
+                    group_pts.len()
+                );
+                if matches!(
+                    self.await_meter_only_gate(
+                        OperatorGate::WiringChange {
+                            group: wg,
+                            title: format!("Disciplined {fc} — Connect Source -> REF DMM"),
+                            instructions: instr,
+                        },
+                        false,
+                        self.gate_context(gate_cal, true),
+                    )?,
+                    GateDecision::AbortToStandby
+                ) {
+                    standby_source(&mut fluke_src, &mut datron_sess);
+                    return Err(CampaignAbort::GateAborted);
+                }
+            }
+
+            let mut ref_pre_results: Vec<(f64, SampleBurstStats, Option<f64>)> = Vec::new();
+            for pt in &group_pts {
+                if self.is_aborted_flag_or_epoch() {
+                    standby_source(&mut fluke_src, &mut datron_sess);
+                    return Err(CampaignAbort::EmergencyStop);
+                }
+                let cfn = cal_fn_for(pt);
+                let freq_opt = (pt.freq_hz > 0.0).then_some(pt.freq_hz);
+                let rng = pt.dmm_range_override.unwrap_or(pt.value.abs().max(0.1));
+                let lbl = format!("{} {}", pt.value, pt.unit);
+                let _ = ref_dmm.configure_measurement_with_freq(cfn, rng, freq_opt);
+                let _ = self.apply_zero_null_action(&mut ref_dmm, pt.zero_null_action, &lbl);
+                let prog_nom =
+                    program_source(&mut fluke_src, &mut datron_sess, cfn, pt.value, pt.freq_hz)
+                        .map_err(CampaignAbort::Error)?;
+                let nreads = pt
+                    .samples_override
+                    .unwrap_or(config.readings_per_point)
+                    .max(1);
+                let reject = pt
+                    .reject_override
+                    .unwrap_or(config.discard_first_readings)
+                    .min(nreads.saturating_sub(1));
+                let nplc = pt.nplc_override.unwrap_or(config.nplc);
+                let ref_raw = ref_dmm
+                    .read_burst_streaming_cancellable(
+                        nreads,
+                        nplc,
+                        || self.is_aborted_flag_or_epoch(),
+                        |_, _, _| std::ops::ControlFlow::Continue(()),
+                    )
+                    .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                let ref_u = crate::primary_dmm::primary_dmm_uncertainty_ppm(
+                    config.primary_dmm,
+                    &fc,
+                    prog_nom,
+                    pt.freq_hz,
+                    config.ref_spec_interval,
+                    config.meter_ref_tier,
+                    pt.dmm_range_override,
+                );
+                let stats = SampleBurstStats::compute_with_discard_and_scale(
+                    prog_nom, None, ref_raw, reject, ref_u,
+                );
+                ref_pre_results.push((prog_nom, stats, ref_u));
+            }
+            standby_source(&mut fluke_src, &mut datron_sess);
+
+            // Step 2: Swap to DUT DMM
+            if !auto_gate {
+                let instr = format!(
+                    "Step 2 (DUT Pass): Disconnect {} (REF) and connect {} (Source) to {} (DUT DMM) for {fc}.",
+                    config.primary_dmm.label(),
+                    config.calibrator_family.label(),
+                    config.disciplined_dut_dmm.label()
+                );
+                if matches!(
+                    self.await_meter_only_gate(
+                        OperatorGate::WiringChange {
+                            group: wg,
+                            title: format!("Disciplined {fc} — Swap Leads to DUT DMM"),
+                            instructions: instr,
+                        },
+                        false,
+                        self.gate_context(gate_cal, true),
+                    )?,
+                    GateDecision::AbortToStandby
+                ) {
+                    standby_source(&mut fluke_src, &mut datron_sess);
+                    return Err(CampaignAbort::GateAborted);
+                }
+            }
+
+            let mut dut_raw_sets: Vec<(Vec<f64>, Option<f64>, f64)> = Vec::new();
+            for pt in &group_pts {
+                if self.is_aborted_flag_or_epoch() {
+                    standby_source(&mut fluke_src, &mut datron_sess);
+                    return Err(CampaignAbort::EmergencyStop);
+                }
+                let cfn = cal_fn_for(pt);
+                let freq_opt = (pt.freq_hz > 0.0).then_some(pt.freq_hz);
+                let rng = pt.dmm_range_override.unwrap_or(pt.value.abs().max(0.1));
+                let lbl = format!("{} {}", pt.value, pt.unit);
+                let active_dut = separate_dut_dmm.as_mut().unwrap_or(&mut ref_dmm);
+                let _ = active_dut.configure_measurement_with_freq(cfn, rng, freq_opt);
+                let null_off = self.apply_zero_null_action(active_dut, pt.zero_null_action, &lbl);
+                let _ = program_source(&mut fluke_src, &mut datron_sess, cfn, pt.value, pt.freq_hz)
+                    .map_err(CampaignAbort::Error)?;
+                let nreads = pt
+                    .samples_override
+                    .unwrap_or(config.readings_per_point)
+                    .max(1);
+                let nplc = pt.nplc_override.unwrap_or(config.nplc);
+                let dut_raw = active_dut
+                    .read_burst_streaming_cancellable(
+                        nreads,
+                        nplc,
+                        || self.is_aborted_flag_or_epoch(),
+                        |_, _, _| std::ops::ControlFlow::Continue(()),
+                    )
+                    .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                dut_raw_sets.push((dut_raw, null_off, rng));
+            }
+            standby_source(&mut fluke_src, &mut datron_sess);
+
+            // Step 3 (A-B-A only): REF_POST pass
+            let mut ref_post_results: Vec<Option<SampleBurstStats>> = vec![None; group_pts.len()];
+            if eff_mode == crate::DisciplinedTransferMode::Aba {
+                if !auto_gate {
+                    let instr = format!(
+                        "Step 3 (A-B-A REF_POST Pass): Reconnect {} (Source) to {} (Reference DMM) for {fc} drift bracketing.",
+                        config.calibrator_family.label(),
+                        config.primary_dmm.label()
+                    );
+                    if matches!(
+                        self.await_meter_only_gate(
+                            OperatorGate::WiringChange {
+                                group: wg,
+                                title: format!("Disciplined {fc} — Reconnect REF DMM (A-B-A Post)"),
+                                instructions: instr,
+                            },
+                            false,
+                            self.gate_context(gate_cal, true),
+                        )?,
+                        GateDecision::AbortToStandby
+                    ) {
+                        standby_source(&mut fluke_src, &mut datron_sess);
+                        return Err(CampaignAbort::GateAborted);
+                    }
+                }
+                for (i, pt) in group_pts.iter().enumerate() {
+                    if self.is_aborted_flag_or_epoch() {
+                        standby_source(&mut fluke_src, &mut datron_sess);
+                        return Err(CampaignAbort::EmergencyStop);
+                    }
+                    let cfn = cal_fn_for(pt);
+                    let freq_opt = (pt.freq_hz > 0.0).then_some(pt.freq_hz);
+                    let rng = pt.dmm_range_override.unwrap_or(pt.value.abs().max(0.1));
+                    let _ = ref_dmm.configure_measurement_with_freq(cfn, rng, freq_opt);
+                    let prog_nom =
+                        program_source(&mut fluke_src, &mut datron_sess, cfn, pt.value, pt.freq_hz)
+                            .map_err(CampaignAbort::Error)?;
+                    let nreads = pt
+                        .samples_override
+                        .unwrap_or(config.readings_per_point)
+                        .max(1);
+                    let reject = pt
+                        .reject_override
+                        .unwrap_or(config.discard_first_readings)
+                        .min(nreads.saturating_sub(1));
+                    let nplc = pt.nplc_override.unwrap_or(config.nplc);
+                    let post_raw = ref_dmm
+                        .read_burst_streaming_cancellable(
+                            nreads,
+                            nplc,
+                            || self.is_aborted_flag_or_epoch(),
+                            |_, _, _| std::ops::ControlFlow::Continue(()),
+                        )
+                        .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                    let ref_u = ref_pre_results[i].2;
+                    ref_post_results[i] = Some(SampleBurstStats::compute_with_discard_and_scale(
+                        prog_nom, None, post_raw, reject, ref_u,
+                    ));
+                }
+                standby_source(&mut fluke_src, &mut datron_sess);
+            }
+
+            // Emit audited Disciplined Calibration points
+            for ((pt, (prog_nom, ref_stats, ref_u)), ((dut_raw, null_off, rng), ref_post)) in
+                group_pts
+                    .into_iter()
+                    .zip(ref_pre_results)
+                    .zip(dut_raw_sets.into_iter().zip(ref_post_results))
+            {
+                let reject = pt
+                    .reject_override
+                    .unwrap_or(config.discard_first_readings)
+                    .min(dut_raw.len().saturating_sub(1));
+                let dut_spec_ppm = crate::primary_dmm::primary_dmm_uncertainty_ppm(
+                    config.disciplined_dut_dmm,
+                    &fc,
+                    prog_nom,
+                    pt.freq_hz,
+                    config.cal_spec_interval,
+                    config.meter_ref_tier,
+                    pt.dmm_range_override,
+                )
+                .unwrap_or(10.0)
+                .max(1e-6);
+                let (dut_stats, combined_u, audit) =
+                    crate::protocol::DisciplinedTransferAudit::evaluate_transfer(
+                        eff_mode,
+                        prog_nom,
+                        ref_stats,
+                        ref_post,
+                        dut_raw,
+                        reject,
+                        ref_u,
+                        &ref_fp_label,
+                    );
+                let tur = dut_stats
+                    .full_meas_uncert_ppm
+                    .and_then(|u| manual_specs::compute_tur(dut_spec_ppm, u));
+                let pct_pre = (dut_stats.effective_mean_ppm().abs() / dut_spec_ppm) * 100.0;
+                let pre_grade = SpecGrade::from_pct_of_spec(pct_pre);
+                let lbl = format!("{} {}", pt.value, pt.unit);
+                let idx = point_idx;
+                point_idx += 1;
+                self.emit_phase(
+                    Some(CalibrationPhase::PerformanceVerification),
+                    &format!("Disciplined {fc}: {lbl} [{point_idx}/{total_pts}]"),
+                    point_idx as f32 / total_pts.max(1) as f32,
+                    true,
+                );
+                self.emit_point(RangePointResult {
+                    index: idx,
+                    completed_at: Utc::now(),
+                    phase: CalibrationPhase::PerformanceVerification,
+                    function: format!("{fc} (Disciplined)"),
+                    range_token: pt.range_token.clone(),
+                    point_label: lbl,
+                    nominal_setpoint: Some(pt.value),
+                    nominal: audit.ref_true_value,
+                    unit: pt.unit.clone(),
+                    freq_hz: pt.freq_hz,
+                    spec_ppm: dut_spec_ppm,
+                    ref_uncert_ppm: combined_u,
+                    tur,
+                    pre_stats: dut_stats,
+                    post_stats: None,
+                    applied_adjustment: None,
+                    pre_grade,
+                    post_grade: None,
+                    pct_of_spec_pre: pct_pre,
+                    pct_of_spec_post: None,
+                    notes: format!(
+                        "Disciplined ({}) — REF true={:.9}, src corr={:+.3} ppm, drift={:.3} ppm",
+                        eff_mode.short_label(),
+                        audit.ref_true_value,
+                        audit.source_correction_ppm,
+                        audit.transfer_stability_ppm
+                    ),
+                    spec_source: format!(
+                        "DUT: {} | REF: {} ({})",
+                        config.disciplined_dut_dmm.short_label(),
+                        config.primary_dmm.short_label(),
+                        eff_mode.short_label()
+                    ),
+                    skipped_reason: None,
+                    env_temp_c: None,
+                    env_rh_pct: None,
+                    env_pressure_hpa: None,
+                    env_temp_std_c: None,
+                    env_rh_std_pct: None,
+                    env_pressure_std_hpa: None,
+                    env_sample_count: 0,
+                    env_temp_samples_c: Vec::new(),
+                    env_rh_samples_pct: Vec::new(),
+                    env_pressure_samples_hpa: Vec::new(),
+                    measured_freq_hz: None,
+                    annotation: None,
+                    dmm_range_label: Some(format!("{rng}")),
+                    run_id: None,
+                    attempt: Some(1),
+                    capture_stage: Some(config.capture_stage),
+                    units_basis: None,
+                    readback_source: None,
+                    instrument_roles: None,
+                    post_run_id: None,
+                    post_attempt: None,
+                    superseded_post: Vec::new(),
+                    env_age_secs: None,
+                    point_id: crate::protocol::point_id_for(
+                        &format!("{fc} (Disciplined)"),
+                        &pt.range_token,
+                        pt.value,
+                        pt.freq_hz,
+                    ),
+                    readback_at: Some(Utc::now()),
+                    failed_attempts: Vec::new(),
+                    capture_context: None,
+                    disciplined_audit: Some(audit),
+                    zero_null_offset: null_off,
+                });
+            }
+        }
+
+        standby_source(&mut fluke_src, &mut datron_sess);
+        Ok(format!(
+            "Disciplined Calibration ({}) completed: {point_idx} points captured with full REF+DUT audit trail.",
+            transfer_mode.label()
+        ))
+    }
+
     fn run_datron_campaign(
         &mut self,
         config: &RunConfiguration,
@@ -17324,6 +18461,9 @@ impl EngineWorker {
             soak_delay_secs: Option<f64>,
             detector_override: PointDetectorChoice,
             mil6010b_override: Option<pandora_instruments::Mil6010bConfig>,
+            #[allow(dead_code)]
+            source_footprint_id: Option<String>,
+            zero_null_action: crate::ZeroNullAction,
             gate_before: Option<String>,
             gate_wiring: Option<WiringGroup>,
             extra_gates_before: Vec<(String, Option<WiringGroup>)>,
@@ -17657,6 +18797,8 @@ impl EngineWorker {
                     soak_delay_secs: cp.soak_delay_secs,
                     detector_override: cp.detector_override,
                     mil6010b_override: cp.mil6010b_override.clone(),
+                    source_footprint_id: cp.source_footprint_id.clone(),
+                    zero_null_action: cp.zero_null_action,
                     gate_before: cp.gate_before.clone(),
                     gate_wiring: cp.wiring_group,
                     extra_gates_before: Vec::new(),
@@ -18011,6 +19153,8 @@ impl EngineWorker {
                         failed_attempts: Vec::new(),
                         env_age_secs: None,
                         capture_context: None,
+                        disciplined_audit: None,
+                        zero_null_offset: None,
                     });
                     skipped_pts += 1;
                     completed_pts += 1;
@@ -18271,6 +19415,8 @@ impl EngineWorker {
                             failed_attempts: Vec::new(),
                             env_age_secs: None,
                             capture_context: None,
+                            disciplined_audit: None,
+                            zero_null_offset: None,
                         });
                         *cp_cnt += 1;
                         Ok(())
@@ -18552,6 +19698,8 @@ impl EngineWorker {
                         failed_attempts: Vec::new(),
                         env_age_secs: None,
                         capture_context: None,
+                        disciplined_audit: None,
+                        zero_null_offset: None,
                     });
                     measured_pts += 1;
                     completed_pts += 1;
@@ -18675,6 +19823,8 @@ impl EngineWorker {
                         continue;
                     }
                     dmm.emit_live_state(&self.ev_tx);
+                    let _datron_zero_null_offset =
+                        self.apply_zero_null_action(dmm, row_ovr.zero_null_action, &point_label);
                 }
 
                 let use_live_datron = matches!(
@@ -19177,6 +20327,8 @@ impl EngineWorker {
                     failed_attempts: Vec::new(),
                     env_age_secs: None,
                     capture_context: None,
+                    disciplined_audit: None,
+                    zero_null_offset: None,
                 });
                 measured_pts += 1;
                 completed_pts += 1;
@@ -24421,6 +25573,8 @@ mod tests {
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
             mil6010b_override: None,
+            source_footprint_id: None,
+            zero_null_action: Default::default(),
         }]
     }
 
@@ -25361,6 +26515,8 @@ mod tests {
             failed_attempts: Vec::new(),
             env_age_secs: None,
             capture_context: None,
+            disciplined_audit: None,
+            zero_null_offset: None,
         };
 
         let fault2 = JournalWriteFaultGuard::arm(&out_dir2, 2);
@@ -25609,6 +26765,8 @@ mod tests {
                 parallel_triggers: Vec::new(),
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
                 mil6010b_override: None,
+                source_footprint_id: None,
+                zero_null_action: Default::default(),
             },
             crate::protocol::EditableTestPoint {
                 enabled: true,
@@ -25632,6 +26790,8 @@ mod tests {
                 parallel_triggers: Vec::new(),
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
                 mil6010b_override: None,
+                source_footprint_id: None,
+                zero_null_action: Default::default(),
             },
             crate::protocol::EditableTestPoint {
                 enabled: true,
@@ -25655,6 +26815,8 @@ mod tests {
                 parallel_triggers: Vec::new(),
                 sense_mode: crate::protocol::SenseModeChoice::Auto,
                 mil6010b_override: None,
+                source_footprint_id: None,
+                zero_null_action: Default::default(),
             },
         ];
         cfg.enabled_functions = vec!["DCV".into(), "ACV".into()];
@@ -25750,6 +26912,8 @@ mod tests {
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
             mil6010b_override: None,
+            source_footprint_id: None,
+            zero_null_action: Default::default(),
         }];
         cfg.enabled_functions = vec!["OHM2W".into()];
 
@@ -26080,6 +27244,8 @@ mod tests {
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
             mil6010b_override: None,
+            source_footprint_id: None,
+            zero_null_action: Default::default(),
         }];
 
         ch.cmd_tx
@@ -26458,6 +27624,8 @@ mod tests {
             parallel_triggers: Vec::new(),
             sense_mode: crate::protocol::SenseModeChoice::Auto,
             mil6010b_override: None,
+            source_footprint_id: None,
+            zero_null_action: Default::default(),
         }
     }
 

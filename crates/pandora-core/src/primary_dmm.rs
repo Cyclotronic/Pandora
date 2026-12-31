@@ -217,6 +217,44 @@ impl PrimaryDmmSession {
         }
     }
 
+    /// Returns `true` when OEM-verified hardware Zero NULL (`MATH NULL` / `REL` / `SUB_C`) is
+    /// implemented for this DMM model.
+    pub const fn supports_zero_null(&self) -> bool {
+        matches!(
+            &self.driver,
+            PrimaryDmmDriver::Hp3458A(_)
+                | PrimaryDmmDriver::Keithley2002(_)
+                | PrimaryDmmDriver::Datron1281(_)
+        )
+    }
+
+    /// Acquires a fresh zero reference reading and enables hardware math NULL / REL on the DMM,
+    /// returning the stored null offset read back from the instrument.
+    pub fn enable_zero_null(&mut self) -> Result<f64, String> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(m) => m.enable_zero_null().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Keithley2002(m) => m.enable_zero_null().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Datron1281(m) => m.enable_zero_null().map_err(|e| e.to_string()),
+            _ => Err(format!(
+                "Hardware Zero NULL is not yet validated for {} (supported on HP 3458A, Keithley 2002, and Datron 1281)",
+                self.kind().label()
+            )),
+        }
+    }
+
+    /// Disables and clears hardware math NULL / REL on the DMM.
+    pub fn disable_zero_null(&mut self) -> Result<(), String> {
+        match &mut self.driver {
+            PrimaryDmmDriver::Hp3458A(m) => m.disable_zero_null().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Keithley2002(m) => m.disable_zero_null().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Datron1281(m) => m.disable_zero_null().map_err(|e| e.to_string()),
+            _ => Err(format!(
+                "Hardware Zero NULL is not yet validated for {} (supported on HP 3458A, Keithley 2002, and Datron 1281)",
+                self.kind().label()
+            )),
+        }
+    }
+
     pub fn as_3458a(&self) -> Option<&Hp3458ADriver> {
         match &self.driver {
             PrimaryDmmDriver::Hp3458A(d) => Some(d),

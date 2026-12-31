@@ -411,6 +411,117 @@ pub struct InterconnectMetadata {
     pub lead_resistance_ohm: Option<f64>,
 }
 
+fn default_fixed_std_function() -> String {
+    "OHM".to_string()
+}
+
+fn default_fixed_std_ref_temp_c() -> f64 {
+    23.0
+}
+
+/// Metadata stored on `InstrumentFamily::FixedPointStandard` footprints (e.g. manual precision
+/// resistance standards such as Fluke 742A, ESI SR104, Guildline 9330, or DC voltage standards).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FixedPointStandardMetadata {
+    /// Function/quantity of this fixed standard (e.g. `"OHM"`, `"OHM2W"`, `"DCV"`).
+    #[serde(default = "default_fixed_std_function")]
+    pub function: String,
+    /// Nominal cardinal source point in SI units (e.g. `10_000.0` for a 10 kOhm standard).
+    #[serde(default)]
+    pub nominal_value_si: f64,
+    /// Exact calibrated value at `ref_temp_c` in SI units (defaults to `nominal_value_si` if unset).
+    #[serde(default)]
+    pub calibrated_value_si: f64,
+    /// Expanded ($k=2$, 95%) calibration uncertainty in ppm.
+    #[serde(default)]
+    pub uncertainty_ppm: f64,
+    /// First-order temperature coefficient alpha in ppm/°C around `ref_temp_c`.
+    #[serde(default)]
+    pub tc_alpha_ppm_per_c: f64,
+    /// Second-order temperature coefficient beta in ppm/°C² around `ref_temp_c`.
+    #[serde(default)]
+    pub tc_beta_ppm_per_c2: f64,
+    /// Reference temperature T_ref in °C (default 23.0 °C).
+    #[serde(default = "default_fixed_std_ref_temp_c")]
+    pub ref_temp_c: f64,
+    /// Calibration date string (ISO-8601 `YYYY-MM-DD`).
+    #[serde(default)]
+    pub calibration_date: String,
+    /// Maximum permissible dissipation power in Watts (e.g. `0.1` W).
+    #[serde(default)]
+    pub max_power_w: Option<f64>,
+}
+
+impl Default for FixedPointStandardMetadata {
+    fn default() -> Self {
+        Self {
+            function: default_fixed_std_function(),
+            nominal_value_si: 10_000.0,
+            calibrated_value_si: 10_000.0,
+            uncertainty_ppm: 1.0,
+            tc_alpha_ppm_per_c: 0.0,
+            tc_beta_ppm_per_c2: 0.0,
+            ref_temp_c: default_fixed_std_ref_temp_c(),
+            calibration_date: String::new(),
+            max_power_w: Some(0.1),
+        }
+    }
+}
+
+impl FixedPointStandardMetadata {
+    /// Evaluates the temperature-corrected reference value
+    /// `R(T) = R_cal * (1 + alpha*(T - T_ref) + beta*(T - T_ref)^2)` where alpha/beta are in ppm.
+    pub fn value_at_temp(&self, temp_c: f64) -> f64 {
+        let base = if self.calibrated_value_si.is_finite() && self.calibrated_value_si.abs() > 0.0 {
+            self.calibrated_value_si
+        } else {
+            self.nominal_value_si
+        };
+        let dt = temp_c - self.ref_temp_c;
+        let corr_ppm = self.tc_alpha_ppm_per_c * dt + self.tc_beta_ppm_per_c2 * dt * dt;
+        base * (1.0 + corr_ppm * 1e-6)
+    }
+
+    /// Evaluates effective expanded ($k=2$) uncertainty in ppm at `temp_c`, propagating ambient
+    /// temperature uncertainty `temp_uncert_c` ($k=2$) through `|dR/dT|`.
+    pub fn uncertainty_at_temp_ppm(&self, temp_c: f64, temp_uncert_c: f64) -> f64 {
+        let dt = temp_c - self.ref_temp_c;
+        let local_tc_ppm_per_c =
+            (self.tc_alpha_ppm_per_c + 2.0 * self.tc_beta_ppm_per_c2 * dt).abs();
+        let u_temp_ppm = if temp_uncert_c.is_finite() && temp_uncert_c > 0.0 {
+            local_tc_ppm_per_c * temp_uncert_c
+        } else {
+            0.0
+        };
+        self.uncertainty_ppm.abs().hypot(u_temp_ppm)
+    }
+
+    /// Checks whether a DMM test current exceeds `max_power_w` (`I^2 * R > P_max`).
+    pub fn exceeds_max_power(&self, test_current_a: f64) -> Option<(f64, f64)> {
+        let p_max = self.max_power_w.filter(|p| p.is_finite() && *p > 0.0)?;
+        let r = self.nominal_value_si.abs();
+        let p_diss = test_current_a * test_current_a * r;
+        (p_diss > p_max).then_some((p_diss, p_max))
+    }
+
+    /// Returns true if this fixed standard matches a test point's function and nominal value
+    /// (within 2% nominal tolerance, handling both `"OHM"` / `"OHM4W"` / `"OHM2W"`).
+    pub fn matches_point(&self, function: &str, nominal_si: f64) -> bool {
+        let std_fn = self.function.trim().to_ascii_uppercase();
+        let pt_fn = function.trim().to_ascii_uppercase();
+        let fn_match = if std_fn == "OHM" || std_fn == "OHM4W" || std_fn == "OHM2W" {
+            matches!(pt_fn.as_str(), "OHM" | "OHM4W" | "OHM2W" | "RES" | "FRES")
+        } else {
+            std_fn == pt_fn
+        };
+        if !fn_match || self.nominal_value_si.abs() <= 0.0 {
+            return false;
+        }
+        ((nominal_si.abs() - self.nominal_value_si.abs()).abs() / self.nominal_value_si.abs())
+            <= 0.02
+    }
+}
+
 /// Persistent physical asset record stored in the lab [`FootprintInventory`].
 ///
 /// Independent of setup role ([`InstrumentType`]), allowing the same physical unit to be
@@ -437,6 +548,8 @@ pub struct InstrumentFootprint {
     pub cal_report_id: Option<String>,
     #[serde(default)]
     pub interconnect: Option<InterconnectMetadata>,
+    #[serde(default)]
+    pub fixed_point_standard: Option<FixedPointStandardMetadata>,
 }
 
 /// Persistent collection of all known laboratory instrument and interconnect footprints.
@@ -557,7 +670,7 @@ fn standard_calibrator_terminals(has_rs232: bool) -> Vec<TerminalSpec> {
         TerminalSpec::new("SENSE_HI", "SENSE HI", Some(250)),
         TerminalSpec::new("SENSE_LO", "SENSE LO", Some(250)),
         TerminalSpec::new("GUARD", "GUARD", Some(250)),
-        TerminalSpec::new("AUX", "AUX CURRENT", Some(250)),
+        TerminalSpec::new("AUX_I", "AUX CURRENT", Some(250)),
         TerminalSpec::new("IEEE-488", "IEEE-488", None),
     ];
     if has_rs232 {
@@ -1300,6 +1413,24 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             default_gpib_pad: None,
         },
         InstrumentDriverMeta {
+            driver_id: "manual_fixed_resistor".into(),
+            manufacturer: "Generic".into(),
+            model: "Fixed Point Resistance Standard".into(),
+            family: InstrumentFamily::FixedPointStandard,
+            control_mode: ControlMode::Manual,
+            supported_functions: vec![Resistance4W, Resistance2W],
+            terminals: vec![
+                TerminalSpec::new("C1", "C1 (HI)", Some(50)),
+                TerminalSpec::new("P1", "P1 (SENSE HI)", Some(50)),
+                TerminalSpec::new("P2", "P2 (SENSE LO)", Some(50)),
+                TerminalSpec::new("C2", "C2 (LO)", Some(50)),
+                TerminalSpec::new("GUARD", "CASE / GUARD", Some(50)),
+            ],
+            spec_intervals: vec![DriverSpecInterval::new("1y", "1 Year")],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: None,
+        },
+        InstrumentDriverMeta {
             driver_id: "fluke_752a".into(),
             manufacturer: "Fluke".into(),
             model: "752A".into(),
@@ -1708,6 +1839,7 @@ mod tests {
             pdf_report_sha256: None,
             cal_report_id: None,
             interconnect: None,
+            fixed_point_standard: None,
         });
         inv.upsert(InstrumentFootprint {
             footprint_id: fp_dmm.clone(),
@@ -1722,6 +1854,7 @@ mod tests {
             pdf_report_sha256: None,
             cal_report_id: None,
             interconnect: None,
+            fixed_point_standard: None,
         });
 
         let setup = BenchSetup {
@@ -1783,6 +1916,7 @@ mod tests {
                 thermal_emf_uv: Some(0.15),
                 lead_resistance_ohm: Some(0.045),
             }),
+            fixed_point_standard: None,
         });
         let json = inv.to_json_pretty().expect("serialize");
         let parsed = FootprintInventory::from_json(&json).expect("deserialize");
