@@ -74,6 +74,10 @@ pub const RESULTS_COL_HEADERS: &[&str] = &[
     "Annotation",
 ];
 
+/// Column indices hidden from the Calibration Results table while `novice_mode` is active:
+/// `Cal Range` (4), `DMM Range` (5), `TUR` (12), `Flags / Notes` (17), `Annotation` (18).
+pub const NOVICE_HIDDEN_RESULTS_COLS: &[usize] = &[4, 5, 12, 17, 18];
+
 /// Name of the results table's grid; the grid keeps its selection and sort under it.
 const RESULTS_GRID_NAME: &str = "results_matrix_grid";
 
@@ -970,17 +974,31 @@ impl ResultsPanel {
                 .map(|(i, _)| i)
                 .collect();
 
+            let visible_cols: Vec<usize> = (0..RESULTS_COL_HEADERS.len())
+                .filter(|c| !app.novice_mode || !NOVICE_HIDDEN_RESULTS_COLS.contains(c))
+                .collect();
+            let visible_headers: Vec<&'static str> = visible_cols
+                .iter()
+                .map(|&c| RESULTS_COL_HEADERS[c])
+                .collect();
+            let grid_name = if app.novice_mode {
+                "results_matrix_grid_novice"
+            } else {
+                RESULTS_GRID_NAME
+            };
+
             // View-only column sort: only the order of this local row list changes. The
             // recorded results, their ids and every export keep procedure order, and the
             // grid follows rows by id, so selection stays on the same records.
             if let Some(sort) =
-                Grid::stored_sort(ui, RESULTS_GRID_NAME, RESULTS_COL_HEADERS.len())
+                Grid::stored_sort(ui, grid_name, visible_headers.len())
             {
+                let orig_col = visible_cols.get(sort.column).copied().unwrap_or(0);
                 let order = sort_permutation(filtered_indices.len(), Some(sort), |r| {
                     result_cell(
                         &app.completed_results[filtered_indices[r]],
                         as_returned,
-                        sort.column,
+                        orig_col,
                     )
                 });
                 filtered_indices = order.into_iter().map(|p| filtered_indices[p]).collect();
@@ -1006,16 +1024,18 @@ impl ResultsPanel {
                 .collect();
             let results_ref = &app.completed_results;
             let filt_ref = &filtered_indices;
+            let vis_ref = &visible_cols;
 
             let mut grid = Grid::new(
                 ui,
-                RESULTS_GRID_NAME,
-                RESULTS_COL_HEADERS,
+                grid_name,
+                &visible_headers,
                 ids,
-                |r, c| {
+                |r, view_c| {
                     let orig_idx = filt_ref[r];
                     let res = &results_ref[orig_idx];
-                    result_cell(res, as_returned, c)
+                    let orig_c = vis_ref.get(view_c).copied().unwrap_or(0);
+                    result_cell(res, as_returned, orig_c)
                 },
             );
 
@@ -1027,6 +1047,11 @@ impl ResultsPanel {
             grid.state.active_record=focused.and_then(|idx| filtered_indices.iter().position(|&v|v==idx));
             grid.toolbar(ui);
 
+            let tbl_salt = if app.novice_mode {
+                "results_matrix_tbl_novice"
+            } else {
+                "results_matrix_tbl"
+            };
             let scroll_out = crate::theme::show_bidirectional_table(
                 ui,
                 "results_matrix_hscroll",
@@ -1035,31 +1060,37 @@ impl ResultsPanel {
                 None,
                 |ui, tbl_max_h| {
                     let mut table = TableBuilder::new(ui)
-                        .id_salt("results_matrix_tbl")
+                        .id_salt(tbl_salt)
                         .striped(true)
                         .resizable(true)
                         .min_scrolled_height(50.0)
                         .max_scroll_height(tbl_max_h)
-                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .column(Column::initial(42.0))
-                        .column(Column::initial(92.0))
-                        .column(Column::initial(102.0))
-                        .column(Column::initial(126.0))
-                        .column(Column::initial(84.0))
-                        .column(Column::initial(96.0))
-                        .column(Column::initial(126.0))
-                        .column(Column::initial(96.0))
-                        .column(Column::initial(94.0))
-                        .column(Column::initial(92.0))
-                        .column(Column::initial(66.0))
-                        .column(Column::initial(104.0))
-                        .column(Column::initial(60.0))
-                        .column(Column::initial(66.0))
-                        .column(Column::initial(60.0))
-                        .column(Column::initial(76.0))
-                        .column(Column::initial(70.0))
-                        .column(Column::initial(220.0))
-                        .column(Column::initial(180.0));
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+
+                    for &orig_c in &visible_cols {
+                        table = match orig_c {
+                            0 => table.column(Column::initial(42.0)),
+                            1 => table.column(Column::initial(92.0)),
+                            2 => table.column(Column::initial(102.0)),
+                            3 => table.column(Column::initial(126.0)),
+                            4 => table.column(Column::initial(84.0)),
+                            5 => table.column(Column::initial(96.0)),
+                            6 => table.column(Column::initial(126.0)),
+                            7 => table.column(Column::initial(96.0)),
+                            8 => table.column(Column::initial(94.0)),
+                            9 => table.column(Column::initial(92.0)),
+                            10 => table.column(Column::initial(66.0)),
+                            11 => table.column(Column::initial(104.0)),
+                            12 => table.column(Column::initial(60.0)),
+                            13 => table.column(Column::initial(66.0)),
+                            14 => table.column(Column::initial(60.0)),
+                            15 => table.column(Column::initial(76.0)),
+                            16 => table.column(Column::initial(70.0)),
+                            // 17: Flags / Notes — allow resizing narrower than text width with clipping/truncation.
+                            17 => table.column(Column::initial(220.0).at_least(40.0).clip(true)),
+                            _ => table.column(Column::initial(180.0)),
+                        };
+                    }
 
                     if let Some(target) = grid.scroll_target() {
                         table = table.scroll_to_row(target, None);
@@ -1067,19 +1098,20 @@ impl ResultsPanel {
 
                     table
                         .header(26.0, |mut header| {
-                            for (c, (&title, &tip)) in RESULTS_COL_HEADERS
-                                .iter()
-                                .zip(RESULTS_COL_TIPS.iter())
-                                .enumerate()
-                            {
-                                let title = format!("{title}{}", grid.sort_marker(c));
+                            for (view_c, &orig_c) in visible_cols.iter().enumerate() {
+                                let title = format!(
+                                    "{}{}",
+                                    RESULTS_COL_HEADERS[orig_c],
+                                    grid.sort_marker(view_c)
+                                );
+                                let tip = RESULTS_COL_TIPS[orig_c];
                                 let resp = grid.column(&mut header, true, |ui| {
                                     ui.label(RichText::new(title).strong().color(pal.text_secondary))
                                         .on_hover_text(tip);
                                 });
                                 #[cfg(test)]
-                                ui_record_test_header(&resp, c);
-                                grid.sort_header(&resp, c);
+                                ui_record_test_header(&resp, view_c);
+                                grid.sort_header(&resp, view_c);
                             }
                         })
                         .body(|body| {
@@ -1090,275 +1122,334 @@ impl ResultsPanel {
                                 let stats = stage_stats(res, as_returned);
                                 let is_focused = focused == Some(orig_idx);
                                 row.set_selected(grid.selected_row(r));
-
-                                // 0: "#"
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    let idx_lbl = format!("{}", res.index + 1);
-                                    if is_focused {
-                                        draw_pill(ui, &idx_lbl, Color32::WHITE, pal.accent);
-                                    } else {
-                                        ui.label(
-                                            RichText::new(&idx_lbl)
-                                                .size(12.0)
-                                                .color(pal.text_secondary),
-                                        );
-                                    }
-                                    if let Some(detail) = res.superseded_detail() {
-                                        ui.label(
-                                            RichText::new(format!("R\u{d7}{}", res.superseded_post.len()))
-                                                .size(12.0)
-                                                .color(pal.weak),
-                                        )
-                                        .on_hover_text(detail);
-                                    }
-                                });
-                                grid.cell(&resp, r, 0);
-
-                                // 1: Function
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    ui.label(RichText::new(res.human_function_name()));
-                                });
-                                grid.cell(&resp, r, 1);
-
-                                // 2: Test Point
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    ui.label(RichText::new(res.clean_test_point(false)));
-                                });
-                                #[cfg(test)]
-                                ui_record_test_cell(&resp,r);
-                                grid.cell(&resp, r, 2);
-
                                 let measured_stats = if res.is_skipped() { None } else { stats };
 
-                                // 3: Calibrator Output
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    let uut_str = measured_stats
-                                        .map(|s| format_cal_and_std_for_row(res, s).0)
-                                        .unwrap_or_else(|| "—".to_string());
-                                    ui.label(RichText::new(uut_str).monospace());
-                                });
-                                grid.cell(&resp, r, 3);
-
-                                // 4: Cal Range
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    ui.label(RichText::new(res.human_cal_range(false)).monospace());
-                                });
-                                grid.cell(&resp, r, 4);
-
-                                // 5: DMM Range
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    ui.label(RichText::new(res.human_dmm_range(false)).monospace());
-                                });
-                                grid.cell(&resp, r, 5);
-
-                                // 6: Standard Reading
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    let std_str = measured_stats
-                                        .map(|s| format_cal_and_std_for_row(res, s).1)
-                                        .unwrap_or_else(|| "—".to_string());
-                                    ui.label(RichText::new(std_str).monospace());
-                                });
-                                grid.cell(&resp, r, 6);
-
-                                // 7: Error
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    let err_str = measured_stats
-                                        .map(|s| res.format_error_with_unit(s, false))
-                                        .unwrap_or_else(|| "—".to_string());
-                                    ui.label(RichText::new(err_str).monospace());
-                                });
-                                grid.cell(&resp, r, 7);
-
-                                // 8: DMM Uncert.
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    let dmm_u_str = measured_stats
-                                        .map(|s| res.format_dmm_unc_with_unit(s, false))
-                                        .unwrap_or_else(|| "—".to_string());
-                                    ui.label(RichText::new(dmm_u_str).monospace());
-                                });
-                                grid.cell(&resp, r, 8);
-
-                                // 9: UUT Spec
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    let spec_str = res.format_uut_spec_with_unit(
-                                        stats.unwrap_or(&res.pre_stats),
-                                        false,
-                                    );
-                                    ui.label(RichText::new(spec_str).monospace());
-                                });
-                                grid.cell(&resp, r, 9);
-
-                                // 10: % Total
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    let pct_tot_str = measured_stats
-                                        .map(|s| format!("{:+.1}%", res.stage_pct_of_total_uncert(s)))
-                                        .unwrap_or_else(|| "—".to_string());
-                                    ui.label(RichText::new(pct_tot_str).monospace());
-                                });
-                                grid.cell(&resp, r, 10);
-
-                                // 11: Total Uncertainty
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    let tot_u_str = measured_stats
-                                        .map(|s| res.format_total_unc_with_unit(s, false))
-                                        .unwrap_or_else(|| "—".to_string());
-                                    ui.label(RichText::new(tot_u_str).monospace());
-                                });
-                                grid.cell(&resp, r, 11);
-
-                                // 12: TUR
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    let tur_str = measured_stats
-                                        .and_then(|s| res.stage_tur(s))
-                                        .map(|t| format!("{t:.2}:1"))
-                                        .unwrap_or_else(|| "—".to_string());
-                                    ui.label(RichText::new(tur_str).monospace());
-                                });
-                                grid.cell(&resp, r, 12);
-
-                                // 13: Temp (°C)
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    let temp_str = res
-                                        .env_temp_c
-                                        .map(|v| format!("{v:.2}"))
-                                        .unwrap_or_else(|| "—".to_string());
-                                    ui.label(RichText::new(temp_str).monospace());
-                                });
-                                grid.cell(&resp, r, 13);
-
-                                // 14: RH (%)
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    let rh_str = res
-                                        .env_rh_pct
-                                        .map(|v| format!("{v:.1}"))
-                                        .unwrap_or_else(|| "—".to_string());
-                                    ui.label(RichText::new(rh_str).monospace());
-                                });
-                                grid.cell(&resp, r, 14);
-
-                                // 15: Press (hPa)
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    let press_str = res
-                                        .env_pressure_hpa
-                                        .map(|v| format!("{v:.1}"))
-                                        .unwrap_or_else(|| "—".to_string());
-                                    ui.label(RichText::new(press_str).monospace());
-                                });
-                                grid.cell(&resp, r, 15);
-
-                                // 16: Verdict
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    let (v_lbl, v_fg, v_bg) = if res.is_skipped() {
-                                        let verdict = pandora_core::ConformanceVerdict::NotTested;
-                                        (
-                                            verdict.short_label(),
-                                            Color32::WHITE,
-                                            verdict_color(verdict, pal),
-                                        )
-                                    } else {
-                                        match stats {
-                                            Some(s) => {
-                                                let verdict = res.stage_verdict(s);
-                                                (
-                                                    verdict.short_label(),
-                                                    Color32::WHITE,
-                                                    verdict_color(verdict, pal),
-                                                )
-                                            }
-                                            None => ("NO DATA", pal.text_primary, pal.card_alt_bg),
-                                        }
-                                    };
-                                    draw_pill(ui, v_lbl, v_fg, v_bg);
-                                });
-                                grid.cell(&resp, r, 16);
-
-                                // 17: Flags / Notes
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    ui.horizontal(|ui| {
-                                        if let Some((yaml_p, pdf_p)) =
-                                            app.suncal_reports.get(&(res.index, as_returned))
-                                        {
-                                            if pdf_p.exists()
-                                                && ui
-                                                    .add(egui::Link::new(
-                                                        RichText::new("[📄 Suncal PDF]")
+                                for (view_c, &orig_c) in visible_cols.iter().enumerate() {
+                                    match orig_c {
+                                        0 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                let idx_lbl = format!("{}", res.index + 1);
+                                                if is_focused {
+                                                    draw_pill(ui, &idx_lbl, Color32::WHITE, pal.accent);
+                                                } else {
+                                                    ui.label(
+                                                        RichText::new(&idx_lbl)
                                                             .size(12.0)
-                                                            .strong()
-                                                            .color(pal.accent_fg()),
-                                                    ))
-                                                    .on_hover_text(format!(
-                                                        "Open Sandia Suncal PDF report for Point #{}:\nPDF: {}\nYAML: {}",
-                                                        res.index + 1,
-                                                        pdf_p.display(),
-                                                        yaml_p.display()
-                                                    ))
-                                                    .clicked()
-                                            {
-                                                deferred_open_pdf = Some(pdf_p.clone());
-                                            }
+                                                            .color(pal.text_secondary),
+                                                    );
+                                                }
+                                                if let Some(detail) = res.superseded_detail() {
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "R\u{d7}{}",
+                                                            res.superseded_post.len()
+                                                        ))
+                                                        .size(12.0)
+                                                        .color(pal.weak),
+                                                    )
+                                                    .on_hover_text(detail);
+                                                }
+                                            });
+                                            grid.cell(&resp, r, view_c);
                                         }
-                                        if res.is_skipped() {
-                                            let text = format_row_flags_text(res, None, None);
-                                            ui.label(
-                                                RichText::new(&text)
-                                                    .size(12.0)
-                                                    .color(pal.text_secondary),
-                                            );
-                                            return;
+                                        1 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                ui.label(RichText::new(res.human_function_name()));
+                                            });
+                                            grid.cell(&resp, r, view_c);
                                         }
-                                        let Some(st) = stats else {
-                                            ui.label(
-                                                RichText::new("No As-Returned reading")
-                                                    .size(12.0)
-                                                    .color(pal.text_secondary),
-                                            );
-                                            return;
-                                        };
-                                        let tur = res.stage_tur(st);
-                                        let text = format_row_flags_text(res, Some(st), tur);
-                                        let color = if st.is_trending || !st.outlier_indices.is_empty() {
-                                            pal.weak
-                                        } else if text.starts_with("Simple acc.") || !res.notes.is_empty() {
-                                            pal.text_secondary
-                                        } else {
-                                            pal.text_muted
-                                        };
-                                        ui.label(RichText::new(&text).size(12.0).color(color));
-                                    });
-                                });
-                                grid.cell(&resp, r, 17);
-
-                                // 18: Annotation (inline editable; respects wants_keyboard_input())
-                                let resp = grid.column(&mut row, false, |ui| {
-                                    let edit_id = egui::Id::new(("res_ann_edit", orig_idx));
-                                    let is_editing = ui.memory(|m| m.has_focus(edit_id));
-                                    let mut buf = if is_editing {
-                                        ui.ctx()
-                                            .data(|d| d.get_temp::<String>(edit_id))
-                                            .unwrap_or_else(|| {
-                                                res.annotation.clone().unwrap_or_default()
-                                            })
-                                    } else {
-                                        res.annotation.clone().unwrap_or_default()
-                                    };
-                                    let te = ui.add(
-                                        egui::TextEdit::singleline(&mut buf)
-                                            .id(edit_id)
-                                            .desired_width(f32::INFINITY)
-                                            .hint_text("Add note…"),
-                                    );
-                                    if te.has_focus() || te.changed() {
-                                        ui.ctx().data_mut(|d| d.insert_temp(edit_id, buf.clone()));
+                                        2 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                ui.label(RichText::new(res.clean_test_point(false)));
+                                            });
+                                            #[cfg(test)]
+                                            ui_record_test_cell(&resp, r);
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        3 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                let uut_str = measured_stats
+                                                    .map(|s| format_cal_and_std_for_row(res, s).0)
+                                                    .unwrap_or_else(|| "—".to_string());
+                                                ui.label(RichText::new(uut_str).monospace());
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        4 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                ui.label(
+                                                    RichText::new(res.human_cal_range(false))
+                                                        .monospace(),
+                                                );
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        5 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                ui.label(
+                                                    RichText::new(res.human_dmm_range(false))
+                                                        .monospace(),
+                                                );
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        6 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                let std_str = measured_stats
+                                                    .map(|s| format_cal_and_std_for_row(res, s).1)
+                                                    .unwrap_or_else(|| "—".to_string());
+                                                ui.label(RichText::new(std_str).monospace());
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        7 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                let err_str = measured_stats
+                                                    .map(|s| res.format_error_with_unit(s, false))
+                                                    .unwrap_or_else(|| "—".to_string());
+                                                ui.label(RichText::new(err_str).monospace());
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        8 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                let dmm_u_str = measured_stats
+                                                    .map(|s| res.format_dmm_unc_with_unit(s, false))
+                                                    .unwrap_or_else(|| "—".to_string());
+                                                ui.label(RichText::new(dmm_u_str).monospace());
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        9 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                let spec_str = res.format_uut_spec_with_unit(
+                                                    stats.unwrap_or(&res.pre_stats),
+                                                    false,
+                                                );
+                                                ui.label(RichText::new(spec_str).monospace());
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        10 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                let pct_tot_str = measured_stats
+                                                    .map(|s| {
+                                                        format!(
+                                                            "{:+.1}%",
+                                                            res.stage_pct_of_total_uncert(s)
+                                                        )
+                                                    })
+                                                    .unwrap_or_else(|| "—".to_string());
+                                                ui.label(RichText::new(pct_tot_str).monospace());
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        11 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                let tot_u_str = measured_stats
+                                                    .map(|s| {
+                                                        res.format_total_unc_with_unit(s, false)
+                                                    })
+                                                    .unwrap_or_else(|| "—".to_string());
+                                                ui.label(RichText::new(tot_u_str).monospace());
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        12 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                let tur_str = measured_stats
+                                                    .and_then(|s| res.stage_tur(s))
+                                                    .map(|t| format!("{t:.2}:1"))
+                                                    .unwrap_or_else(|| "—".to_string());
+                                                ui.label(RichText::new(tur_str).monospace());
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        13 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                let temp_str = res
+                                                    .env_temp_c
+                                                    .map(|v| format!("{v:.2}"))
+                                                    .unwrap_or_else(|| "—".to_string());
+                                                ui.label(RichText::new(temp_str).monospace());
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        14 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                let rh_str = res
+                                                    .env_rh_pct
+                                                    .map(|v| format!("{v:.1}"))
+                                                    .unwrap_or_else(|| "—".to_string());
+                                                ui.label(RichText::new(rh_str).monospace());
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        15 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                let press_str = res
+                                                    .env_pressure_hpa
+                                                    .map(|v| format!("{v:.1}"))
+                                                    .unwrap_or_else(|| "—".to_string());
+                                                ui.label(RichText::new(press_str).monospace());
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        16 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                let (v_lbl, v_fg, v_bg) = if res.is_skipped() {
+                                                    let verdict =
+                                                        pandora_core::ConformanceVerdict::NotTested;
+                                                    (
+                                                        verdict.short_label(),
+                                                        Color32::WHITE,
+                                                        verdict_color(verdict, pal),
+                                                    )
+                                                } else {
+                                                    match stats {
+                                                        Some(s) => {
+                                                            let verdict = res.stage_verdict(s);
+                                                            (
+                                                                verdict.short_label(),
+                                                                Color32::WHITE,
+                                                                verdict_color(verdict, pal),
+                                                            )
+                                                        }
+                                                        None => (
+                                                            "NO DATA",
+                                                            pal.text_primary,
+                                                            pal.card_alt_bg,
+                                                        ),
+                                                    }
+                                                };
+                                                draw_pill(ui, v_lbl, v_fg, v_bg);
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        17 => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    if let Some((yaml_p, pdf_p)) = app
+                                                        .suncal_reports
+                                                        .get(&(res.index, as_returned))
+                                                    {
+                                                        if pdf_p.exists()
+                                                            && ui
+                                                                .add(egui::Link::new(
+                                                                    RichText::new("[📄 Suncal PDF]")
+                                                                        .size(12.0)
+                                                                        .strong()
+                                                                        .color(pal.accent_fg()),
+                                                                ))
+                                                                .on_hover_text(format!(
+                                                                    "Open Sandia Suncal PDF report for Point #{}:\nPDF: {}\nYAML: {}",
+                                                                    res.index + 1,
+                                                                    pdf_p.display(),
+                                                                    yaml_p.display()
+                                                                ))
+                                                                .clicked()
+                                                        {
+                                                            deferred_open_pdf = Some(pdf_p.clone());
+                                                        }
+                                                    }
+                                                    if res.is_skipped() {
+                                                        let text =
+                                                            format_row_flags_text(res, None, None);
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(&text)
+                                                                    .size(12.0)
+                                                                    .color(pal.text_secondary),
+                                                            )
+                                                            .truncate(),
+                                                        )
+                                                        .on_hover_text(&text);
+                                                        return;
+                                                    }
+                                                    let Some(st) = stats else {
+                                                        let text = "No As-Returned reading";
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(text)
+                                                                    .size(12.0)
+                                                                    .color(pal.text_secondary),
+                                                            )
+                                                            .truncate(),
+                                                        )
+                                                        .on_hover_text(text);
+                                                        return;
+                                                    };
+                                                    let tur = res.stage_tur(st);
+                                                    let text =
+                                                        format_row_flags_text(res, Some(st), tur);
+                                                    let color = if st.is_trending
+                                                        || !st.outlier_indices.is_empty()
+                                                    {
+                                                        pal.weak
+                                                    } else if text.starts_with("Simple acc.")
+                                                        || !res.notes.is_empty()
+                                                    {
+                                                        pal.text_secondary
+                                                    } else {
+                                                        pal.text_muted
+                                                    };
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&text)
+                                                                .size(12.0)
+                                                                .color(color),
+                                                        )
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_text(&text);
+                                                });
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
+                                        _ => {
+                                            let resp = grid.column(&mut row, false, |ui| {
+                                                let edit_id =
+                                                    egui::Id::new(("res_ann_edit", orig_idx));
+                                                let is_editing =
+                                                    ui.memory(|m| m.has_focus(edit_id));
+                                                let mut buf = if is_editing {
+                                                    ui.ctx()
+                                                        .data(|d| d.get_temp::<String>(edit_id))
+                                                        .unwrap_or_else(|| {
+                                                            res.annotation
+                                                                .clone()
+                                                                .unwrap_or_default()
+                                                        })
+                                                } else {
+                                                    res.annotation.clone().unwrap_or_default()
+                                                };
+                                                let te = ui.add(
+                                                    egui::TextEdit::singleline(&mut buf)
+                                                        .id(edit_id)
+                                                        .desired_width(f32::INFINITY)
+                                                        .hint_text("Add note…"),
+                                                );
+                                                if te.has_focus() || te.changed() {
+                                                    ui.ctx().data_mut(|d| {
+                                                        d.insert_temp(edit_id, buf.clone())
+                                                    });
+                                                }
+                                                if te.lost_focus()
+                                                    || (te.has_focus()
+                                                        && ui.input(|i| {
+                                                            i.key_pressed(egui::Key::Enter)
+                                                        }))
+                                                {
+                                                    pending_ann_edits.push((orig_idx, buf));
+                                                    ui.ctx().data_mut(|d| {
+                                                        d.remove::<String>(edit_id)
+                                                    });
+                                                }
+                                            });
+                                            grid.cell(&resp, r, view_c);
+                                        }
                                     }
-                                    if te.lost_focus()
-                                        || (te.has_focus()
-                                            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                                    {
-                                        pending_ann_edits.push((orig_idx, buf));
-                                        ui.ctx().data_mut(|d| d.remove::<String>(edit_id));
-                                    }
-                                });
-                                grid.cell(&resp, r, 18);
+                                }
                             });
                         })
                 });

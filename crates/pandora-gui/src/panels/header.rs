@@ -612,22 +612,34 @@ impl HeaderPanel {
                     .fill(novice_fill)
                     .stroke(novice_stroke);
                     let nr = ui.add(novice_btn).on_hover_text(
-                        "Toggle Novice Mode to hide advanced sections (Test Point Protocol, Adjustments, AC Flatness, Service & Backups, I/O Stream Log). Functionality is unchanged.",
+                        "Toggle Novice Mode to hide advanced sections and enable 5-second hover guidance tooltips. Functionality is unchanged.",
+                    );
+                    crate::theme::novice_datatip(
+                        &nr,
+                        app.novice_mode,
+                        "Novice Mode",
+                        "Novice Mode simplifies the workspace by hiding advanced configuration panels, table columns, and export controls, and shows 5-second hover descriptions on buttons.",
                     );
                     leftmost_right_x = leftmost_right_x.min(nr.rect.left());
                     if nr.clicked() {
                         app.novice_mode = !app.novice_mode;
-                        if app.novice_mode
-                            && matches!(
+                        if app.novice_mode {
+                            if app.plot_tab == 2 {
+                                app.plot_tab = crate::panels::plots::PlotsPanel::OVERVIEW;
+                            }
+                            app.gum_view_mode = 0;
+                            if matches!(
                                 app.active_workspace,
                                 WorkspaceTab::TestPointProtocol
                                     | WorkspaceTab::Adjustments
                                     | WorkspaceTab::AcFlatness
+                                    | WorkspaceTab::WbvTest
                                     | WorkspaceTab::Vault
+                                    | WorkspaceTab::DeepCalAnalyzer
                                     | WorkspaceTab::GpibMonitor
-                            )
-                        {
-                            app.active_workspace = WorkspaceTab::Workflow;
+                            ) {
+                                app.active_workspace = WorkspaceTab::Workflow;
+                            }
                         }
                     }
                 }

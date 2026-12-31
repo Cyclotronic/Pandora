@@ -4571,10 +4571,14 @@ impl Cal5700App {
         self.scroll_to_result = Some(idx);
     }
 
-    /// Returns to following the newest record. Never happens implicitly while a record is pinned.
+    /// Returns to following the newest record and scrolls the calibration results table to the last row.
+    /// Never happens implicitly while a record is pinned.
     pub fn follow_live(&mut self) {
         self.result_link.follow_live();
         self.selected_result_idx = None;
+        if let Some(last_idx) = self.completed_results.len().checked_sub(1) {
+            self.scroll_to_result = Some(last_idx);
+        }
     }
 
     /// Index of the point the Results & Plots views describe: the chosen row, else the latest.
@@ -6217,6 +6221,35 @@ impl Cal5700App {
         resp.clicked()
     }
 
+    fn novice_tab_summary(tab: WorkspaceTab) -> (&'static str, &'static str) {
+        match tab {
+            WorkspaceTab::Connect => (
+                "Bench Connection",
+                "Configure instrument addresses (GPIB, LAN/VXI-11, Prologix, USB), select your active calibrator and reference meter, and verify live communications.",
+            ),
+            WorkspaceTab::BlockDiagram => (
+                "Block Diagram",
+                "Interactive wiring diagram showing all active instruments and required point-to-point bench connections. Confirm cable changes here during stop gates.",
+            ),
+            WorkspaceTab::Workflow => (
+                "Calibration Parameters",
+                "Choose the calibration mode, As-Found / As-Returned stage, enabled electrical functions (DCV, ACV, Ohms, Current), and high-voltage unlock.",
+            ),
+            WorkspaceTab::GraphAndResults => (
+                "Results & Plots",
+                "Live Tolerance Gauge, sample plots, environmental history, and the full Calibration Results table with Pass/Fail verdicts and PDF report export.",
+            ),
+            WorkspaceTab::ServiceAndLinearity => (
+                "Linearity",
+                "Automated integral non-linearity (INL) sweep across a selected function and range with live plotting and PDF report export.",
+            ),
+            _ => (
+                "Workspace",
+                "Switch to this Pandora workspace view.",
+            ),
+        }
+    }
+
     fn show_calibration_left_rail(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let rail_w = ui.available_width();
         let stby_btn = egui::Button::new(
@@ -6229,13 +6262,16 @@ impl Cal5700App {
         .stroke(Stroke::new(1.2_f32, Color32::from_rgb(252, 165, 165)))
         .corner_radius(CornerRadius::same(7))
         .min_size(egui::vec2(rail_w, crate::theme::UNIFORM_CONTROL_HEIGHT));
-        if ui
-            .add(stby_btn)
-            .on_hover_text(
-                "Reset All: immediately aborts all running workers, drops outputs to STANDBY, sends dialect-specific GPIB Clear/Reset, and returns the app to Start/Idle",
-            )
-            .clicked()
-        {
+        let stby_resp = ui.add(stby_btn).on_hover_text(
+            "Reset All: immediately aborts all running workers, drops outputs to STANDBY, sends dialect-specific GPIB Clear/Reset, and returns the app to Start/Idle",
+        );
+        crate::theme::novice_datatip(
+            &stby_resp,
+            self.novice_mode,
+            "Reset All (Emergency Standby)",
+            "Immediately stops any running calibration or sweep, puts the calibrator into safe STANDBY, clears the GPIB bus, and returns the app to Idle.",
+        );
+        if stby_resp.clicked() {
             self.channels.trigger_emergency_standby();
         }
 
@@ -6419,14 +6455,24 @@ impl Cal5700App {
                     );
                     continue;
                 }
-                if Self::draw_rail_item(
-                    ui,
-                    pal,
-                    self.active_workspace == tab,
-                    label,
-                    badge.as_deref(),
-                    None,
-                ) {
+                let (tip_title, tip_summary) = Self::novice_tab_summary(tab);
+                let item_clicked = ui.scope(|ui| {
+                    Self::draw_rail_item(
+                        ui,
+                        pal,
+                        self.active_workspace == tab,
+                        label,
+                        badge.as_deref(),
+                        None,
+                    )
+                });
+                crate::theme::novice_datatip(
+                    &item_clicked.response,
+                    self.novice_mode,
+                    tip_title,
+                    tip_summary,
+                );
+                if item_clicked.inner {
                     self.active_workspace = tab;
                 }
             }
@@ -6435,15 +6481,19 @@ impl Cal5700App {
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             ui.add_space(8.0);
             let hw_busy = self.phase_status.3 || self.service_op_progress.is_some();
-            if ui
-                .add_enabled(
-                    !hw_busy,
-                    egui::Button::new(RichText::new("Poll Bench Status").strong()).min_size(
-                        egui::vec2(ui.available_width(), crate::theme::UNIFORM_CONTROL_HEIGHT),
-                    ),
-                )
-                .clicked()
-            {
+            let poll_resp = ui.add_enabled(
+                !hw_busy,
+                egui::Button::new(RichText::new("Poll Bench Status").strong()).min_size(
+                    egui::vec2(ui.available_width(), crate::theme::UNIFORM_CONTROL_HEIGHT),
+                ),
+            );
+            crate::theme::novice_datatip(
+                &poll_resp,
+                self.novice_mode,
+                "Poll Bench Status",
+                "Queries all enabled bench instruments over GPIB/LAN/USB to refresh their live connection state, firmware ID, and standby status.",
+            );
+            if poll_resp.clicked() {
                 self.sync_config_from_forms();
                 let _ = self.channels.cmd_tx.send(EngineCommand::ConnectAndPoll {
                     config: self.config.clone(),
@@ -7139,6 +7189,7 @@ impl Cal5700App {
                             }
                             WorkspaceTab::ServiceAndLinearity => {
                                 self.sync_config_from_forms();
+                                self.service_linearity_ws.linearity.novice_mode = self.novice_mode;
                                 self.service_linearity_ws.show_linearity_only(
                                     ui,
                                     &pal,
@@ -7155,6 +7206,7 @@ impl Cal5700App {
                             }
                             WorkspaceTab::AcFlatness => {
                                 self.sync_config_from_forms();
+                                self.ac_flatness_ws.novice_mode = self.novice_mode;
                                 self.ac_flatness_ws.show(
                                     ui,
                                     &pal,
@@ -7171,6 +7223,7 @@ impl Cal5700App {
                             }
                             WorkspaceTab::WbvTest => {
                                 self.sync_config_from_forms();
+                                self.wbv_test_ws.novice_mode = self.novice_mode;
                                 self.wbv_test_ws.show(
                                     ui,
                                     &pal,
@@ -10191,14 +10244,13 @@ mod tests {
                 (cur_rect.min.y - base_rect.min.y).abs() < 0.05,
                 "CentralPanel shifted during live sample #{i}"
             );
-            let (_, _, ratcheted_h) = ctx
-                .data(|d| {
-                    d.get_temp::<(String, usize, f64)>(egui::Id::new("seq_inline_live_y_ratchet"))
-                })
-                .expect("ratchet state stored");
+            // Live sample readings strip was removed from Calibration Parameters.
+            let ratchet = ctx.data(|d| {
+                d.get_temp::<(String, usize, f64)>(egui::Id::new("seq_inline_live_y_ratchet"))
+            });
             assert!(
-                (ratcheted_h - 7.5).abs() < 1e-9,
-                "Y half-span must ratchet at 7.5 ppm across sub-ppm samples, got {ratcheted_h}"
+                ratchet.is_none(),
+                "Calibration Parameters should not render inline live sample readings strip"
             );
         }
     }
@@ -11109,9 +11161,10 @@ mod tests {
         app.select_result_from_plot(99);
         assert_eq!(app.selected_result_idx, Some(1));
         assert_eq!(app.scroll_to_result, Some(1));
-        // Returning to live is explicit.
+        // Returning to live is explicit and scrolls the results table to the newest row.
         app.follow_live();
         assert_eq!(app.focused_result_idx(), Some(4));
+        assert_eq!(app.scroll_to_result, Some(4));
     }
 
     #[test]

@@ -6343,7 +6343,7 @@ pub fn truncate_to_source_digits(val: f64, full_scale: f64, source_digits: f32) 
 }
 
 fn default_linearity_source_digits() -> f32 {
-    7.5
+    6.5
 }
 
 /// Configuration for DAC / Amplifier INL Linearity & AC Flatness Sweeps (`-FS..+FS` or `10%..100%`).
@@ -6402,18 +6402,18 @@ impl Default for LinearitySweepConfig {
             full_scale_value: 10.0,
             unit: "V".to_string(),
             freq_hz: 0.0,
-            start_pct_fs: -100.0,
-            stop_pct_fs: 100.0,
-            step_count: 21,
-            randomized_order: false,
+            start_pct_fs: -110.0,
+            stop_pct_fs: 110.0,
+            step_count: 256,
+            randomized_order: true,
             range_lock: true,
-            soak_secs: 5.0,
+            soak_secs: 15.0,
             samples_per_step: 16,
-            reject_first_samples: 4,
-            nplc: 10.0,
-            pre_acal: LinearityPreAcal::Off,
+            reject_first_samples: 8,
+            nplc: 30.0,
+            pre_acal: LinearityPreAcal::Dcv,
             smoothing_window: 1,
-            source_digits: 7.5,
+            source_digits: 6.5,
             dmm_range_override: None,
             ref_meter: LinearityRefMeter::Hp3458A,
             meter_5790a_input: Meter5790AInputChoice::Input1,
@@ -6424,7 +6424,7 @@ impl Default for LinearitySweepConfig {
             pre_run_5790a_cmds: String::new(),
             aux_meters: Vec::new(),
             samples_to_settle: crate::settling::SamplesToSettleConfig::default(),
-            keep_data_on_reruns: false,
+            keep_data_on_reruns: true,
         }
     }
 }

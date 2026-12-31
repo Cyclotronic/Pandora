@@ -4,6 +4,30 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.18] - 2026-12-31
+
+### Added
+- **Novice Mode 5-Second Hover Datatip Balloons (`pandora-gui`)**:
+  - Added a `novice_datatip()` helper (`NOVICE_DATATIP_DELAY_SECS = 5.0`) that displays a floating description and feature summary balloon when the user hovers over primary buttons and workspace controls for more than 5 seconds while **Novice Mode** is active (inactive when Novice Mode is off).
+
+### Changed
+- **Novice Mode Streamlining Across Workspaces (`pandora-gui`)**:
+  - **Linearity & AC Flatness**: Converted the **Function** selector to a dropdown combo box; in Novice Mode, hides all secondary sweep parameter rows (`Span`, `Steps`, `Soak`, `NPLC`/samples, detector fleet controls, and RAW/CSV/DSV import/export buttons) while keeping **Start**, **Pause/Resume**, **Stop & Standby**, and **Export PDF** always available.
+  - **Calibration Parameters**: Hidden the **Reference Measurement & Bus Timing** card in Novice Mode (expanding **Function Suites & Safety Interlocks** to full width) and removed the redundant inline **Live Sample Readings** strip from Calibration Parameters.
+  - **Results & Plots**: Hidden the **Constant Shifts** tab and **GUM + Monte Carlo** plot mode in Novice Mode (defaulting to **Tolerance Gauge**), and hidden the `Cal Range`, `DMM Range`, `TUR`, `Flags / Notes`, and `Annotation` columns from the Calibration Results table while Novice Mode is enabled.
+- **Linearity Sweep Defaults (`pandora-core`, `pandora-gui`)**:
+  - Updated `LinearitySweepConfig::default()` to **Source Digits = 6.5**, **Pre-ACAL = ACAL DCV** (for HP 3458A), **Span = -110 %FS .. +110 %FS**, **Steps = 256**, **Continuous Random in Span = enabled**, **Soak = 15 s**, **NPLC = 30**, **Samples = 16**, **Reject = 8**, and **Keep data on reruns = enabled**.
+- **Calibration Results `Flags / Notes` Column Resizing (`pandora-gui`)**:
+  - Configured the `Flags / Notes` column with `.at_least(40.0).clip(true)` and truncated labels (with full note text on hover) so users can manually drag the column narrower than the text width.
+- **Block Diagram Wiring & Gate Navigation (`pandora-gui`)**:
+  - Removed ghost dashed disconnect lines from the Block Diagram so operations requiring disconnected leads render cleanly with no wires at all.
+  - Clicking **Confirmed — PROCEED** on a Block Diagram stop gate now automatically switches the active workspace to **Results & Plots**.
+  - Clicking **Follow Live Stream** / **Follow Live Capture** in **Results & Plots** now also scrolls the Calibration Results table down to the newest row.
+
+### Removed
+- **4-Wire `OHMF` SENSE-Lead Resistance Interlock (`pandora-core`)**:
+  - Removed the `verify_hv_2w_sense_leads_open` 2W/4W `10 kOhm` resistance probe that ran after the operator confirmed the 2-wire High Voltage wiring prompt during DMM campaigns, eliminating false interlock aborts before ACV/DCV high-voltage steps.
+
 ## [0.8.17] - 2026-12-31
 
 ### Added

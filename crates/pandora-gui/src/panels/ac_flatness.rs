@@ -331,6 +331,8 @@ pub struct AcFlatnessPanel {
     pub last_table_panel_rect: Option<egui::Rect>,
     /// Number of prior records preserved at the start of an active rerun when `keep_data_on_reruns` is ON.
     rerun_base_len: usize,
+    /// Mirrors `Cal5700App::novice_mode` to hide advanced sweep controls & data export/import buttons.
+    pub novice_mode: bool,
 }
 
 impl Default for AcFlatnessPanel {
@@ -347,6 +349,7 @@ impl Default for AcFlatnessPanel {
             status_banner: None,
             last_table_panel_rect: None,
             rerun_base_len: 0,
+            novice_mode: false,
         }
     }
 }
@@ -540,12 +543,17 @@ impl AcFlatnessPanel {
                 if is_wbv {
                     draw_pill(ui, "WBV (Wideband ACV)", pal.accent_fg(), pal.accent_soft_bg);
                 } else {
-                    for f in ["ACV", "ACI"] {
-                        let active = self.sweep.function.eq_ignore_ascii_case(f);
-                        if ui.selectable_label(active, f).clicked() && !active {
-                            self.apply_function_defaults(f);
-                        }
-                    }
+                    crate::theme::combo_box((id_pfx, "fn_dropdown"))
+                        .selected_text(self.sweep.function.as_str())
+                        .width(74.0)
+                        .show_ui(ui, |ui| {
+                            for f in ["ACV", "ACI"] {
+                                let active = self.sweep.function.eq_ignore_ascii_case(f);
+                                if ui.selectable_label(active, f).clicked() && !active {
+                                    self.apply_function_defaults(f);
+                                }
+                            }
+                        });
                 }
                 ui.separator();
 
@@ -905,6 +913,7 @@ impl AcFlatnessPanel {
                     });
             });
 
+            if !self.novice_mode {
             ui.add_space(4.0);
             let max_amp = if is_wbv {
                 if is_datron { 10.0 } else { 3.5 }
@@ -1050,9 +1059,11 @@ impl AcFlatnessPanel {
                     self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
                 }
             });
+            }
 
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
+                if !self.novice_mode {
                 ui.label("Soak:");
                 ui.add(
                     egui::DragValue::new(&mut self.sweep.soak_secs)
@@ -1125,6 +1136,7 @@ impl AcFlatnessPanel {
                 }
 
                 ui.separator();
+                }
                 let start_btn = egui::Button::new(
                     RichText::new(if is_wbv {
                         "Start WBV Flatness Sweep"
@@ -1137,10 +1149,14 @@ impl AcFlatnessPanel {
                 )
                 .fill(pal.good)
                 .min_size(egui::vec2(215.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
-                if ui
-                    .add_enabled(!is_busy && !self.running, start_btn)
-                    .clicked()
-                {
+                let start_resp = ui.add_enabled(!is_busy && !self.running, start_btn);
+                crate::theme::novice_datatip(
+                    &start_resp,
+                    self.novice_mode,
+                    "Start AC / WBV Flatness Sweep",
+                    "Begins an automated 2D amplitude-and-frequency AC flatness sweep and plots deviation relative to the reference point.",
+                );
+                if start_resp.clicked() {
                     if let Some(warn) = validate_ac_flatness_freq_bounds(&self.sweep, is_datron) {
                         self.status_banner = Some((false, warn, None));
                     } else {
@@ -1222,6 +1238,7 @@ impl AcFlatnessPanel {
                     channels.trigger_emergency_standby();
                 }
 
+                if !self.novice_mode {
                 if ui
                     .add_enabled(
                         !self.records.is_empty(),
@@ -1392,20 +1409,25 @@ impl AcFlatnessPanel {
                         }
                     }
                 }
+                }
 
-                if ui
-                    .add_enabled(
-                        !self.records.is_empty(),
-                        egui::Button::new(
-                            RichText::new("Save PDF Report")
-                                .strong()
-                                .color(Color32::WHITE),
-                        )
-                        .fill(pal.accent)
-                        .min_size(egui::vec2(138.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
+                let pdf_resp = ui.add_enabled(
+                    !self.records.is_empty(),
+                    egui::Button::new(
+                        RichText::new("Save PDF Report")
+                            .strong()
+                            .color(Color32::WHITE),
                     )
-                    .clicked()
-                {
+                    .fill(pal.accent)
+                    .min_size(egui::vec2(138.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
+                );
+                crate::theme::novice_datatip(
+                    &pdf_resp,
+                    self.novice_mode,
+                    "Save Flatness PDF Report",
+                    "Generates a printable PDF report with AC flatness deviation charts, instrument metadata, and tabular frequency-response results.",
+                );
+                if pdf_resp.clicked() {
                     let ts = Utc::now().format("%Y%m%d_%H%M%S");
                     let path = config.output_dir.join(format!(
                         "ac_flatness_{}_{}_{ts}.pdf",

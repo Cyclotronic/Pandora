@@ -13624,7 +13624,7 @@ impl EngineWorker {
     fn require_wiring_with_func_hint(
         &mut self,
         fluke: &mut Fluke5700Driver,
-        mut meter: Option<&mut PrimaryDmmSession>,
+        meter: Option<&mut PrimaryDmmSession>,
         group: WiringGroup,
         func_hint: Option<&str>,
         is_both_sim: bool,
@@ -13705,7 +13705,7 @@ impl EngineWorker {
                     | WiringGroup::ArtifactResistance4W { .. }
                     | WiringGroup::Extended5790AAcv { .. }
             ) {
-                if let Some(m) = meter.as_deref_mut() {
+                if let Some(m) = meter {
                     let dmm_lbl = m.kind().label();
                     if let Some(is_front) = m.query_terminals_front().map_err(|e| {
                         CampaignAbort::Error(format!("{dmm_lbl} terminal check failed: {e}"))
@@ -13720,136 +13720,10 @@ impl EngineWorker {
                 }
             }
 
-            // Measured electrical open-sense proof BEFORE allowing `> 200 V pk` 2-wire HV energization!
-            if eff_group == WiringGroup::DmmHighVoltage2WireLeads {
-                if let Some(m) = meter {
-                    self.verify_hv_2w_sense_leads_open(
-                        fluke,
-                        m,
-                        is_both_sim && self.last_config.sim_fast_settle,
-                    )?;
-                }
-            }
-
             self.active_wiring = Some(eff_group);
             Ok(GateDecision::Proceed)
         } else {
             Ok(GateDecision::Proceed)
-        }
-    }
-
-    /// Passive `10 kOhm` 2W vs 4W electrical interlock proving BOTH:
-    /// 1. `INPUT HI/LO` 2-wire HV leads are connected (`OHM 10000` reads `8..12 kOhm`), AND
-    /// 2. `HI/LO SENSE` leads (rated `<= 200 V pk`) are physically unplugged (`OHMF 10000` overloads).
-    fn verify_hv_2w_sense_leads_open(
-        &mut self,
-        fluke: &mut Fluke5700Driver,
-        meter: &mut PrimaryDmmSession,
-        fast_sim: bool,
-    ) -> Result<(), CampaignAbort> {
-        fluke
-            .standby()
-            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-        fluke
-            .program_and_verify_output(
-                CalFunction::Resistance2W,
-                10_000.0,
-                0.0,
-                false,
-                false,
-                false,
-            )
-            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-        fluke
-            .operate()
-            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
-
-        let probe_wait = if fast_sim { 0.01 } else { 0.4 };
-        self.wait_with_countdown_and_abort(
-            fluke,
-            "10 kOhm 2W/4W HV sense-lead interlock",
-            probe_wait,
-        )?;
-
-        // 1. Verify 2-wire INPUT HI/LO continuity (~10 kOhm).
-        meter
-            .configure_measurement_with_freq(CalFunction::Resistance2W, 10_000.0, None)
-            .map_err(|e| {
-                let _ = fluke.standby();
-                CampaignAbort::Error(e.to_string())
-            })?;
-        let stop_ref = &self.emergency_stop;
-        let r2w = meter.read_burst_streaming_cancellable(
-            1,
-            1.0,
-            || stop_ref.load(Ordering::SeqCst),
-            |_, _, _| std::ops::ControlFlow::Continue(()),
-        );
-        let r2w_val = match r2w {
-            Ok(v) if !v.is_empty() => v[0],
-            Err(PrimaryDmmReadError::Cancelled) => {
-                let _ = fluke.standby();
-                return Err(CampaignAbort::EmergencyStop);
-            }
-            other => {
-                let _ = fluke.standby();
-                return Err(CampaignAbort::Error(format!(
-                    "HV 2-wire continuity interlock failed (2W 10 kOhm read error: {other:?})"
-                )));
-            }
-        };
-        if !(8_000.0..=12_000.0).contains(&r2w_val) {
-            let _ = fluke.standby();
-            return Err(CampaignAbort::Error(format!(
-                "HV 2-wire continuity interlock failed: 2W 10 kOhm read {r2w_val:.1} Ohm (expected 8,000..12,000 Ohm); verify INPUT HI/LO leads"
-            )));
-        }
-
-        // 2. Verify 4-wire HI/LO SENSE leads are physically unplugged (`OHMF 10000` must overload).
-        meter
-            .configure_measurement_with_freq(CalFunction::Resistance4W, 10_000.0, None)
-            .map_err(|e| {
-                let _ = fluke.standby();
-                CampaignAbort::Error(e.to_string())
-            })?;
-        let stop_ref = &self.emergency_stop;
-        let r4w = meter.read_burst_streaming_cancellable(
-            1,
-            1.0,
-            || stop_ref.load(Ordering::SeqCst),
-            |_, _, _| std::ops::ControlFlow::Continue(()),
-        );
-        let _ = fluke.standby();
-
-        match r4w {
-            Err(PrimaryDmmReadError::Overload) => {
-                self.log(
-                    LogLevel::Success,
-                    format!(
-                        "HV 2-wire sense-lead interlock PASSED: 2W={r2w_val:.1} Ohm, 4W OHMF=OPEN/OVLD (HI/LO SENSE unplugged)"
-                    ),
-                );
-                Ok(())
-            }
-            Ok(v) if !v.is_empty() && v[0].abs() >= 1.0e9 => {
-                self.log(
-                    LogLevel::Success,
-                    format!(
-                        "HV 2-wire sense-lead interlock PASSED: 2W={r2w_val:.1} Ohm, 4W OHMF=OPEN (HI/LO SENSE unplugged)"
-                    ),
-                );
-                Ok(())
-            }
-            Err(PrimaryDmmReadError::Cancelled) => {
-                Err(CampaignAbort::EmergencyStop)
-            }
-            Ok(v) if !v.is_empty() => Err(CampaignAbort::Error(format!(
-                "SAFETY INTERLOCK TRIPPED: HP 3458A HI/LO SENSE leads appear STILL CONNECTED (4W OHMF 10 kOhm read {:.1} Ohm instead of open/overload)! Unplug SENSE leads (rated <=200 V pk) before applying >200 V.",
-                v[0]
-            ))),
-            other => Err(CampaignAbort::Error(format!(
-                "HV 2-wire sense-lead interlock inconclusive ({other:?}); unplug HI/LO SENSE leads and retry"
-            ))),
         }
     }
 

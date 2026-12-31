@@ -1747,6 +1747,7 @@ impl SequencerPanel {
         10.0 * exp10
     }
 
+    #[allow(dead_code)]
     fn show_inline_live_sample_strip(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         let has_samples = !app.live_pre_samples.is_empty() || !app.live_post_samples.is_empty();
         if !app.phase_status.3 && !has_samples {
@@ -2271,7 +2272,14 @@ impl SequencerPanel {
                 ui.add_space(10.0);
 
                 // 3. Two-Column Calibration Settings Cards (equalized height to fill empty space)
-                let setup_columns = if ui.available_width() >= 1400.0 { 2 } else { 1 };
+                //    In Novice Mode, "Reference Measurement & Bus Timing" is hidden so Function Suites uses full width.
+                let setup_columns = if app.novice_mode {
+                    1
+                } else if ui.available_width() >= 1400.0 {
+                    2
+                } else {
+                    1
+                };
                 let seq_pair_h_id = egui::Id::new("seq_two_col_settings_h");
                 let prev_seq_pair_h: f32 = if setup_columns == 2 {
                     ui.ctx()
@@ -2694,7 +2702,8 @@ impl SequencerPanel {
                         }
                     });
 
-                    // Right Column: Reference Measurement, Cable Harness & Bus Timing
+                    // Right Column: Reference Measurement, Cable Harness & Bus Timing (hidden in Novice Mode)
+                    if !app.novice_mode {
                     card_frame(pal).show(&mut cols[setup_columns - 1], |ui| {
                         ui.set_width(ui.available_width());
                         let right_inner = ui.vertical(|ui| {
@@ -4083,16 +4092,13 @@ impl SequencerPanel {
                             ));
                         }
                     });
+                    }
                 });
-                if setup_columns == 2 {
+                if setup_columns == 2 && !app.novice_mode {
                     let target_h = left_col_natural_h.max(right_col_natural_h);
                     ui.ctx()
                         .data_mut(|d| d.insert_temp(seq_pair_h_id, target_h));
                 }
-
-                ui.add_space(10.0);
-
-                Self::show_inline_live_sample_strip(app, ui, pal);
 
                 ui.add_space(10.0);
 

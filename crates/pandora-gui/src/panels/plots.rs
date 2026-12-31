@@ -260,38 +260,87 @@ impl PlotsPanel {
                 })
                 .unwrap_or(false);
 
+            if app.novice_mode {
+                if app.plot_tab == 2 {
+                    app.plot_tab = Self::OVERVIEW;
+                }
+                app.gum_view_mode = 0;
+            }
+
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Stage:").strong());
-                if ui
-                    .selectable_value(&mut app.results_stage_as_returned, false, "As-Found")
-                    .clicked()
-                {
+                let af_resp = ui.selectable_value(&mut app.results_stage_as_returned, false, "As-Found");
+                crate::theme::novice_datatip(
+                    &af_resp,
+                    app.novice_mode,
+                    "As-Found Stage",
+                    "View and record calibration measurements taken before any adjustment is performed on the instrument.",
+                );
+                if af_resp.clicked() {
                     app.sync_capture_stage_from_view(false);
                 }
-                if ui
-                    .selectable_value(&mut app.results_stage_as_returned, true, "As-Returned")
-                    .clicked()
-                {
+                let ar_resp = ui.selectable_value(&mut app.results_stage_as_returned, true, "As-Returned");
+                crate::theme::novice_datatip(
+                    &ar_resp,
+                    app.novice_mode,
+                    "As-Returned Stage",
+                    "View and record calibration measurements taken after adjustment or verification re-runs.",
+                );
+                if ar_resp.clicked() {
                     app.sync_capture_stage_from_view(true);
                 }
                 ui.separator();
-                ui.selectable_value(&mut app.plot_tab, Self::OVERVIEW, "Error vs Spec");
+                let ov_resp = ui.selectable_value(&mut app.plot_tab, Self::OVERVIEW, "Error vs Spec");
+                crate::theme::novice_datatip(
+                    &ov_resp,
+                    app.novice_mode,
+                    "Error vs Spec",
+                    "Displays the Tolerance Gauge showing how each measured calibration point compares against its specification limits.",
+                );
                 if app.plot_tab == Self::SAMPLES {
                     app.plot_tab = 0;
                 }
-                ui.selectable_value(&mut app.plot_tab, 0, "Sample Chart");
-                ui.selectable_value(
+                let sc_resp = ui.selectable_value(&mut app.plot_tab, 0, "Sample Chart");
+                crate::theme::novice_datatip(
+                    &sc_resp,
+                    app.novice_mode,
+                    "Sample Chart",
+                    "Plots individual measurement samples over time or sample index for the active or selected calibration point.",
+                );
+                let pct_resp = ui.selectable_value(
                     &mut app.plot_tab,
                     1,
                     format!("% Total Uncert ({} pts)", app.completed_results.len()),
                 );
-                ui.selectable_value(&mut app.plot_tab, 2, "Constant Shifts");
-                ui.selectable_value(&mut app.plot_tab, Self::THP_ENV, "Environment (THP)");
+                crate::theme::novice_datatip(
+                    &pct_resp,
+                    app.novice_mode,
+                    "% Total Uncertainty Chart",
+                    "Bar chart showing every completed test point's error as a percentage of total RSS uncertainty.",
+                );
+                if !app.novice_mode {
+                    ui.selectable_value(&mut app.plot_tab, 2, "Constant Shifts");
+                }
+                let thp_resp = ui.selectable_value(&mut app.plot_tab, Self::THP_ENV, "Environment (THP)");
+                crate::theme::novice_datatip(
+                    &thp_resp,
+                    app.novice_mode,
+                    "Environment (THP)",
+                    "Tracks ambient lab temperature, relative humidity, and barometric pressure recorded during the run.",
+                );
 
                 if app.plot_tab == Self::OVERVIEW {
                     ui.separator();
-                    ui.selectable_value(&mut app.gum_view_mode, 1, "GUM + Monte Carlo");
-                    ui.selectable_value(&mut app.gum_view_mode, 0, "Tolerance Gauge");
+                    if !app.novice_mode {
+                        ui.selectable_value(&mut app.gum_view_mode, 1, "GUM + Monte Carlo");
+                    }
+                    let tg_resp = ui.selectable_value(&mut app.gum_view_mode, 0, "Tolerance Gauge");
+                    crate::theme::novice_datatip(
+                        &tg_resp,
+                        app.novice_mode,
+                        "Tolerance Gauge",
+                        "Visual pass/fail gauge showing the selected point's error and uncertainty relative to the instrument specification.",
+                    );
                     if app.gum_view_mode == 1 {
                         ui.separator();
                         if active_point_is_zero {
@@ -422,7 +471,14 @@ impl PlotsPanel {
                                 pal.accent,
                             );
                         }
-                        if ui.button("Follow Live Stream").clicked() {
+                        let fl_resp = ui.button("Follow Live Stream");
+                        crate::theme::novice_datatip(
+                            &fl_resp,
+                            app.novice_mode,
+                            "Follow Live Stream",
+                            "Unpins the selected point to track incoming live readings and automatically scrolls the results table to the newest row.",
+                        );
+                        if fl_resp.clicked() {
                             app.follow_live();
                         }
                     }

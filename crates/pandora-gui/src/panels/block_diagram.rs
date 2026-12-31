@@ -2074,7 +2074,14 @@ impl BlockDiagramPanel {
                     )
                     .fill(pal.good)
                     .min_size(egui::vec2(220.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
-                    if ui.add(ok_btn).clicked() {
+                    let ok_resp = ui.add(ok_btn);
+                    crate::theme::novice_datatip(
+                        &ok_resp,
+                        app.novice_mode,
+                        "Confirmed — PROCEED",
+                        "Confirms that the physical cables on the bench match the Block Diagram shown above, releases the campaign gate, and switches to Results & Plots.",
+                    );
+                    if ok_resp.clicked() {
                         app.block_diagram.mark_active_netlist_confirmed();
                         let decision = if is_selectable {
                             GateDecision::ProceedWithHarness(app.config.cable_harness)
@@ -2086,13 +2093,21 @@ impl BlockDiagramPanel {
                             .cmd_tx
                             .send(EngineCommand::ResolveGate { gate_id, decision });
                         app.pending_gate = None;
+                        app.active_workspace = crate::app::WorkspaceTab::GraphAndResults;
                     }
 
                     if is_protocol_step {
                         let skip_btn =
                             egui::Button::new(RichText::new("Skip Step").size(13.5).strong())
                                 .min_size(egui::vec2(110.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
-                        if ui.add(skip_btn).clicked() {
+                        let skip_resp = ui.add(skip_btn);
+                        crate::theme::novice_datatip(
+                            &skip_resp,
+                            app.novice_mode,
+                            "Skip Step",
+                            "Skips the current test point or wiring group without energizing the calibrator and moves to the next scheduled step.",
+                        );
+                        if skip_resp.clicked() {
                             let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                                 gate_id,
                                 decision: GateDecision::SkipStep,
@@ -2109,7 +2124,14 @@ impl BlockDiagramPanel {
                     )
                     .fill(pal.hv_danger)
                     .min_size(egui::vec2(140.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
-                    if ui.add(abort_btn).clicked() {
+                    let abort_resp = ui.add(abort_btn);
+                    crate::theme::novice_datatip(
+                        &abort_resp,
+                        app.novice_mode,
+                        "ABORT (STBY)",
+                        "Immediately cancels the active campaign and places the calibrator safely into STANDBY.",
+                    );
+                    if abort_resp.clicked() {
                         let _ = app.channels.cmd_tx.send(EngineCommand::ResolveGate {
                             gate_id,
                             decision: GateDecision::AbortToStandby,
@@ -3052,48 +3074,9 @@ impl BlockDiagramPanel {
                     }
                 }
 
-                // Draw ghost dashed wires for edges to disconnect during a connection gate.
-                if let Some(diff) = active_diff {
-                    for edge in &diff.edges_to_disconnect {
-                        if let (Some(&p1), Some(&p2)) = (
-                            terminal_pos
-                                .get(&(edge.from.footprint_id.clone(), edge.from.terminal.clone()))
-                                .or_else(|| {
-                                    block_rects
-                                        .get(&edge.from.footprint_id)
-                                        .map(|r| &r.max)
-                                }),
-                            terminal_pos
-                                .get(&(edge.to.footprint_id.clone(), edge.to.terminal.clone()))
-                                .or_else(|| {
-                                    block_rects.get(&edge.to.footprint_id).map(|r| &r.min)
-                                }),
-                        ) {
-                            draw_direct_or_pivoted_wire(
-                                &painter,
-                                p1,
-                                p2,
-                                &[],
-                                pal.hv_danger,
-                                None,
-                                2.2,
-                                true,
-                                pal.is_dark,
-                            );
-                            let mid = Pos2::new((p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5);
-                            painter.text(
-                                mid,
-                                Align2::CENTER_CENTER,
-                                "✕ DISCONNECT",
-                                FontId::monospace(10.0 * zoom),
-                                pal.hv_danger,
-                            );
-                        }
-                    }
-                }
-
                 // Draw active point-to-point netlist wires (direct straight lines by default,
                 // or rounded-corner pivoted polylines when waypoints are present).
+                // Disconnected wires are intentionally omitted (no ghost dashed disconnect lines).
                 let connect_ids: Vec<&str> = active_diff
                     .map(|d| d.edges_to_connect.iter().map(|e| e.id.as_str()).collect())
                     .unwrap_or_default();

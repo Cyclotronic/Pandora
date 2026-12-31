@@ -2623,11 +2623,11 @@ function collectLinearityFromDom() {
   if (elLinPreAcal) base.pre_acal = elLinPreAcal.value;
   base.full_scale_value = parseFloat(document.getElementById('lin-fs')?.value || '10');
   base.freq_hz = parseFloat(document.getElementById('lin-freq')?.value || '0');
-  base.start_pct_fs = parseFloat(document.getElementById('lin-p0')?.value || '-100');
-  base.stop_pct_fs = parseFloat(document.getElementById('lin-p1')?.value || '100');
-  base.step_count = parseInt(document.getElementById('lin-steps')?.value || '21', 10);
+  base.start_pct_fs = parseFloat(document.getElementById('lin-p0')?.value || '-110');
+  base.stop_pct_fs = parseFloat(document.getElementById('lin-p1')?.value || '110');
+  base.step_count = parseInt(document.getElementById('lin-steps')?.value || '256', 10);
   base.randomized_order = !!document.getElementById('lin-rand')?.checked;
-  base.source_digits = parseFloat(document.getElementById('lin-digits')?.value || '7.5');
+  base.source_digits = parseFloat(document.getElementById('lin-digits')?.value || '6.5');
   base.soak_secs = parseFloat(document.getElementById('lin-soak')?.value || '5');
   base.samples_per_step = parseInt(document.getElementById('lin-samp')?.value || '16', 10);
   base.reject_first_samples = parseInt(document.getElementById('lin-rej')?.value || '4', 10);
@@ -2838,10 +2838,10 @@ function renderLinearityTabHtml(st) {
       <div class="toolbar" style="font-size:12.5px">
         <label>FS: <input id="lin-fs" type="number" min="0.000001" step="any" style="width:80px" value="${sw.full_scale_value ?? 10}"/></label>
         <label>Freq (Hz): <input id="lin-freq" type="number" min="0" max="30000000" step="any" style="width:76px" value="${sw.freq_hz ?? 0}"/></label>
-        <label>Start %FS: <input id="lin-p0" type="number" min="${-pctLimit}" max="${pctLimit}" step="any" style="width:70px" value="${sw.start_pct_fs ?? -100}"/></label>
-        <label>Stop %FS: <input id="lin-p1" type="number" min="${-pctLimit}" max="${pctLimit}" step="any" style="width:70px" value="${sw.stop_pct_fs ?? 100}"/></label>
-        <label>Steps: <input id="lin-steps" type="number" min="3" max="401" style="width:60px" value="${sw.step_count ?? 21}"/></label>
-        <label>Digits: <select id="lin-digits">${[4.5,5.5,6.5,7.5,8.5].map(d=>`<option value="${d}" ${Math.abs((sw.source_digits||7.5)-d)<0.1?'selected':''}>${d.toFixed(1)}</option>`).join('')}</select></label>
+        <label>Start %FS: <input id="lin-p0" type="number" min="${-pctLimit}" max="${pctLimit}" step="any" style="width:70px" value="${sw.start_pct_fs ?? -110}"/></label>
+        <label>Stop %FS: <input id="lin-p1" type="number" min="${-pctLimit}" max="${pctLimit}" step="any" style="width:70px" value="${sw.stop_pct_fs ?? 110}"/></label>
+        <label>Steps: <input id="lin-steps" type="number" min="3" max="401" style="width:60px" value="${sw.step_count ?? 256}"/></label>
+        <label>Digits: <select id="lin-digits">${[4.5,5.5,6.5,7.5,8.5].map(d=>`<option value="${d}" ${Math.abs((sw.source_digits||6.5)-d)<0.1?'selected':''}>${d.toFixed(1)}</option>`).join('')}</select></label>
         <label><input id="lin-rand" type="checkbox" ${sw.randomized_order?'checked':''}/> Randomize</label>
       </div>
       <div class="toolbar" style="font-size:12.5px">

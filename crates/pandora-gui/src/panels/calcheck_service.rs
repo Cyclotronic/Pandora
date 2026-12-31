@@ -2569,6 +2569,8 @@ pub struct LinearitySweepPanel {
     pub last_table_panel_rect: Option<egui::Rect>,
     /// Number of prior records preserved at the start of an active rerun when `keep_data_on_reruns` is ON.
     rerun_base_len: usize,
+    /// Mirrors `Cal5700App::novice_mode` to hide advanced sweep controls & data export/import buttons.
+    pub novice_mode: bool,
 }
 
 impl Default for LinearitySweepPanel {
@@ -2592,6 +2594,7 @@ impl Default for LinearitySweepPanel {
             suncal_pending: None,
             last_table_panel_rect: None,
             rerun_base_len: 0,
+            novice_mode: false,
         }
     }
 }
@@ -2761,14 +2764,19 @@ impl LinearitySweepPanel {
         if matches!(func, "OHM" | "DCI") {
             self.sweep.ref_meter = LinearityRefMeter::from_primary_dmm(primary_dmm);
         }
+        if primary_dmm == pandora_core::PrimaryReferenceDmm::Hp3458A {
+            self.sweep.pre_acal = LinearityPreAcal::Dcv;
+        } else {
+            self.sweep.pre_acal = LinearityPreAcal::Off;
+        }
         match func {
             "DCV" => {
                 self.sweep.range_token = if is_datron { "R6" } else { "DC11V" }.to_string();
                 self.sweep.full_scale_value = 10.0;
                 self.sweep.unit = "V".to_string();
                 self.sweep.freq_hz = 0.0;
-                self.sweep.start_pct_fs = -100.0;
-                self.sweep.stop_pct_fs = 100.0;
+                self.sweep.start_pct_fs = -110.0;
+                self.sweep.stop_pct_fs = 110.0;
             }
             "ACV" => {
                 self.sweep.range_token = if is_datron { "R6" } else { "AC22V" }.to_string();
@@ -2791,8 +2799,8 @@ impl LinearitySweepPanel {
                 self.sweep.full_scale_value = 0.01;
                 self.sweep.unit = "A".to_string();
                 self.sweep.freq_hz = 0.0;
-                self.sweep.start_pct_fs = -100.0;
-                self.sweep.stop_pct_fs = 100.0;
+                self.sweep.start_pct_fs = -110.0;
+                self.sweep.stop_pct_fs = 110.0;
             }
             "ACI" => {
                 self.sweep.range_token = if is_datron { "R3" } else { "AC22MA" }.to_string();
@@ -2895,25 +2903,30 @@ impl LinearitySweepPanel {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Function:").strong());
-                for f in ["DCV", "ACV", "OHM", "DCI", "ACI"] {
-                    let active = self.sweep.function.eq_ignore_ascii_case(f);
-                    if ui.selectable_label(active, f).clicked() {
-                        self.apply_function_defaults(f, is_datron, config.primary_dmm);
-                        let cal_fn = match self.sweep.function.to_ascii_uppercase().as_str() {
-                            "ACV" => CalFunction::AcVolts,
-                            "OHM" => CalFunction::Resistance4W,
-                            "DCI" => CalFunction::DcCurrent,
-                            "ACI" => CalFunction::AcCurrent,
-                            _ => CalFunction::DcVolts,
-                        };
-                        self.sweep.source_digits =
-                            pandora_instruments::units::default_source_digits(
-                                is_datron,
-                                cal_fn,
-                                &self.sweep.range_token,
-                            );
-                    }
-                }
+                crate::theme::combo_box("lin_fn_dropdown")
+                    .selected_text(self.sweep.function.as_str())
+                    .width(74.0)
+                    .show_ui(ui, |ui| {
+                        for f in ["DCV", "ACV", "OHM", "DCI", "ACI"] {
+                            let active = self.sweep.function.eq_ignore_ascii_case(f);
+                            if ui.selectable_label(active, f).clicked() && !active {
+                                self.apply_function_defaults(f, is_datron, config.primary_dmm);
+                                let cal_fn = match self.sweep.function.to_ascii_uppercase().as_str() {
+                                    "ACV" => CalFunction::AcVolts,
+                                    "OHM" => CalFunction::Resistance4W,
+                                    "DCI" => CalFunction::DcCurrent,
+                                    "ACI" => CalFunction::AcCurrent,
+                                    _ => CalFunction::DcVolts,
+                                };
+                                self.sweep.source_digits =
+                                    pandora_instruments::units::default_source_digits(
+                                        is_datron,
+                                        cal_fn,
+                                        &self.sweep.range_token,
+                                    );
+                            }
+                        }
+                    });
                 ui.separator();
 
                 // Reference Meter Selector (#9: Primary Reference DMM vs Fluke 5790A when DCV / ACV / ACI)
@@ -3219,6 +3232,7 @@ impl LinearitySweepPanel {
                 }
             });
 
+            if !self.novice_mode {
             ui.add_space(5.0);
             ui.horizontal_wrapped(|ui| {
                 let pct_limit = if is_datron { 199.999 } else { 110.0 };
@@ -3357,14 +3371,16 @@ impl LinearitySweepPanel {
                     self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
                 }
             });
+            }
 
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
+                if !self.novice_mode {
                 let aux_en = self.sweep.aux_meters.iter().filter(|m| m.enabled).count();
                 let fleet_lbl = format!(
                     "Detectors / Instruments ({} active) {}",
                     1 + aux_en,
-                    if self.show_aux_meters_drawer { "▲" } else { "▼" }
+                    if !self.novice_mode && self.show_aux_meters_drawer { "▲" } else { "▼" }
                 );
                 if ui
                     .selectable_label(self.show_aux_meters_drawer, fleet_lbl)
@@ -3405,6 +3421,7 @@ impl LinearitySweepPanel {
                     self.show_aux_meters_drawer = true;
                 }
                 ui.separator();
+                }
 
                 let start_btn = egui::Button::new(
                     RichText::new("Start Linearity Sweep")
@@ -3414,10 +3431,14 @@ impl LinearitySweepPanel {
                 )
                 .fill(pal.good)
                 .min_size(egui::vec2(178.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
-                if ui
-                    .add_enabled(!is_busy && !self.running, start_btn)
-                    .clicked()
-                {
+                let start_resp = ui.add_enabled(!is_busy && !self.running, start_btn);
+                crate::theme::novice_datatip(
+                    &start_resp,
+                    self.novice_mode,
+                    "Start Linearity Sweep",
+                    "Begins an automated integral non-linearity (INL) sweep across the selected function and range using the active calibrator and reference meter.",
+                );
+                if start_resp.clicked() {
                     for (m, form) in self.sweep.aux_meters.iter_mut().zip(self.aux_forms.iter()) {
                         m.endpoint = form.to_endpoint();
                     }
@@ -3478,13 +3499,18 @@ impl LinearitySweepPanel {
                 .fill(p_fill)
                 .stroke(p_stroke)
                 .min_size(egui::vec2(148.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
-                if ui
+                let pause_resp = ui
                     .add_enabled(can_pause_or_resume, pause_btn)
                     .on_hover_text(
                         "Finishes the active sweep step cleanly and pauses until you click Resume",
-                    )
-                    .clicked()
-                {
+                    );
+                crate::theme::novice_datatip(
+                    &pause_resp,
+                    self.novice_mode,
+                    "Pause / Resume Sweep",
+                    "Finishes the current measurement step cleanly and pauses the sweep without losing collected points until you click Resume.",
+                );
+                if pause_resp.clicked() {
                     channels.set_paused(!campaign_paused);
                 }
 
@@ -3505,17 +3531,23 @@ impl LinearitySweepPanel {
                     pal.card_alt_bg
                 })
                 .min_size(egui::vec2(160.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
-                if ui
+                let stby_resp = ui
                     .add_enabled(is_sweep_running, stby_btn)
-                    .on_hover_text("Aborts the active linearity sweep and places the calibrator in Standby")
-                    .clicked()
-                {
+                    .on_hover_text("Aborts the active linearity sweep and places the calibrator in Standby");
+                crate::theme::novice_datatip(
+                    &stby_resp,
+                    self.novice_mode,
+                    "Stop & Standby",
+                    "Immediately stops the active linearity sweep and places the calibrator safely into STANDBY.",
+                );
+                if stby_resp.clicked() {
                     self.running = false;
                     channels.trigger_emergency_standby();
                 }
 
                 ui.separator();
 
+                if !self.novice_mode {
                 if ui
                     .add_enabled(
                         !self.records.is_empty(),
@@ -3682,8 +3714,9 @@ impl LinearitySweepPanel {
                         }
                     }
                 }
+                }
 
-                if ui
+                let pdf_resp = ui
                     .add_enabled(
                         !self.records.is_empty(),
                         egui::Button::new(RichText::new("Export PDF").strong())
@@ -3691,9 +3724,14 @@ impl LinearitySweepPanel {
                     )
                     .on_hover_text(
                         "Generate Landscape A4 PDF with full-page light-theme vector INL chart, ±1σ error bars, user tags, and recorded table",
-                    )
-                    .clicked()
-                {
+                    );
+                crate::theme::novice_datatip(
+                    &pdf_resp,
+                    self.novice_mode,
+                    "Export Linearity PDF",
+                    "Saves a printable A4 PDF report containing the INL linearity chart, repeatability error bars, instrument tags, and full measurement table.",
+                );
+                if pdf_resp.clicked() {
                     let ts = Utc::now().format("%Y%m%d_%H%M%S");
                     let path = config.output_dir.join(format!(
                         "linearity_{}_{}_{ts}.pdf",
@@ -3751,7 +3789,7 @@ impl LinearitySweepPanel {
                 }
             });
 
-            if self.show_aux_meters_drawer {
+            if !self.novice_mode && self.show_aux_meters_drawer {
                 ui.add_space(6.0);
                 ui.separator();
                 while self.aux_forms.len() < self.sweep.aux_meters.len() {

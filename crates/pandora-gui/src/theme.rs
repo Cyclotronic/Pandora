@@ -2989,6 +2989,47 @@ pub fn show_snapped_hover_tooltip(
     }
 }
 
+/// Minimum sustained hover duration (seconds) before a Novice Mode datatip balloon opens.
+pub const NOVICE_DATATIP_DELAY_SECS: f64 = 5.0;
+
+/// Displays a small floating datatip balloon with feature/control guidance after the user
+/// hovers the mouse pointer over `response` for longer than [`NOVICE_DATATIP_DELAY_SECS`] (5 s).
+///
+/// Strictly active ONLY when `novice_mode` is enabled; does nothing when `novice_mode` is `false`.
+pub fn novice_datatip(response: &egui::Response, novice_mode: bool, title: &str, summary: &str) {
+    if !novice_mode {
+        return;
+    }
+    let ctx = &response.ctx;
+    let timer_id = egui::Id::new(("novice_datatip_hover_start", response.id));
+    if response.hovered() && !response.is_pointer_button_down_on() {
+        let now = ctx.input(|i| i.time);
+        let start = ctx.data_mut(|d| {
+            if let Some(t) = d.get_temp::<f64>(timer_id) {
+                t
+            } else {
+                d.insert_temp(timer_id, now);
+                now
+            }
+        });
+        let elapsed = (now - start).max(0.0);
+        if elapsed >= NOVICE_DATATIP_DELAY_SECS {
+            let tip_id = egui::Id::new(("novice_datatip_balloon", response.id));
+            egui::show_tooltip_at_pointer(ctx, response.layer_id, tip_id, |ui| {
+                ui.set_max_width(300.0);
+                ui.label(egui::RichText::new(title).strong().size(13.0));
+                ui.add_space(3.0);
+                ui.label(egui::RichText::new(summary).size(12.0));
+            });
+        } else {
+            let remaining = (NOVICE_DATATIP_DELAY_SECS - elapsed).clamp(0.05, 0.5);
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+        }
+    } else {
+        ctx.data_mut(|d| d.remove::<f64>(timer_id));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
