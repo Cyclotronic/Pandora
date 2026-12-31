@@ -3530,8 +3530,19 @@ impl EngineWorker {
                         let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
                         let ev_tx = self.ev_tx.clone();
                         let stop = self.emergency_stop.clone();
+                        let is_sim_cal = matches!(
+                            config.calibrator_endpoint,
+                            pandora_transport::EndpointConfig::Simulated { .. }
+                        );
+                        let (cal_temp_c, temp_src) = self.resolve_cal_temp_c(&config, is_sim_cal);
+                        self.log(
+                            LogLevel::Info,
+                            format!(
+                                "Using ambient temperature {cal_temp_c:.2} °C for CAL_ZERO ({temp_src})"
+                            ),
+                        );
                         match fluke.execute_cal_zero_monitored(
-                            Some(config.ambient_temp_c),
+                            Some(cal_temp_c),
                             config.current_post == crate::protocol::CurrentPostChoice::Boost5725A,
                             move || stop.load(Ordering::SeqCst),
                             move |elapsed, total| {
@@ -5831,8 +5842,13 @@ impl EngineWorker {
                         auto_gate,
                     )? == GateDecision::Proceed
                     {
+                        let (cal_temp_c, temp_src) = self.resolve_cal_temp_c(config, is_both_sim);
+                        self.log(
+                            LogLevel::Info,
+                            format!("Setting CAL_TEMP {cal_temp_c:.2} °C ({temp_src})"),
+                        );
                         fluke
-                            .set_cal_temp(config.ambient_temp_c)
+                            .set_cal_temp(cal_temp_c)
                             .map_err(|e| CampaignAbort::Error(e.to_string()))?;
                         fluke
                             .run_zero_cal()
@@ -5847,12 +5863,92 @@ impl EngineWorker {
                 CalibrationPhase::ExternalArtifactCal => {
                     self.emit_phase(
                         Some(phase),
-                        "Phase 2: External Artifact Calibration (+10V, -10V, 10kOhm, 1Ohm)",
+                        "Preserving pre-adjustment calibration history (CAL_RPT? CHECK & CAL_RPT? CAL)...",
                         base_prog,
                         true,
                     );
+                    // Preserve pre-adjustment history before sending any adjustment commands.
+                    for (check_set, kind_tag, title) in [
+                        (
+                            true,
+                            "check",
+                            "Pre-Adjustment CalCheck Report (CAL_RPT? CHECK)",
+                        ),
+                        (
+                            false,
+                            "cal",
+                            "Pre-Adjustment Artifact Report (CAL_RPT? CAL)",
+                        ),
+                    ] {
+                        let exec = fluke.read_stored_cal_report(check_set).map_err(|e| {
+                            CampaignAbort::Error(format!(
+                                "Failed to read {title} prior to adjustment: {e}"
+                            ))
+                        })?;
+                        let txt_opt = match crate::protocol::save_cal_report_text(
+                            &config.output_dir,
+                            kind_tag,
+                            &exec,
+                        ) {
+                            Ok(p) => Some(p),
+                            Err(e) => {
+                                let msg = format!("Failed to save {title} text report: {e}");
+                                self.log(LogLevel::Error, msg.clone());
+                                let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                                    source: "Pre-Adjustment Cal Report".to_string(),
+                                    message: Some(msg),
+                                });
+                                None
+                            }
+                        };
+                        let csv_res = if check_set {
+                            append_calcheck_csv(&config.output_dir, &exec)
+                        } else {
+                            crate::protocol::append_cal_shifts_csv(&config.output_dir, &exec)
+                        };
+                        let csv_opt = match csv_res {
+                            Ok(p) => Some(p),
+                            Err(e) => {
+                                let msg = format!("Failed to append {title} history CSV: {e}");
+                                self.log(LogLevel::Error, msg.clone());
+                                let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                                    source: "Pre-Adjustment Cal Report CSV".to_string(),
+                                    message: Some(msg),
+                                });
+                                None
+                            }
+                        };
+                        let mut summary = CalCheckSummary::from(exec);
+                        summary.report_title = title.to_string();
+                        summary.report_txt_path = txt_opt.clone();
+                        summary.history_csv_path = csv_opt;
+                        summary.is_cal_report = !check_set;
+                        self.log(
+                            LogLevel::Success,
+                            format!(
+                                "Archived {title} from {} SN {} ({} entries; saved: {:?})",
+                                summary.model,
+                                summary.serial,
+                                summary.shifts.len(),
+                                txt_opt
+                            ),
+                        );
+                        let _ = self.ev_tx.send(EngineEvent::CalCheckCompleted(summary));
+                    }
+
+                    self.emit_phase(
+                        Some(phase),
+                        "External Artifact Calibration (+10V, -10V, 10kOhm, 1Ohm)",
+                        base_prog + 0.02,
+                        true,
+                    );
+                    let (cal_temp_c, temp_src) = self.resolve_cal_temp_c(config, is_both_sim);
+                    self.log(
+                        LogLevel::Info,
+                        format!("Setting CAL_TEMP {cal_temp_c:.2} °C ({temp_src})"),
+                    );
                     fluke
-                        .set_cal_temp(config.ambient_temp_c)
+                        .set_cal_temp(cal_temp_c)
                         .map_err(|e| CampaignAbort::Error(e.to_string()))?;
 
                     if self.require_wiring(
@@ -6033,6 +6129,56 @@ impl EngineWorker {
             "Procedure completed cleanly ({} measurement points processed, calibrator in STBY)",
             point_counter
         ))
+    }
+
+    /// Resolves the ambient temperature (°C) to transmit via `CAL_TEMP`: polls the live lab THP
+    /// sensor when `config.env_sensor.enabled` is true, falling back to `config.ambient_temp_c`
+    /// only when no THP sensor is configured or the sensor read fails / returns out-of-range data.
+    fn resolve_cal_temp_c(&self, config: &RunConfiguration, simulated: bool) -> (f64, String) {
+        if config.env_sensor.enabled {
+            let thp_cfg = ThpSensorConfig {
+                enabled: true,
+                host: config.env_sensor.host.clone(),
+                port: config.env_sensor.port,
+                timeout_ms: 2500,
+            };
+            match poll_thp_reading_monitored(&thp_cfg, Some(&self.hub.monitor), simulated) {
+                Ok(r) if r.temp_c.is_finite() && (15.0..=35.0).contains(&r.temp_c) => {
+                    return (
+                        r.temp_c,
+                        format!(
+                            "live THP sensor {}:{} ({:.2} °C, {:.1}% RH)",
+                            config.env_sensor.host, config.env_sensor.port, r.temp_c, r.rh_pct
+                        ),
+                    );
+                }
+                Ok(r) => {
+                    self.log(
+                        LogLevel::Warn,
+                        format!(
+                            "THP sensor ({}:{}) returned out-of-range temperature {:.2} °C; falling back to configured ambient_temp_c ({:.2} °C)",
+                            config.env_sensor.host, config.env_sensor.port, r.temp_c, config.ambient_temp_c
+                        ),
+                    );
+                }
+                Err(e) => {
+                    self.log(
+                        LogLevel::Warn,
+                        format!(
+                            "THP sensor ({}:{}) read failed before CAL_TEMP ({e}); falling back to configured ambient_temp_c ({:.2} °C)",
+                            config.env_sensor.host, config.env_sensor.port, config.ambient_temp_c
+                        ),
+                    );
+                }
+            }
+        }
+        (
+            config.ambient_temp_c,
+            format!(
+                "configured ambient_temp_c ({:.2} °C)",
+                config.ambient_temp_c
+            ),
+        )
     }
 
     fn run_range_adjustment_points(

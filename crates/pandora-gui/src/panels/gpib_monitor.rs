@@ -1219,14 +1219,14 @@ impl GpibMonitor {
                             };
                             let (dev_bg_tint, dev_accent) = if pal.is_dark {
                                 const DARK_HUES: &[([u8; 4], Color32)] = &[
-                                    ([59, 130, 246, 22], Color32::from_rgb(96, 165, 250)),
-                                    ([16, 185, 129, 22], Color32::from_rgb(52, 211, 153)),
-                                    ([245, 158, 11, 22], Color32::from_rgb(251, 191, 36)),
-                                    ([168, 85, 247, 22], Color32::from_rgb(192, 132, 252)),
-                                    ([6, 182, 212, 22], Color32::from_rgb(34, 211, 238)),
-                                    ([236, 72, 153, 22], Color32::from_rgb(244, 114, 182)),
-                                    ([132, 204, 22, 22], Color32::from_rgb(163, 230, 53)),
-                                    ([249, 115, 22, 22], Color32::from_rgb(251, 146, 60)),
+                                    ([59, 130, 246, 30], Color32::from_rgb(96, 165, 250)),
+                                    ([16, 185, 129, 30], Color32::from_rgb(52, 211, 153)),
+                                    ([245, 158, 11, 30], Color32::from_rgb(251, 191, 36)),
+                                    ([168, 85, 247, 30], Color32::from_rgb(192, 132, 252)),
+                                    ([6, 182, 212, 30], Color32::from_rgb(34, 211, 238)),
+                                    ([236, 72, 153, 30], Color32::from_rgb(244, 114, 182)),
+                                    ([132, 204, 22, 30], Color32::from_rgb(163, 230, 53)),
+                                    ([249, 115, 22, 30], Color32::from_rgb(251, 146, 60)),
                                 ];
                                 let ([r, g, b, a], acc) = DARK_HUES[dev_hash % DARK_HUES.len()];
                                 (Color32::from_rgba_unmultiplied(r, g, b, a), acc)
@@ -1254,168 +1254,189 @@ impl GpibMonitor {
                             } else {
                                 pal.text_primary
                             };
-                            // Paint a continuous faint row tint + gapless vertical column separator
-                            // BEFORE drawing cell text so light/dark text contrast is never washed out.
-                            let paint_cell_bg = |ui: &mut egui::Ui, col_idx: usize| {
-                                let sp = ui.spacing().item_spacing;
-                                let rect = ui.max_rect();
-                                let pad_x = (sp.x * 0.5).max(2.0);
-                                let pad_y = (sp.y * 0.5).max(1.0);
-                                let fill_rect = egui::Rect::from_min_max(
-                                    egui::pos2(
-                                        if col_idx == 0 {
-                                            rect.left()
-                                        } else {
-                                            rect.left() - pad_x
-                                        },
-                                        rect.top() - pad_y,
-                                    ),
-                                    egui::pos2(rect.right() + pad_x, rect.bottom() + pad_y),
-                                );
-                                let p =
-                                    ui.painter().with_clip_rect(ui.clip_rect().union(fill_rect));
-                                p.rect_filled(fill_rect, 0.0, dev_bg_tint);
-                                if col_idx == 0 {
-                                    p.line_segment(
-                                        [fill_rect.left_top(), fill_rect.left_bottom()],
-                                        egui::Stroke::new(3.0_f32, dev_accent),
-                                    );
-                                } else {
-                                    p.line_segment(
-                                        [fill_rect.left_top(), fill_rect.left_bottom()],
-                                        egui::Stroke::new(1.0_f32, sep_col),
-                                    );
-                                }
-                            };
+                            let accent_stroke = egui::Stroke::new(3.0_f32, dev_accent);
+                            let sep_stroke = egui::Stroke::new(1.0_f32, sep_col);
 
-                            let resp0 = grid.column(&mut row, false, |ui| {
-                                paint_cell_bg(ui, 0);
-                                ui.label(
-                                    RichText::new(format!("#{}", ev.seq))
-                                        .monospace()
-                                        .color(base_text_col),
-                                );
-                            });
+                            let resp0 = grid.column_with_bg(
+                                &mut row,
+                                false,
+                                Some(dev_bg_tint),
+                                Some(accent_stroke),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(format!("#{}", ev.seq))
+                                            .monospace()
+                                            .color(base_text_col),
+                                    );
+                                },
+                            );
                             grid.cell(&resp0, r, 0);
 
-                            let resp1 = grid.column(&mut row, false, |ui| {
-                                paint_cell_bg(ui, 1);
-                                ui.label(
-                                    RichText::new(ev.timestamp.format("%H:%M:%S%.3f").to_string())
+                            let resp1 = grid.column_with_bg(
+                                &mut row,
+                                false,
+                                Some(dev_bg_tint),
+                                Some(sep_stroke),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(
+                                            ev.timestamp.format("%H:%M:%S%.3f").to_string(),
+                                        )
                                         .monospace()
                                         .color(base_text_col),
-                                );
-                            });
+                                    );
+                                },
+                            );
                             grid.cell(&resp1, r, 1);
 
-                            let resp2 = grid.column(&mut row, false, |ui| {
-                                paint_cell_bg(ui, 2);
-                                ui.label(
-                                    RichText::new(inst_lbl)
-                                        .strong()
-                                        .size(12.2)
-                                        .color(if is_err_row { err_row_col } else { dev_accent }),
-                                );
-                            });
+                            let resp2 = grid.column_with_bg(
+                                &mut row,
+                                false,
+                                Some(dev_bg_tint),
+                                Some(sep_stroke),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(inst_lbl).strong().size(12.2).color(
+                                            if is_err_row { err_row_col } else { dev_accent },
+                                        ),
+                                    );
+                                },
+                            );
                             grid.cell(&resp2, r, 2);
 
-                            let resp3 = grid.column(&mut row, false, |ui| {
-                                paint_cell_bg(ui, 3);
-                                ui.label(RichText::new(gw_lbl).monospace().color(base_text_col));
-                            });
+                            let resp3 = grid.column_with_bg(
+                                &mut row,
+                                false,
+                                Some(dev_bg_tint),
+                                Some(sep_stroke),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(gw_lbl).monospace().color(base_text_col),
+                                    );
+                                },
+                            );
                             grid.cell(&resp3, r, 3);
 
-                            let resp4 = grid.column(&mut row, false, |ui| {
-                                paint_cell_bg(ui, 4);
-                                ui.label(RichText::new(bus_lbl).monospace().color(base_text_col));
-                            });
+                            let resp4 = grid.column_with_bg(
+                                &mut row,
+                                false,
+                                Some(dev_bg_tint),
+                                Some(sep_stroke),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(bus_lbl).monospace().color(base_text_col),
+                                    );
+                                },
+                            );
                             grid.cell(&resp4, r, 4);
 
-                            let resp5 = grid.column(&mut row, false, |ui| {
-                                paint_cell_bg(ui, 5);
-                                ui.label(
-                                    RichText::new(pad_lbl)
-                                        .monospace()
-                                        .strong()
-                                        .color(if is_err_row { err_row_col } else { dev_accent }),
-                                );
-                            });
+                            let resp5 = grid.column_with_bg(
+                                &mut row,
+                                false,
+                                Some(dev_bg_tint),
+                                Some(sep_stroke),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(pad_lbl).monospace().strong().color(
+                                            if is_err_row { err_row_col } else { dev_accent },
+                                        ),
+                                    );
+                                },
+                            );
                             grid.cell(&resp5, r, 5);
 
-                            let resp6 = grid.column(&mut row, false, |ui| {
-                                paint_cell_bg(ui, 6);
-                                let col = if is_err_row {
-                                    err_row_col
-                                } else {
-                                    pal.bus_dir_color(ev.direction)
-                                };
-                                ui.label(
-                                    RichText::new(format!("{:?}", ev.direction))
-                                        .monospace()
-                                        .strong()
-                                        .color(col),
-                                );
-                            });
+                            let resp6 = grid.column_with_bg(
+                                &mut row,
+                                false,
+                                Some(dev_bg_tint),
+                                Some(sep_stroke),
+                                |ui| {
+                                    let col = if is_err_row {
+                                        err_row_col
+                                    } else {
+                                        pal.bus_dir_color(ev.direction)
+                                    };
+                                    ui.label(
+                                        RichText::new(format!("{:?}", ev.direction))
+                                            .monospace()
+                                            .strong()
+                                            .color(col),
+                                    );
+                                },
+                            );
                             grid.cell(&resp6, r, 6);
 
-                            let resp7 = grid.column(&mut row, false, |ui| {
-                                paint_cell_bg(ui, 7);
-                                ui.label(
-                                    RichText::new(format_elapsed_us(ev.elapsed_us))
-                                        .monospace()
-                                        .color(base_text_col),
-                                );
-                            });
+                            let resp7 = grid.column_with_bg(
+                                &mut row,
+                                false,
+                                Some(dev_bg_tint),
+                                Some(sep_stroke),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(format_elapsed_us(ev.elapsed_us))
+                                            .monospace()
+                                            .color(base_text_col),
+                                    );
+                                },
+                            );
                             grid.cell(&resp7, r, 7);
 
-                            let resp8 = grid.column(&mut row, false, |ui| {
-                                paint_cell_bg(ui, 8);
-                                let clean = ev.payload.replace('\n', "\\n").replace('\r', "\\r");
-                                let text = if ev.eoi {
-                                    format!("{clean}   [EOI]")
-                                } else {
-                                    clean
-                                };
-                                let cmd_trim = payload_up.trim();
-                                let highlight_col = if is_err_row {
-                                    Some(err_row_col)
-                                } else if cmd_trim.starts_with("OPER")
-                                    || cmd_trim.contains("; OPER")
-                                {
-                                    Some(if pal.is_dark {
-                                        Color32::from_rgb(74, 222, 128)
+                            let resp8 = grid.column_with_bg(
+                                &mut row,
+                                false,
+                                Some(dev_bg_tint),
+                                Some(sep_stroke),
+                                |ui| {
+                                    let clean =
+                                        ev.payload.replace('\n', "\\n").replace('\r', "\\r");
+                                    let text = if ev.eoi {
+                                        format!("{clean}   [EOI]")
                                     } else {
-                                        Color32::from_rgb(21, 128, 61)
-                                    })
-                                } else if cmd_trim.starts_with("STBY")
-                                    || cmd_trim.contains("; STBY")
-                                {
-                                    Some(if pal.is_dark {
-                                        Color32::from_rgb(251, 191, 36)
+                                        clean
+                                    };
+                                    let cmd_trim = payload_up.trim();
+                                    let highlight_col = if is_err_row {
+                                        Some(err_row_col)
+                                    } else if cmd_trim.starts_with("OPER")
+                                        || cmd_trim.contains("; OPER")
+                                    {
+                                        Some(if pal.is_dark {
+                                            Color32::from_rgb(74, 222, 128)
+                                        } else {
+                                            Color32::from_rgb(21, 128, 61)
+                                        })
+                                    } else if cmd_trim.starts_with("STBY")
+                                        || cmd_trim.contains("; STBY")
+                                    {
+                                        Some(if pal.is_dark {
+                                            Color32::from_rgb(251, 191, 36)
+                                        } else {
+                                            Color32::from_rgb(161, 72, 6)
+                                        })
+                                    } else if cmd_trim.starts_with("OUT?")
+                                        || cmd_trim.starts_with("OUT ")
+                                        || cmd_trim.contains("; OUT?")
+                                        || cmd_trim.contains("; OUT ")
+                                    {
+                                        Some(if pal.is_dark {
+                                            Color32::from_rgb(56, 189, 248)
+                                        } else {
+                                            Color32::from_rgb(3, 105, 161)
+                                        })
                                     } else {
-                                        Color32::from_rgb(161, 72, 6)
-                                    })
-                                } else if cmd_trim.starts_with("OUT?")
-                                    || cmd_trim.starts_with("OUT ")
-                                    || cmd_trim.contains("; OUT?")
-                                    || cmd_trim.contains("; OUT ")
-                                {
-                                    Some(if pal.is_dark {
-                                        Color32::from_rgb(56, 189, 248)
+                                        None
+                                    };
+                                    if let Some(col) = highlight_col {
+                                        ui.label(
+                                            RichText::new(text).monospace().strong().color(col),
+                                        );
                                     } else {
-                                        Color32::from_rgb(3, 105, 161)
-                                    })
-                                } else {
-                                    None
-                                };
-                                if let Some(col) = highlight_col {
-                                    ui.label(RichText::new(text).monospace().strong().color(col));
-                                } else {
-                                    ui.label(
-                                        RichText::new(text).monospace().color(pal.text_primary),
-                                    );
-                                }
-                            });
+                                        ui.label(
+                                            RichText::new(text).monospace().color(pal.text_primary),
+                                        );
+                                    }
+                                },
+                            );
                             grid.cell(&resp8, r, 8);
                         });
                     })

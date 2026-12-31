@@ -10188,14 +10188,26 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
     if config.operation_mode == OperationMode::ArtifactAdjustment57xx {
         let artifacts = [
             (
-                "Internal Zero",
-                "Execute Internal Zero Calibration (CAL_ZERO ~250 s)",
-                "Internal Short",
-                "Disconnect or leave leads undisturbed in STBY",
-                250.0,
-                360u64,
-                vec!["STBY; *WAI".to_string(), "CAL_ZERO; *OPC?".to_string()],
-                "Updates internal zero offsets in volatile CAL RAM",
+                "Pre-Cal History",
+                "Read Out Stored CAL_RPT? CHECK & CAL_RPT? CAL Reports + Set CAL_TEMP from THP Sensor",
+                "Calibrator Internal History & Lab THP Sensor",
+                "Calibrator in STBY; all outputs de-energized (CAL_ZERO is not executed)",
+                5.0,
+                120u64,
+                vec![
+                    "STBY; *WAI".to_string(),
+                    "CAL_RPT? CHECK".to_string(),
+                    "CAL_RPT? CAL".to_string(),
+                    if config.env_sensor.enabled {
+                        format!(
+                            "CAL_TEMP <THP {}:{}> (fallback {:.2} C)",
+                            config.env_sensor.host, config.env_sensor.port, config.ambient_temp_c
+                        )
+                    } else {
+                        format!("CAL_TEMP {:.2}", config.ambient_temp_c)
+                    },
+                ],
+                "Read-only pre-adjustment report archival to local disk + ambient temperature entry",
             ),
             (
                 "10 V DC Artifact",

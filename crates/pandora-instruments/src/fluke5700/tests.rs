@@ -1323,3 +1323,106 @@ fn calibrator_live_state_5725a_ready_vs_actively_used() {
     st.boost_5725a = false;
     assert!(!st.is_5725a_actively_used());
 }
+
+#[test]
+fn cal_check_monitored_retries_transient_stb_timeout_without_bus_clear() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TransientStbTimeoutSession {
+        ep: EndpointConfig,
+        gate: WriteGateMode,
+        replies: std::collections::VecDeque<String>,
+        stb_calls: Arc<AtomicUsize>,
+        clears: Arc<AtomicUsize>,
+        last_stb_tmo: Arc<Mutex<Option<Duration>>>,
+    }
+
+    impl GpibSession for TransientStbTimeoutSession {
+        fn target_name(&self) -> &str {
+            "FLUKE_5720A_TRANSIENT_STB"
+        }
+        fn endpoint(&self) -> &EndpointConfig {
+            &self.ep
+        }
+        fn gate_mode(&self) -> WriteGateMode {
+            self.gate
+        }
+        fn set_gate_mode(&mut self, mode: WriteGateMode) {
+            self.gate = mode;
+        }
+        fn is_desync_suspected(&self) -> bool {
+            false
+        }
+        fn write(&mut self, _cmd: &str, _timeout: Duration) -> Result<(), TransportError> {
+            Ok(())
+        }
+        fn read_to_eoi(&mut self, _timeout: Duration) -> Result<String, TransportError> {
+            Ok(self.replies.pop_front().unwrap_or_else(|| "0".to_string()))
+        }
+        fn read_stb(&mut self) -> Result<u8, TransportError> {
+            self.read_stb_with_timeout(Duration::from_secs(15))
+        }
+        fn read_stb_with_timeout(&mut self, timeout: Duration) -> Result<u8, TransportError> {
+            *self.last_stb_tmo.lock().unwrap() = Some(timeout);
+            let n = self.stb_calls.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                Err(TransportError::Timeout(timeout))
+            } else {
+                Ok(0x20)
+            }
+        }
+        fn clear(&mut self) -> Result<(), TransportError> {
+            self.clears.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let stb_calls = Arc::new(AtomicUsize::new(0));
+    let clears = Arc::new(AtomicUsize::new(0));
+    let last_stb_tmo = Arc::new(Mutex::new(None));
+    let sess = TransientStbTimeoutSession {
+        ep: EndpointConfig::Simulated {
+            profile: "5720A".into(),
+            pad: 20,
+        },
+        gate: WriteGateMode::VerificationOutput {
+            allow_hv_above_42v: false,
+        },
+        replies: [
+            "FLUKE,5720A,0000100,1.8+B+*",  // *IDN? inside identify()
+            "0",                            // ISR? inside standby()
+            "5720A",                        // *OPT?
+            "ABORT",                        // DIAGFLT?
+            "1",                            // *ESR?
+            "0",                            // FAULT?
+            "123026",                       // CAL_DATE? CAL
+            "123026",                       // CAL_DATE? ZERO
+            "1",                            // CAL_DAYS? CAL
+            "23.5",                         // CAL_TEMP? CAL
+            "CALIBRATION CHECK REPORT\nOK", // CAL_RPT? CHECK
+            "0",                            // FAULT?
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
+        stb_calls: Arc::clone(&stb_calls),
+        clears: Arc::clone(&clears),
+        last_stb_tmo: Arc::clone(&last_stb_tmo),
+    };
+
+    let mut drv = Fluke5700Driver::new(Box::new(sess)).with_io_timeout(Duration::from_secs(45));
+    let _ = drv.identify().expect("identify");
+    // Reset clear counter after initial identify() so we strictly verify the SPOLL retry loop.
+    clears.store(0, Ordering::SeqCst);
+    let exec = drv
+        .execute_cal_check_monitored(false, || false, |_, _| {})
+        .expect("transient non-desync STB timeout must retry cleanly and finish");
+    assert_eq!(exec.model, "Fluke5720A");
+    assert_eq!(stb_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        clears.load(Ordering::SeqCst),
+        0,
+        "transient non-desync STB timeout must not assert shared-bus clear/IFC"
+    );
+    assert_eq!(*last_stb_tmo.lock().unwrap(), Some(Duration::from_secs(45)));
+}

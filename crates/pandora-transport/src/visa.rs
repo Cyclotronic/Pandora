@@ -748,6 +748,16 @@ impl GpibSession for VisaSession {
         }
     }
 
+    fn read_stb_with_timeout(&mut self, timeout: Duration) -> Result<u8, TransportError> {
+        let tmo_ms = timeout.as_millis().clamp(1, (u32::MAX - 1) as u128) as u32;
+        unsafe {
+            let _ = self
+                .backend
+                .viSetAttribute(self.vi, VI_ATTR_TMO_VALUE, tmo_ms as usize);
+        }
+        self.read_stb()
+    }
+
     fn clear(&mut self) -> Result<(), TransportError> {
         let start = Instant::now();
         let status = unsafe { self.backend.viClear(self.vi) };

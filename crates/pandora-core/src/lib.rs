@@ -107,7 +107,7 @@ pub enum OperationMode {
     /// Verification using external primary/transfer standards (`752A` divider + null-meter / 3458A,
     /// `5790A` for ACV up to 1000 V, fixed standard resistors / shunts for current & `5725A`).
     ExtendedCalibration,
-    /// Fluke 5700A/5720A/5730A internal zero (`CAL_ZERO`) + external `10 V`, `10 kΩ`, `1 Ω` artifact adjustment.
+    /// Fluke 5700A/5720A/5730A external `10 V`, `10 kΩ`, `1 Ω` artifact adjustment (with pre-cal report readout).
     ArtifactAdjustment57xx,
     /// Full per-range adjustment of 5700A/5720A/5730A range constants (`CAL_RNG ... STORE`).
     FullRangeAdjustment57xx,
@@ -153,7 +153,7 @@ impl OperationMode {
                 "Verifies 57xx using fixed standards & transfer setups (752A + 3458A / null-meter for DCV, 5790A for ACV, fixed resistors/shunts for DCI/ACI & 5725A)."
             }
             Self::ArtifactAdjustment57xx => {
-                "Runs CAL_ZERO, transfers certified +10 V, -10 V, 10 kΩ, and 1 Ω artifacts (CAL_REF -> CAL_ADJ), and reviews shifts before CAL_STORE. No automatic backup: take one in 8. Service & Backups first."
+                "Reads out CAL_RPT? CHECK & CAL_RPT? CAL to preserve history, sends CAL_TEMP from the configured THP sensor, transfers certified +10 V, -10 V, 10 kΩ, and 1 Ω artifacts (CAL_REF -> CAL_ADJ), and reviews shifts before CAL_STORE (does not execute CAL_ZERO)."
             }
             Self::FullRangeAdjustment57xx => {
                 "Runs CAL_ZERO and adjusts per-range constants (CAL_RNG / INCR / STORE) against the 3458A with As-Found & As-Left records. No automatic backup: take one in 8. Service & Backups first."

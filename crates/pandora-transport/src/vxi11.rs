@@ -2233,7 +2233,7 @@ impl Vxi11Session {
             monitor,
             core,
             io_options,
-            stb_timeout: connect_timeout.clamp(Duration::from_millis(150), Duration::from_secs(15)),
+            stb_timeout: connect_timeout.max(Duration::from_millis(150)),
             last_partial_read: None,
             last_partial_write: None,
             post_timeout_mav_guard_until: None,
@@ -3033,6 +3033,10 @@ impl GpibSession for Vxi11Session {
     }
 
     fn read_stb(&mut self) -> Result<u8, TransportError> {
+        self.read_stb_with_timeout(self.stb_timeout)
+    }
+
+    fn read_stb_with_timeout(&mut self, timeout: Duration) -> Result<u8, TransportError> {
         if self.desync_suspected || self.is_link_stale() {
             return Err(TransportError::DesyncSuspected);
         }
@@ -3041,10 +3045,12 @@ impl GpibSession for Vxi11Session {
         args.extend_from_slice(&self.core.lid.to_be_bytes());
         args.extend_from_slice(&0u32.to_be_bytes()); // flags
         args.extend_from_slice(&0u32.to_be_bytes()); // lock_timeout
-        let stb_tmo = self.stb_timeout;
-        let stb_io_ms = stb_tmo.as_millis().clamp(150, 15_000) as u32;
+        let stb_tmo = timeout.max(Duration::from_millis(150));
+        let stb_io_ms = stb_tmo.as_millis().min(u32::MAX as u128) as u32;
         args.extend_from_slice(&stb_io_ms.to_be_bytes()); // io_timeout
-        let rpc_tmo = stb_tmo + Duration::from_millis(500);
+                                                          // Give the gateway slightly longer than io_timeout to return a clean RPC IoTimeout reply
+                                                          // before the client TCP socket times out.
+        let rpc_tmo = stb_tmo.saturating_add(Duration::from_millis(1000));
 
         let reply = match self.core.rpc_call(DEVICE_READSTB, &args, rpc_tmo) {
             Ok(r) => r,
@@ -3070,7 +3076,9 @@ impl GpibSession for Vxi11Session {
         let code = Vxi11ErrorCode::from_i32(i32::from_be_bytes(reply[0..4].try_into().unwrap()));
         if !code.is_ok() {
             if code == Vxi11ErrorCode::IoTimeout {
-                self.desync_suspected = true;
+                // The VXI-11 gateway returned a complete RPC reply (no TCP framing desync);
+                // keep `desync_suspected` false so long SPOLL loops sharing a gateway can retry
+                // cleanly without issuing a destructive bus-wide IFC clear.
                 self.emit(BusDirection::Error, "read_stb", start.elapsed());
                 return Err(TransportError::Timeout(stb_tmo));
             }
@@ -5555,6 +5563,87 @@ mod tests {
             1,
             "failed clear() must prevent sending emergency command onto wedged bridge"
         );
+
+        drop(sess);
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn vxi11_read_stb_with_timeout_honours_long_timeout_and_preserves_sync_on_io_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen_io_tmo_ms = Arc::new(AtomicU32::new(0));
+        let seen_io_tmo_srv = Arc::clone(&seen_io_tmo_ms);
+        let calls = Arc::new(AtomicU32::new(0));
+        let calls_srv = Arc::clone(&calls);
+
+        let srv = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            while let Ok(frag) = read_rpc_record(&mut s, Duration::from_secs(5)) {
+                let xid = u32::from_be_bytes(frag[0..4].try_into().unwrap());
+                let proc_num = u32::from_be_bytes(frag[20..24].try_into().unwrap());
+                match proc_num {
+                    CREATE_LINK => {
+                        let mut p = Vec::new();
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&77u32.to_be_bytes());
+                        p.extend_from_slice(&0u32.to_be_bytes());
+                        p.extend_from_slice(&1024u32.to_be_bytes());
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DEVICE_READSTB => {
+                        // Args start at offset 40: lid(4), flags(4), lock_timeout(4), io_timeout(4)
+                        let io_tmo = u32::from_be_bytes(frag[52..56].try_into().unwrap());
+                        seen_io_tmo_srv.store(io_tmo, Ordering::SeqCst);
+                        let n = calls_srv.fetch_add(1, Ordering::SeqCst);
+                        let mut p = Vec::new();
+                        if n == 0 {
+                            // First poll returns clean RPC VXI-11 IoTimeout (15)
+                            p.extend_from_slice(&15u32.to_be_bytes());
+                            p.extend_from_slice(&0u32.to_be_bytes());
+                        } else {
+                            // Second poll succeeds with ESB (0x20)
+                            p.extend_from_slice(&0u32.to_be_bytes());
+                            p.extend_from_slice(&0x20u32.to_be_bytes());
+                        }
+                        let _ = s.write_all(&make_rpc_reply(xid, &p));
+                    }
+                    DESTROY_LINK => {
+                        let _ = s.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                        break;
+                    }
+                    _ => {
+                        let _ = s.write_all(&make_rpc_reply(xid, &0u32.to_be_bytes()));
+                    }
+                }
+            }
+        });
+
+        let host_port = format!("127.0.0.1:{port}");
+        let mut sess = Vxi11Session::new_for_target_with_timeout(
+            "FLUKE_5720A",
+            &host_port,
+            "gpib0",
+            20,
+            Duration::from_secs(2),
+            BusMonitor::new(),
+        )
+        .unwrap();
+
+        // Request a 45 s STB timeout (must NOT be clamped to 15_000 ms).
+        let first = sess.read_stb_with_timeout(Duration::from_secs(45));
+        assert!(matches!(first, Err(TransportError::Timeout(d)) if d == Duration::from_secs(45)));
+        assert_eq!(seen_io_tmo_ms.load(Ordering::SeqCst), 45_000);
+        assert!(
+            !sess.is_desync_suspected(),
+            "clean VXI-11 IoTimeout reply on device_readstb must not poison link sync"
+        );
+
+        // Retry succeeds immediately without needing a destructive clear().
+        let second = sess
+            .read_stb_with_timeout(Duration::from_secs(45))
+            .expect("second read_stb_with_timeout should succeed cleanly");
+        assert_eq!(second, 0x20);
 
         drop(sess);
         srv.join().unwrap();

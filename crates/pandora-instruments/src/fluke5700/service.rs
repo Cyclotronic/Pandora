@@ -439,10 +439,21 @@ impl Fluke5700Driver {
                 on_progress(elapsed, max_secs);
 
                 // Out-of-band IEEE-488.1 Serial Poll (`SPOLL`): never interrupts `CAL_CHK`.
-                // Wait specifically for `ESB` (`0x20`, latched by `*OPC` -> `ESR` bit 0 via `*ESE 1`)
-                // so mid-run faults (`EAV` `0x08`) are drained into history without stopping the test.
-                let stb = match self.sess_mut()?.read_stb() {
+                // Match the session's read/write timeout (clamped to remaining budget) instead of
+                // a short fixed 15 s STB cap, and retry transient non-desync gateway IoTimeouts
+                // without asserting a shared-bus clear/IFC so sibling Pandora instances on the
+                // same VXI-11 gateway remain undisturbed.
+                let remaining = Duration::from_secs(max_secs.saturating_sub(elapsed).max(1));
+                let stb_tmo = self.io_timeout.max(t).min(remaining);
+                let stb = match self.sess_mut()?.read_stb_with_timeout(stb_tmo) {
                     Ok(v) => v,
+                    Err(pandora_transport::TransportError::Timeout(_))
+                        if start.elapsed().as_secs() < max_secs
+                            && !self.sess_mut().map_or(true, |s| s.is_desync_suspected()) =>
+                    {
+                        std::thread::sleep(poll_interval);
+                        continue;
+                    }
                     Err(e) => {
                         let _ = self.sess_mut()?.clear();
                         return Err(FlukeError::Transport(e));
@@ -687,7 +698,22 @@ impl Fluke5700Driver {
             }
             on_progress(elapsed, est_secs);
 
-            let stb = self.sess_mut()?.read_stb()?;
+            let remaining = Duration::from_secs(max_secs.saturating_sub(elapsed).max(1));
+            let stb_tmo = self.io_timeout.max(t).min(remaining);
+            let stb = match self.sess_mut()?.read_stb_with_timeout(stb_tmo) {
+                Ok(v) => v,
+                Err(pandora_transport::TransportError::Timeout(_))
+                    if start.elapsed().as_secs() < max_secs
+                        && !self.sess_mut().map_or(true, |s| s.is_desync_suspected()) =>
+                {
+                    std::thread::sleep(poll_interval);
+                    continue;
+                }
+                Err(e) => {
+                    let _ = self.sess_mut()?.clear();
+                    return Err(FlukeError::Transport(e));
+                }
+            };
             if (stb & 0x20) != 0 {
                 break;
             }
@@ -1125,48 +1151,80 @@ impl Fluke5700Driver {
         Ok(())
     }
 
-    pub fn run_zero_cal(&mut self) -> Result<(), FlukeError> {
-        self.standby()?;
-        self.unlock_5730a_if_needed()?;
+    /// Executes a long-running 57xx command using non-blocking `*CLS` + `*ESE 1` + `<cmd>; *OPC`
+    /// followed by periodic IEEE-488.1 `SPOLL` (`ESB` `0x20`) polling with `read_stb_with_timeout`.
+    /// This avoids holding a blocking VXI-11 `device_read` (`*OPC?`) across a shared LAN/GPIB
+    /// gateway so concurrent Pandora instances addressing other PADs are never starved.
+    fn run_long_opc_command(&mut self, cmd: &str, max_secs: u64) -> Result<(), FlukeError> {
+        let t = self.cmd_timeout();
         let t_sw = self.post_switch_timeout();
-        let opc_t = self.io_timeout.max(Duration::from_secs(300));
-        self.sess_mut()?.write("CAL_ZERO", t_sw)?;
-        let _ = self.sess_mut()?.query("*OPC?", opc_t)?;
+        let is_sim = self.is_simulated_endpoint();
+        let poll_interval = if is_sim {
+            Duration::from_millis(10)
+        } else {
+            Duration::from_millis(1000)
+        };
+        self.sess_mut()?.write("*CLS", t)?;
+        self.sess_mut()?.write("*ESE 1", t)?;
+        self.sess_mut()?
+            .write(&format!("{cmd}; *OPC"), t_sw.max(Duration::from_secs(60)))?;
+
+        let start = std::time::Instant::now();
+        loop {
+            let elapsed = start.elapsed().as_secs();
+            if elapsed > max_secs {
+                let _ = self.sess_mut()?.clear();
+                return Err(FlukeError::Transport(
+                    pandora_transport::TransportError::Timeout(Duration::from_secs(max_secs)),
+                ));
+            }
+            let remaining = Duration::from_secs(max_secs.saturating_sub(elapsed).max(1));
+            let stb_tmo = self.io_timeout.max(t).min(remaining);
+            let stb = match self.sess_mut()?.read_stb_with_timeout(stb_tmo) {
+                Ok(v) => v,
+                Err(pandora_transport::TransportError::Timeout(_))
+                    if start.elapsed().as_secs() < max_secs
+                        && !self.sess_mut().map_or(true, |s| s.is_desync_suspected()) =>
+                {
+                    std::thread::sleep(poll_interval);
+                    continue;
+                }
+                Err(e) => {
+                    let _ = self.sess_mut()?.clear();
+                    return Err(FlukeError::Transport(e));
+                }
+            };
+            if (stb & 0x20) != 0 {
+                let _ = self.sess_mut()?.query("*ESR?", t);
+                break;
+            }
+            std::thread::sleep(poll_interval);
+        }
+
         let faults = self.drain_faults()?;
         if !faults.is_empty() {
             return Err(FlukeError::Faults(faults));
         }
         Ok(())
+    }
+
+    pub fn run_zero_cal(&mut self) -> Result<(), FlukeError> {
+        self.standby()?;
+        self.unlock_5730a_if_needed()?;
+        let max_secs = self.io_timeout.as_secs().max(420);
+        self.run_long_opc_command("CAL_ZERO", max_secs)
     }
 
     pub fn run_artifact_ref_step(&mut self, true_value: f64, unit: &str) -> Result<(), FlukeError> {
         self.unlock_5730a_if_needed()?;
-        let t_sw = self.post_switch_timeout();
-        let opc_t = self.io_timeout.max(Duration::from_secs(120));
+        let max_secs = self.io_timeout.as_secs().max(300);
         let val_nr3 = crate::units::format_nr3(true_value, 8);
-        self.sess_mut()?.write(
-            &format!("CAL_REF {val_nr3} {unit}; *WAI"),
-            t_sw.max(Duration::from_secs(60)),
-        )?;
-        let _ = self.sess_mut()?.query("*OPC?", opc_t)?;
-        let faults = self.drain_faults()?;
-        if !faults.is_empty() {
-            return Err(FlukeError::Faults(faults));
-        }
-        Ok(())
+        self.run_long_opc_command(&format!("CAL_REF {val_nr3} {unit}"), max_secs)
     }
 
     pub fn run_cal_adj(&mut self) -> Result<(), FlukeError> {
-        let t_sw = self.post_switch_timeout();
-        let opc_t = self.io_timeout.max(Duration::from_secs(600));
-        self.sess_mut()?
-            .write("CAL_ADJ; *WAI", t_sw.max(Duration::from_secs(60)))?;
-        let _ = self.sess_mut()?.query("*OPC?", opc_t)?;
-        let faults = self.drain_faults()?;
-        if !faults.is_empty() {
-            return Err(FlukeError::Faults(faults));
-        }
-        Ok(())
+        let max_secs = self.io_timeout.as_secs().max(600);
+        self.run_long_opc_command("CAL_ADJ", max_secs)
     }
 
     pub fn run_cal_check(&mut self) -> Result<(), FlukeError> {

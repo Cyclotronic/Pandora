@@ -137,13 +137,55 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
         header: bool,
         contents: impl FnOnce(&mut Ui),
     ) -> Response {
+        self.column_with_bg(row, header, None, None, contents)
+    }
+
+    /// Like [`Grid::column`], but paints a gapless full-cell background tint and optional left
+    /// border stroke directly on the outer `TableRow::col` rectangle (bridging `item_spacing.x`
+    /// between columns) before the inner `Margin::same(2)` content frame is laid out.
+    pub fn column_with_bg(
+        &self,
+        row: &mut egui_extras::TableRow<'_, '_>,
+        header: bool,
+        bg_fill: Option<Color32>,
+        left_stroke: Option<Stroke>,
+        contents: impl FnOnce(&mut Ui),
+    ) -> Response {
         // TableRow::col's child Ui response can refer to last frame's content-sized
         // rectangle. Give the whole allocated cell one stable interaction owner.
-        let id = self.id.with((header, row.index(), row.col_index()));
+        let col_idx = row.col_index();
+        let id = self.id.with((header, row.index(), col_idx));
         let mut response = None;
         row.col(|ui| {
             ui.style_mut().interaction.selectable_labels = false;
-            response = Some(ui.interact(ui.max_rect(), id, Grid::sense()));
+            let outer_rect = ui.max_rect();
+            if bg_fill.is_some() || left_stroke.is_some() {
+                let sp = ui.spacing().item_spacing;
+                let half_x = sp.x * 0.5;
+                let half_y = sp.y * 0.5;
+                let fill_rect = egui::Rect::from_min_max(
+                    egui::pos2(
+                        if col_idx == 0 {
+                            outer_rect.left()
+                        } else {
+                            outer_rect.left() - half_x
+                        },
+                        outer_rect.top() - half_y,
+                    ),
+                    egui::pos2(outer_rect.right() + half_x, outer_rect.bottom() + half_y),
+                );
+                let mut clip = ui.clip_rect();
+                clip.min.x = clip.min.x.min(fill_rect.min.x);
+                clip.max.x = clip.max.x.max(fill_rect.max.x);
+                let p = ui.painter().with_clip_rect(clip);
+                if let Some(fill) = bg_fill {
+                    p.rect_filled(fill_rect, 0.0, fill);
+                }
+                if let Some(stroke) = left_stroke {
+                    p.line_segment([fill_rect.left_top(), fill_rect.left_bottom()], stroke);
+                }
+            }
+            response = Some(ui.interact(outer_rect, id, Grid::sense()));
             egui::Frame::NONE
                 .inner_margin(egui::Margin::same(2))
                 .show(ui, |ui| {

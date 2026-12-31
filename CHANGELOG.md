@@ -4,6 +4,19 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.16] - 2026-12-31
+
+### Fixed
+- **Multi-Instance VXI-11 Shared-Gateway Concurrency & STB Timeout (`pandora-transport`, `pandora-instruments`)**:
+  - Added `GpibSession::read_stb_with_timeout(Duration)` (implemented across `Vxi11Session`, `PrologixSession`, `VisaSession`, and forwarded by `BusSerializedSession`) and removed the hardcoded `15 s` `Vxi11Session` `device_readstb` timeout ceiling so IEEE-488.1 Serial Poll (`SPOLL`) honors the session's configured read/write timeout budget.
+  - Updated `Vxi11Session::read_stb_with_timeout` so a clean RPC `Vxi11ErrorCode::IoTimeout` reply from a busy VXI-11 gateway no longer marks the TCP/RPC link `desync_suspected`, and updated Fluke 57xx SPOLL loops (`execute_cal_check_monitored`, `execute_cal_zero_monitored`, and artifact adjustment commands) to retry transient non-desync `SPOLL` timeouts within the full operation budget (`3600 s` / `4600 s` for `CAL_CHK`) without asserting a destructive shared-bus `clear()` / Bridge `IFC`.
+  - Converted Fluke 57xx `run_zero_cal`, `run_artifact_ref_step` (also raised timeout from `120 s` to `300 s`), and `run_cal_adj` from blocking `query("*OPC?")` reads to non-blocking `*CLS` + `*ESE 1` + `<CMD>; *OPC` with periodic `SPOLL` (`ESB` `0x20`) polling so concurrent Pandora instances addressing different GPIB PADs on the same VXI-11 gateway never starve each other.
+- **Fluke 57xx Artifact Calibration Adjustment Sequence & Live THP `CAL_TEMP` (`pandora-core`, `pandora-gui`)**:
+  - Updated `CAL_TEMP` transmission in `ExternalArtifactCal`, `ZeroCalibration`, and `RunZeroAdjustment` to poll the configured lab THP environmental sensor (`config.env_sensor`) and send the actual measured ambient temperature instead of the static `23.00 °C` default (falling back to `config.ambient_temp_c` only when no THP sensor is enabled or a read fails).
+  - Removed `CAL_ZERO` from the `ArtifactAdjustment57xx` workflow phases and added mandatory pre-adjustment history archival (`CAL_RPT? CHECK` and `CAL_RPT? CAL`, saved to `.txt` and history `.csv`) at the start of `ExternalArtifactCal` before any adjustment command is transmitted.
+- **I/O Stream Log Dark-Mode Row Highlight Gaps (`pandora-gui`)**:
+  - Added `Grid::column_with_bg` to paint each row's per-instrument background tint and column separator directly on the outer `TableRow::col` rectangle (bridging inter-column `item_spacing.x` before the inner `Margin::same(2)` cell frame), eliminating the black gaps around each cell in dark mode while preserving vertical scroll-area clipping.
+
 ## [0.8.15] - 2026-12-30
 
 ### Added

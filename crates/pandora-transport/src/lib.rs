@@ -819,6 +819,11 @@ pub trait GpibSession: Send {
         self.read_to_eoi(timeout)
     }
     fn read_stb(&mut self) -> Result<u8, TransportError>;
+    /// Reads the IEEE-488.1 Status Byte (Serial Poll) using an explicit I/O timeout matching
+    /// the caller's read/write timeout budget rather than a short fixed connect timeout.
+    fn read_stb_with_timeout(&mut self, _timeout: Duration) -> Result<u8, TransportError> {
+        self.read_stb()
+    }
     fn clear(&mut self) -> Result<(), TransportError>;
     /// Issues IEEE-488 Go-To-Local (`GTL`) so the physical front panel unlocks from `REM`.
     fn go_local(&mut self) -> Result<(), TransportError> {

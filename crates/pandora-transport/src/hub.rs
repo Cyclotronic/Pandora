@@ -97,6 +97,11 @@ impl GpibSession for BusSerializedSession {
         self.inner.read_stb()
     }
 
+    fn read_stb_with_timeout(&mut self, timeout: Duration) -> Result<u8, TransportError> {
+        let _guard = self.bus_lock.lock();
+        self.inner.read_stb_with_timeout(timeout)
+    }
+
     fn clear(&mut self) -> Result<(), TransportError> {
         let _guard = self.bus_lock.lock();
         self.datron_state.reset();

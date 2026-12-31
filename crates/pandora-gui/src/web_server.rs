@@ -3640,10 +3640,9 @@ fn handle_http_connection(
                     OperationMode::BasicCalibration | OperationMode::ExtendedCalibration => {
                         vec![CalibrationPhase::PerformanceVerification]
                     }
-                    OperationMode::ArtifactAdjustment57xx => vec![
-                        CalibrationPhase::ZeroCalibration,
-                        CalibrationPhase::ExternalArtifactCal,
-                    ],
+                    OperationMode::ArtifactAdjustment57xx => {
+                        vec![CalibrationPhase::ExternalArtifactCal]
+                    }
                     OperationMode::FullRangeAdjustment57xx => vec![
                         CalibrationPhase::ZeroCalibration,
                         CalibrationPhase::RangeAdjustment,
@@ -7325,7 +7324,7 @@ mod tests {
         assert!(matches!(
             cmd_rx(200),
             Some(EngineCommand::StartCampaign { phases, .. })
-                if phases == vec![CalibrationPhase::ZeroCalibration, CalibrationPhase::ExternalArtifactCal]
+                if phases == vec![CalibrationPhase::ExternalArtifactCal]
         ));
 
         // 7. Service backups & read-only manual query

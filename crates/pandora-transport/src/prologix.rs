@@ -897,6 +897,10 @@ impl GpibSession for PrologixSession {
     }
 
     fn read_stb(&mut self) -> Result<u8, TransportError> {
+        self.read_stb_with_timeout(Duration::from_secs(1))
+    }
+
+    fn read_stb_with_timeout(&mut self, timeout: Duration) -> Result<u8, TransportError> {
         if self.desync_suspected {
             return Err(TransportError::DesyncSuspected);
         }
@@ -920,7 +924,8 @@ impl GpibSession for PrologixSession {
         }
         link.handle.flush().unwrap_or(());
 
-        let reply = match self.read_line(&mut link, Duration::from_secs(1)) {
+        let spoll_tmo = timeout.max(Duration::from_secs(1));
+        let reply = match self.read_line(&mut link, spoll_tmo) {
             Ok(r) => r,
             Err(e) => {
                 self.desync_suspected = true;

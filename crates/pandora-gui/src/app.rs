@@ -3816,10 +3816,7 @@ impl Cal5700App {
                 vec![CalibrationPhase::PerformanceVerification]
             }
             OperationMode::ArtifactAdjustment57xx => {
-                vec![
-                    CalibrationPhase::ZeroCalibration,
-                    CalibrationPhase::ExternalArtifactCal,
-                ]
+                vec![CalibrationPhase::ExternalArtifactCal]
             }
             OperationMode::FullRangeAdjustment57xx => {
                 vec![
