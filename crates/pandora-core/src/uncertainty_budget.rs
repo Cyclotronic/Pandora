@@ -18,7 +18,6 @@ use pandora_instruments::datron1271::{
 use pandora_instruments::datron1281::{
     datron1281_uncertainty_for_value, Datron1281CalWindow, Datron1281Function,
 };
-use pandora_instruments::datron4708::DatronModel;
 use pandora_instruments::datron4950::{
     datron4950_uncertainty_for_value, Datron4950CalWindow, Datron4950Function,
 };
@@ -728,12 +727,10 @@ pub fn evaluate_point_uncertainty(
                 )
             }
         }
-        CalibratorFamily::Datron4708 | CalibratorFamily::Datron4808 => {
-            let model = if cfg.calibrator_family == CalibratorFamily::Datron4708 {
-                DatronModel::Datron4708
-            } else {
-                DatronModel::Datron4808
-            };
+        CalibratorFamily::Datron4708
+        | CalibratorFamily::Datron4808
+        | CalibratorFamily::Datron4200A => {
+            let model = cfg.calibrator_family.to_datron_model();
             let d_intv = map_datron_interval(source_interval);
             let freq_opt = if pt.freq_hz > 0.0 {
                 Some(pt.freq_hz)

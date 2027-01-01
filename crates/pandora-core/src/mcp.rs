@@ -700,6 +700,9 @@ impl McpEngineSession {
                                 "fluke5450a" | "5450a" => CalibratorFamily::Fluke5450A,
                                 "datron4708" | "4708" => CalibratorFamily::Datron4708,
                                 "datron4808" | "4808" => CalibratorFamily::Datron4808,
+                                "datron4200a" | "datron4200" | "4200a" | "4200" => {
+                                    CalibratorFamily::Datron4200A
+                                }
                                 other => {
                                     return Err(format!("Unsupported calibrator_family `{other}`"))
                                 }

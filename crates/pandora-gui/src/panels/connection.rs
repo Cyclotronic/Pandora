@@ -71,7 +71,7 @@ const FLUKE_SIM_PROFILES: [(&str, &str, CalibratorFamily); 5] = [
     ),
 ];
 
-const DATRON_SIM_PROFILES: [(&str, &str, CalibratorFamily); 2] = [
+const DATRON_SIM_PROFILES: [(&str, &str, CalibratorFamily); 3] = [
     (
         "4808",
         "Datron / Wavetek 4808 Multifunction Standard",
@@ -81,6 +81,11 @@ const DATRON_SIM_PROFILES: [(&str, &str, CalibratorFamily); 2] = [
         "4708",
         "Datron 4708 Autocal Multifunction Standard",
         CalibratorFamily::Datron4708,
+    ),
+    (
+        "4200A",
+        "Datron / Wavetek 4200A Autocal AC Standard",
+        CalibratorFamily::Datron4200A,
     ),
 ];
 
@@ -966,6 +971,7 @@ impl ConnectionPanel {
                     CalibratorFamily::Fluke5730A => "FP_CAL_5730A_A",
                     CalibratorFamily::Datron4808 => "FP_CAL_4808_A",
                     CalibratorFamily::Datron4708 => "FP_CAL_4708_A",
+                    CalibratorFamily::Datron4200A => "FP_CAL_4200A_A",
                     CalibratorFamily::Fluke5440B => "FP_CAL_5440B_A",
                     CalibratorFamily::Fluke5450A => "FP_CAL_5450A_A",
                 };
@@ -1116,6 +1122,7 @@ impl ConnectionPanel {
                                             CalibratorFamily::Fluke5450A,
                                             CalibratorFamily::Datron4708,
                                             CalibratorFamily::Datron4808,
+                                            CalibratorFamily::Datron4200A,
                                         ] {
                                             ui.selectable_value(
                                                 &mut selected_fam,

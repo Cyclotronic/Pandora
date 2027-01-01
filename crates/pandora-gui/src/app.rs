@@ -1075,6 +1075,16 @@ impl Cal5700App {
             self.fn_ohm = false;
             self.fn_ohm_2w = false;
             self.fn_ohm_dcc = false;
+        } else if new_family.is_ac_only() {
+            let ac_ref_on =
+                self.config.meter_3458a_enabled || self.config.meter_5790a_endpoint.is_some();
+            self.fn_dcv = false;
+            self.fn_acv = ac_ref_on;
+            self.fn_dci = false;
+            self.fn_aci = ac_ref_on;
+            self.fn_ohm = false;
+            self.fn_ohm_2w = false;
+            self.fn_ohm_dcc = false;
         }
         if self.config.operation_mode.writes_nvm() {
             self.config.operation_mode = OperationMode::BasicCalibration;
@@ -1125,6 +1135,8 @@ impl Cal5700App {
                 self.cal_ep_form.sim_profile = "4708".to_string();
             } else if new_family == CalibratorFamily::Datron4808 {
                 self.cal_ep_form.sim_profile = "4808".to_string();
+            } else if new_family == CalibratorFamily::Datron4200A {
+                self.cal_ep_form.sim_profile = "4200A".to_string();
             } else if new_family == CalibratorFamily::Fluke5440B {
                 self.cal_ep_form.sim_profile = "Fluke5440B".to_string();
                 self.cal_ep_form.sim_pad = 3;
@@ -1189,11 +1201,7 @@ impl Cal5700App {
                     false,
                 );
         } else if self.config.calibrator_family.is_datron() {
-            let dm = if self.config.calibrator_family == CalibratorFamily::Datron4708 {
-                pandora_instruments::DatronModel::Datron4708
-            } else {
-                pandora_instruments::DatronModel::Datron4808
-            };
+            let dm = self.config.calibrator_family.to_datron_model();
             self.config.custom_points = pandora_core::protocol::default_editable_points_for_datron(
                 dm,
                 pandora_core::datron_specs::DatronSpecInterval::Year1,

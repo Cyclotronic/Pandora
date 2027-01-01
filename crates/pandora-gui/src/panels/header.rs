@@ -1639,6 +1639,7 @@ impl HeaderPanel {
                                         cs.model,
                                         pandora_core::CalibratorModel::Datron4808
                                             | pandora_core::CalibratorModel::Datron4708
+                                            | pandora_core::CalibratorModel::Datron4200A
                                     )
                                     || app.is_datron_active();
                                 let is_unknown = matches!(

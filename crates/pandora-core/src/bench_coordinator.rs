@@ -415,6 +415,7 @@ pub fn calibrator_family_driver_id(family: CalibratorFamily) -> &'static str {
         CalibratorFamily::Fluke5730A => "fluke_5730a",
         CalibratorFamily::Datron4708 => "datron_4708",
         CalibratorFamily::Datron4808 => "datron_4808",
+        CalibratorFamily::Datron4200A => "datron_4200a",
         CalibratorFamily::Fluke5440B => "fluke_5440b",
         CalibratorFamily::Fluke5450A => "fluke_5450a",
     }
@@ -762,6 +763,7 @@ mod tests {
             CalibratorFamily::Fluke5730A,
             CalibratorFamily::Datron4708,
             CalibratorFamily::Datron4808,
+            CalibratorFamily::Datron4200A,
             CalibratorFamily::Fluke5440B,
             CalibratorFamily::Fluke5450A,
         ] {
@@ -819,5 +821,60 @@ mod tests {
         coord.stamp_point(&mut pt, &cfg);
         assert!(pt.spec_ppm > 3.0 && pt.spec_ppm < 5.0);
         assert!(pt.spec_source.contains("Fluke 5440A/B"));
+    }
+
+    #[test]
+    fn datron_4200a_bench_setup_validates_and_evaluates_live_acv_and_aci_specs() {
+        let mut inv = FootprintInventory::default();
+        inv.upsert(make_fp(
+            "FP_CAL_4200A_A",
+            "datron_4200a",
+            InstrumentFamily::Calibrator,
+            "Datron",
+            "4200A",
+            "4200A-AC",
+        ));
+        inv.upsert(make_fp(
+            "FP_DMM_3458A_A",
+            "hp_3458a",
+            InstrumentFamily::Multimeter,
+            "HP/Agilent/Keysight",
+            "3458A",
+            "3458A-Ref",
+        ));
+        let setup = BenchSetup {
+            name: "Datron 4200A AC Bench".into(),
+            description: String::new(),
+            instances: vec![
+                make_inst("FP_CAL_4200A_A", InstrumentType::Dut),
+                make_inst("FP_DMM_3458A_A", InstrumentType::MeasurementReference),
+            ],
+        };
+        let mut profile = EvaluationProfile::new("Datron 4200A Eval");
+        profile.set_footprint_profile(FootprintSpecProfile::published(
+            FootprintId::new("FP_CAL_4200A_A").unwrap(),
+            "datron_4200a",
+            CalInterval::Days90,
+        ));
+        let cfg = RunConfiguration {
+            calibrator_family: CalibratorFamily::Datron4200A,
+            bench_setup: Some(setup),
+            footprint_inventory: Some(inv),
+            evaluation_profile: Some(profile),
+            ..Default::default()
+        };
+        let coord = BenchCoordinator::from_config(&cfg)
+            .expect("Datron 4200A + HP 3458A setup must validate cleanly");
+        let mut pt = sample_point(10.0, Some(ReadbackSource::Hp3458A));
+        pt.function = "ACV".to_string();
+        pt.freq_hz = 1000.0;
+        pt.range_token = "10 V".to_string();
+        coord.stamp_point(&mut pt, &cfg);
+        assert!(
+            pt.spec_ppm > 100.0 && pt.spec_ppm < 150.0,
+            "expected ~120 ppm 90d ACV spec on 10 V @ 1 kHz, got {}",
+            pt.spec_ppm
+        );
+        assert!(pt.spec_source.contains("Datron 4200A"));
     }
 }

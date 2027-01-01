@@ -295,6 +295,7 @@ pub enum CalibratorModel {
     Fluke5450A,
     Datron4808,
     Datron4708,
+    Datron4200A,
 }
 
 /// Primary electrical function active on the calibrator or reference DMM.

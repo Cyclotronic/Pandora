@@ -271,6 +271,12 @@ fn calibrator_footprint_meta(
         CalibratorFamily::Datron4708 => {
             ("FP_CAL_4708_A", "Datron / Wavetek", "4708", "datron_4708")
         }
+        CalibratorFamily::Datron4200A => (
+            "FP_CAL_4200A_A",
+            "Datron / Wavetek",
+            "4200A",
+            "datron_4200a",
+        ),
         CalibratorFamily::Fluke5440B => ("FP_CAL_5440B_A", "Fluke", "5440A/B", "fluke_5440b"),
         CalibratorFamily::Fluke5450A => ("FP_CAL_5450A_A", "Fluke", "5450A", "fluke_5450a"),
     }
@@ -1335,6 +1341,9 @@ impl BlockDiagramState {
             out.ohm_dcc = has_dcc_wired && voltage_pair;
         } else if cal_family.is_dcv_only() {
             out.dcv = has_dmm_wired && voltage_pair;
+        } else if cal_family.is_ac_only() {
+            out.acv = (has_dmm_wired || has_5790_wired) && (voltage_pair || has_coax);
+            out.aci = (has_dmm_wired || has_5790_wired) && has_current;
         } else {
             out.dcv = (has_dmm_wired || has_5790_wired) && voltage_pair;
             out.acv = (has_dmm_wired || has_5790_wired) && (voltage_pair || has_coax);

@@ -30,6 +30,7 @@ fn family_to_pps_code(family: CalibratorFamily) -> &'static str {
         CalibratorFamily::Fluke5450A => "fluke_5450a",
         CalibratorFamily::Datron4808 => "datron_4808",
         CalibratorFamily::Datron4708 => "datron_4708",
+        CalibratorFamily::Datron4200A => "datron_4200a",
     }
 }
 
@@ -50,6 +51,9 @@ fn parse_family_code(raw: &str) -> Result<Option<CalibratorFamily>, String> {
         "fluke_5450a" | "fluke5450a" | "5450a" => Ok(Some(CalibratorFamily::Fluke5450A)),
         "datron_4808" | "datron4808" | "4808" => Ok(Some(CalibratorFamily::Datron4808)),
         "datron_4708" | "datron4708" | "4708" => Ok(Some(CalibratorFamily::Datron4708)),
+        "datron_4200a" | "datron4200a" | "datron_4200" | "datron4200" | "4200a" | "4200" => {
+            Ok(Some(CalibratorFamily::Datron4200A))
+        }
         other => Err(format!("Unknown calibrator family `{other}`")),
     }
 }

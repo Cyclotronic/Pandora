@@ -243,6 +243,11 @@ pub fn validate_datron_output_limits(
 
     match func {
         DatronFunction::DcVolts => {
+            if matches!(model, Some(super::DatronModel::Datron4200A)) {
+                return Err(DatronError::InvalidParameter(
+                    "Datron 4200A is an AC standard (ACV/ACI only) and does not support DCV".into(),
+                ));
+            }
             let max_v = match range_code {
                 1 => 1.9999e-4,
                 2 => 1.99999e-3,
@@ -321,6 +326,11 @@ pub fn validate_datron_output_limits(
             }
         }
         DatronFunction::DcCurrent => {
+            if matches!(model, Some(super::DatronModel::Datron4200A)) {
+                return Err(DatronError::InvalidParameter(
+                    "Datron 4200A is an AC standard (ACV/ACI only) and does not support DCI".into(),
+                ));
+            }
             if matches!(model, Some(super::DatronModel::Datron4708)) && range_code == 6 {
                 return Err(DatronError::InvalidParameter(
                     "Datron 4708 does not support R6 (10 A) current range".into(),
@@ -360,9 +370,13 @@ pub fn validate_datron_output_limits(
             }
         }
         DatronFunction::AcCurrent => {
-            if matches!(model, Some(super::DatronModel::Datron4708)) && range_code == 6 {
+            if matches!(
+                model,
+                Some(super::DatronModel::Datron4708 | super::DatronModel::Datron4200A)
+            ) && range_code == 6
+            {
                 return Err(DatronError::InvalidParameter(
-                    "Datron 4708 does not support R6 (10 A) current range".into(),
+                    "Datron 4708 / 4200A does not support R6 (10 A) current range".into(),
                 ));
             }
             let (max_i, f_min, f_max) = match range_code {
@@ -399,6 +413,12 @@ pub fn validate_datron_output_limits(
             }
         }
         DatronFunction::Resistance => {
+            if matches!(model, Some(super::DatronModel::Datron4200A)) {
+                return Err(DatronError::InvalidParameter(
+                    "Datron 4200A is an AC standard (ACV/ACI only) and does not support Resistance"
+                        .into(),
+                ));
+            }
             if !(1..=9).contains(&range_code) {
                 return Err(DatronError::InvalidParameter(format!(
                     "Datron Resistance range R{range_code} is invalid (expected R1..R9)"

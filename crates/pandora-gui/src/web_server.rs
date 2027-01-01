@@ -462,24 +462,23 @@ impl SharedWebSnapshot {
                 *pad = 11;
             }
         } else if new_fam.is_datron() {
-            let dm = if new_fam == pandora_core::CalibratorFamily::Datron4708 {
-                pandora_instruments::DatronModel::Datron4708
-            } else {
-                pandora_instruments::DatronModel::Datron4808
-            };
+            let dm = new_fam.to_datron_model();
             self.run_config.custom_points = default_editable_points_for_datron(
                 dm,
                 pandora_core::datron_specs::DatronSpecInterval::Year1,
                 false,
             );
+            if new_fam.is_ac_only() {
+                self.run_config.enabled_functions = vec!["ACV".to_string(), "ACI".to_string()];
+            }
             if let EndpointConfig::Simulated {
                 ref mut profile, ..
             } = self.run_config.calibrator_endpoint
             {
-                *profile = if new_fam == pandora_core::CalibratorFamily::Datron4708 {
-                    "4708".to_string()
-                } else {
-                    "4808".to_string()
+                *profile = match new_fam {
+                    pandora_core::CalibratorFamily::Datron4708 => "4708".to_string(),
+                    pandora_core::CalibratorFamily::Datron4200A => "4200A".to_string(),
+                    _ => "4808".to_string(),
                 };
             }
         } else if old_fam.is_datron() {
@@ -3419,11 +3418,7 @@ fn handle_http_connection(
                         let allow_5790a = g.run_config.meter_5790a_endpoint.is_some()
                             || g.run_config.use_5790a_for_acv
                             || g.run_config.use_5790a_for_aci;
-                        let dm = if fam == pandora_core::CalibratorFamily::Datron4708 {
-                            pandora_instruments::DatronModel::Datron4708
-                        } else {
-                            pandora_instruments::DatronModel::Datron4808
-                        };
+                        let dm = fam.to_datron_model();
                         let has_5725a = g.calibrator_state.as_ref().is_some_and(|c| c.boost_5725a)
                             || g.run_config.current_post
                                 == pandora_core::protocol::CurrentPostChoice::Boost5725A;

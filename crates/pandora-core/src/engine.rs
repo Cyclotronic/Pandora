@@ -1256,6 +1256,7 @@ fn datron_standby_state(model: DatronModel, firmware: &str) -> CalibratorLiveSta
     let final_model = match model {
         DatronModel::Datron4808 => CalibratorModel::Datron4808,
         DatronModel::Datron4708 => CalibratorModel::Datron4708,
+        DatronModel::Datron4200A => CalibratorModel::Datron4200A,
     };
     CalibratorLiveState {
         state_certainty: pandora_instruments::HardwareStateCertainty::Verified,
@@ -4591,6 +4592,7 @@ impl EngineWorker {
             model: match id.model {
                 DatronModel::Datron4808 => CalibratorModel::Datron4808,
                 DatronModel::Datron4708 => CalibratorModel::Datron4708,
+                DatronModel::Datron4200A => CalibratorModel::Datron4200A,
             },
             serial: id.model.display_name().to_string(),
             firmware: id.firmware_v3.clone(),
@@ -10953,9 +10955,9 @@ impl EngineWorker {
             ) {
                 Ok(sess) => {
                     let mut drv = match config.calibrator_family {
-                        CalibratorFamily::Datron4808 | CalibratorFamily::Datron4708 => {
-                            D1281CalSource::Datron(sess, cal_tmo)
-                        }
+                        CalibratorFamily::Datron4808
+                        | CalibratorFamily::Datron4708
+                        | CalibratorFamily::Datron4200A => D1281CalSource::Datron(sess, cal_tmo),
                         _ => D1281CalSource::Fluke(Box::new(
                             Fluke5700Driver::new(sess).with_io_timeout(cal_tmo),
                         )),
@@ -15893,6 +15895,7 @@ impl EngineWorker {
                     model: match d_model {
                         DatronModel::Datron4808 => CalibratorModel::Datron4808,
                         DatronModel::Datron4708 => CalibratorModel::Datron4708,
+                        DatronModel::Datron4200A => CalibratorModel::Datron4200A,
                     },
                     serial: d_model.display_name().to_string(),
                     firmware: dat_id
@@ -16180,6 +16183,7 @@ impl EngineWorker {
                 {
                     DatronModel::Datron4808 => CalibratorModel::Datron4808,
                     DatronModel::Datron4708 => CalibratorModel::Datron4708,
+                    DatronModel::Datron4200A => CalibratorModel::Datron4200A,
                 },
                 serial: dat_id
                     .as_ref()
@@ -17017,10 +17021,7 @@ impl EngineWorker {
         } else {
             let mut datron = Datron4708Driver::with_timeout(&mut *cal_sess, tmo);
             let id_opt = datron.identify().ok();
-            let target_model = match config.calibrator_family {
-                CalibratorFamily::Datron4708 => DatronModel::Datron4708,
-                _ => DatronModel::Datron4808,
-            };
+            let target_model = config.calibrator_family.to_datron_model();
             let fw_v3 = id_opt
                 .as_ref()
                 .map(|i| i.firmware_v3.clone())
@@ -17315,6 +17316,7 @@ impl EngineWorker {
                                     model: match target_model {
                                         DatronModel::Datron4808 => CalibratorModel::Datron4808,
                                         DatronModel::Datron4708 => CalibratorModel::Datron4708,
+                                        DatronModel::Datron4200A => CalibratorModel::Datron4200A,
                                     },
                                     serial: target_model.display_name().to_string(),
                                     firmware: fw_v3.clone(),
@@ -18657,10 +18659,7 @@ impl EngineWorker {
         let mut eff_cfg = config.clone();
         if eff_cfg.point_profile == VerificationPointProfile::CustomTable {
             if eff_cfg.custom_points.is_empty() {
-                let dm = match eff_cfg.calibrator_family {
-                    CalibratorFamily::Datron4708 => DatronModel::Datron4708,
-                    _ => DatronModel::Datron4808,
-                };
+                let dm = eff_cfg.calibrator_family.to_datron_model();
                 eff_cfg.custom_points = crate::protocol::default_editable_points_for_datron_profile(
                     dm,
                     DatronSpecInterval::Days90,
@@ -18803,10 +18802,7 @@ impl EngineWorker {
             .detect_resistance_range_base()
             .map_err(|e| CampaignAbort::Error(e.to_string()))?;
 
-        let selected_model = match config.calibrator_family {
-            CalibratorFamily::Datron4708 => DatronModel::Datron4708,
-            _ => DatronModel::Datron4808,
-        };
+        let selected_model = config.calibrator_family.to_datron_model();
         if id.model_verified && id.model != selected_model {
             let msg = format!(
                 "Selected model {} disagrees with connected Datron V3='{}' ({})",
@@ -20627,6 +20623,7 @@ impl EngineWorker {
                     model: match target_model {
                         DatronModel::Datron4808 => CalibratorModel::Datron4808,
                         DatronModel::Datron4708 => CalibratorModel::Datron4708,
+                        DatronModel::Datron4200A => CalibratorModel::Datron4200A,
                     },
                     serial: target_model.display_name().to_string(),
                     firmware: id.firmware_v3.clone(),

@@ -50,19 +50,25 @@ pub const POST_RANGE_SWITCH_PRE_OPERATE_DELAY: Duration = Duration::from_secs(4)
 pub enum DatronModel {
     Datron4808,
     Datron4708,
+    Datron4200A,
 }
 
 impl DatronModel {
-    pub const ALL: [Self; 2] = [Self::Datron4808, Self::Datron4708];
+    pub const ALL: [Self; 3] = [Self::Datron4808, Self::Datron4708, Self::Datron4200A];
 
     pub const fn is_datron(self) -> bool {
         true
+    }
+
+    pub const fn is_ac_only(self) -> bool {
+        matches!(self, Self::Datron4200A)
     }
 
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Datron4808 => "Datron 4808",
             Self::Datron4708 => "Datron 4708",
+            Self::Datron4200A => "Datron 4200A",
         }
     }
 
@@ -70,14 +76,18 @@ impl DatronModel {
         match self {
             Self::Datron4808 => "4808",
             Self::Datron4708 => "4708",
+            Self::Datron4200A => "4200A",
         }
     }
 
-    /// Positively matches known Datron/Wavetek `4708` (`890077`) and `4808` (`890088` / `890198`)
-    /// `V3=` firmware identifiers, returning `None` when the firmware string does not establish the model.
+    /// Positively matches known Datron/Wavetek `4200A` (`890052`), `4708` (`890077`), and
+    /// `4808` (`890088` / `890198`) `V3=` firmware identifiers, returning `None` when the
+    /// firmware string does not establish the model.
     pub fn try_from_firmware_v3(v3_reply: &str) -> Option<Self> {
         let s = v3_reply.trim().to_ascii_uppercase();
-        if s.contains("890077") || s.contains("4708") {
+        if s.contains("890052") || s.contains("4200") {
+            Some(Self::Datron4200A)
+        } else if s.contains("890077") || s.contains("4708") {
             Some(Self::Datron4708)
         } else if s.contains("890088") || s.contains("890198") || s.contains("4808") {
             Some(Self::Datron4808)
@@ -86,7 +96,8 @@ impl DatronModel {
         }
     }
 
-    /// Detects `Datron4808` (`890088` / `890198`) vs `Datron4708` (`890077`) from the `V3=` firmware string.
+    /// Detects `Datron4808` (`890088` / `890198`), `Datron4708` (`890077`), or `Datron4200A`
+    /// (`890052`) from the `V3=` firmware string.
     /// Call [`Self::try_from_firmware_v3`] whenever positive model confirmation is required.
     pub fn from_firmware_v3(v3_reply: &str) -> Self {
         Self::try_from_firmware_v3(v3_reply).unwrap_or(Self::Datron4808)
@@ -108,6 +119,11 @@ impl DatronModel {
                 DatronOption::Opt30Hv1000V,
                 DatronOption::Opt40Current,
                 DatronOption::Opt50Resistance,
+            ],
+            Self::Datron4200A => vec![
+                DatronOption::Opt20Acv,
+                DatronOption::Opt30Hv1000V,
+                DatronOption::Opt40Current,
             ],
         }
     }

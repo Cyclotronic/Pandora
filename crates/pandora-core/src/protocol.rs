@@ -92,10 +92,12 @@ pub enum CalibratorFamily {
     Fluke5450A,
     Datron4808,
     Datron4708,
+    #[serde(alias = "datron4200")]
+    Datron4200A,
 }
 
 impl CalibratorFamily {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Fluke5700A,
         Self::Fluke5700Aep,
         Self::Fluke5720A,
@@ -104,6 +106,7 @@ impl CalibratorFamily {
         Self::Fluke5450A,
         Self::Datron4808,
         Self::Datron4708,
+        Self::Datron4200A,
     ];
 
     pub const FLUKE_ALL: [Self; 4] = [
@@ -113,7 +116,7 @@ impl CalibratorFamily {
         Self::Fluke5730A,
     ];
 
-    pub const DATRON_ALL: [Self; 2] = [Self::Datron4808, Self::Datron4708];
+    pub const DATRON_ALL: [Self; 3] = [Self::Datron4808, Self::Datron4708, Self::Datron4200A];
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -125,6 +128,7 @@ impl CalibratorFamily {
             Self::Fluke5450A => "Fluke 5450A (Resistance)",
             Self::Datron4808 => "Datron / Wavetek 4808",
             Self::Datron4708 => "Datron / Wavetek 4708",
+            Self::Datron4200A => "Datron / Wavetek 4200A (AC)",
         }
     }
 
@@ -138,11 +142,12 @@ impl CalibratorFamily {
             Self::Fluke5450A => "5450A",
             Self::Datron4808 => "Datron 4808",
             Self::Datron4708 => "Datron 4708",
+            Self::Datron4200A => "Datron 4200A",
         }
     }
 
     /// Filesystem-safe lowercase slug identifying the active calibrator in exported
-    /// report/data filenames (e.g. `datron4708`, `fluke5720a`, `fluke5440b`).
+    /// report/data filenames (e.g. `datron4708`, `datron4200a`, `fluke5720a`, `fluke5440b`).
     pub const fn filename_slug(self) -> &'static str {
         match self {
             Self::Fluke5700A => "fluke5700a",
@@ -153,11 +158,29 @@ impl CalibratorFamily {
             Self::Fluke5450A => "fluke5450a",
             Self::Datron4808 => "datron4808",
             Self::Datron4708 => "datron4708",
+            Self::Datron4200A => "datron4200a",
         }
     }
 
     pub const fn is_datron(self) -> bool {
-        matches!(self, Self::Datron4808 | Self::Datron4708)
+        matches!(
+            self,
+            Self::Datron4808 | Self::Datron4708 | Self::Datron4200A
+        )
+    }
+
+    /// True when this calibrator supports AC functions only (ACV / ACI; DCV, DCI, and Ohms disabled).
+    pub const fn is_ac_only(self) -> bool {
+        matches!(self, Self::Datron4200A)
+    }
+
+    /// Converts a Datron `CalibratorFamily` variant into its corresponding `DatronModel`.
+    pub const fn to_datron_model(self) -> pandora_instruments::DatronModel {
+        match self {
+            Self::Datron4708 => pandora_instruments::DatronModel::Datron4708,
+            Self::Datron4200A => pandora_instruments::DatronModel::Datron4200A,
+            _ => pandora_instruments::DatronModel::Datron4808,
+        }
     }
 
     /// True for the Fluke 5700A / 5720A / 5730A SCPI multifunction calibrator family.
@@ -198,7 +221,9 @@ impl CalibratorFamily {
             | Self::Fluke5730A
             | Self::Datron4808
             | Self::Datron4708 => CalibrationValidationStatus::OemValidated,
-            Self::Fluke5440B | Self::Fluke5450A => CalibrationValidationStatus::DryRunOnly,
+            Self::Fluke5440B | Self::Fluke5450A | Self::Datron4200A => {
+                CalibrationValidationStatus::DryRunOnly
+            }
         }
     }
 
@@ -217,6 +242,7 @@ impl CalibratorFamily {
             Self::Fluke5450A => "fluke5450a",
             Self::Datron4808 => "datron4808",
             Self::Datron4708 => "datron4708",
+            Self::Datron4200A => "datron4200a",
         }
     }
 }
@@ -8282,6 +8308,7 @@ pub fn model_display_str(model: CalibratorModel) -> &'static str {
         CalibratorModel::Fluke5730A => "Fluke 5730A",
         CalibratorModel::Datron4808 => "Datron 4808",
         CalibratorModel::Datron4708 => "Datron 4708",
+        CalibratorModel::Datron4200A => "Datron 4200A",
         CalibratorModel::Fluke5440B => "Fluke 5440A/B",
         CalibratorModel::Fluke5450A => "Fluke 5450A",
     }
@@ -8299,6 +8326,7 @@ pub fn default_editable_points_for_datron_profile(
         let fam = match model {
             pandora_instruments::DatronModel::Datron4708 => CalibratorFamily::Datron4708,
             pandora_instruments::DatronModel::Datron4808 => CalibratorFamily::Datron4808,
+            pandora_instruments::DatronModel::Datron4200A => CalibratorFamily::Datron4200A,
         };
         let mut out = fluke_5790a_alternate_acv_points(fam, false, true);
         out.extend(fluke_5790a_granular_aci_points(true));

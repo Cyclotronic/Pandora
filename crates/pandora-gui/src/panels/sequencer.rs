@@ -1390,6 +1390,34 @@ impl SequencerPanel {
                 .size(11.8)
                 .color(pal.text_muted),
             );
+        } else if app.config.calibrator_family.is_ac_only() {
+            app.fn_dcv = false;
+            app.fn_dci = false;
+            app.fn_ohm = false;
+            app.fn_ohm_2w = false;
+            app.fn_ohm_dcc = false;
+            let ac_ref_on = m3458a_on || app.config.meter_5790a_endpoint.is_some();
+            ui.add_enabled(
+                ac_ref_on,
+                egui::Checkbox::new(
+                    &mut app.fn_acv,
+                    "AC Voltage (ACV)  —  Datron 4200A (1 mV..1000 V, 10 Hz..1 MHz)",
+                ),
+            );
+            ui.add_enabled(
+                ac_ref_on && app.config.datron_opt_40_current,
+                egui::Checkbox::new(
+                    &mut app.fn_aci,
+                    "AC Current (ACI)  —  Datron 4200A Option 30 (100 µA..1 A / 2 A max, 10 Hz..5 kHz)",
+                ),
+            );
+            ui.label(
+                RichText::new(
+                    "Datron 4200A is an Autocal AC Standard (ACV/ACI only); DC and resistance functions are deactivated.",
+                )
+                .size(11.8)
+                .color(pal.text_muted),
+            );
         } else if app.is_fluke_5450a_active() {
             app.fn_dcv = false;
             app.fn_acv = false;
@@ -2247,7 +2275,26 @@ impl SequencerPanel {
                                         .size(12.2)
                                         .color(pal.text_secondary),
                                 );
-                                if app.config.calibrator_family == CalibratorFamily::Datron4708 {
+                                if app.config.calibrator_family == CalibratorFamily::Datron4200A {
+                                    app.config.datron_opt_20_acv = true;
+                                    app.config.datron_opt_50_resistance = false;
+                                    app.config.datron_opt_60_current_10a = false;
+                                    app.config.datron_opt_70_wideband = false;
+                                    ui.checkbox(
+                                        &mut app.config.datron_opt_30_hv_1000v,
+                                        "Opt 10 (1000 V ACV)",
+                                    )
+                                    .on_hover_text(
+                                        "4200A Option 10: 1000 V High-Voltage AC range (45 Hz..100 kHz, up to 1100 V)",
+                                    );
+                                    ui.checkbox(
+                                        &mut app.config.datron_opt_40_current,
+                                        "Opt 30 (AC Current 100 µA..1 A)",
+                                    )
+                                    .on_hover_text(
+                                        "4200A Option 30: AC Current function (100 µA..1 A / 2 A max, 10 Hz..5 kHz)",
+                                    );
+                                } else if app.config.calibrator_family == CalibratorFamily::Datron4708 {
                                     ui.checkbox(&mut app.config.datron_opt_20_acv, "Opt 20 (ACV)")
                                         .on_hover_text("4708 Option 20: AC Voltage 1 mV..1000 V");
                                     let mut opt30_4708 = app.config.datron_opt_40_current
@@ -5469,12 +5516,7 @@ impl SequencerPanel {
     pub fn show_test_point_protocol(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         let is_datron =
             app.flavor == crate::AppFlavor::Datron4708 || app.config.calibrator_family.is_datron();
-        let d_model = match app.config.calibrator_family {
-            CalibratorFamily::Datron4708 => {
-                pandora_instruments::datron4708::DatronModel::Datron4708
-            }
-            _ => pandora_instruments::datron4708::DatronModel::Datron4808,
-        };
+        let d_model = app.config.calibrator_family.to_datron_model();
         let d_intv = match app.config.cal_spec_interval {
             CalInterval::Hours24 => pandora_core::datron_specs::DatronSpecInterval::Hours24,
             CalInterval::Days90 => pandora_core::datron_specs::DatronSpecInterval::Days90,

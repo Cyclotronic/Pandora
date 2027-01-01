@@ -129,32 +129,44 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
     /// reads `X0..X6` calibration stores + `X8` aide-memoire message, and seals a SHA-256 manifest.
     pub fn backup_calibration_stores(&mut self) -> Result<DatronCalBackupManifest, DatronError> {
         let id = self.identify()?;
-        let res_base = match self.resistance_base {
-            Some(b) => b,
-            None => self.detect_resistance_range_base()?,
+        let res_base = if id.model.is_ac_only() {
+            DatronResistanceRangeBase::R2ToR9
+        } else {
+            match self.resistance_base {
+                Some(b) => b,
+                None => self.detect_resistance_range_base()?,
+            }
         };
         self.standby()?;
 
         let dci_ranges: &[u8] = match id.model {
             DatronModel::Datron4808 => &[1, 2, 3, 4, 5, 6],
             DatronModel::Datron4708 => &[1, 2, 3, 4, 5],
+            DatronModel::Datron4200A => &[],
         };
         let aci_ranges: &[u8] = match id.model {
             DatronModel::Datron4808 => &[1, 2, 3, 4, 5, 6],
-            DatronModel::Datron4708 => &[1, 2, 3, 4, 5],
+            DatronModel::Datron4708 | DatronModel::Datron4200A => &[1, 2, 3, 4, 5],
         };
         let res_ranges = res_base.all_range_codes();
 
-        let groups: &[(DatronFunction, &[u8])] = &[
-            (DatronFunction::DcVolts, &[1, 2, 3, 4, 5, 6, 7, 8]),
-            (DatronFunction::AcVolts, &[2, 3, 4, 5, 6, 7, 8]),
-            (DatronFunction::DcCurrent, dci_ranges),
-            (DatronFunction::AcCurrent, aci_ranges),
-            (DatronFunction::Resistance, &res_ranges),
-        ];
+        let groups: Vec<(DatronFunction, &[u8])> = if id.model.is_ac_only() {
+            vec![
+                (DatronFunction::AcVolts, &[2, 3, 4, 5, 6, 7, 8]),
+                (DatronFunction::AcCurrent, aci_ranges),
+            ]
+        } else {
+            vec![
+                (DatronFunction::DcVolts, &[1, 2, 3, 4, 5, 6, 7, 8]),
+                (DatronFunction::AcVolts, &[2, 3, 4, 5, 6, 7, 8]),
+                (DatronFunction::DcCurrent, dci_ranges),
+                (DatronFunction::AcCurrent, aci_ranges),
+                (DatronFunction::Resistance, &res_ranges),
+            ]
+        };
 
         let mut entries = Vec::with_capacity(38);
-        for &(func, ranges) in groups {
+        for &(func, ranges) in &groups {
             self.write_single_r2d2("O0=")?;
             for &r in ranges {
                 let sel_cmd = format!("O0F{}R{r}=", func.code());

@@ -406,6 +406,8 @@ pub fn infer_driver_id_from_label(label: &str) -> Option<&'static str> {
         Some("datron_4808")
     } else if up.contains("4708") {
         Some("datron_4708")
+    } else if up.contains("4200") {
+        Some("datron_4200a")
     } else if up.contains("5730") {
         Some("fluke_5730a")
     } else if up.contains("5720") {
@@ -590,11 +592,11 @@ fn lookup_published_driver_spec_ppm(
             }
             Some((ppm, format!("Fluke 5440A/B ({})", interval.as_str())))
         }
-        "datron_4708" | "datron_4808" => {
-            let model = if drv == "datron_4708" {
-                DatronModel::Datron4708
-            } else {
-                DatronModel::Datron4808
+        "datron_4708" | "datron_4808" | "datron_4200a" => {
+            let model = match drv {
+                "datron_4708" => DatronModel::Datron4708,
+                "datron_4200a" => DatronModel::Datron4200A,
+                _ => DatronModel::Datron4808,
             };
             let d_intv = match interval {
                 CalInterval::Hours24 => DatronSpecInterval::Hours24,
@@ -629,10 +631,10 @@ fn lookup_published_driver_spec_ppm(
                     }
                 }
             }
-            let lbl = if drv == "datron_4708" {
-                "Datron 4708"
-            } else {
-                "Datron 4808"
+            let lbl = match drv {
+                "datron_4708" => "Datron 4708",
+                "datron_4200a" => "Datron 4200A",
+                _ => "Datron 4808",
             };
             Some((ppm, format!("{lbl} ({})", interval.as_str())))
         }

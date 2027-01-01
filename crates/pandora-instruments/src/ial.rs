@@ -901,6 +901,23 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             default_gpib_pad: Some(16),
         },
         InstrumentDriverMeta {
+            driver_id: "datron_4200a".into(),
+            manufacturer: "Datron".into(),
+            model: "4200A".into(),
+            family: InstrumentFamily::Calibrator,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![AcVolts, AcCurrent],
+            terminals: datron_calibrator_terminals(),
+            spec_intervals: vec![
+                DriverSpecInterval::new("24h", "24 Hours"),
+                DriverSpecInterval::new("90d", "90 Days"),
+                DriverSpecInterval::new("180d", "180 Days"),
+                DriverSpecInterval::new("1y", "1 Year"),
+            ],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: Some(16),
+        },
+        InstrumentDriverMeta {
             driver_id: "fluke_5440b".into(),
             manufacturer: "Fluke".into(),
             model: "5440A/B".into(),

@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.26] - 2026-12-31
+
+### Added
+- **Datron / Wavetek 4200A Autocal AC Standard Support (`pandora-transport`, `pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added `DatronModel::Datron4200A` (`V3=` firmware identification `890052`), `CalibratorModel::Datron4200A`, and `CalibratorFamily::Datron4200A` (`datron4200a` report filename slug) with IEEE-488 R2D2 `F1` (ACV, `R2..R8`, `1 mV..1000 V` / `1100 V` max, `10 Hz..1 MHz`) and `F3` (ACI Option 30, `R1..R5`, `100 µA..1 A` / `2 A` max, `10 Hz..5 kHz`) control, enforcing AC-only limits (blocking unsupported DCV, DCI, Resistance, and 10 A `R6` requests) and preserving the two-step High-Voltage engage interlock (`> 75 V` RMS / `R8`) and dry-run-only gate for unvalidated adjustment workflows.
+  - Added published Datron 4200A 24-hour, 90-day, 180-day, and 1-year ACV & ACI specification tables (`datron_specs.rs`), AC-only verification point table generation, live post-capture specification evaluation (`live_eval.rs`), and built-in IAL driver catalog registration (`datron_4200a`).
+  - Added `Datron4200A` simulator profile (`4200A`, `V3=` `890052 - 03`) rejecting `F0`/`F2`/`F4`/`F5` with `STB` bit 7 (`0x80`) while supporting full simulated ACV/ACI verification, AC Flatness, and AC Linearity sweeps.
+  - Integrated Datron 4200A into **1. Bench Connection**, **2. Calibration Parameters** (exposing Option 10 `1000 V ACV` and Option 30 `AC Current` while automatically deactivating DC/Ohms controls), **3. Test Point Protocol**, **Block Diagram** (`FP_CAL_4200A_A`), **Web Console**, **PPS**, and **MCP**.
+
 ## [0.8.25] - 2026-12-31
 
 ### Fixed

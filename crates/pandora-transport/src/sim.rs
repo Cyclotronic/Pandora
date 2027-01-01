@@ -2685,6 +2685,7 @@ const DATRON_OHM_DECADES: [f64; 8] = [10.0, 100.0, 1.0e3, 10.0e3, 100.0e3, 1.0e6
 #[derive(Debug, Clone)]
 pub struct SimDatronState {
     pub is_4808: bool,
+    pub is_4200a: bool,
     pub firmware: String,
     pub cal_enable_switch: bool,
     pub opt_acv_installed: bool,
@@ -2769,6 +2770,7 @@ impl SimDatronState {
 
         Self {
             is_4808: true,
+            is_4200a: false,
             firmware: "890088 - 06".to_string(),
             cal_enable_switch: true,
             opt_acv_installed: true,
@@ -2809,13 +2811,34 @@ impl SimDatronState {
 
     pub fn set_model_4808(&mut self) {
         self.is_4808 = true;
+        self.is_4200a = false;
+        self.opt_ohms_installed = true;
         self.firmware = "890088 - 06".to_string();
     }
 
     pub fn set_model_4708(&mut self) {
         self.is_4808 = false;
+        self.is_4200a = false;
+        self.opt_ohms_installed = true;
         self.firmware = "890077 - 04".to_string();
         if (self.func == 2 || self.func == 3) && self.range_code == 6 {
+            self.range_code = 5;
+        }
+    }
+
+    pub fn set_model_4200a(&mut self) {
+        self.is_4808 = false;
+        self.is_4200a = true;
+        self.opt_acv_installed = true;
+        self.opt_hv_installed = true;
+        self.opt_current_installed = true;
+        self.opt_ohms_installed = false;
+        self.firmware = "890052 - 03".to_string();
+        if self.func != 1 && self.func != 3 {
+            self.func = 1;
+            self.range_code = 6; // 10 V ACV default
+        }
+        if self.func == 3 && self.range_code == 6 {
             self.range_code = 5;
         }
     }
@@ -3326,12 +3349,20 @@ impl SimDatronState {
                 DatronR2d2Token::G(g) => self.remote_guard = g == 1,
                 DatronR2d2Token::D(d) => self.hv_delay_override = d == 1,
                 DatronR2d2Token::F(f) => {
-                    let opt_ok = match f {
-                        0 => true,
-                        1 | 5 => self.opt_acv_installed,
-                        2 | 3 => self.opt_current_installed,
-                        4 => self.opt_ohms_installed,
-                        _ => false,
+                    let opt_ok = if self.is_4200a {
+                        match f {
+                            1 => self.opt_acv_installed,
+                            3 => self.opt_current_installed,
+                            _ => false,
+                        }
+                    } else {
+                        match f {
+                            0 => true,
+                            1 | 5 => self.opt_acv_installed,
+                            2 | 3 => self.opt_current_installed,
+                            4 => self.opt_ohms_installed,
+                            _ => false,
+                        }
                     };
                     if !opt_ok {
                         abort_error = true;
@@ -4991,7 +5022,9 @@ impl SimSession {
         } else if sess.is_datron() {
             if let EndpointConfig::Simulated { ref profile, .. } = sess.endpoint {
                 let up = profile.to_uppercase();
-                if up.contains("4708") {
+                if up.contains("4200") {
+                    sess.bench.lock().datron.set_model_4200a();
+                } else if up.contains("4708") {
                     sess.bench.lock().datron.set_model_4708();
                 } else {
                     sess.bench.lock().datron.set_model_4808();
@@ -5157,12 +5190,17 @@ impl SimSession {
         }
         if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
             let p = profile.to_ascii_uppercase();
-            if p.contains("4808") || p.contains("4708") || p.contains("DATRON") {
+            if p.contains("4808")
+                || p.contains("4708")
+                || p.contains("4200")
+                || p.contains("DATRON")
+            {
                 return true;
             }
         }
         self.target_name.to_ascii_uppercase().contains("4808")
             || self.target_name.to_ascii_uppercase().contains("4708")
+            || self.target_name.to_ascii_uppercase().contains("4200")
             || self.target_name.to_ascii_uppercase().contains("DATRON")
     }
 
@@ -8619,6 +8657,27 @@ mod tests {
             16,
         );
         assert_eq!(dat4708.query("V3=", t).unwrap(), " 890077 - 04\r\n");
+
+        // Switch profile to 4200A, verify `890052 - 03`, confirm F0/F2/F4 rejected and F1/F3 accepted
+        let mut dat4200 = SimSession::new(
+            "datron4200a",
+            EndpointConfig::Simulated {
+                profile: "4200A".into(),
+                pad: 16,
+            },
+            verify_hv,
+            bench.clone(),
+            16,
+        );
+        assert_eq!(dat4200.query("V3=", t).unwrap(), " 890052 - 03\r\n");
+        dat4200.write("F0R6=", t).unwrap();
+        assert_eq!(dat4200.read_stb().unwrap() & 0x80, 0x80);
+        dat4200.clear().unwrap();
+        dat4200.write("O0F1R6M+10.0H1000.0O1=", t).unwrap();
+        assert_eq!(dat4200.read_stb().unwrap() & 0x80, 0);
+        assert!(dat4200.query("V0=", t).unwrap().contains("1.0000000E+01"));
+        dat4200.write("O0F3R3M+0.01H1000.0O1=", t).unwrap();
+        assert_eq!(dat4200.read_stb().unwrap() & 0x80, 0);
         bench.lock().datron.set_model_4808();
 
         // 3. Program 10 V DCV (`O1`), verify `V0=` & `P1=`/`U1=`/`U4=`, and read with Sim3458A

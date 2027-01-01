@@ -1791,8 +1791,16 @@ mod tests {
             "datron4808"
         );
         assert_eq!(
+            pandora_core::CalibratorFamily::Datron4200A.filename_slug(),
+            "datron4200a"
+        );
+        assert_eq!(
             pandora_core::CalibratorFamily::Fluke5440B.filename_slug(),
             "fluke5440b"
+        );
+        assert_eq!(
+            pandora_core::CalibratorFamily::Fluke5450A.filename_slug(),
+            "fluke5450a"
         );
         assert_eq!(
             pandora_core::CalibratorFamily::Fluke5720A.filename_slug(),
