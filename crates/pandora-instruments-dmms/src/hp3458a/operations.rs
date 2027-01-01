@@ -134,17 +134,13 @@ impl Hp3458ADriver {
     pub fn set_display_label(&mut self, label: &str) -> Result<Option<String>, MeterError> {
         self.prepare_for_queries()?;
         let t = self.io_timeout.max(Duration::from_secs(10));
-        let written = crate::probe::write_display_label(
-            crate::InstrumentProbeKind::Hp3458A,
-            self.session.as_mut(),
-            label,
-            t,
-        )?;
-        if written.is_some() {
-            self.live_state.display_state = Some(crate::Hp3458ADisplayState::Msg);
-            self.live_state.updated_at = Utc::now();
-        }
-        Ok(written)
+        let Some(clean) = pandora_instruments_common::sanitize_display_label(label, 16) else {
+            return Ok(None);
+        };
+        self.session.write(&format!("DISP MSG,'{clean}'"), t)?;
+        self.live_state.display_state = Some(crate::Hp3458ADisplayState::Msg);
+        self.live_state.updated_at = Utc::now();
+        Ok(Some(clean))
     }
 
     /// Best-effort restoration of the HP 3458A front-panel VFD (`DISP ON`) when the link is healthy.

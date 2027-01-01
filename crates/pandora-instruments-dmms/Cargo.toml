@@ -1,0 +1,20 @@
+[package]
+name = "pandora-instruments-dmms"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Typed protocol drivers for precision reference DMMs, nanovoltmeters, and AC measurement standards (HP 3458A, Fluke 5790A/8508A, Datron 1271/1281/4950, Keithley 182/2001/2002/2182/DMM6500, HP 34420A, Siglent SDM3065X)."
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+pandora-transport.workspace = true
+pandora-instruments-common.workspace = true
+
+[dev-dependencies]
+parking_lot.workspace = true

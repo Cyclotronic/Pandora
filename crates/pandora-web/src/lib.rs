@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::net::UdpSocket;
 
 pub mod limits;
+#[cfg(feature = "smu")]
 pub mod ppa_web;
 pub mod updater;
 pub mod web_server;

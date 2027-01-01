@@ -2352,7 +2352,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-analysis"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "chrono",
  "pandora-cal-specs",
@@ -2366,7 +2366,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-cal-specs"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "pandora-instruments",
  "serde",
@@ -2374,7 +2374,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-core"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -2393,14 +2393,14 @@ dependencies = [
 
 [[package]]
 name = "pandora-datavisualization"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "pandora-environmentals"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "chrono",
  "pandora-transport",
@@ -2411,7 +2411,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-gui"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "chrono",
  "eframe",
@@ -2426,6 +2426,7 @@ dependencies = [
  "pandora-reporting",
  "pandora-transport",
  "pandora-tui",
+ "pandora-ui-common",
  "pandora-web",
  "serde",
  "serde_json",
@@ -2435,10 +2436,77 @@ dependencies = [
 
 [[package]]
 name = "pandora-instruments"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "chrono",
  "pandora-environmentals",
+ "pandora-instruments-bridges",
+ "pandora-instruments-calibrators",
+ "pandora-instruments-common",
+ "pandora-instruments-dmms",
+ "pandora-instruments-smu",
+ "pandora-transport",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pandora-instruments-bridges"
+version = "0.8.36"
+dependencies = [
+ "chrono",
+ "pandora-transport",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pandora-instruments-calibrators"
+version = "0.8.36"
+dependencies = [
+ "chrono",
+ "pandora-instruments-common",
+ "pandora-transport",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pandora-instruments-common"
+version = "0.8.36"
+dependencies = [
+ "chrono",
+ "pandora-environmentals",
+ "pandora-transport",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pandora-instruments-dmms"
+version = "0.8.36"
+dependencies = [
+ "chrono",
+ "pandora-instruments-common",
+ "pandora-transport",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pandora-instruments-smu"
+version = "0.8.36"
+dependencies = [
+ "chrono",
  "pandora-transport",
  "parking_lot",
  "serde",
@@ -2448,7 +2516,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-records"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "chrono",
  "hex",
@@ -2462,7 +2530,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-reporting"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "chrono",
  "lopdf",
@@ -2481,7 +2549,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-transport"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -2495,7 +2563,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-tui"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "chrono",
  "crossterm",
@@ -2506,8 +2574,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pandora-ui-common"
+version = "0.8.36"
+dependencies = [
+ "chrono",
+ "eframe",
+ "egui",
+ "egui_extras",
+ "egui_plot",
+ "pandora-core",
+ "pandora-datavisualization",
+ "pandora-instruments",
+ "pandora-transport",
+ "pandora-web",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pandora-web"
-version = "0.8.35"
+version = "0.8.36"
 dependencies = [
  "chrono",
  "pandora-analysis",

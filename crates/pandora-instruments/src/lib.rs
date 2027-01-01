@@ -1,34 +1,28 @@
 //! Typed instrument models, state snapshots, and documented protocol invariants
-//! for Fluke 5700A / 5720A / 5730A (+ 5725A) and HP / Agilent / Keysight 3458A.
+//! re-exported across Pandora's modular instrument family crates:
+//! - `pandora-instruments-common`
+//! - `pandora-instruments-calibrators`
+//! - `pandora-instruments-dmms`
+//! - `pandora-instruments-bridges`
+//! - `pandora-instruments-smu` (behind the `smu` feature, enabled by default)
 
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+pub use pandora_instruments_bridges::mil6010b;
+pub use pandora_instruments_calibrators::{datron4708, fluke5440b, fluke5450a, fluke5700};
+pub use pandora_instruments_common::{
+    fluke_idn_has_5725a, human_calibrator_range_label, thp_sensor, units, CalFunction,
+    CalibratorLiveState, CalibratorModel, HardwareStateCertainty, Hp3458ADisplayState,
+    InstrumentReferenceDocs, Meter3458ALiveState, MeterOcompMode, TransportError,
+};
+pub use pandora_instruments_dmms::{
+    datron1271, datron1281, datron4950, dmm6500, fluke5790a, fluke8508a, hp34420a, hp3458a,
+    keithley182, keithley2001, keithley2002, keithley2182, siglent_sdm3065x,
+};
+#[cfg(feature = "smu")]
+pub use pandora_instruments_smu::{smu, thermal};
 
-pub mod datron1271;
-pub mod datron1281;
-pub mod datron4708;
-pub mod datron4950;
-pub mod dmm6500;
-pub mod fluke5440b;
-pub mod fluke5450a;
-pub mod fluke5700;
-pub mod fluke5790a;
-pub mod fluke8508a;
-pub mod hp34420a;
-pub mod hp3458a;
 pub mod ial;
-pub mod keithley182;
-pub mod keithley2001;
-pub mod keithley2002;
-pub mod keithley2182;
-pub mod mil6010b;
 pub mod probe;
 pub mod scanner;
-pub mod siglent_sdm3065x;
-pub mod smu;
-pub mod thermal;
-pub mod thp_sensor;
-pub mod units;
 
 pub use datron1271::{
     covering_1271_range, datron1271_uncertainty_for_value, format_1271_range_label,
@@ -171,7 +165,6 @@ pub use mil6010b::{
     Mil6010bStatus, MIL6010B_DEFAULT_GPIB_PAD, MIL6010B_MAX_IX_MA, MIL6010B_MAX_RATIO,
     MIL6010B_MIN_IX_MA,
 };
-pub use pandora_transport::TransportError;
 pub use probe::{
     build_display_label_commands, build_display_restore_commands, restore_display_normal,
     restore_endpoint_display, sanitize_display_label, validate_instrument_endpoint,
@@ -189,24 +182,13 @@ pub use siglent_sdm3065x::{
     SDM3065X_DCI_RANGES_A, SDM3065X_DCV_RANGES_V, SDM3065X_MAX_NPLC, SDM3065X_MIN_NPLC,
     SDM3065X_OHM2W_RANGES, SDM3065X_OHM4W_RANGES, SDM3065X_VALID_NPLC,
 };
+#[cfg(feature = "smu")]
 pub use thermal::{
     Arroyo5300Config, Arroyo5300Driver, Arroyo5300SensorType, Fluke1529Driver, Fluke1529Reading,
     Keithley2510Config, Keithley2510Driver, Keithley2510Transducer, SimThermalChamber,
     SimThermalSnapshot, TecControllerKind, TecLiveReading, TecPidParams, TecSafetyLimits,
     ThermalDriverError, ThermalReferenceSensor,
 };
-pub use units::{fluke_idn_has_5725a, human_calibrator_range_label};
-
-/// Offline reference text for one instrument family (operation, communication, service),
-/// embedded in the binary at build time so help browsing needs no network and no instrument.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InstrumentReferenceDocs {
-    /// Display name of the instrument family.
-    pub family: &'static str,
-    pub operation_md: &'static str,
-    pub communication_md: &'static str,
-    pub service_md: &'static str,
-}
 
 /// Embedded reference text for the meter and calibrator families, in a fixed order:
 /// HP 3458A, Fluke 5700A series, Fluke 5450A, Datron 4708 / 4808, Fluke 5790A, Keithley 2002,
@@ -247,239 +229,6 @@ pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 16] {
         &KEITHLEY2182,
         &SIGLENT_SDM3065X,
     ]
-}
-
-/// Hardware state truthfulness indicator: never show cached values when hardware state is unverified.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum HardwareStateCertainty {
-    #[default]
-    Verified,
-    LocalControlUnknown,
-    Unknown {
-        reason: String,
-    },
-}
-
-/// HP 3458A offset-compensated ohms (`OCOMP`) policy (`OFF` or `ON`).
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum MeterOcompMode {
-    /// Disables `OCOMP` (`OCOMP OFF; DELAY -1`).
-    Off,
-    /// Enables `OCOMP ON` + configured `DELAY` on 3458A OCOMP-capable resistance ranges.
-    #[default]
-    #[serde(alias = "on_up_to_100k", alias = "on_up_to_10k")]
-    On,
-}
-
-impl MeterOcompMode {
-    pub const ALL: [Self; 2] = [Self::Off, Self::On];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Off => "OFF",
-            Self::On => "ON",
-        }
-    }
-}
-
-/// Supported Fluke multifunction calibrator models in the 5700 family.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum CalibratorModel {
-    Fluke5700Aep,
-    Fluke5700A,
-    Fluke5720A,
-    Fluke5730A,
-    Fluke5440B,
-    Fluke5450A,
-    Datron4808,
-    Datron4708,
-    Datron4200A,
-}
-
-/// Primary electrical function active on the calibrator or reference DMM.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum CalFunction {
-    DcVolts,
-    AcVolts,
-    DcCurrent,
-    AcCurrent,
-    Resistance2W,
-    Resistance4W,
-    WidebandAc,
-}
-
-/// Real-time telemetry snapshot of the Fluke 5700/5720/5730A for the Virtual Front Panel.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CalibratorLiveState {
-    #[serde(default)]
-    pub state_certainty: HardwareStateCertainty,
-    #[serde(default)]
-    pub live_uncert_ppm: Option<f64>,
-    #[serde(default)]
-    pub cur_post: String,
-    pub updated_at: DateTime<Utc>,
-    pub model: CalibratorModel,
-    pub serial: String,
-    pub firmware: String,
-    pub operate: bool,
-    pub high_voltage_active: bool,
-    pub function: Option<CalFunction>,
-    pub output_value: f64,
-    pub output_unit: String,
-    pub frequency_hz: f64,
-    pub active_range: String,
-    pub range_locked: bool,
-    pub ext_sense: bool,
-    pub ext_guard: bool,
-    pub boost_5725a: bool,
-    pub cal_switch_enabled: Option<bool>,
-    pub cal_temp_c: Option<f64>,
-    pub last_fault: Option<(u16, String)>,
-}
-
-impl CalibratorLiveState {
-    /// Returns `true` when a Fluke 5725A amplifier is attached (`boost_5725a == true`) **and**
-    /// is actively routed for the current range/output (1 kV ACV range or 11 A DCI/ACI current
-    /// ranges / `5725A` current post). Returns `false` when the 5725A is merely present in
-    /// standby/ready mode on standard mainframe ranges.
-    pub fn is_5725a_actively_used(&self) -> bool {
-        if !self.boost_5725a {
-            return false;
-        }
-        let rng = self.active_range.to_ascii_uppercase();
-        if rng.contains("5725") || rng.contains("11A") {
-            return true;
-        }
-        let post_5725 = self.cur_post.to_ascii_uppercase().contains("5725");
-        match self.function {
-            Some(CalFunction::AcVolts) => {
-                self.output_value.abs() > 220.0 || rng.contains("1100") || rng.contains("1000")
-            }
-            Some(CalFunction::DcCurrent | CalFunction::AcCurrent) => {
-                post_5725 || self.output_value.abs() > 2.2
-            }
-            _ => false,
-        }
-    }
-}
-
-/// HP/Agilent/Keysight 3458A front-panel VFD display control state (`DISP?`: `0`=OFF, `1`=ON, `2`=MSG, `3`=CLR).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Hp3458ADisplayState {
-    Off,
-    On,
-    Msg,
-    Clr,
-}
-
-impl Hp3458ADisplayState {
-    pub fn from_disp_code(code: i32) -> Option<Self> {
-        match code {
-            0 => Some(Self::Off),
-            1 => Some(Self::On),
-            2 => Some(Self::Msg),
-            3 => Some(Self::Clr),
-            _ => None,
-        }
-    }
-
-    pub fn short_label(self) -> &'static str {
-        match self {
-            Self::Off => "VFD OFF",
-            Self::On => "VFD ON",
-            Self::Msg => "VFD MSG",
-            Self::Clr => "VFD CLR",
-        }
-    }
-}
-
-/// Real-time telemetry snapshot of the HP 3458A Reference DMM for the Virtual Front Panel.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Meter3458ALiveState {
-    #[serde(default)]
-    pub state_certainty: HardwareStateCertainty,
-    #[serde(default)]
-    pub display_state: Option<Hp3458ADisplayState>,
-    #[serde(default)]
-    pub acv_mode: String,
-    #[serde(default)]
-    pub lfilter_on: bool,
-    #[serde(default)]
-    pub acband_hz: Option<(f64, f64)>,
-    #[serde(default)]
-    pub ocomp_on: bool,
-    #[serde(default)]
-    pub delay_secs: Option<f64>,
-    pub updated_at: DateTime<Utc>,
-    pub id_string: String,
-    pub active_function: String,
-    pub meter_range: f64,
-    pub nplc: f64,
-    /// Active HP 3458A aperture time in seconds (`APER`, `5e-7 ..= 1.0` s) when measuring ACV/ACI.
-    #[serde(default)]
-    pub aperture_secs: Option<f64>,
-    pub target_reads: usize,
-    pub current_read_index: usize,
-    pub latest_reading: Option<f64>,
-    pub rolling_mean: Option<f64>,
-    pub rolling_stdev: Option<f64>,
-    pub spread_ppm: Option<f64>,
-    #[serde(default)]
-    pub rolling_median: Option<f64>,
-    #[serde(default)]
-    pub rolling_min: Option<f64>,
-    #[serde(default)]
-    pub rolling_max: Option<f64>,
-    #[serde(default)]
-    pub measured_sample_ms: Option<f64>,
-    pub internal_temp_c: Option<f64>,
-    pub last_acal_temp_c: Option<f64>,
-}
-
-impl Meter3458ALiveState {
-    /// Constructs an unverified `Meter3458ALiveState` carrying an explicit `Unknown` reason.
-    pub fn unknown(reason: impl Into<String>) -> Self {
-        Self {
-            state_certainty: HardwareStateCertainty::Unknown {
-                reason: reason.into(),
-            },
-            display_state: None,
-            acv_mode: "SETACV SYNC".to_string(),
-            lfilter_on: false,
-            acband_hz: None,
-            ocomp_on: false,
-            delay_secs: None,
-            updated_at: Utc::now(),
-            id_string: String::new(),
-            active_function: "DCV".to_string(),
-            meter_range: 10.0,
-            nplc: 10.0,
-            aperture_secs: None,
-            target_reads: 0,
-            current_read_index: 0,
-            latest_reading: None,
-            rolling_mean: None,
-            rolling_stdev: None,
-            spread_ppm: None,
-            rolling_median: None,
-            rolling_min: None,
-            rolling_max: None,
-            measured_sample_ms: None,
-            internal_temp_c: None,
-            last_acal_temp_c: None,
-        }
-    }
-
-    /// Returns `true` when the 3458A internal temperature has drifted >= 1.0 C since last `ACAL`.
-    pub fn acal_recommended(&self) -> bool {
-        match (self.internal_temp_c, self.last_acal_temp_c) {
-            (Some(now), Some(acal)) => (now - acal).abs() >= 1.0,
-            _ => true,
-        }
-    }
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ pub mod manual_specs;
 pub use pandora_cal_specs::{datron_specs, fluke57xx_specs};
 pub mod mcp;
 pub mod netlist;
+#[cfg(feature = "smu")]
 pub mod ppa_datalogger;
 pub mod pps;
 pub mod pps_v2;
@@ -24,10 +25,12 @@ pub mod record_journal;
 pub mod report;
 pub mod resolved_plan;
 pub mod settling;
+#[cfg(feature = "smu")]
 pub mod thermal_sweep;
 pub mod time_axis;
 pub mod uncertainty_budget;
 pub mod vault;
+#[cfg(feature = "smu")]
 pub mod vi_tracer;
 
 pub use bench_coordinator::*;

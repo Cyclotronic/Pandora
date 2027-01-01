@@ -1,0 +1,19 @@
+[package]
+name = "pandora-instruments-smu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Typed protocol drivers for Source Measure Units (SMUs), electrometers, and thermal chamber / TEC controllers."
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+pandora-transport.workspace = true
+
+[dev-dependencies]
+parking_lot.workspace = true

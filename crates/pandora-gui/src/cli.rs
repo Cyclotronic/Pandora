@@ -4,10 +4,16 @@
 //! - `Pandora-3458A`
 //! - `Pandora-PPA`
 
+#[cfg(feature = "app-ppa")]
 use pandora_core::vi_tracer::{ViTestTopology, ViTracerConfig};
+#[cfg(feature = "app-ppa")]
 use pandora_instruments::smu::SmuFamily;
-use pandora_transport::{default_lxi_raw_port, resolve_app_path, EndpointConfig, LxiTerminator};
-use std::path::{Path, PathBuf};
+#[cfg(feature = "app-ppa")]
+use pandora_transport::resolve_app_path;
+use pandora_transport::{default_lxi_raw_port, EndpointConfig, LxiTerminator};
+#[cfg(feature = "app-ppa")]
+use std::path::Path;
+use std::path::PathBuf;
 
 /// Execution mode selected via CLI flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,6 +412,7 @@ pub enum PpaCliAction {
 }
 
 /// Typed CLI arguments for `Pandora-PPA`.
+#[cfg(feature = "app-ppa")]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PpaCliArgs {
     pub common: CommonCliArgs,
@@ -426,6 +433,7 @@ pub struct PpaCliArgs {
     pub export_xlsx: Option<PathBuf>,
 }
 
+#[cfg(feature = "app-ppa")]
 fn is_ppa_subcommand_token(token: &str) -> bool {
     matches!(
         token,
@@ -433,6 +441,7 @@ fn is_ppa_subcommand_token(token: &str) -> bool {
     )
 }
 
+#[cfg(feature = "app-ppa")]
 impl PpaCliArgs {
     pub fn parse_from<I, S>(args: I) -> Result<Self, String>
     where
@@ -767,6 +776,7 @@ impl PpaCliArgs {
     }
 }
 
+#[cfg(feature = "app-ppa")]
 pub fn parse_smu_family(raw: &str) -> Result<SmuFamily, String> {
     let k = raw.trim().to_ascii_lowercase().replace(['-', '_', ' '], "");
     match k.as_str() {
@@ -789,6 +799,7 @@ pub fn parse_smu_family(raw: &str) -> Result<SmuFamily, String> {
     }
 }
 
+#[cfg(feature = "app-ppa")]
 pub fn parse_topology(raw: &str) -> Result<ViTestTopology, String> {
     let k = raw.trim().to_ascii_lowercase().replace(['-', '_', ' '], "");
     match k.as_str() {
@@ -1532,6 +1543,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "app-ppa")]
     #[test]
     fn ppa_cli_preserves_subcommands_overrides_and_optional_web_edge_cases() {
         let a = PpaCliArgs::parse_from(["--web", "status", "--json"]).unwrap();
@@ -1662,28 +1674,32 @@ mod tests {
         assert!(hd_on);
         assert_eq!(hd_bind, "0.0.0.0:6380");
 
-        let ppa_tui = PpaCliArgs::parse_from(["--tui"]).unwrap();
-        let (tui_on, tui_bind) = resolve_web_launch_policy(
-            ppa_tui.launch_mode(),
-            &ppa_tui.common,
-            None,
-            &crate::characterization::ppa_web::default_ppa_web_bind(),
-        )
-        .unwrap();
-        assert!(tui_on);
-        assert_eq!(tui_bind, "0.0.0.0:6381");
+        #[cfg(feature = "app-ppa")]
+        {
+            let ppa_tui = PpaCliArgs::parse_from(["--tui"]).unwrap();
+            let (tui_on, tui_bind) = resolve_web_launch_policy(
+                ppa_tui.launch_mode(),
+                &ppa_tui.common,
+                None,
+                &crate::characterization::ppa_web::default_ppa_web_bind(),
+            )
+            .unwrap();
+            assert!(tui_on);
+            assert_eq!(tui_bind, "0.0.0.0:6381");
 
-        let ppa_headless = PpaCliArgs::parse_from(["--headless"]).unwrap();
-        let (ppa_hd_on, ppa_hd_bind) = resolve_web_launch_policy(
-            ppa_headless.launch_mode(),
-            &ppa_headless.common,
-            None,
-            &crate::characterization::ppa_web::default_ppa_web_bind(),
-        )
-        .unwrap();
-        assert!(ppa_hd_on);
-        assert_eq!(ppa_hd_bind, "0.0.0.0:6381");
+            let ppa_headless = PpaCliArgs::parse_from(["--headless"]).unwrap();
+            let (ppa_hd_on, ppa_hd_bind) = resolve_web_launch_policy(
+                ppa_headless.launch_mode(),
+                &ppa_headless.common,
+                None,
+                &crate::characterization::ppa_web::default_ppa_web_bind(),
+            )
+            .unwrap();
+            assert!(ppa_hd_on);
+            assert_eq!(ppa_hd_bind, "0.0.0.0:6381");
+        }
 
+        #[cfg(feature = "app-gateway")]
         assert_eq!(
             crate::gateway::gateway_headless::DEFAULT_GATEWAY_WEB_BIND,
             "0.0.0.0:6382"
@@ -1704,11 +1720,14 @@ mod tests {
         assert!(MetrologyCliArgs::parse_from(["--capture-zoom", "notanumber"]).is_err());
         assert!(MetrologyCliArgs::parse_from(["--sim=true"]).is_err());
 
-        assert!(PpaCliArgs::parse_from(["--unknown-ppa-flag"]).is_err());
-        assert!(PpaCliArgs::parse_from(["--query"]).is_err());
-        assert!(PpaCliArgs::parse_from(["--start", "abc"]).is_err());
-        assert!(PpaCliArgs::parse_from(["--points", "abc"]).is_err());
-        assert!(PpaCliArgs::parse_from(["--web="]).is_err());
+        #[cfg(feature = "app-ppa")]
+        {
+            assert!(PpaCliArgs::parse_from(["--unknown-ppa-flag"]).is_err());
+            assert!(PpaCliArgs::parse_from(["--query"]).is_err());
+            assert!(PpaCliArgs::parse_from(["--start", "abc"]).is_err());
+            assert!(PpaCliArgs::parse_from(["--points", "abc"]).is_err());
+            assert!(PpaCliArgs::parse_from(["--web="]).is_err());
+        }
     }
 
     #[test]
@@ -1816,37 +1835,42 @@ mod tests {
             (true, "127.0.0.1:7000".to_string())
         );
 
-        let p_tui_custom = PpaCliArgs::parse_from(["--tui", "--web", "127.0.0.1:7000"]).unwrap();
-        assert!(p_tui_custom.tui);
-        assert!(p_tui_custom.common.tui);
-        assert_eq!(p_tui_custom.launch_mode(), LaunchMode::Tui);
-        assert_eq!(
-            resolve_web_launch_policy(
-                p_tui_custom.launch_mode(),
-                &p_tui_custom.common,
-                None,
-                "127.0.0.1:6381"
-            )
-            .unwrap(),
-            (true, "127.0.0.1:7000".to_string())
-        );
+        #[cfg(feature = "app-ppa")]
+        {
+            let p_tui_custom =
+                PpaCliArgs::parse_from(["--tui", "--web", "127.0.0.1:7000"]).unwrap();
+            assert!(p_tui_custom.tui);
+            assert!(p_tui_custom.common.tui);
+            assert_eq!(p_tui_custom.launch_mode(), LaunchMode::Tui);
+            assert_eq!(
+                resolve_web_launch_policy(
+                    p_tui_custom.launch_mode(),
+                    &p_tui_custom.common,
+                    None,
+                    "127.0.0.1:6381"
+                )
+                .unwrap(),
+                (true, "127.0.0.1:7000".to_string())
+            );
 
-        let p_sub_tui = PpaCliArgs::parse_from(["tui", "--no-web"]).unwrap();
-        assert!(p_sub_tui.tui);
-        assert!(p_sub_tui.common.tui);
-        assert_eq!(p_sub_tui.launch_mode(), LaunchMode::Tui);
-        assert_eq!(
-            resolve_web_launch_policy(
-                p_sub_tui.launch_mode(),
-                &p_sub_tui.common,
-                None,
-                "127.0.0.1:6381"
-            )
-            .unwrap(),
-            (false, "127.0.0.1:6381".to_string())
-        );
+            let p_sub_tui = PpaCliArgs::parse_from(["tui", "--no-web"]).unwrap();
+            assert!(p_sub_tui.tui);
+            assert!(p_sub_tui.common.tui);
+            assert_eq!(p_sub_tui.launch_mode(), LaunchMode::Tui);
+            assert_eq!(
+                resolve_web_launch_policy(
+                    p_sub_tui.launch_mode(),
+                    &p_sub_tui.common,
+                    None,
+                    "127.0.0.1:6381"
+                )
+                .unwrap(),
+                (false, "127.0.0.1:6381".to_string())
+            );
+        }
 
         assert!(MetrologyCliArgs::parse_from(["--tui=true"]).is_err());
+        #[cfg(feature = "app-ppa")]
         assert!(PpaCliArgs::parse_from(["--tui=true"]).is_err());
     }
 

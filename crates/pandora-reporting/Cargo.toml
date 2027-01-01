@@ -8,6 +8,10 @@ authors.workspace = true
 repository.workspace = true
 description = "Vector PDF certificate/report generation (printpdf) and Excel/OOXML exporters for the Pandora metrology suite."
 
+[features]
+default = ["smu"]
+smu = ["pandora-instruments/smu", "pandora-core/smu"]
+
 [dependencies]
 thiserror.workspace = true
 serde.workspace = true

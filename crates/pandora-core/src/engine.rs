@@ -29584,25 +29584,28 @@ mod tests {
         assert!(cal72_cfg.validate_unique_endpoints().is_ok());
 
         // 3. ViTracerConfig::validate flags duplicate SMU + Delta Detector endpoint
-        let mut ppa_cfg = crate::vi_tracer::ViTracerConfig {
-            endpoint: EndpointConfig::PrologixEthernet {
+        #[cfg(feature = "smu")]
+        {
+            let mut ppa_cfg = crate::vi_tracer::ViTracerConfig {
+                endpoint: EndpointConfig::PrologixEthernet {
+                    host: "192.0.2.30".to_string(),
+                    port: 1234,
+                    pad: 14,
+                    sad: None,
+                },
+                ..Default::default()
+            };
+            ppa_cfg.delta_mode.enabled = true;
+            ppa_cfg.delta_mode.detector_endpoint = EndpointConfig::PrologixEthernet {
                 host: "192.0.2.30".to_string(),
                 port: 1234,
                 pad: 14,
                 sad: None,
-            },
-            ..Default::default()
-        };
-        ppa_cfg.delta_mode.enabled = true;
-        ppa_cfg.delta_mode.detector_endpoint = EndpointConfig::PrologixEthernet {
-            host: "192.0.2.30".to_string(),
-            port: 1234,
-            pad: 14,
-            sad: None,
-        };
-        assert!(ppa_cfg.validate().iter().any(|i| i.is_error
-            && i.message
-                .contains("Duplicate instrument connection endpoint")));
+            };
+            assert!(ppa_cfg.validate().iter().any(|i| i.is_error
+                && i.message
+                    .contains("Duplicate instrument connection endpoint")));
+        }
 
         // 4. Engine refuses StartCampaign with duplicate physical endpoints
         let ch = spawn_engine();

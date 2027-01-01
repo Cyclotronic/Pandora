@@ -2,6 +2,11 @@
 members = [
     "crates/pandora-transport",
     "crates/pandora-environmentals",
+    "crates/pandora-instruments-common",
+    "crates/pandora-instruments-calibrators",
+    "crates/pandora-instruments-dmms",
+    "crates/pandora-instruments-bridges",
+    "crates/pandora-instruments-smu",
     "crates/pandora-instruments",
     "crates/pandora-cal-specs",
     "crates/pandora-records",
@@ -11,12 +16,13 @@ members = [
     "crates/pandora-web",
     "crates/pandora-datavisualization",
     "crates/pandora-tui",
+    "crates/pandora-ui-common",
     "crates/pandora-gui",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.8.35"
+version = "0.8.36"
 edition = "2021"
 license = "MIT"
 rust-version = "1.80"
@@ -46,15 +52,21 @@ crossterm = "0.28"
 
 pandora-transport = { path = "crates/pandora-transport" }
 pandora-environmentals = { path = "crates/pandora-environmentals" }
-pandora-instruments = { path = "crates/pandora-instruments" }
+pandora-instruments-common = { path = "crates/pandora-instruments-common" }
+pandora-instruments-calibrators = { path = "crates/pandora-instruments-calibrators" }
+pandora-instruments-dmms = { path = "crates/pandora-instruments-dmms" }
+pandora-instruments-bridges = { path = "crates/pandora-instruments-bridges" }
+pandora-instruments-smu = { path = "crates/pandora-instruments-smu" }
+pandora-instruments = { path = "crates/pandora-instruments", default-features = false }
 pandora-cal-specs = { path = "crates/pandora-cal-specs" }
 pandora-records = { path = "crates/pandora-records" }
-pandora-core = { path = "crates/pandora-core" }
+pandora-core = { path = "crates/pandora-core", default-features = false }
 pandora-analysis = { path = "crates/pandora-analysis" }
-pandora-reporting = { path = "crates/pandora-reporting" }
-pandora-web = { path = "crates/pandora-web" }
+pandora-reporting = { path = "crates/pandora-reporting", default-features = false }
+pandora-web = { path = "crates/pandora-web", default-features = false }
 pandora-datavisualization = { path = "crates/pandora-datavisualization" }
 pandora-tui = { path = "crates/pandora-tui" }
+pandora-ui-common = { path = "crates/pandora-ui-common" }
 
 [profile.release]
 lto = "thin"

@@ -1,0 +1,23 @@
+[package]
+name = "pandora-ui-common"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Shared egui theme, widgets, high-density data grid, scientific plot helpers, SI/ppm formatting, file dialogs, and branding for Pandora desktop applications."
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_plot.workspace = true
+egui_extras.workspace = true
+pandora-transport.workspace = true
+pandora-instruments.workspace = true
+pandora-core.workspace = true
+pandora-web.workspace = true
+pandora-datavisualization.workspace = true

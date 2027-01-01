@@ -1,0 +1,19 @@
+[package]
+name = "pandora-instruments-bridges"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Typed protocol drivers for precision resistance bridges (MIL 6010B DCC bridge)."
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+pandora-transport.workspace = true
+
+[dev-dependencies]
+parking_lot.workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "pandora-instruments-common"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Shared instrument state models, units formatting, and reference documentation types for Pandora instrument drivers."
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+pandora-transport.workspace = true
+pandora-environmentals.workspace = true

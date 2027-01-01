@@ -4,20 +4,18 @@
 //! - `Pandora-3458A`: Pandora - 3458A Stability Lab
 
 pub mod app;
-pub mod branding;
+#[cfg(feature = "app-ppa")]
 pub mod characterization;
 pub mod cli;
-pub mod file_dialog;
-pub mod formatting;
+#[cfg(feature = "app-gateway")]
 pub mod gateway;
-pub mod grid;
+pub use pandora_ui_common::{
+    branding, file_dialog, formatting, grid, linked_plot, screenshot, theme,
+};
 pub use pandora_web::{limits, AppFlavor};
-pub mod linked_plot;
 pub mod panels;
 pub mod presets;
-pub mod screenshot;
 pub mod service_manager;
-pub mod theme;
 pub mod tui_runner;
 pub mod updater;
 pub mod web_server;
@@ -1565,5 +1563,105 @@ mod upgrade_flag_tests {
             super::check_linux_display_env("Pandora-3458A", None, Some("wayland-0"), None).is_ok()
         );
         assert!(super::check_linux_display_env("Pandora-3458A", None, None, Some("3")).is_ok());
+    }
+
+    #[test]
+    fn deep_analyzer_ref_allan_resid_switching_and_allan_stability() {
+        use crate::app::Cal5700App;
+        use crate::AppFlavor;
+        use eframe::egui;
+        use pandora_core::EngineChannels;
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        let ctx = egui::Context::default();
+        let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
+        let mut app = Cal5700App::new_for_flavor(AppFlavor::Study3458a, channels, true);
+        app.seed_demo_data();
+        app.cal72_active = false;
+        app.open_deep_analyzer(0);
+        app.cal72_analyzer_subtab = 0;
+        app.graph_time_axis_mode = pandora_core::GraphTimeAxisMode::Timestamp;
+
+        app.cal72_bottom_right_chart = 0;
+        for _ in 0..2 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| app.update_ui(ctx),
+            );
+        }
+        let nonce =
+            app.cal72_plot_bounds_nonce ^ ((app.graph_time_axis_mode.is_elapsed() as u64) << 40);
+        let x_link = egui::Id::new(("xdevs_2x2_time_x", 0usize, nonce));
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new(("plot_user_zoom_x", x_link, nonce)), true);
+            d.insert_temp(
+                egui::Id::new(("plot_user_zoom_y", "xdevs_2x2_tl_stability", nonce)),
+                true,
+            );
+        });
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| app.update_ui(ctx),
+        );
+        let initial_linked_x = ctx
+            .data(|d| {
+                d.get_temp::<(f64, f64)>(egui::Id::new(("plot_linked_x_bounds", x_link, nonce)))
+            })
+            .expect("linked X bounds must be recorded for timestamp plot");
+        assert!(
+            initial_linked_x.0 > 1e9 && initial_linked_x.1 > initial_linked_x.0,
+            "initial linked X bounds must be valid Unix timestamps, got {initial_linked_x:?}"
+        );
+
+        for &chart in &[1usize, 2, 0, 1, 2] {
+            app.cal72_bottom_right_chart = chart;
+            for f in 0..3 {
+                let events = if chart == 1 && f == 0 {
+                    vec![
+                        egui::Event::PointerMoved(egui::pos2(1100.0, 700.0)),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, -400.0),
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]
+                } else {
+                    vec![]
+                };
+                let t0 = std::time::Instant::now();
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| app.update_ui(ctx),
+                );
+                assert!(
+                    t0.elapsed() < std::time::Duration::from_secs(5),
+                    "frame took too long on chart={chart} frame={f}"
+                );
+                let cur_linked = ctx
+                    .data(|d| {
+                        d.get_temp::<(f64, f64)>(egui::Id::new((
+                            "plot_linked_x_bounds",
+                            x_link,
+                            nonce,
+                        )))
+                    })
+                    .expect("linked X bounds must persist across chart switches");
+                assert!(
+                    (cur_linked.0 - initial_linked_x.0).abs() < 1.0
+                        && (cur_linked.1 - initial_linked_x.1).abs() < 1.0,
+                    "linked X bounds must stay stable across Ref/Allan/Resid switches (chart={chart} frame={f}): expected {initial_linked_x:?}, got {cur_linked:?}"
+                );
+            }
+        }
     }
 }

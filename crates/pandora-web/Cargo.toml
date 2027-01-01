@@ -8,6 +8,10 @@ authors.workspace = true
 repository.workspace = true
 description = "Embedded HTTP/1.1 + JSON web console servers, embedded web UI assets, shared numeric limits, and GitHub release checker for the Pandora metrology suite."
 
+[features]
+default = ["smu"]
+smu = ["pandora-instruments/smu", "pandora-core/smu"]
+
 [dependencies]
 chrono.workspace = true
 serde.workspace = true

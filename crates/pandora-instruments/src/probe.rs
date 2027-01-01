@@ -9,6 +9,7 @@
 //!   instrument syntax. Undocumented commands are never guessed.
 
 use crate::datron4708::DatronModel;
+#[cfg(feature = "smu")]
 use crate::smu::SmuFamily;
 use pandora_transport::{EndpointConfig, GpibSession, TransportError, TransportHub, WriteGateMode};
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,7 @@ pub enum InstrumentProbeKind {
     Datron4950,
     Fluke8508a,
     SiglentSdm3065x,
+    #[cfg(feature = "smu")]
     Smu(SmuFamily),
 }
 
@@ -56,6 +58,7 @@ impl InstrumentProbeKind {
             Self::Datron4950 => "Datron / Wavetek 4950",
             Self::Fluke8508a => "Fluke 8508A",
             Self::SiglentSdm3065x => "Siglent SDM3065X",
+            #[cfg(feature = "smu")]
             Self::Smu(f) => f.short_label(),
         }
     }
@@ -175,6 +178,7 @@ impl InstrumentProbeKind {
                 supports_display_text: false,
                 max_display_chars: 0,
             },
+            #[cfg(feature = "smu")]
             Self::Smu(SmuFamily::Keithley2400) | Self::Smu(SmuFamily::Keithley2450Series) => {
                 InstrumentProbeCapabilities {
                     id_query: "*IDN?",
@@ -184,6 +188,7 @@ impl InstrumentProbeKind {
                     max_display_chars: 20,
                 }
             }
+            #[cfg(feature = "smu")]
             Self::Smu(SmuFamily::Keithley6430 | SmuFamily::KeithleyElectrometer) => {
                 InstrumentProbeCapabilities {
                     id_query: "*IDN?",
@@ -193,6 +198,7 @@ impl InstrumentProbeKind {
                     max_display_chars: 20,
                 }
             }
+            #[cfg(feature = "smu")]
             Self::Smu(SmuFamily::Keithley2600Series | SmuFamily::KeysightU2722A) => {
                 InstrumentProbeCapabilities {
                     id_query: "*IDN?",
@@ -202,6 +208,7 @@ impl InstrumentProbeKind {
                     max_display_chars: 0,
                 }
             }
+            #[cfg(feature = "smu")]
             Self::Smu(SmuFamily::Hp4142B) => InstrumentProbeCapabilities {
                 id_query: "*IDN?",
                 supports_serial: false,
@@ -209,6 +216,7 @@ impl InstrumentProbeKind {
                 supports_display_text: false,
                 max_display_chars: 0,
             },
+            #[cfg(feature = "smu")]
             Self::Smu(SmuFamily::Keithley236 | SmuFamily::Keithley237 | SmuFamily::Keithley238) => {
                 InstrumentProbeCapabilities {
                     id_query: "U0X",
@@ -218,6 +226,7 @@ impl InstrumentProbeKind {
                     max_display_chars: 0,
                 }
             }
+            #[cfg(feature = "smu")]
             Self::Smu(SmuFamily::ExternalDmm) => InstrumentProbeCapabilities {
                 id_query: "*IDN?",
                 supports_serial: true,
@@ -325,27 +334,7 @@ impl InstrumentValidationResult {
     }
 }
 
-/// Sanitizes an operator-configured display label for front-panel display commands:
-/// strips control characters, quotes, and semicolons, trims whitespace, and truncates to
-/// `max_chars` ASCII characters. Returns `None` if empty or `max_chars == 0`.
-pub fn sanitize_display_label(label: &str, max_chars: usize) -> Option<String> {
-    if max_chars == 0 {
-        return None;
-    }
-    let cleaned: String = label
-        .chars()
-        .filter(|c| c.is_ascii() && !c.is_ascii_control() && *c != '\'' && *c != '"' && *c != ';')
-        .collect::<String>()
-        .trim()
-        .chars()
-        .take(max_chars)
-        .collect();
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned)
-    }
-}
+pub use pandora_instruments_common::sanitize_display_label;
 
 /// Builds the exact documented command(s) to write a sanitized label to the instrument's
 /// front-panel display, or `None` if the driver does not support display text.
@@ -361,9 +350,12 @@ pub fn build_display_label_commands(
     let cmds = match kind {
         InstrumentProbeKind::Hp3458A => vec![format!("DISP MSG,'{clean}'")],
         InstrumentProbeKind::Keithley182 => vec![format!("A1,'{clean}'X")],
-        InstrumentProbeKind::Keithley2002
-        | InstrumentProbeKind::Keithley2182
-        | InstrumentProbeKind::Smu(
+        InstrumentProbeKind::Keithley2002 | InstrumentProbeKind::Keithley2182 => vec![
+            format!(":DISP:WIND1:TEXT:DATA '{clean}'"),
+            ":DISP:WIND1:TEXT:STAT ON".to_string(),
+        ],
+        #[cfg(feature = "smu")]
+        InstrumentProbeKind::Smu(
             SmuFamily::Keithley2400 | SmuFamily::Keithley6430 | SmuFamily::KeithleyElectrometer,
         ) => vec![
             format!(":DISP:WIND1:TEXT:DATA '{clean}'"),
@@ -383,9 +375,11 @@ pub fn build_display_restore_commands(kind: InstrumentProbeKind) -> Option<Vec<S
     match kind {
         InstrumentProbeKind::Hp3458A => Some(vec!["DISP ON".to_string()]),
         InstrumentProbeKind::Keithley182 => Some(vec!["A0X".to_string()]),
-        InstrumentProbeKind::Keithley2002
-        | InstrumentProbeKind::Keithley2182
-        | InstrumentProbeKind::Smu(
+        InstrumentProbeKind::Keithley2002 | InstrumentProbeKind::Keithley2182 => {
+            Some(vec![":DISP:WIND1:TEXT:STAT OFF".to_string()])
+        }
+        #[cfg(feature = "smu")]
+        InstrumentProbeKind::Smu(
             SmuFamily::Keithley2400 | SmuFamily::Keithley6430 | SmuFamily::KeithleyElectrometer,
         ) => Some(vec![":DISP:WIND1:TEXT:STAT OFF".to_string()]),
         _ => None,
@@ -746,6 +740,7 @@ pub fn validate_instrument_endpoint(
                 return out;
             }
         },
+        #[cfg(feature = "smu")]
         InstrumentProbeKind::Smu(SmuFamily::Keithley237) => match session.query("U0X", t) {
             Ok(raw) => {
                 let trimmed = raw.trim().to_string();
@@ -763,18 +758,8 @@ pub fn validate_instrument_endpoint(
                 return out;
             }
         },
-        InstrumentProbeKind::Fluke57xx
-        | InstrumentProbeKind::Hp34420a
-        | InstrumentProbeKind::Keithley2182
-        | InstrumentProbeKind::Fluke5790A
-        | InstrumentProbeKind::Keithley2001
-        | InstrumentProbeKind::Keithley2002
-        | InstrumentProbeKind::Datron1271
-        | InstrumentProbeKind::Datron1281
-        | InstrumentProbeKind::Datron4950
-        | InstrumentProbeKind::Fluke8508a
-        | InstrumentProbeKind::SiglentSdm3065x
-        | InstrumentProbeKind::Smu(_) => {
+        // All remaining SCPI `*IDN?` families (including `Smu(_)` when `feature = "smu"` is enabled).
+        _ => {
             match session.query("*IDN?", t) {
                 Ok(raw) => {
                     let trimmed = raw.trim().to_string();
@@ -812,9 +797,11 @@ pub fn validate_instrument_endpoint(
                 let cal_cmd = match kind {
                     InstrumentProbeKind::Fluke57xx => Some("CAL_DATE? CAL"),
                     InstrumentProbeKind::Fluke5790A => Some("CAL_DATE? AC, ACTIVE"),
-                    InstrumentProbeKind::Keithley2002
-                    | InstrumentProbeKind::Keithley2182
-                    | InstrumentProbeKind::Smu(SmuFamily::Keithley2400) => Some(":CAL:PROT:DATE?"),
+                    InstrumentProbeKind::Keithley2002 | InstrumentProbeKind::Keithley2182 => {
+                        Some(":CAL:PROT:DATE?")
+                    }
+                    #[cfg(feature = "smu")]
+                    InstrumentProbeKind::Smu(SmuFamily::Keithley2400) => Some(":CAL:PROT:DATE?"),
                     _ => None,
                 };
                 if let Some(cmd) = cal_cmd {
@@ -912,6 +899,7 @@ mod tests {
                 .max_display_chars,
             20
         );
+        #[cfg(feature = "smu")]
         assert!(
             !InstrumentProbeKind::Smu(SmuFamily::Keithley237)
                 .capabilities()

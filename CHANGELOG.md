@@ -4,6 +4,20 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.36] - 2027-01-01
+
+### Changed
+- **Workspace Modularization — Phase 3 App & Instrument Family Splits (`pandora-ui-common`, `pandora-instruments-*`)**:
+  - Split monolithic `pandora-instruments` (~51k lines) into five focused, parallel-compiling family crates behind the existing `pandora-instruments` facade (zero downstream API churn):
+    - `crates/pandora-instruments-common`: shared live-state snapshots (`CalibratorLiveState`, `Meter3458ALiveState`, `HardwareStateCertainty`, `CalibratorModel`, `CalFunction`, `InstrumentReferenceDocs`), units/formatting helpers (`units`), THP sensor re-exports (`thp_sensor`), and display-label sanitization.
+    - `crates/pandora-instruments-calibrators` (~12.0k lines): Fluke 5700A/5720A/5730A (+5725A), Fluke 5440A/B, Fluke 5450A, and Datron 4708/4808/4200A drivers.
+    - `crates/pandora-instruments-dmms` (~30.0k lines): HP 3458A, Fluke 5790A, Datron 1271/1281/4950, Fluke 8508A, Keithley 182/2001/2002/2182/DMM6500, HP 34420A, and Siglent SDM3065X drivers.
+    - `crates/pandora-instruments-bridges` (~1.3k lines): MIL 6010B DCC resistance bridge driver.
+    - `crates/pandora-instruments-smu` (~5.6k lines): SMU, electrometer, and thermal chamber / TEC controller drivers, gated behind the `smu` Cargo feature (enabled by default).
+  - Extracted shared desktop UI foundation (~6.6k lines: `theme`, `grid`, `formatting`, `file_dialog`, `linked_plot`, `branding`, `screenshot`) out of `pandora-gui` into `crates/pandora-ui-common`, re-exported from `pandora-gui` for zero API churn.
+  - Added Cargo feature flags on `pandora-gui` (`app-3458a`, `app-ppa`, `app-gateway`, all enabled by default) with `required-features` on optional binaries (`Pandora-3458A`, `Pandora-PPA`, `Pandora-Gateway`) and end-to-end `smu` feature propagation across `pandora-instruments`, `pandora-core`, `pandora-reporting`, and `pandora-web` so lean `Pandora-Calibration` builds (`--no-default-features`) skip compiling SMU/electrometer drivers, PPA characterization modules, and Gateway Workbench modules completely.
+  - Pure structural refactor with zero functional regressions: all instrument safety boundaries (`WriteGateMode`, >100 V HV interlock, `ProtectionEnvelope`, mandatory pre-calibration backup, `StandbyOnDrop`, OEM live-adjustment validation gates) and pinned format/migration tests remain unchanged.
+
 ## [0.8.35] - 2027-01-01
 
 ### Changed

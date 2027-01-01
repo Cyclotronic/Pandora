@@ -1,0 +1,20 @@
+[package]
+name = "pandora-instruments-calibrators"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Typed protocol drivers for Fluke 5700A/5720A/5730A (+5725A), Fluke 5440A/B, Fluke 5450A, and Datron 4708/4808/4200A calibrators."
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+pandora-transport.workspace = true
+pandora-instruments-common.workspace = true
+
+[dev-dependencies]
+parking_lot.workspace = true

@@ -6,7 +6,11 @@ license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Typed protocol drivers and state machines for Fluke 5700A/5720A/5730A (+5725A) and HP 3458A."
+description = "Facade crate re-exporting Pandora calibrator, DMM, bridge, and optional SMU/thermal instrument driver families."
+
+[features]
+default = ["smu"]
+smu = ["dep:pandora-instruments-smu"]
 
 [dependencies]
 thiserror.workspace = true
@@ -15,6 +19,11 @@ serde_json.workspace = true
 chrono.workspace = true
 pandora-transport.workspace = true
 pandora-environmentals.workspace = true
+pandora-instruments-common.workspace = true
+pandora-instruments-calibrators.workspace = true
+pandora-instruments-dmms.workspace = true
+pandora-instruments-bridges.workspace = true
+pandora-instruments-smu = { workspace = true, optional = true }
 
 [dev-dependencies]
 parking_lot.workspace = true

@@ -8,6 +8,12 @@ authors.workspace = true
 repository.workspace = true
 description = "Pandora electrical metrology desktop & web suite: Pandora - Calibration Suite (Fluke 5700A/5720A/5730A & Datron 4708/4808), Pandora - 3458A Stability Lab, Pandora Parametric Analyzer (PPA), and Pandora Gateway Workbench."
 
+[features]
+default = ["app-3458a", "app-ppa", "app-gateway"]
+app-3458a = []
+app-ppa = ["pandora-instruments/smu", "pandora-core/smu", "pandora-reporting/smu", "pandora-web/smu"]
+app-gateway = []
+
 [lib]
 name = "pandora_gui"
 path = "src/lib.rs"
@@ -19,14 +25,17 @@ path = "src/bin/calibration.rs"
 [[bin]]
 name = "Pandora-3458A"
 path = "src/bin/3458a_study.rs"
+required-features = ["app-3458a"]
 
 [[bin]]
 name = "Pandora-PPA"
 path = "src/bin/characterization.rs"
+required-features = ["app-ppa"]
 
 [[bin]]
 name = "Pandora-Gateway"
 path = "src/bin/gateway.rs"
+required-features = ["app-gateway"]
 
 [dependencies]
 chrono.workspace = true
@@ -47,3 +56,4 @@ pandora-reporting.workspace = true
 pandora-web.workspace = true
 pandora-datavisualization.workspace = true
 pandora-tui.workspace = true
+pandora-ui-common.workspace = true

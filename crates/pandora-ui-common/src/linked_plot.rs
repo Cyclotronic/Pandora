@@ -60,8 +60,7 @@ pub fn is_selecting_click(response: &egui::Response) -> bool {
 
 /// Drives a context through whole frames with scripted pointer input, for tests that click on a
 /// rendered panel.
-#[cfg(test)]
-pub(crate) mod sim {
+pub mod sim {
     use eframe::egui;
 
     /// Screen the simulated panels are laid out on.

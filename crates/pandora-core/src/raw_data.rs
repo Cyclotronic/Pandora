@@ -10,6 +10,7 @@ use crate::protocol::{
     AcFlatnessPointRecord, CalibrationDatasetFile, LinearityPointRecord, RangePointResult,
     RunConfiguration,
 };
+#[cfg(feature = "smu")]
 use crate::vi_tracer::ViCurveTrace;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -49,6 +50,7 @@ pub enum PandoraRawDataPayload {
     /// `Pandora-3458A` Continuous Datalogger raw samples.
     Datalogger3458a { samples: Vec<DatalogSample> },
     /// `Pandora-PPA` V-I Tracer sweeps with all captured points.
+    #[cfg(feature = "smu")]
     ViTracer { sweeps: Vec<ViCurveTrace> },
 }
 
@@ -120,6 +122,7 @@ impl PandoraRawDataPayload {
                 .sum(),
             Self::Cal72Monitor { samples, .. } => samples.len(),
             Self::Datalogger3458a { samples } => samples.len(),
+            #[cfg(feature = "smu")]
             Self::ViTracer { sweeps } => sweeps.iter().map(|s| s.points.len()).sum(),
         }
     }

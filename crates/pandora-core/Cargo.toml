@@ -8,6 +8,10 @@ authors.workspace = true
 repository.workspace = true
 description = "Calibration sequencer, statistical grading/TUR, constant backup/diff/restore, and PDF reporting."
 
+[features]
+default = ["smu"]
+smu = ["pandora-instruments/smu"]
+
 [dependencies]
 thiserror.workspace = true
 serde.workspace = true
