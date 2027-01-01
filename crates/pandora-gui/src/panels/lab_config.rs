@@ -409,9 +409,10 @@ fn show_lab_sensors_card(
                     .spacing([10.0, 5.0])
                     .show(ui, |ui| {
                         ui.label("Protocol:");
+                        let prev_proto = cfg.sensors.combined.protocol;
                         crate::theme::combo_box("combined_proto_cb")
                             .selected_text(cfg.sensors.combined.protocol.label())
-                            .width(240.0)
+                            .width(260.0)
                             .show_ui(ui, |ui| {
                                 for p in EnvSensorProtocol::ALL {
                                     if ui
@@ -426,18 +427,38 @@ fn show_lab_sensors_card(
                                     }
                                 }
                             });
+                        if cfg.sensors.combined.protocol != prev_proto {
+                            if cfg.sensors.combined.protocol == EnvSensorProtocol::TcpRtdCdaq
+                                && cfg.sensors.combined.port == 10001
+                            {
+                                cfg.sensors.combined.port = 3333;
+                            } else if cfg.sensors.combined.protocol == EnvSensorProtocol::TcpThpDewk
+                                && cfg.sensors.combined.port == 3333
+                            {
+                                cfg.sensors.combined.port = 10001;
+                            }
+                        }
                         ui.end_row();
 
                         if matches!(
                             cfg.sensors.combined.protocol,
-                            EnvSensorProtocol::TcpThpDewk | EnvSensorProtocol::ScpiTcp
+                            EnvSensorProtocol::TcpThpDewk
+                                | EnvSensorProtocol::ScpiTcp
+                                | EnvSensorProtocol::TcpRtdCdaq
                         ) {
                             ui.label("Host / Port:");
                             ui.horizontal(|ui| {
+                                let host_hint = if cfg.sensors.combined.protocol
+                                    == EnvSensorProtocol::TcpRtdCdaq
+                                {
+                                    "192.0.2.110"
+                                } else {
+                                    "192.0.2.80"
+                                };
                                 if ui
                                     .add(
                                         egui::TextEdit::singleline(&mut cfg.sensors.combined.host)
-                                            .hint_text("192.0.2.80")
+                                            .hint_text(host_hint)
                                             .desired_width(180.0),
                                     )
                                     .changed()
@@ -455,6 +476,16 @@ fn show_lab_sensors_card(
                                     changed = true;
                                 }
                             });
+                            ui.end_row();
+                        }
+
+                        if cfg.sensors.combined.protocol == EnvSensorProtocol::TcpRtdCdaq {
+                            ui.label("RTD Channel:");
+                            changed |= show_rtd_channel_selector(
+                                ui,
+                                "combined_rtd_ch_cb",
+                                &mut cfg.sensors.combined.rtd_channel,
+                            );
                             ui.end_row();
                         }
 
@@ -651,10 +682,26 @@ fn show_lab_sensors_card(
 
                 if let Some(ref r) = latest_reading {
                     if freshness.is_fresh() {
+                        let ch_detail = if r.rtd_channels_c.is_empty() {
+                            String::new()
+                        } else {
+                            let list = r
+                                .rtd_channels_c
+                                .iter()
+                                .enumerate()
+                                .map(|(i, v)| format!("ch{i}: {v:.2}"))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            format!(" ({list} °C)")
+                        };
                         ui.label(
-                            RichText::new(format!("Latest: {} [{}]", r.format_compact(), r.source))
-                                .size(12.0)
-                                .strong(),
+                            RichText::new(format!(
+                                "Latest: {}{ch_detail} [{}]",
+                                r.format_compact(),
+                                r.source
+                            ))
+                            .size(12.0)
+                            .strong(),
                         );
                         let violations = check_reading_tolerances(r, &cfg.inclusion);
                         if !violations.is_empty() {
@@ -701,9 +748,10 @@ fn show_channel_editor(
             changed = true;
         }
         ui.add_enabled_ui(ch.enabled, |ui| {
+            let prev_proto = ch.protocol;
             crate::theme::combo_box(format!("{id_salt}_proto"))
                 .selected_text(ch.protocol.label())
-                .width(175.0)
+                .width(205.0)
                 .show_ui(ui, |ui| {
                     for p in EnvSensorProtocol::ALL {
                         if ui
@@ -714,14 +762,27 @@ fn show_channel_editor(
                         }
                     }
                 });
+            if ch.protocol != prev_proto {
+                if ch.protocol == EnvSensorProtocol::TcpRtdCdaq && ch.port == 10001 {
+                    ch.port = 3333;
+                } else if ch.protocol == EnvSensorProtocol::TcpThpDewk && ch.port == 3333 {
+                    ch.port = 10001;
+                }
+            }
             if matches!(
                 ch.protocol,
-                EnvSensorProtocol::TcpThpDewk | EnvSensorProtocol::ScpiTcp
+                EnvSensorProtocol::TcpThpDewk
+                    | EnvSensorProtocol::ScpiTcp
+                    | EnvSensorProtocol::TcpRtdCdaq
             ) {
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut ch.host)
-                            .hint_text("192.0.2.80")
+                            .hint_text(if ch.protocol == EnvSensorProtocol::TcpRtdCdaq {
+                                "192.0.2.110"
+                            } else {
+                                "192.0.2.80"
+                            })
                             .desired_width(115.0),
                     )
                     .changed()
@@ -745,6 +806,13 @@ fn show_channel_editor(
                 {
                     changed = true;
                 }
+                if ch.protocol == EnvSensorProtocol::TcpRtdCdaq {
+                    changed |= show_rtd_channel_selector(
+                        ui,
+                        &format!("{id_salt}_rtd_ch"),
+                        &mut ch.rtd_channel,
+                    );
+                }
             } else if ch.protocol == EnvSensorProtocol::HttpJson
                 && ui
                     .add(
@@ -758,6 +826,38 @@ fn show_channel_editor(
             }
         });
     });
+    changed
+}
+
+fn show_rtd_channel_selector(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    rtd_channel: &mut Option<usize>,
+) -> bool {
+    let mut changed = false;
+    let selected_lbl = match *rtd_channel {
+        None => "Mean (all channels)".to_string(),
+        Some(i) => format!("Channel {i} (ai{i})"),
+    };
+    crate::theme::combo_box(id_salt)
+        .selected_text(selected_lbl)
+        .width(150.0)
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_value(rtd_channel, None, "Mean (all channels)")
+                .changed()
+            {
+                changed = true;
+            }
+            for i in 0..8usize {
+                if ui
+                    .selectable_value(rtd_channel, Some(i), format!("Channel {i} (ai{i})"))
+                    .changed()
+                {
+                    changed = true;
+                }
+            }
+        });
     changed
 }
 

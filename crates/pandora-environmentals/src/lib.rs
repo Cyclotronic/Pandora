@@ -18,11 +18,11 @@ pub use analysis::{
     compute_env_correlation, ChannelCorrelation, EnvCorrelationPoint, EnvCorrelationReport,
 };
 pub use sensors::{
-    parse_http_env_body, parse_numeric_field, parse_thp_csv, poll_lab_sensors_monitored,
-    poll_thp_reading_monitored, query_lab_sensors, query_thp_reading, ChannelSensorConfig,
-    CombinedThpSensorConfig, EnvCampaignSummary, EnvCampaignTracker, EnvSensorProtocol,
-    LabEnvReading, LabSensorsConfig, ManualAmbientFallback, SensorTopology, ThpReading,
-    ThpSensorConfig,
+    parse_cdaq_rtd_payload, parse_http_env_body, parse_numeric_field, parse_thp_csv,
+    poll_lab_sensors_monitored, poll_thp_reading_monitored, query_lab_sensors, query_thp_reading,
+    ChannelSensorConfig, CombinedThpSensorConfig, EnvCampaignSummary, EnvCampaignTracker,
+    EnvSensorProtocol, LabEnvReading, LabSensorsConfig, ManualAmbientFallback, SensorTopology,
+    ThpReading, ThpSensorConfig,
 };
 pub use weather::{
     fetch_location_weather, parse_open_meteo_current, parse_open_meteo_geocoding,
@@ -433,6 +433,7 @@ mod tests {
             pressure_hpa: None,
             source: "Test".to_string(),
             is_manual: false,
+            rtd_channels_c: Vec::new(),
         };
         let violations = check_reading_tolerances(&reading, &policy);
         assert_eq!(violations.len(), 1);

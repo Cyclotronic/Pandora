@@ -4,6 +4,19 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.30] - 2027-01-01
+
+### Added
+- **Multi-Channel TCP RTD Datalogger Support (NI cDAQ-9174 / NI 9216) in Standardized Lab Sensors (`pandora-environmentals`, `pandora-core`, `pandora-gui`)**:
+  - Added `EnvSensorProtocol::TcpRtdCdaq` (`TCP RTD Server (NI cDAQ / 9216)`) supporting connect-and-read TCP multi-channel Pt100 RTD servers returning comma-separated °C readings terminated by `,END` (with clean `No data available,END` handling and never falling back to synthetic `0.0`).
+  - Added configurable `rtd_channel` selection (`Mean (all channels)` or individual `Channel 0 (ai0)` through `Channel 7 (ai7)`), automatic port default switching (`3333` for TCP RTD servers), and per-channel temperature readout display (`ch0..chN`) in **Lab Configuration → 2. Standardized Lab Sensors** for both **Combined** and **Separate Channels** topologies.
+  - Added simulated 4-channel RTD synthesis and loopback TCP unit tests (`parse_cdaq_rtd_payload` and `tcp_rtd_cdaq_client_reads_connect_and_send_server_in_combined_and_separate_modes`).
+
+### Fixed
+- **Unified Lab Sensor Polling & Temperature-Only Sensor NaN Guard (`pandora-core`)**:
+  - Updated `poll_env_sample_throttled` so active campaigns poll unified **Standardized Lab Sensors** (including NI cDAQ / 9216 TCP RTD, HTTP JSON/CSV, and Separate Channels) rather than only the legacy LAN THP endpoint.
+  - Filtered non-finite optional humidity/pressure values via `unpack_env_tuple` so temperature-only sensors (such as RTD dataloggers without humidity/barometer channels) record `None` instead of `NaN` for missing RH/pressure fields.
+
 ## [0.8.29] - 2027-01-01
 
 ### Fixed

@@ -70,6 +70,10 @@ pub struct LabEnvReading {
     pub source: String,
     #[serde(default)]
     pub is_manual: bool,
+    /// Optional per-channel temperature readings (°C) when sourced from a multi-channel
+    /// RTD server (e.g. NI cDAQ-9174 / NI 9216).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rtd_channels_c: Vec<f64>,
 }
 
 impl LabEnvReading {
@@ -122,6 +126,7 @@ impl From<ThpReading> for LabEnvReading {
             pressure_hpa: r.pressure_hpa,
             source: "LAN THP".to_string(),
             is_manual: false,
+            rtd_channels_c: Vec::new(),
         }
     }
 }
@@ -166,15 +171,19 @@ pub enum EnvSensorProtocol {
     ScpiTcp,
     /// HTTP GET returning JSON (`{"temp_c":..,"rh_pct":..,"pressure_hpa":..}` or aliases) or CSV.
     HttpJson,
+    /// Connect-and-read TCP multi-channel RTD server (e.g. NI cDAQ-9174 / NI 9216) returning
+    /// comma-separated °C values terminated by `,END` (or `No data available,END`).
+    TcpRtdCdaq,
     /// Deterministic simulated laboratory sensor (for bench verification without hardware).
     Simulated,
 }
 
 impl EnvSensorProtocol {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::TcpThpDewk,
         Self::ScpiTcp,
         Self::HttpJson,
+        Self::TcpRtdCdaq,
         Self::Simulated,
     ];
 
@@ -183,6 +192,7 @@ impl EnvSensorProtocol {
             Self::TcpThpDewk => "LAN TCP (DewK / BME280 THP)",
             Self::ScpiTcp => "SCPI over TCP",
             Self::HttpJson => "HTTP JSON / CSV",
+            Self::TcpRtdCdaq => "TCP RTD Server (NI cDAQ / 9216)",
             Self::Simulated => "Simulated Lab Sensor",
         }
     }
@@ -225,6 +235,9 @@ pub struct CombinedThpSensorConfig {
     pub timeout_ms: u64,
     #[serde(default)]
     pub sensor_tag: String,
+    /// Selected 0-based channel index for multi-channel TCP RTD servers (`None` = mean of all channels).
+    #[serde(default)]
+    pub rtd_channel: Option<usize>,
 }
 
 impl Default for CombinedThpSensorConfig {
@@ -237,6 +250,7 @@ impl Default for CombinedThpSensorConfig {
             scpi_query: default_scpi_query(),
             timeout_ms: default_sensor_timeout_ms(),
             sensor_tag: String::new(),
+            rtd_channel: None,
         }
     }
 }
@@ -260,6 +274,9 @@ pub struct ChannelSensorConfig {
     pub timeout_ms: u64,
     #[serde(default)]
     pub tag: String,
+    /// Selected 0-based channel index for multi-channel TCP RTD servers (`None` = mean of all channels).
+    #[serde(default)]
+    pub rtd_channel: Option<usize>,
 }
 
 impl Default for ChannelSensorConfig {
@@ -273,6 +290,7 @@ impl Default for ChannelSensorConfig {
             scpi_query: "MEAS:TEMP?".to_string(),
             timeout_ms: default_sensor_timeout_ms(),
             tag: String::new(),
+            rtd_channel: None,
         }
     }
 }
@@ -404,6 +422,13 @@ impl LabSensorsConfig {
                 EnvSensorProtocol::TcpThpDewk | EnvSensorProtocol::ScpiTcp => {
                     format!(
                         "Combined ({}:{})",
+                        self.combined.host.trim(),
+                        self.combined.port
+                    )
+                }
+                EnvSensorProtocol::TcpRtdCdaq => {
+                    format!(
+                        "RTD cDAQ ({}:{})",
                         self.combined.host.trim(),
                         self.combined.port
                     )
@@ -608,6 +633,7 @@ pub fn poll_lab_sensors_monitored(
                 pressure_hpa: cfg.manual_fallback.pressure_hpa.filter(|v| v.is_finite()),
                 source: "Manual Ambient".to_string(),
                 is_manual: true,
+                rtd_channels_c: Vec::new(),
             };
             if r.has_any_channel() {
                 Ok(r)
@@ -649,6 +675,37 @@ pub fn poll_lab_sensors_monitored(
                         poll_http_combined(&cfg.combined)
                     }
                 }
+                EnvSensorProtocol::TcpRtdCdaq => {
+                    let channels = if sim {
+                        synthesize_sim_rtd_channels()
+                    } else {
+                        poll_tcp_rtd_cdaq(
+                            &cfg.combined.host,
+                            cfg.combined.port,
+                            cfg.combined.timeout_ms,
+                            monitor,
+                        )?
+                    };
+                    let temp_c = select_rtd_channel_temp(&channels, cfg.combined.rtd_channel)?;
+                    let src = if cfg.combined.sensor_tag.trim().is_empty() {
+                        format!(
+                            "RTD cDAQ {}:{}",
+                            cfg.combined.host.trim(),
+                            cfg.combined.port
+                        )
+                    } else {
+                        cfg.combined.sensor_tag.trim().to_string()
+                    };
+                    Ok(LabEnvReading {
+                        timestamp_utc: Utc::now(),
+                        temp_c: Some(temp_c),
+                        rh_pct: None,
+                        pressure_hpa: None,
+                        source: src,
+                        is_manual: false,
+                        rtd_channels_c: channels,
+                    })
+                }
             };
             match res {
                 Ok(r) => Ok(r),
@@ -660,6 +717,7 @@ pub fn poll_lab_sensors_monitored(
                         pressure_hpa: cfg.manual_fallback.pressure_hpa.filter(|v| v.is_finite()),
                         source: format!("Manual fallback (sensor offline: {e})"),
                         is_manual: true,
+                        rtd_channels_c: Vec::new(),
                     };
                     if fallback.has_any_channel() {
                         Ok(fallback)
@@ -674,25 +732,54 @@ pub fn poll_lab_sensors_monitored(
             let mut temp_c = None;
             let mut rh_pct = None;
             let mut pressure_hpa = None;
+            let mut rtd_channels_c = Vec::new();
             let mut errors = Vec::new();
             let mut sources = Vec::new();
 
             if cfg.temp_channel.enabled {
-                match poll_single_channel(
-                    &cfg.temp_channel,
-                    ChannelKind::Temp,
-                    monitor,
-                    force_simulated,
-                ) {
-                    Ok(v) => {
-                        temp_c = Some(v);
-                        sources.push(if cfg.temp_channel.tag.trim().is_empty() {
-                            "T-Sensor".to_string()
-                        } else {
-                            cfg.temp_channel.tag.trim().to_string()
-                        });
+                if cfg.temp_channel.protocol == EnvSensorProtocol::TcpRtdCdaq {
+                    let res = if force_simulated {
+                        Ok(synthesize_sim_rtd_channels())
+                    } else {
+                        poll_tcp_rtd_cdaq(
+                            &cfg.temp_channel.host,
+                            cfg.temp_channel.port,
+                            cfg.temp_channel.timeout_ms,
+                            monitor,
+                        )
+                    };
+                    match res.and_then(|chs| {
+                        select_rtd_channel_temp(&chs, cfg.temp_channel.rtd_channel)
+                            .map(|t| (t, chs))
+                    }) {
+                        Ok((v, chs)) => {
+                            temp_c = Some(v);
+                            rtd_channels_c = chs;
+                            sources.push(if cfg.temp_channel.tag.trim().is_empty() {
+                                "RTD cDAQ".to_string()
+                            } else {
+                                cfg.temp_channel.tag.trim().to_string()
+                            });
+                        }
+                        Err(e) => errors.push(format!("T: {e}")),
                     }
-                    Err(e) => errors.push(format!("T: {e}")),
+                } else {
+                    match poll_single_channel(
+                        &cfg.temp_channel,
+                        ChannelKind::Temp,
+                        monitor,
+                        force_simulated,
+                    ) {
+                        Ok(v) => {
+                            temp_c = Some(v);
+                            sources.push(if cfg.temp_channel.tag.trim().is_empty() {
+                                "T-Sensor".to_string()
+                            } else {
+                                cfg.temp_channel.tag.trim().to_string()
+                            });
+                        }
+                        Err(e) => errors.push(format!("T: {e}")),
+                    }
                 }
             }
             if cfg.rh_channel.enabled {
@@ -759,6 +846,7 @@ pub fn poll_lab_sensors_monitored(
                     sources.join(" + ")
                 },
                 is_manual,
+                rtd_channels_c,
             };
 
             if reading.has_any_channel() {
@@ -878,6 +966,19 @@ fn poll_single_channel(
                 .ok_or_else(|| format!("unparseable HTTP sensor body: {:?}", body.trim()))?;
             validate_channel_value(val, kind)
         }
+        EnvSensorProtocol::TcpRtdCdaq => match kind {
+            ChannelKind::Temp => {
+                let chs = poll_tcp_rtd_cdaq(&ch.host, ch.port, ch.timeout_ms, monitor)?;
+                select_rtd_channel_temp(&chs, ch.rtd_channel)
+            }
+            ChannelKind::Rh => {
+                Err("TCP RTD server (NI cDAQ / 9216) provides temperature only, not RH".to_string())
+            }
+            ChannelKind::Pressure => Err(
+                "TCP RTD server (NI cDAQ / 9216) provides temperature only, not barometric pressure"
+                    .to_string(),
+            ),
+        },
         EnvSensorProtocol::Simulated => unreachable!(),
     }
 }
@@ -972,6 +1073,7 @@ fn poll_scpi_tcp_combined(
                 cfg.sensor_tag.trim().to_string()
             },
             is_manual: false,
+            rtd_channels_c: Vec::new(),
         });
     }
     Err(format!(
@@ -1022,6 +1124,7 @@ pub fn parse_http_env_body(body: &str, sensor_tag: &str) -> Result<LabEnvReading
                 sensor_tag.trim().to_string()
             },
             is_manual: false,
+            rtd_channels_c: Vec::new(),
         };
         if r.has_any_channel() {
             return Ok(r);
@@ -1040,6 +1143,7 @@ pub fn parse_http_env_body(body: &str, sensor_tag: &str) -> Result<LabEnvReading
                 sensor_tag.trim().to_string()
             },
             is_manual: false,
+            rtd_channels_c: Vec::new(),
         });
     }
     Err(format!("unparseable HTTP sensor body: {:?}", body.trim()))
@@ -1075,6 +1179,149 @@ fn http_get_text(url: &str, timeout: Duration) -> Result<String, String> {
         .map_err(|e| format!("HTTP GET {url} failed: {e}"))?;
     resp.into_string()
         .map_err(|e| format!("HTTP read body from {url} failed: {e}"))
+}
+
+fn synthesize_sim_rtd_channels() -> Vec<f64> {
+    let base = synthesize_sim_thp_reading().temp_c;
+    vec![base, base - 0.03, base + 0.02, base - 0.01]
+}
+
+fn select_rtd_channel_temp(channels: &[f64], selected: Option<usize>) -> Result<f64, String> {
+    if channels.is_empty() {
+        return Err("TCP RTD server returned no temperature channels".to_string());
+    }
+    match selected {
+        Some(idx) => channels.get(idx).copied().ok_or_else(|| {
+            format!(
+                "RTD channel {idx} out of range (server returned {} channel(s))",
+                channels.len()
+            )
+        }),
+        None => {
+            let sum: f64 = channels.iter().sum();
+            Ok(sum / (channels.len() as f64))
+        }
+    }
+}
+
+/// Parses a connect-and-read TCP RTD server payload (e.g. NI cDAQ-9174 / NI 9216):
+/// comma-separated temperatures in °C terminated by `,END` (or `No data available,END`).
+pub fn parse_cdaq_rtd_payload(raw: &str) -> Result<Vec<f64>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("empty response from TCP RTD server".to_string());
+    }
+    let body = if let Some(idx) = trimmed.find(",END") {
+        &trimmed[..idx]
+    } else if let Some(idx) = trimmed.find("END") {
+        trimmed[..idx].trim_end_matches(',')
+    } else {
+        trimmed
+    }
+    .trim();
+
+    if body.is_empty() || body.eq_ignore_ascii_case("no data available") {
+        return Err("TCP RTD server reported: No data available".to_string());
+    }
+
+    let mut temps = Vec::new();
+    for (idx, token) in body.split(',').enumerate() {
+        let tok = token.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        let val = parse_numeric_field(tok)
+            .ok_or_else(|| format!("unparseable TCP RTD channel {} value: {:?}", idx, tok))?;
+        let valid = validate_channel_value(val, ChannelKind::Temp)?;
+        temps.push(valid);
+    }
+
+    if temps.is_empty() {
+        return Err(format!(
+            "TCP RTD server payload contained no valid channels: {:?}",
+            trimmed
+        ));
+    }
+    Ok(temps)
+}
+
+fn poll_tcp_rtd_cdaq(
+    host: &str,
+    port: u16,
+    timeout_ms: u64,
+    monitor: Option<&pandora_transport::BusMonitor>,
+) -> Result<Vec<f64>, String> {
+    let target = format!("RTD cDAQ [{}|tcp:{}|0]", host.trim(), port);
+    let record_event = |dir: pandora_transport::BusDirection, payload: &str, elapsed_us: u64| {
+        if let Some(m) = monitor {
+            m.broadcast(pandora_transport::BusEvent {
+                seq: 0,
+                timestamp: Utc::now(),
+                backend: "tcp-rtd-cdaq".to_string(),
+                target: target.clone(),
+                direction: dir,
+                payload: payload.to_string(),
+                eoi: true,
+                stb: None,
+                elapsed_us,
+            });
+        }
+    };
+
+    let timeout = Duration::from_millis(timeout_ms.max(100));
+    let addr = match resolve_first_addr(host, port) {
+        Ok(a) => a,
+        Err(e) => {
+            record_event(pandora_transport::BusDirection::Error, &e, 0);
+            return Err(e);
+        }
+    };
+
+    let t0 = std::time::Instant::now();
+    let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
+        Ok(s) => s,
+        Err(e) => {
+            let err = format!("connect timeout/error to RTD server {host}:{port}: {e}");
+            record_event(
+                pandora_transport::BusDirection::Error,
+                &err,
+                t0.elapsed().as_micros() as u64,
+            );
+            return Err(err);
+        }
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+
+    let mut buf = Vec::with_capacity(128);
+    let mut chunk = [0u8; 256];
+    while buf.len() < 4096 {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(3).any(|w| w == b"END") {
+                    break;
+                }
+            }
+            Err(e) => {
+                if !buf.is_empty() {
+                    break;
+                }
+                let err = format!("read error from RTD server {host}:{port}: {e}");
+                record_event(
+                    pandora_transport::BusDirection::Error,
+                    &err,
+                    t0.elapsed().as_micros() as u64,
+                );
+                return Err(err);
+            }
+        }
+    }
+
+    let elapsed_us = t0.elapsed().as_micros() as u64;
+    let raw = String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 from RTD server: {e}"))?;
+    record_event(pandora_transport::BusDirection::Rx, &raw, elapsed_us);
+    parse_cdaq_rtd_payload(&raw)
 }
 
 fn synthesize_sim_thp_reading() -> ThpReading {
@@ -1465,5 +1712,81 @@ mod tests {
         assert_eq!(r2.temp_c, Some(23.0));
         assert_eq!(r2.rh_pct, None);
         assert_eq!(r2.pressure_hpa, None);
+    }
+
+    #[test]
+    fn parse_cdaq_rtd_payload_handles_multichannel_and_no_data() {
+        let chs = parse_cdaq_rtd_payload("23.12,23.08,22.95,23.15,END").expect("4ch payload");
+        assert_eq!(chs.len(), 4);
+        assert!((chs[0] - 23.12).abs() < 1e-9);
+        assert!((chs[3] - 23.15).abs() < 1e-9);
+
+        let err = parse_cdaq_rtd_payload("No data available,END").unwrap_err();
+        assert!(err.contains("No data available"));
+    }
+
+    #[test]
+    fn tcp_rtd_cdaq_client_reads_connect_and_send_server_in_combined_and_separate_modes() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral listener");
+        let port = listener.local_addr().unwrap().port();
+
+        let handle = thread::spawn(move || {
+            // Connection 1: Combined mode, mean of 4 channels
+            let (mut s1, _) = listener.accept().unwrap();
+            s1.write_all(b"23.10,23.20,23.30,23.40,END").unwrap();
+            s1.flush().unwrap();
+            drop(s1);
+
+            // Connection 2: Separate temp channel mode, selecting channel 2 (ai2)
+            let (mut s2, _) = listener.accept().unwrap();
+            s2.write_all(b"22.50,22.75,23.05,23.25,END").unwrap();
+            s2.flush().unwrap();
+            drop(s2);
+
+            // Connection 3: Server buffer empty -> clean error (no synthetic 0.0)
+            let (mut s3, _) = listener.accept().unwrap();
+            s3.write_all(b"No data available,END").unwrap();
+            s3.flush().unwrap();
+            drop(s3);
+        });
+
+        let mut combined_cfg = LabSensorsConfig {
+            topology: SensorTopology::CombinedThp,
+            ..Default::default()
+        };
+        combined_cfg.combined.protocol = EnvSensorProtocol::TcpRtdCdaq;
+        combined_cfg.combined.host = "127.0.0.1".to_string();
+        combined_cfg.combined.port = port;
+        combined_cfg.combined.rtd_channel = None; // mean of all 4
+        combined_cfg.combined.sensor_tag = "NI cDAQ-9174".to_string();
+
+        let r1 = query_lab_sensors(&combined_cfg, false).expect("combined RTD mean");
+        assert!((r1.temp_c.unwrap() - 23.25).abs() < 1e-9);
+        assert_eq!(r1.rh_pct, None);
+        assert_eq!(r1.pressure_hpa, None);
+        assert_eq!(r1.rtd_channels_c.len(), 4);
+        assert_eq!(r1.source, "NI cDAQ-9174");
+
+        let mut sep_cfg = LabSensorsConfig {
+            topology: SensorTopology::SeparateChannels,
+            ..Default::default()
+        };
+        sep_cfg.temp_channel.enabled = true;
+        sep_cfg.temp_channel.protocol = EnvSensorProtocol::TcpRtdCdaq;
+        sep_cfg.temp_channel.host = "127.0.0.1".to_string();
+        sep_cfg.temp_channel.port = port;
+        sep_cfg.temp_channel.rtd_channel = Some(2);
+        sep_cfg.temp_channel.tag = "NI 9216 ai2".to_string();
+
+        let r2 = query_lab_sensors(&sep_cfg, false).expect("separate RTD ch2");
+        assert!((r2.temp_c.unwrap() - 23.05).abs() < 1e-9);
+        assert_eq!(r2.rh_pct, None);
+        assert_eq!(r2.rtd_channels_c.len(), 4);
+        assert!(r2.source.contains("NI 9216 ai2"));
+
+        let err3 = query_lab_sensors(&combined_cfg, false).unwrap_err();
+        assert!(err3.contains("No data available"));
+
+        handle.join().unwrap();
     }
 }

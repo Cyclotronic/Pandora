@@ -270,7 +270,22 @@ impl BurstEnvCollector {
     }
 }
 
+fn unpack_env_tuple(
+    env: Option<(f64, f64, Option<f64>)>,
+) -> (Option<f64>, Option<f64>, Option<f64>) {
+    match env {
+        Some((t, h, p)) => (
+            t.is_finite().then_some(t),
+            h.is_finite().then_some(h),
+            p.filter(|v| v.is_finite()),
+        ),
+        None => (None, None, None),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn poll_env_sample_throttled(
+    lab_sensors: &pandora_environmentals::LabSensorsConfig,
     env_cfg: &EnvSensorConfig,
     monitor: &pandora_transport::BusMonitor,
     simulated: bool,
@@ -279,7 +294,8 @@ fn poll_env_sample_throttled(
     last_real_poll: &mut Option<Instant>,
     ev_tx: &Sender<EngineEvent>,
 ) -> Option<(f64, f64, Option<f64>)> {
-    if !env_cfg.enabled {
+    let use_lab = lab_sensors.topology != pandora_environmentals::SensorTopology::Disabled;
+    if !use_lab && !env_cfg.enabled {
         *latest_env = None;
         *latest_read_at = None;
         return None;
@@ -292,6 +308,33 @@ fn poll_env_sample_throttled(
     }
     if !simulated {
         *last_real_poll = Some(Instant::now());
+    }
+    if use_lab {
+        match pandora_environmentals::poll_lab_sensors_monitored(
+            lab_sensors,
+            Some(monitor),
+            simulated,
+        ) {
+            Ok(r) => {
+                if let (Some(t), Some(rh)) = (r.temp_c, r.rh_pct) {
+                    *latest_env = Some((t, rh, r.pressure_hpa));
+                    *latest_read_at = Some(Utc::now());
+                } else if let Some(t) = r.temp_c {
+                    *latest_env = Some((t, f64::NAN, r.pressure_hpa));
+                    *latest_read_at = Some(Utc::now());
+                }
+            }
+            Err(e) => {
+                if latest_env.is_none() {
+                    let _ = ev_tx.send(EngineEvent::Log {
+                        timestamp: Utc::now(),
+                        level: LogLevel::Warn,
+                        message: format!("Lab environmental sensor read warning: {e}"),
+                    });
+                }
+            }
+        }
+        return *latest_env;
     }
     let cfg = ThpSensorConfig {
         enabled: true,
@@ -8472,6 +8515,7 @@ impl EngineWorker {
                                             .send(EngineEvent::Meter5790AState(st5.clone()));
                                     }
                                     let env_cur = poll_env_sample_throttled(
+                                        &config.lab_config.sensors,
                                         &config.env_sensor,
                                         &self.hub.monitor,
                                         is_both_sim,
@@ -8483,10 +8527,7 @@ impl EngineWorker {
                                     if s_idx >= eff_reject {
                                         burst_env.record(env_cur);
                                     }
-                                    let (env_t, env_h, env_p) = match env_cur {
-                                        Some((t, h, p)) => (Some(t), Some(h), p),
-                                        None => (None, None, None),
-                                    };
+                                    let (env_t, env_h, env_p) = unpack_env_tuple(env_cur);
                                     let err_ppm = ((scaled - ref_nominal)
                                         / ref_nominal.abs().max(1e-12))
                                         * 1e6;
@@ -9658,6 +9699,7 @@ impl EngineWorker {
 
         let stop_ref = &self.emergency_stop;
         let ev_tx_ref = &self.ev_tx;
+        let lab_sensors_ref = &self.last_config.lab_config.sensors;
         let env_cfg_ref = &self.last_config.env_sensor;
         let mon_ref = &self.hub.monitor;
         let latest_env_ref = &mut self.latest_env;
@@ -9683,6 +9725,7 @@ impl EngineWorker {
                     return std::ops::ControlFlow::Break(());
                 }
                 let env_cur = poll_env_sample_throttled(
+                    lab_sensors_ref,
                     env_cfg_ref,
                     mon_ref,
                     is_sim_env,
@@ -9694,10 +9737,7 @@ impl EngineWorker {
                 if i >= eff_discard {
                     burst_env.record(env_cur);
                 }
-                let (env_temp_c, env_rh_pct, env_pressure_hpa) = match env_cur {
-                    Some((t, h, p)) => (Some(t), Some(h), p),
-                    None => (None, None, None),
-                };
+                let (env_temp_c, env_rh_pct, env_pressure_hpa) = unpack_env_tuple(env_cur);
                 let scaled_val = val * scale;
                 scaled_readings.push(scaled_val);
                 let err_ppm = if let Some(denom) = eff_denom {
@@ -15430,10 +15470,7 @@ impl EngineWorker {
                 } else {
                     0.0
                 };
-                let (env_t, env_h, env_p) = match self.latest_env {
-                    Some((t, h, p)) => (Some(t), Some(h), p),
-                    None => (None, None, None),
-                };
+                let (env_t, env_h, env_p) = unpack_env_tuple(self.latest_env);
                 let rec = LinearityPointRecord {
                     step_index: step_idx,
                     sweep_order_index: order_idx,
@@ -15780,10 +15817,7 @@ impl EngineWorker {
                 } else {
                     0.0
                 };
-                let (env_t, env_h, env_p) = match self.latest_env {
-                    Some((t, h, p)) => (Some(t), Some(h), p),
-                    None => (None, None, None),
-                };
+                let (env_t, env_h, env_p) = unpack_env_tuple(self.latest_env);
 
                 let mut aux_readings = Vec::with_capacity(aux_drivers.len());
                 let stop_ref_aux = &self.emergency_stop;
@@ -16217,9 +16251,11 @@ impl EngineWorker {
                                 spec_ppm: 10.0,
                                 tur: None,
                                 meter_temp_c: st.and_then(|s| s.internal_temp_c),
-                                env_temp_c: latest_env.map(|e| e.0),
-                                env_rh_pct: latest_env.map(|e| e.1),
-                                env_pressure_hpa: latest_env.and_then(|e| e.2),
+                                env_temp_c: latest_env.map(|e| e.0).filter(|v| v.is_finite()),
+                                env_rh_pct: latest_env.map(|e| e.1).filter(|v| v.is_finite()),
+                                env_pressure_hpa: latest_env
+                                    .and_then(|e| e.2)
+                                    .filter(|v| v.is_finite()),
                                 measured_freq_hz: (sweep.freq_hz > 0.0).then_some(sweep.freq_hz),
                             }));
                             if let Some(st) = st {
@@ -16269,10 +16305,7 @@ impl EngineWorker {
                 } else {
                     0.0
                 };
-                let (env_t, env_h, env_p) = match self.latest_env {
-                    Some((t, h, p)) => (Some(t), Some(h), p),
-                    None => (None, None, None),
-                };
+                let (env_t, env_h, env_p) = unpack_env_tuple(self.latest_env);
 
                 let mut aux_readings = Vec::with_capacity(aux_drivers.len());
                 let stop_ref_aux = &self.emergency_stop;
@@ -16991,9 +17024,18 @@ impl EngineWorker {
                                                 spec_ppm: uut_spec_ppm.unwrap_or(100.0),
                                                 tur: None,
                                                 meter_temp_c: None,
-                                                env_temp_c: self.latest_env.map(|e| e.0),
-                                                env_rh_pct: self.latest_env.map(|e| e.1),
-                                                env_pressure_hpa: self.latest_env.and_then(|e| e.2),
+                                                env_temp_c: self
+                                                    .latest_env
+                                                    .map(|e| e.0)
+                                                    .filter(|v| v.is_finite()),
+                                                env_rh_pct: self
+                                                    .latest_env
+                                                    .map(|e| e.1)
+                                                    .filter(|v| v.is_finite()),
+                                                env_pressure_hpa: self
+                                                    .latest_env
+                                                    .and_then(|e| e.2)
+                                                    .filter(|v| v.is_finite()),
                                                 measured_freq_hz: meas_freq,
                                             },
                                         ));
@@ -17141,10 +17183,7 @@ impl EngineWorker {
                         let error_db = crate::protocol::flatness_gain_db(st.mean / amp_abs);
                         let pct_of_spec =
                             uut_spec_ppm.map(|sp| (error_ppm / sp.abs().max(1e-9)) * 100.0);
-                        let (env_t, env_h, env_p) = match self.latest_env {
-                            Some((t, h, p)) => (Some(t), Some(h), p),
-                            None => (None, None, None),
-                        };
+                        let (env_t, env_h, env_p) = unpack_env_tuple(self.latest_env);
 
                         let mut rec = AcFlatnessPointRecord {
                             point_index: pt_idx,
@@ -17584,9 +17623,18 @@ impl EngineWorker {
                                                 spec_ppm: uut_spec_ppm.unwrap_or(100.0),
                                                 tur: None,
                                                 meter_temp_c: None,
-                                                env_temp_c: self.latest_env.map(|e| e.0),
-                                                env_rh_pct: self.latest_env.map(|e| e.1),
-                                                env_pressure_hpa: self.latest_env.and_then(|e| e.2),
+                                                env_temp_c: self
+                                                    .latest_env
+                                                    .map(|e| e.0)
+                                                    .filter(|v| v.is_finite()),
+                                                env_rh_pct: self
+                                                    .latest_env
+                                                    .map(|e| e.1)
+                                                    .filter(|v| v.is_finite()),
+                                                env_pressure_hpa: self
+                                                    .latest_env
+                                                    .and_then(|e| e.2)
+                                                    .filter(|v| v.is_finite()),
                                                 measured_freq_hz: meas_freq,
                                             },
                                         ));
@@ -17676,9 +17724,15 @@ impl EngineWorker {
                                             spec_ppm: uut_spec_ppm.unwrap_or(100.0),
                                             tur: None,
                                             meter_temp_c: st.and_then(|s| s.internal_temp_c),
-                                            env_temp_c: latest_env.map(|e| e.0),
-                                            env_rh_pct: latest_env.map(|e| e.1),
-                                            env_pressure_hpa: latest_env.and_then(|e| e.2),
+                                            env_temp_c: latest_env
+                                                .map(|e| e.0)
+                                                .filter(|v| v.is_finite()),
+                                            env_rh_pct: latest_env
+                                                .map(|e| e.1)
+                                                .filter(|v| v.is_finite()),
+                                            env_pressure_hpa: latest_env
+                                                .and_then(|e| e.2)
+                                                .filter(|v| v.is_finite()),
                                             measured_freq_hz: Some(freq_hz),
                                         }));
                                     if let Some(st) = st {
@@ -17774,9 +17828,12 @@ impl EngineWorker {
                             kept_samples: st.effective_kept_count(),
                             discarded_samples: st.effective_discarded_count(),
                             meter_temp_c: meter_tc,
-                            env_temp_c: self.latest_env.map(|e| e.0),
-                            env_rh_pct: self.latest_env.map(|e| e.1),
-                            env_pressure_hpa: self.latest_env.and_then(|e| e.2),
+                            env_temp_c: self.latest_env.map(|e| e.0).filter(|v| v.is_finite()),
+                            env_rh_pct: self.latest_env.map(|e| e.1).filter(|v| v.is_finite()),
+                            env_pressure_hpa: self
+                                .latest_env
+                                .and_then(|e| e.2)
+                                .filter(|v| v.is_finite()),
                             raw_readings: st.all_raw_kept_readings().to_vec(),
                             discarded_readings: st.all_raw_discarded_readings().to_vec(),
                             is_reference_point: is_ref_pt,
@@ -20873,10 +20930,7 @@ impl EngineWorker {
                     }
                 }
                 self.refresh_env_reading(&config.env_sensor, is_both_sim);
-                let (env_t, env_h, env_p) = match self.latest_env {
-                    Some((t, h, p)) => (Some(t), Some(h), p),
-                    None => (None, None, None),
-                };
+                let (env_t, env_h, env_p) = unpack_env_tuple(self.latest_env);
 
                 let burst_start = Instant::now();
                 let mut rds = Vec::with_capacity(total_reads);
