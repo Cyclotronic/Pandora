@@ -32,7 +32,7 @@ Ukrainian folklore of lifting the lid on the seventh and eighth digits).
 > [instock901.com](http://instock901.com/) and a huge shoutout to **BCC** —
 > Pandora would not exist without them.
 
-Prebuilt Windows (`x86-64`, `i386`) and Linux (`x86-64`, `arm64`, `i386`,
+Prebuilt Windows (`x86-64`) and Linux (`x86-64`, `arm64`,
 `armhf`) standalone binaries with `.sha256` checksums are published on the
 [GitHub Releases](https://github.com/Cyclotronic/Pandora/releases) page.
 
@@ -47,8 +47,8 @@ GPIB/LXI gateway diagnostics):
 
 | Tool | Windows binary | Linux / macOS binary | Published release asset names | State file | Default headless `--web` bind | Scope |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `Pandora - 3458A Stability Lab` | `target\release\Pandora-3458A.exe` | `target/release/Pandora-3458A` | `Pandora-3458A-windows-amd64.exe`, `Pandora-3458A-linux-amd64`, `Pandora-3458A-linux-arm64` (plus 32-bit `i386`, `armhf`) | `Pandora-3458A.local.json` | `0.0.0.0:6380` (no PIN by default) | Multi-unit HP, Agilent, and Keysight 3458A parallel `ACAL`, `CAL? 1..253` `.dsv` dumps, `2x2` stability charts, LTZ1000 step rescaling, log import, `--tui`, and OS service |
-| `Pandora Parametric Analyzer` | `target\release\Pandora-PPA.exe` | `target/release/Pandora-PPA` | `Pandora-PPA-windows-amd64.exe`, `Pandora-PPA-linux-amd64`, `Pandora-PPA-linux-arm64` (plus 32-bit `i386`, `armhf`) | `Pandora-PPA.local.json` | `0.0.0.0:6381` (no PIN by default) | Keithley 2400/2600/237 SMU I-V sweeps, stacked multi-SMU channel mapping, thermal TEC/airbath sweeps & TC analysis, `--tui`, CLI scripting, PDF/DSV/CSV export, and OS service |
+| `Pandora - 3458A Stability Lab` | `target\release\Pandora-3458A.exe` | `target/release/Pandora-3458A` | `Pandora-3458A-windows-amd64.exe`, `Pandora-3458A-linux-amd64`, `Pandora-3458A-linux-arm64`, `Pandora-3458A-linux-armhf` | `Pandora-3458A.local.json` | `0.0.0.0:6380` (no PIN by default) | Multi-unit HP, Agilent, and Keysight 3458A parallel `ACAL`, `CAL? 1..253` `.dsv` dumps, `2x2` stability charts, LTZ1000 step rescaling, log import, `--tui`, and OS service |
+| `Pandora Parametric Analyzer` | `target\release\Pandora-PPA.exe` | `target/release/Pandora-PPA` | `Pandora-PPA-windows-amd64.exe`, `Pandora-PPA-linux-amd64`, `Pandora-PPA-linux-arm64`, `Pandora-PPA-linux-armhf` | `Pandora-PPA.local.json` | `0.0.0.0:6381` (no PIN by default) | Keithley 2400/2600/237 SMU I-V sweeps, stacked multi-SMU channel mapping, thermal TEC/airbath sweeps & TC analysis, `--tui`, CLI scripting, PDF/DSV/CSV export, and OS service |
 
 Compiled executables live strictly under `target/release/` (never in the
 repository root). Existing `3458aStudy.local.json` configuration files are
@@ -153,7 +153,7 @@ Homebrew packages, Python packages, or VISA libraries are required to launch:
 
 ### Linux and Raspberry Pi (`sh` / `bash`)
 
-Prebuilt Linux release binaries (`*-linux-amd64`, `*-linux-arm64`, `*-linux-i386`,
+Prebuilt Linux release binaries (`*-linux-amd64`, `*-linux-arm64`,
 and `*-linux-armhf`) are built with `cargo-zigbuild` pinned to **`glibc 2.28+`**
 and link only base runtime libraries (`libc.so.6`, `libm.so.6`, `libgcc_s.so.1`,
 and `ld-linux*`). X11, Wayland, OpenGL, and Host VISA (`libvisa.so`) are loaded
@@ -441,7 +441,7 @@ packages are required to launch or run over LAN, USB-serial, or Virtual Bench:
 | :--- | :--- | :--- | :--- |
 | **Windows** | `*-windows-amd64.exe` (`x86_64-pc-windows-msvc`) | Windows 10 or Windows 11 (64-bit) | **None.** MSVC C runtime is statically linked (`+crt-static`); no Visual C++ Redistributable, `.NET`, or Python installation required. Uses built-in Win32 / OpenGL (or WARP over RDP). |
 | **Linux / Raspberry Pi** | `*-linux-amd64` (`x86_64-unknown-linux-gnu`) or `*-linux-arm64` (`aarch64-unknown-linux-gnu`, Raspberry Pi 4 / 5 with a 64-bit OS) | `glibc 2.28+` (Ubuntu 20.04+, Debian 10+, Raspberry Pi OS Bullseye+, RHEL/Rocky/Alma 8+) | **None for `--headless` or `--tui`** (links only `libc`, `libm`, `libgcc_s`). Desktop GUI mode loads standard X11/Wayland + Mesa OpenGL (`libGL`) dynamically at runtime. |
-| **32-bit Linux** | `*-linux-i386` (`i686-unknown-linux-gnu`), `*-linux-armhf` (`armv7-unknown-linux-gnueabihf`, Raspberry Pi 2 / 3 / 4 with a 32-bit OS) | `glibc 2.28+` (Raspberry Pi OS Bullseye 32-bit or newer, Debian 10+). ARMv6 boards (Raspberry Pi 1 / Zero) are not supported. | Same as the 64-bit Linux build. A vendor VISA, if used, must be the 32-bit one. |
+| **32-bit Linux (ARMv7)** | `*-linux-armhf` (`armv7-unknown-linux-gnueabihf`, Raspberry Pi 2 / 3 / 4 with a 32-bit OS) | `glibc 2.28+` (Raspberry Pi OS Bullseye 32-bit or newer, Debian 10+). ARMv6 boards (Raspberry Pi 1 / Zero) are not supported. | Same as the 64-bit Linux build. A vendor VISA, if used, must be the 32-bit one. |
 
 ### Optional hardware & cross-check add-ons (loaded on demand only)
 

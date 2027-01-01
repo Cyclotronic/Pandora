@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.159] - 2027-01-01
+
+### Changed
+- **Drop 32-Bit Linux x86 (`linux-i386` / `i686-unknown-linux-gnu`) Release Builds (`.github/workflows/publish-release.yml`, `pandora-gui`, docs)**:
+  - Removed `pandora-linux-i386` (`i686-unknown-linux-gnu`) from the GitHub Release build matrix and release-notes footer, completing removal of all 32-bit x86 (`windows-i386` and `linux-i386`) release builds across the `0.6.x` release line.
+  - Retained the 4 active release targets: `windows-amd64`, `linux-amd64`, `linux-arm64`, and `linux-armhf`.
+  - Updated `updater.rs` asset mapping (`asset_platform_tail`) and unit tests so both `("windows", "x86")` and `("linux", "x86")` return `None`, and updated release-target tables in `README.md`, `DESIGN.md`, `CODE_SIGNING_POLICY.md`, and `CONTRIBUTING.md`.
+
 ## [0.6.158] - 2026-12-31
 
 ### Changed
