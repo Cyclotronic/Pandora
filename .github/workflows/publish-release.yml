@@ -56,19 +56,8 @@ jobs:
             file_match: "ARM aarch64"
             native_checks: true
             optional: true
-          # 32-bit Linux builds for legacy hosts. They are cross-built on 64-bit runners. The x86
-          # build runs the test suite; the ARM build is smoke-checked under user-mode emulation.
-          - os: ubuntu-24.04
-            artifact_name: pandora-linux-i386
-            ext: ""
-            platform_suffix: linux-i386
-            target: i686-unknown-linux-gnu
-            zigbuild_target: i686-unknown-linux-gnu.2.28
-            cross_packages: "gcc-multilib"
-            glibc_max: "2.28"
-            file_match: "Intel 80386"
-            run_tests: true
-            optional: true
+          # 32-bit Linux ARMv7 build for legacy Raspberry Pi hosts. Cross-built on a 64-bit
+          # runner and smoke-checked under user-mode emulation.
           - os: ubuntu-24.04
             artifact_name: pandora-linux-armhf
             ext: ""
@@ -417,7 +406,7 @@ jobs:
           chmod +x Pandora-Calibration-linux-arm64
           ```
 
-          32-bit Linux files for legacy hosts are named `*-linux-i386` and
+          32-bit Linux ARMv7 files for legacy Raspberry Pi hosts are named
           `*-linux-armhf` (ARMv7 with hardware floating point, such as a Raspberry Pi 2 or 3
           running a 32-bit OS; all Linux targets require `glibc 2.28+`). Verify them the same way with their `.sha256` files.
 

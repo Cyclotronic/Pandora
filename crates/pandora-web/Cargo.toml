@@ -10,7 +10,7 @@ description = "Embedded HTTP/1.1 + JSON web console servers, embedded web UI ass
 
 [features]
 default = ["smu"]
-smu = ["pandora-instruments/smu", "pandora-core/smu"]
+smu = ["pandora-instruments/smu", "pandora-core/smu", "pandora-reporting/smu"]
 
 [dependencies]
 chrono.workspace = true

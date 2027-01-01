@@ -69,7 +69,7 @@ guides, vector diagrams, web UI assets, and service installers compiled in).
 
 | Tool | Windows binary | macOS / Linux binary | Release asset names | State file | Default `--web` bind | Scope |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `Pandora - Calibration Suite` | `target\release\Pandora-Calibration.exe` | `target/release/Pandora-Calibration` | `Pandora-Calibration-windows-amd64.exe`, `Pandora-Calibration-macos-arm64`, `Pandora-Calibration-linux-amd64` (plus `arm64`, `i386`, `armhf`) | `Pandora-Calibration.local.json` | `0.0.0.0:6380` (no PIN by default) | Unified Fluke 5700A / 5700A/EP / 5720A / 5730A (plus 5725A, 5790A, 752A) and Datron / Wavetek 4708 / 4808 (plus 4600) calibration, range adjustment, verification, `CAL_CHK` & `X0..X8` vaults, linearity & AC flatness sweeps, PDF reports, and OS service |
+| `Pandora - Calibration Suite` | `target\release\Pandora-Calibration.exe` | `target/release/Pandora-Calibration` | `Pandora-Calibration-windows-amd64.exe`, `Pandora-Calibration-linux-amd64`, `Pandora-Calibration-linux-arm64`, `Pandora-Calibration-linux-armhf` | `Pandora-Calibration.local.json` | `0.0.0.0:6380` (no PIN by default) | Unified Fluke 5700A / 5700A/EP / 5720A / 5730A (plus 5725A, 5790A, 752A) and Datron / Wavetek 4708 / 4808 (plus 4600) calibration, range adjustment, verification, `CAL_CHK` & `X0..X8` vaults, linearity & AC flatness sweeps, PDF reports, and OS service |
 
 Compiled executables live strictly under `target/release/` (never in the
 repository root). Because the Windows `.exe` binaries and Linux ELF binaries do
@@ -223,7 +223,7 @@ xattr -cr ./Pandora-Calibration-macos-arm64
 
 ### Linux and Raspberry Pi (`sh` / `bash`)
 
-Prebuilt Linux release binaries (`*-linux-amd64`, `*-linux-arm64`, `*-linux-i386`,
+Prebuilt Linux release binaries (`*-linux-amd64`, `*-linux-arm64`,
 and `*-linux-armhf`) are built with `cargo-zigbuild` pinned to **`glibc 2.28+`**
 and link only base runtime libraries (`libc.so.6`, `libm.so.6`, `libgcc_s.so.1`,
 and `ld-linux*`). X11, Wayland, OpenGL, and Host VISA (`libvisa.so`) are loaded
@@ -537,7 +537,7 @@ or Virtual Bench:
 | **Windows** | `*-windows-amd64.exe` (`x86_64-pc-windows-msvc`) | Windows 10 or Windows 11 (64-bit) | **None.** MSVC C runtime is statically linked (`+crt-static`); no Visual C++ Redistributable, `.NET`, or Python installation required. Uses built-in Win32 / OpenGL (or WARP over RDP). |
 | **macOS (Apple Silicon)** | `*-macos-arm64` (`aarch64-apple-darwin`) | macOS 11.0 Big Sur or newer (M1 / M2 / M3 / M4) | **None.** Links only built-in Apple OS frameworks (`AppKit`, `CoreFoundation`, `IOKit`, `libSystem`); no Homebrew, Xcode Command Line Tools, XQuartz, or Python required. Clear Gatekeeper quarantine once after browser download (`chmod +x` and `xattr -cr`). |
 | **Linux / Raspberry Pi** | `*-linux-amd64` (`x86_64-unknown-linux-gnu`) or `*-linux-arm64` (`aarch64-unknown-linux-gnu`, Raspberry Pi 4 / 5 with a 64-bit OS) | `linux-amd64`: glibc 2.31+ (Ubuntu 20.04+, Debian 11+, Fedora). `linux-arm64`: glibc 2.35+ (Raspberry Pi OS Bookworm or newer, Debian 12+, Ubuntu 22.04+) | **None for `--headless` web daemon** (links only `libc`, `libm`, `libgcc_s`). Desktop GUI mode loads standard X11/Wayland + Mesa OpenGL (`libGL`) dynamically at runtime. |
-| **32-bit Linux** | `*-linux-i386` (`i686-unknown-linux-gnu`), `*-linux-armhf` (`armv7-unknown-linux-gnueabihf`, Raspberry Pi 2 / 3 / 4 with a 32-bit OS) | `glibc 2.28+` (Raspberry Pi OS Bullseye 32-bit or newer, Debian 10+). ARMv6 boards (Raspberry Pi 1 / Zero) are not supported. | Same as the 64-bit Linux build. A vendor VISA, if used, must be the 32-bit one. |
+| **32-bit Linux (ARMv7)** | `*-linux-armhf` (`armv7-unknown-linux-gnueabihf`, Raspberry Pi 2 / 3 / 4 with a 32-bit OS) | `glibc 2.28+` (Raspberry Pi OS Bullseye 32-bit or newer, Debian 10+). ARMv6 boards (Raspberry Pi 1 / Zero) are not supported. | Same as the 64-bit Linux build. A vendor VISA, if used, must be the 32-bit one. |
 
 ### Optional hardware & cross-check add-ons (loaded on demand only)
 

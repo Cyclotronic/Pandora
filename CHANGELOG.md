@@ -4,6 +4,17 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.37] - 2027-01-01
+
+### Removed
+- **32-Bit Linux x86 (`linux-i386` / `i686-unknown-linux-gnu`) Release Builds**:
+  - Dropped the `pandora-linux-i386` build target from `.github/workflows/publish-release.yml`, completing removal of all 32-bit x86 (`windows-i386` and `linux-i386`) release builds while retaining the four active release targets (`windows-amd64`, `linux-amd64`, `linux-arm64`, and `linux-armhf`).
+  - Removed the `("linux", "x86")` release-asset mapping from `pandora-web::updater` and updated updater unit tests and release documentation (`README.md`, `DESIGN.md`, `CODE_SIGNING_POLICY.md`, `CONTRIBUTING.md`) accordingly.
+
+### Fixed
+- **Standalone `pandora-web` `smu` Feature Propagation**:
+  - Added `"pandora-reporting/smu"` to `[features].smu` in `crates/pandora-web/Cargo.toml` so standalone `cargo test -p pandora-web` builds compile `ppa_web` cleanly without relying on workspace feature unification.
+
 ## [0.8.36] - 2027-01-01
 
 ### Changed

@@ -44,7 +44,7 @@ sha256sum -c Pandora-3458A-linux-arm64.sha256
 sha256sum -c Pandora-PPA-linux-arm64.sha256
 ```
 
-The 32-bit Linux files (`*-linux-i386`, `*-linux-armhf`) are verified the
+The 32-bit Linux ARMv7 files (`*-linux-armhf`) are verified the
 same way, each against its own `.sha256` file.
 
 If you prefer not to run an unsigned binary, build from source with the same
