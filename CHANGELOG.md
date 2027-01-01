@@ -4,6 +4,28 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.23] - 2026-12-31
+
+### Changed
+- **Datron 4708 / 4808 Standby Mode Pre-Selection at Wiring Gates (`pandora-instruments`, `pandora-core`)**:
+  - Safely pre-selects the upcoming function and range (`F<func>R<range>=`) strictly in `O0=` Standby (verified via `V2=`) before presenting operator wiring gates so the calibrator front-panel display shows the active mode while awaiting lead confirmation.
+- **Calibrator Output Column Front-Panel Digit Parity & Mode-Tagged Report Filenames (`pandora-core`, `pandora-gui`)**:
+  - Formatted the **Calibrator Output** column in **Calibration Results** and PDF certificates with fixed front-panel digit precision instead of trimming trailing zeros, aligning digit-for-digit with the calibrator front panel and Reference Standard column.
+  - Included the tested measurement modes (e.g. `DCV`, `ACV`, `OHMS`, `DCI`, `ACI`, or combinations such as `DCV_OHMS`) in exported PDF, CSV, and JSON report filenames.
+- **Block Diagram Current Terminals, Single-Ended Floating Guard & Guard Ring (`pandora-instruments`, `pandora-core`, `pandora-gui`)**:
+  - Added dedicated `I+ (CURRENT HI)` / `I- (CURRENT LO)` terminals to Datron 4708/4808 IAL definitions and labeled HP 3458A current return clearly (`AMPS (I HI)` / `INPUT LO / I-`), routing Datron current netlists through `I+`/`I-`.
+  - Rendered `Guard` shield leads in the Block Diagram with a single-ended floating termination indicator (preventing implied ground loops) and a dashed guard ring encircling the guarded signal wire pair.
+
+### Fixed
+- **Datron 4708 HI-Ohm (`1 MΩ -> 10 MΩ`) Relay Transition & DCI Zero-Point Overload (`pandora-instruments`, `pandora-core`)**:
+  - Fixed `F4` Resistance transitions from 4-wire (`S1=`) to 2-wire (`S0=`) on `10 MΩ` (`R8`) by waiting for `S0=` to settle (`V2=` readback) and sending bare `R8=` instead of slamming `F4R8=` 50 ms after `S0=`, preventing rapid relay chatter during the 10 MΩ transition.
+  - Scaled default reference DMM range selection for Datron DCI zero points from the active calibrator range (`zero_ref_scale`) instead of hardcoding `100 nA`, preventing `1.0E+38` overloads on `10 mA`, `100 mA`, and `1 A` zero checks.
+- **Repeated Gate Confirmations on Filtered 4WR / DCI Runs (`pandora-core`)**:
+  - Cleared orphaned `GATE` rows belonging to unchecked functions (e.g. DCV/ACV) in both Datron and Fluke `CustomTable` schedules and deduplicated consecutive wiring gates so operators confirm each active 4WR or DCI gate once instead of stepping through stale gates from disabled modes.
+- **High-Voltage Unlock Checkbox Dependency & Consistent Diagnostics Save Path (`pandora-gui`)**:
+  - Automatically cleared and disabled **Unlock High-Voltage Output (> 100 V up to 1100 V)** whenever neither `DCV` nor `ACV` is selected in Calibration Parameters.
+  - Unified manual Debug Capture log and bundle output into `<exe_dir>/diagnostics/` so diagnostic bundles never split between `/diagnostics/` and `/reports/diagnostics/`.
+
 ## [0.8.22] - 2026-12-31
 
 ### Added

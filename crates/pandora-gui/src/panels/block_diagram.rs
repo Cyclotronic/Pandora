@@ -3253,20 +3253,115 @@ impl BlockDiagramPanel {
                         wps.push(Pos2::new(out_x, (p1.y + p2.y) * 0.5));
                     }
 
+                    let is_guard = edge.signal_role == SignalRole::Guard;
+                    // For guarded shields, terminate the shield cleanly short of the destination
+                    // pin with a floating-end bar to show single-ended guarding (no ground loop).
+                    let draw_p2 = if is_guard {
+                        let last_anchor = wps.last().copied().unwrap_or(p1);
+                        let dir = p2 - last_anchor;
+                        let len = dir.length();
+                        if len > 18.0 * zoom {
+                            p2 - dir.normalized() * (14.0 * zoom)
+                        } else {
+                            p2
+                        }
+                    } else {
+                        p2
+                    };
+
                     draw_direct_or_pivoted_wire(
                         &painter,
                         p1,
-                        p2,
+                        draw_p2,
                         &wps,
                         base_col,
                         sec_col,
                         stroke_w,
-                        false,
+                        is_guard,
                         pal.is_dark,
                     );
 
+                    if is_guard {
+                        // Draw perpendicular open-shield termination bar on the floating end
+                        // + dashed guard ring around the guarded HI/LO signal pair midpoint.
+                        let last_anchor = wps.last().copied().unwrap_or(p1);
+                        let dir = (draw_p2 - last_anchor).normalized();
+                        let perp = Vec2::new(-dir.y, dir.x);
+                        let bar_half = 5.5 * zoom;
+                        painter.line_segment(
+                            [draw_p2 - perp * bar_half, draw_p2 + perp * bar_half],
+                            Stroke::new(stroke_w.max(2.0), base_col),
+                        );
+                        painter.circle_stroke(
+                            draw_p2 + dir * (4.0 * zoom),
+                            2.5 * zoom,
+                            Stroke::new(1.5_f32, base_col),
+                        );
+                        // Draw a guard ring around the midpoint of matching HI/LO leads between
+                        // the same pair of instruments so guarded test connections are unmistakable.
+                        let mut hi_lo_mids: Vec<Pos2> = Vec::new();
+                        for sig in &app.block_diagram.active_netlist.edges {
+                            if matches!(
+                                sig.signal_role,
+                                SignalRole::ForceHi
+                                    | SignalRole::ForceLo
+                                    | SignalRole::SenseHi
+                                    | SignalRole::SenseLo
+                            ) && ((sig.from.footprint_id == edge.from.footprint_id
+                                && sig.to.footprint_id == edge.to.footprint_id)
+                                || (sig.from.footprint_id == edge.to.footprint_id
+                                    && sig.to.footprint_id == edge.from.footprint_id))
+                            {
+                                if let (Some(&sp1), Some(&sp2)) = (
+                                    terminal_pos
+                                        .get(&(sig.from.footprint_id.clone(), sig.from.terminal.clone())),
+                                    terminal_pos
+                                        .get(&(sig.to.footprint_id.clone(), sig.to.terminal.clone())),
+                                ) {
+                                    hi_lo_mids.push(Pos2::new(
+                                        (sp1.x + sp2.x) * 0.5,
+                                        (sp1.y + sp2.y) * 0.5,
+                                    ));
+                                }
+                            }
+                        }
+                        if !hi_lo_mids.is_empty() {
+                            let min_y = hi_lo_mids
+                                .iter()
+                                .map(|p| p.y)
+                                .fold(f32::INFINITY, f32::min);
+                            let max_y = hi_lo_mids
+                                .iter()
+                                .map(|p| p.y)
+                                .fold(f32::NEG_INFINITY, f32::max);
+                            let cx = hi_lo_mids.iter().map(|p| p.x).sum::<f32>()
+                                / hi_lo_mids.len() as f32;
+                            let cy = (min_y + max_y) * 0.5;
+                            let rx = 10.0 * zoom;
+                            let ry = ((max_y - min_y) * 0.5 + 10.0 * zoom).max(14.0 * zoom);
+                            let ring_segs = 24usize;
+                            for k in 0..ring_segs {
+                                if k % 2 == 1 {
+                                    continue;
+                                }
+                                let a0 = (k as f32 / ring_segs as f32) * std::f32::consts::TAU;
+                                let a1 =
+                                    ((k + 1) as f32 / ring_segs as f32) * std::f32::consts::TAU;
+                                painter.line_segment(
+                                    [
+                                        Pos2::new(cx + rx * a0.cos(), cy + ry * a0.sin()),
+                                        Pos2::new(cx + rx * a1.cos(), cy + ry * a1.sin()),
+                                    ],
+                                    Stroke::new(1.8_f32, base_col),
+                                );
+                            }
+                        }
+                    }
+
                     let lbl = edge.label.clone().unwrap_or_else(|| {
-                        if let Some(ref via) = edge.via_interconnect {
+                        if is_guard {
+                            "GUARD (1-end float)".to_string()
+                        } else if let Some(ref via) = edge.via_interconnect {
                             format!("{} ({via})", edge.signal_role.pps_code())
                         } else {
                             edge.signal_role.pps_code().to_string()

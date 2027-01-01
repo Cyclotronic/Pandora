@@ -256,6 +256,44 @@ pub fn result_cell(r: &pandora_core::RangePointResult, as_returned: bool, c: usi
     }
 }
 
+/// Builds a deterministic filename mode suffix (e.g. `DCV`, `DCV_OHMS`, `DCV_ACV_OHMS_DCI_ACI`)
+/// from the measurement modes present in `results`.
+pub fn report_modes_slug(results: &[pandora_core::RangePointResult]) -> String {
+    let mut modes: Vec<&'static str> = Vec::new();
+    let mut add = |m: &'static str| {
+        if !modes.contains(&m) {
+            modes.push(m);
+        }
+    };
+    for r in results {
+        let f = r.function.trim().to_ascii_uppercase();
+        if f.contains("DCV") {
+            add("DCV");
+        } else if f.contains("ACV") {
+            add("ACV");
+        } else if f.contains("OHM") || f.contains("RES") {
+            add("OHMS");
+        } else if f.contains("DCI") {
+            add("DCI");
+        } else if f.contains("ACI") {
+            add("ACI");
+        } else if f.contains("WBV") {
+            add("WBV");
+        }
+    }
+    const ORDER: &[&str] = &["DCV", "ACV", "OHMS", "DCI", "ACI", "WBV"];
+    let ordered: Vec<&str> = ORDER
+        .iter()
+        .copied()
+        .filter(|m| modes.contains(m))
+        .collect();
+    if ordered.is_empty() {
+        "ALL".to_string()
+    } else {
+        ordered.join("_")
+    }
+}
+
 pub struct ResultsPanel;
 
 impl ResultsPanel {
@@ -496,10 +534,11 @@ impl ResultsPanel {
                         app.duplicate_report_warn_fp = None;
                         app.sync_config_from_forms();
                         let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                        let modes_slug = report_modes_slug(&app.completed_results);
                         let fname = if stage == Some(CertificateStage::AsReturned) {
-                            format!("cal5700_as_returned_{ts}.pdf")
+                            format!("cal5700_as_returned_{modes_slug}_{ts}.pdf")
                         } else {
-                            format!("cal5700_as_found_{ts}.pdf")
+                            format!("cal5700_as_found_{modes_slug}_{ts}.pdf")
                         };
                         app.last_pdf_report_fingerprint = Some((fp, fname.clone()));
                         let pdf_path = app.config.output_dir.join(&fname);
@@ -553,14 +592,15 @@ impl ResultsPanel {
                     app.sync_config_from_forms();
                     app.sync_ial_context_to_config();
                     let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                    let modes_slug = report_modes_slug(&app.completed_results);
                     let csv_path = app
                         .config
                         .output_dir
-                        .join(format!("cal5700_results_{ts}.csv"));
+                        .join(format!("cal5700_results_{modes_slug}_{ts}.csv"));
                     let json_path = app
                         .config
                         .output_dir
-                        .join(format!("cal5700_results_{ts}.json"));
+                        .join(format!("cal5700_results_{modes_slug}_{ts}.json"));
                     let _ = app.channels.cmd_tx.send(EngineCommand::ExportCsvJson {
                         results: app.completed_results.clone(),
                         csv_path,

@@ -3898,22 +3898,7 @@ impl Cal5700App {
         let now = Utc::now();
         let ts_slug = now.format("%Y%m%d_%H%M%SZ");
 
-        let raw_dir = if self.flavor == AppFlavor::Study3458a {
-            let s = self.cal72_log_dir_text.trim();
-            if s.is_empty() {
-                "cal72_logs"
-            } else {
-                s
-            }
-        } else {
-            let s = self.output_dir_text.trim();
-            if s.is_empty() {
-                "reports"
-            } else {
-                s
-            }
-        };
-        let out_dir = resolve_app_path(Path::new(raw_dir));
+        let out_dir = resolve_app_path(Path::new("diagnostics"));
         if !out_dir.exists() {
             let _ = std::fs::create_dir_all(&out_dir);
         }
@@ -4209,7 +4194,7 @@ impl Cal5700App {
         let ordered_bus: Vec<BusEvent> = self.bus_events.iter().rev().cloned().collect();
         let os_arch = format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH);
         let bundle = pandora_core::write_debug_capture_bundle_in_dir(
-            Some(&out_dir),
+            None,
             self.flavor.bin_name(),
             APP_VERSION_TAG,
             APP_GIT_HASH,
@@ -10865,12 +10850,20 @@ mod tests {
             std::env::temp_dir().join(format!("pandora-uncapped-trace-{}", std::process::id()));
         app.output_dir_text = dir.display().to_string();
         let diagnostic = app.save_diagnostic_log_file().unwrap();
-        let bundle = app.last_debug_bundle.as_ref().unwrap();
+        let bundle = app.last_debug_bundle.as_ref().unwrap().clone();
+        assert_eq!(
+            diagnostic.parent().and_then(|p| p.file_name()),
+            Some(std::ffi::OsStr::new("diagnostics"))
+        );
+        assert_eq!(
+            bundle.json_path.parent().and_then(|p| p.file_name()),
+            Some(std::ffi::OsStr::new("diagnostics"))
+        );
         let events = BusMonitor::load_recorded_events(&bundle.json_path).unwrap();
         assert_eq!(events.len(), total_bus);
         assert!(events.iter().enumerate().all(|(i, e)| e.seq == i as u64));
         for text in [
-            std::fs::read_to_string(diagnostic).unwrap(),
+            std::fs::read_to_string(&diagnostic).unwrap(),
             std::fs::read_to_string(&bundle.log_path).unwrap(),
             bundle.clipboard_summary.clone(),
         ] {
@@ -10885,7 +10878,10 @@ mod tests {
             assert_eq!(frames[0], "0");
             assert_eq!(frames[total_bus - 1], (total_bus - 1).to_string());
         }
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_file(&diagnostic);
+        let _ = std::fs::remove_file(&bundle.json_path);
+        let _ = std::fs::remove_file(&bundle.log_path);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

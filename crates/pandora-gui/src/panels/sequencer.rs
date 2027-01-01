@@ -2522,6 +2522,12 @@ impl SequencerPanel {
                         }
 
                         ui.add_space(8.0);
+                        let hv_applicable = app.config.enabled_functions.iter().any(|f| {
+                            f.eq_ignore_ascii_case("DCV") || f.eq_ignore_ascii_case("ACV")
+                        });
+                        if !hv_applicable {
+                            app.config.allow_hv_above_100v = false;
+                        }
                         let hv_bg = if app.config.allow_hv_above_100v {
                             if pal.is_dark {
                                 Color32::from_rgb(69, 18, 24)
@@ -2548,14 +2554,20 @@ impl SequencerPanel {
                                 } else {
                                     pal.text_secondary
                                 };
-                                ui.checkbox(
-                                    &mut app.config.allow_hv_above_100v,
-                                    RichText::new(format!(
-                                        "Unlock High-Voltage Output (> {} V up to 1100 V)",
-                                        pandora_core::HV_GATE_THRESHOLD_V as u32
-                                    ))
-                                    .strong()
-                                    .color(hv_col),
+                                ui.add_enabled(
+                                    hv_applicable,
+                                    egui::Checkbox::new(
+                                        &mut app.config.allow_hv_above_100v,
+                                        RichText::new(format!(
+                                            "Unlock High-Voltage Output (> {} V up to 1100 V)",
+                                            pandora_core::HV_GATE_THRESHOLD_V as u32
+                                        ))
+                                        .strong()
+                                        .color(hv_col),
+                                    ),
+                                )
+                                .on_disabled_hover_text(
+                                    "Select DCV or ACV in Calibration Parameters to enable High-Voltage Output unlock.",
                                 );
                                 ui.add_space(4.0);
                                 ui.checkbox(
@@ -6880,19 +6892,31 @@ impl SequencerPanel {
                                         "Store adjusted range constants to EEPROM (CAL_RNG STORE)"
                                     },
                                 );
+                                let hv_applicable = app.config.enabled_functions.iter().any(|f| {
+                                    f.eq_ignore_ascii_case("DCV") || f.eq_ignore_ascii_case("ACV")
+                                });
+                                if !hv_applicable {
+                                    app.config.allow_hv_above_100v = false;
+                                }
                                 let hv_col = if app.config.allow_hv_above_100v {
                                     pal.hv_danger
                                 } else {
                                     pal.text_secondary
                                 };
-                                ui.checkbox(
-                                    &mut app.config.allow_hv_above_100v,
-                                    RichText::new(format!(
-                                        "Unlock High-Voltage Output (> {} V up to 1100 V)",
-                                        pandora_core::HV_GATE_THRESHOLD_V as u32
-                                    ))
-                                    .strong()
-                                    .color(hv_col),
+                                ui.add_enabled(
+                                    hv_applicable,
+                                    egui::Checkbox::new(
+                                        &mut app.config.allow_hv_above_100v,
+                                        RichText::new(format!(
+                                            "Unlock High-Voltage Output (> {} V up to 1100 V)",
+                                            pandora_core::HV_GATE_THRESHOLD_V as u32
+                                        ))
+                                        .strong()
+                                        .color(hv_col),
+                                    ),
+                                )
+                                .on_disabled_hover_text(
+                                    "Select DCV or ACV in Calibration Parameters to enable High-Voltage Output unlock.",
                                 );
                             }
                         });

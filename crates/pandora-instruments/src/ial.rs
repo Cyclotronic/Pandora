@@ -680,14 +680,28 @@ fn standard_calibrator_terminals(has_rs232: bool) -> Vec<TerminalSpec> {
     terms
 }
 
+fn datron_calibrator_terminals() -> Vec<TerminalSpec> {
+    vec![
+        TerminalSpec::new("HI", "OUTPUT HI", Some(1100)),
+        TerminalSpec::new("LO", "OUTPUT LO", Some(1100)),
+        TerminalSpec::new("SENSE_HI", "SENSE HI", Some(250)),
+        TerminalSpec::new("SENSE_LO", "SENSE LO", Some(250)),
+        TerminalSpec::new("I_PLUS", "I+ (CURRENT HI)", Some(250)),
+        TerminalSpec::new("I_MINUS", "I- (CURRENT LO)", Some(250)),
+        TerminalSpec::new("GUARD", "GUARD", Some(250)),
+        TerminalSpec::new("IEEE-488", "IEEE-488", None),
+        TerminalSpec::new("EARTH", "EARTH", None),
+    ]
+}
+
 fn standard_dmm_terminals(max_v: u32, multi_input: bool, has_20a: bool) -> Vec<TerminalSpec> {
     let mut terms = vec![
         TerminalSpec::new("HI", "INPUT HI", Some(max_v)),
-        TerminalSpec::new("LO", "INPUT LO", Some(max_v)),
+        TerminalSpec::new("LO", "INPUT LO / I-", Some(max_v)),
         TerminalSpec::new("SENSE_HI", "SENSE HI", Some(200)),
         TerminalSpec::new("SENSE_LO", "SENSE LO", Some(200)),
         TerminalSpec::new("GUARD", "GUARD", Some(200)),
-        TerminalSpec::new("AMPS_I", "AMPS (I)", Some(250)),
+        TerminalSpec::new("AMPS_I", "AMPS (I HI)", Some(250)),
     ];
     if has_20a {
         terms.push(TerminalSpec::new("AMPS_20A", "AMPS 20A", Some(250)));
@@ -847,7 +861,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Calibrator,
             control_mode: ControlMode::Remote,
             supported_functions: vec![DcVolts, AcVolts, DcCurrent, AcCurrent, Resistance4W],
-            terminals: standard_calibrator_terminals(false),
+            terminals: datron_calibrator_terminals(),
             spec_intervals: vec![
                 DriverSpecInterval::new("24h", "24 Hours"),
                 DriverSpecInterval::new("90d", "90 Days"),
@@ -863,7 +877,7 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             family: InstrumentFamily::Calibrator,
             control_mode: ControlMode::Remote,
             supported_functions: mfc_funcs,
-            terminals: standard_calibrator_terminals(false),
+            terminals: datron_calibrator_terminals(),
             spec_intervals: vec![
                 DriverSpecInterval::new("24h", "24 Hours"),
                 DriverSpecInterval::new("90d", "90 Days"),

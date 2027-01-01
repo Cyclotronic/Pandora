@@ -253,9 +253,26 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
                 // immediately prior to `F0R8=` on 4808 firmware).
                 if cur_remote_sense {
                     self.write_single_r2d2("S0=")?;
-                    self.post_program_settle_delay();
+                    if cur_func == DatronFunction::Resistance {
+                        // On Datron 4708/4808 F4 Resistance, dropping from 4W (`S1=`) to 2W (`S0=`)
+                        // switches the sense/guard relay bank before range switching; wait for
+                        // `V2=` to confirm `S0` settled so the subsequent range command (`R8=`
+                        // 10 MΩ) never collides with an in-flight sense relay transition.
+                        if !self.is_simulated() {
+                            std::thread::sleep(Duration::from_millis(250));
+                        }
+                        let _ = self.query_status_v2();
+                    } else {
+                        self.post_program_settle_delay();
+                    }
                 }
-                self.write_single_r2d2(&fxrx)?;
+                // Already in `F4` Resistance: send bare `R<n>=` so firmware switches range
+                // directly without re-running the full `F4` function-entry relay cycle.
+                if cur_func == DatronFunction::Resistance {
+                    self.write_single_r2d2(&bare_rx)?;
+                } else {
+                    self.write_single_r2d2(&fxrx)?;
+                }
             } else if Self::datron_s1_allowed(cur_func, cur_range) {
                 if !cur_remote_sense {
                     self.write_single_r2d2("S1=")?;
@@ -315,6 +332,30 @@ impl<'a, S: GpibSession + ?Sized> Datron4708Driver<'a, S> {
             }
             Ok((eff_sense, true))
         }
+    }
+
+    /// Safely places the Datron 4708 / 4808 in `O0=` Standby and pre-selects the upcoming
+    /// function and range (`F<func>R<range>=`) without energizing the output so the physical
+    /// front-panel display shows the active mode while waiting at an operator wiring gate.
+    pub fn preselect_mode_in_standby(
+        &mut self,
+        target_func: DatronFunction,
+        target_range: u8,
+    ) -> Result<DatronStatusWord, DatronError> {
+        let pre = self.standby()?;
+        if pre.function != target_func || pre.range_code != target_range {
+            let cmd = format!("F{}R{}=", target_func.code(), target_range);
+            self.write_single_r2d2(&cmd)?;
+            if !self.is_simulated() {
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            let st = self.query_status_v2()?;
+            if st.operate {
+                return self.standby();
+            }
+            return Ok(st);
+        }
+        Ok(pre)
     }
 
     /// Programs function, range, sense (`S0`/`S1`), guard (`G0`/`G1`), amplitude (`M` or `A0..A2`),

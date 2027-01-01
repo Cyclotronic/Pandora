@@ -7307,6 +7307,7 @@ impl EngineWorker {
             }
             VerificationPointProfile::CustomTable => {
                 let mut dropped_by_fn_filter = false;
+                let mut pending_gate_rows: Vec<DynVerifyRow> = Vec::new();
                 for cp in &config.custom_points {
                     if !cp.enabled {
                         continue;
@@ -7319,6 +7320,10 @@ impl EngineWorker {
                     });
                     if fc != "GATE" && !fn_enabled {
                         dropped_by_fn_filter = true;
+                        // Any GATE row preceding this disabled function belonged to the skipped
+                        // section — discard it so disabled DCV/ACV/OHM gates never pile up onto
+                        // the next enabled function (e.g. 4WR or DCI).
+                        pending_gate_rows.clear();
                         continue;
                     }
                     let fallback = if cp.value.abs() <= 1e-15 {
@@ -7339,8 +7344,8 @@ impl EngineWorker {
                         )
                         .unwrap_or(10.0)
                     };
-                    dyn_rows.push(DynVerifyRow {
-                        func_code: fc,
+                    let row = DynVerifyRow {
+                        func_code: fc.clone(),
                         unit_str: cp.unit.trim().to_string(),
                         range_token: cp.range_token.trim().to_string(),
                         nominal: cp.value,
@@ -7366,7 +7371,18 @@ impl EngineWorker {
                         settle_secs: None,
                         note: None,
                         errata_note: None,
-                    });
+                    };
+                    if fc == "GATE" {
+                        // Replace any earlier queued wiring gate so consecutive wiring gates
+                        // never stack back-to-back before a single measurement block.
+                        if row.gate_wiring.is_some() {
+                            pending_gate_rows.retain(|g| g.gate_wiring.is_none());
+                        }
+                        pending_gate_rows.push(row);
+                    } else {
+                        dyn_rows.append(&mut pending_gate_rows);
+                        dyn_rows.push(row);
+                    }
                 }
                 // Prune trailing GATE rows orphaned when enabled_functions filters out all
                 // points after them, while preserving intentional consecutive user GATE steps.
@@ -19522,6 +19538,9 @@ impl EngineWorker {
                             .gate_before
                             .clone()
                             .unwrap_or_else(|| "Verify wiring before continuing".to_string());
+                        if cp.wiring_group.is_some() {
+                            pending_gates.retain(|(_, wg)| wg.is_none());
+                        }
                         pending_gates.push((msg, cp.wiring_group));
                         continue;
                     }
@@ -19530,6 +19549,11 @@ impl EngineWorker {
                             ov.extra_gates_before.append(&mut pending_gates);
                         }
                         filtered.push((pt, ov));
+                    } else {
+                        // This non-gate row was filtered out (e.g. its function is unchecked in
+                        // enabled_functions): clear any pending gates that guarded this skipped
+                        // section so they do not stack onto the next enabled function (4WR / DCI).
+                        pending_gates.clear();
                     }
                 }
             } else if config.point_profile == VerificationPointProfile::Fluke5790AAcv {
@@ -19901,7 +19925,11 @@ impl EngineWorker {
                 let mut all_row_gates: Vec<(String, Option<WiringGroup>)> =
                     row_ovr.extra_gates_before.clone();
                 if let Some(ref gate_msg) = row_ovr.gate_before {
-                    if !gate_msg.trim().is_empty() {
+                    if !gate_msg.trim().is_empty()
+                        && !all_row_gates.iter().any(|(m, w)| {
+                            m == gate_msg || (w.is_some() && *w == row_ovr.gate_wiring)
+                        })
+                    {
                         all_row_gates.push((gate_msg.clone(), row_ovr.gate_wiring));
                     }
                 }
@@ -19910,7 +19938,10 @@ impl EngineWorker {
                     if gate_msg.trim().is_empty() {
                         continue;
                     }
-                    let standby_confirmed = datron.standby().is_ok();
+                    let standby_confirmed = datron
+                        .preselect_mode_in_standby(pt.datron_function, pt.range_code)
+                        .map(|st| !st.operate)
+                        .unwrap_or_else(|_| datron.standby().is_ok());
                     if standby_confirmed {
                         let _ =
                             self.ev_tx
@@ -19954,7 +19985,10 @@ impl EngineWorker {
                 // and direct current <-> external shunt > max_direct_current_amps()), even in CustomTable
                 // mode if no explicit GATE row already confirmed this wiring group.
                 if active_lead != Some((pt.lead_setup, grp)) {
-                    let standby_confirmed = datron.standby().is_ok();
+                    let standby_confirmed = datron
+                        .preselect_mode_in_standby(pt.datron_function, pt.range_code)
+                        .map(|st| !st.operate)
+                        .unwrap_or_else(|_| datron.standby().is_ok());
                     if standby_confirmed {
                         let _ =
                             self.ev_tx
@@ -20485,7 +20519,9 @@ impl EngineWorker {
                     let is_zero = pt.nominal_value.abs() <= 1e-15;
                     let dmm_rng = if is_zero {
                         custom_dmm_range.unwrap_or(match pt.cal_function {
-                            CalFunction::DcCurrent => 100.0e-9,
+                            CalFunction::DcCurrent => {
+                                (pt.zero_ref_scale.unwrap_or(1e-4) * 1e-3).clamp(1e-6, 1e-2)
+                            }
                             CalFunction::Resistance4W | CalFunction::Resistance2W => 10.0,
                             _ => 0.1,
                         })

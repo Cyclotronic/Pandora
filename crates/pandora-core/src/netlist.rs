@@ -619,13 +619,17 @@ pub fn synthesize_netlist_for_wiring_group(
         }
         WiringGroup::DmmCurrentLeads { external_shunt_ohms } => {
             if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
+                let is_datron_src = src.as_str().to_ascii_uppercase().contains("4708")
+                    || src.as_str().to_ascii_uppercase().contains("4808");
+                let src_i_hi = if is_datron_src { "I_PLUS" } else { "AUX_I" };
+                let src_i_lo = if is_datron_src { "I_MINUS" } else { "LO" };
                 if let Some(shunt_r) = external_shunt_ohms {
                     let lbl = format!("Via {shunt_r} Ohm Shunt");
-                    add_edge(src, "AUX_I", dst, "HI", SignalRole::CurrentHi, Some(&lbl));
-                    add_edge(src, "LO", dst, "LO", SignalRole::CurrentLo, Some("Shunt Sense LO"));
+                    add_edge(src, src_i_hi, dst, "HI", SignalRole::CurrentHi, Some(&lbl));
+                    add_edge(src, src_i_lo, dst, "LO", SignalRole::CurrentLo, Some("Shunt Sense LO"));
                 } else {
-                    add_edge(src, "AUX_I", dst, "AMPS_I", SignalRole::CurrentHi, None);
-                    add_edge(src, "LO", dst, "LO", SignalRole::CurrentLo, None);
+                    add_edge(src, src_i_hi, dst, "AMPS_I", SignalRole::CurrentHi, Some("Current HI (I+)"));
+                    add_edge(src, src_i_lo, dst, "LO", SignalRole::CurrentLo, Some("Current LO (I-)"));
                 }
             }
             let title = match external_shunt_ohms {

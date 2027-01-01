@@ -5635,17 +5635,14 @@ impl RangePointResult {
 
         let uut_s = uut_nom / scale;
         let std_s = stats.mean / scale;
-        let uut_formatted = pandora_instruments::units::format_trimmed_value(uut_s.abs(), decimals);
         if signed {
-            let sign = if uut_s >= 0.0 { "+" } else { "-" };
             (
-                format!("{sign}{uut_formatted} {u_lbl}"),
+                format!("{uut_s:+.decimals$} {u_lbl}"),
                 format!("{std_s:+.decimals$} {u_lbl}"),
             )
         } else {
-            let sign = if uut_s < 0.0 { "-" } else { "" };
             (
-                format!("{sign}{uut_formatted} {u_lbl}"),
+                format!("{uut_s:.decimals$} {u_lbl}"),
                 format!("{std_s:.decimals$} {u_lbl}"),
             )
         }
