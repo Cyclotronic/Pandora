@@ -5,26 +5,10 @@
 //! with zero external URL or filesystem dependencies.
 
 use eframe::egui;
-
-/// Square color application icon (PNG, 1024x1024).
-pub const ICON_PNG: &[u8] = include_bytes!("../../../assets/branding/color/icon.png");
-/// Square color application icon (SVG).
-pub const ICON_SVG: &[u8] = include_bytes!("../../../assets/branding/color/icon.svg");
-/// Multi-resolution Windows icon (ICO, 16..256 px).
-pub const ICON_ICO: &[u8] = include_bytes!("../../../assets/branding/color/icon.ico");
-
-/// Horizontal color wordmark for dark backgrounds (PNG, 1280x256, 5:1 aspect).
-pub const HORIZONTAL_DARK_PNG: &[u8] =
-    include_bytes!("../../../assets/branding/color/horizontal-dark.png");
-/// Horizontal color wordmark for light backgrounds (PNG, 1280x256, 5:1 aspect).
-pub const HORIZONTAL_LIGHT_PNG: &[u8] =
-    include_bytes!("../../../assets/branding/color/horizontal-light.png");
-/// Horizontal color wordmark for dark backgrounds (SVG).
-pub const HORIZONTAL_DARK_SVG: &[u8] =
-    include_bytes!("../../../assets/branding/color/horizontal-dark.svg");
-/// Horizontal color wordmark for light backgrounds (SVG).
-pub const HORIZONTAL_LIGHT_SVG: &[u8] =
-    include_bytes!("../../../assets/branding/color/horizontal-light.svg");
+pub use pandora_web::branding::{
+    HORIZONTAL_DARK_PNG, HORIZONTAL_DARK_SVG, HORIZONTAL_LIGHT_PNG, HORIZONTAL_LIGHT_SVG, ICON_ICO,
+    ICON_PNG, ICON_SVG,
+};
 
 /// Decodes the embedded Pandora PNG icon for `eframe::ViewportBuilder::with_icon`.
 pub fn window_icon() -> Option<egui::IconData> {

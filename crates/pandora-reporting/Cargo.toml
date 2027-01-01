@@ -20,6 +20,7 @@ pandora-instruments.workspace = true
 pandora-cal-specs.workspace = true
 pandora-records.workspace = true
 pandora-core.workspace = true
+pandora-analysis.workspace = true
 
 [dev-dependencies]
 lopdf = { version = "0.31.0", default-features = false, features = ["nom_parser"] }

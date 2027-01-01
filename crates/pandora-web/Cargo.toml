@@ -1,0 +1,21 @@
+[package]
+name = "pandora-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Embedded HTTP/1.1 + JSON web console servers, embedded web UI assets, shared numeric limits, and GitHub release checker for the Pandora metrology suite."
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+pandora-transport.workspace = true
+pandora-environmentals.workspace = true
+pandora-instruments.workspace = true
+pandora-core.workspace = true
+pandora-analysis.workspace = true
+pandora-reporting.workspace = true

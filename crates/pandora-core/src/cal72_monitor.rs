@@ -4123,7 +4123,7 @@ pub struct Cal72SlotAnalysis {
 }
 
 /// Solves univariate OLS `y = a + b * x`, returning `(intercept_a, slope_b, r2)`.
-pub(crate) fn fit_univariate_ols(xs: &[f64], ys: &[f64]) -> Option<(f64, f64, f64)> {
+pub fn fit_univariate_ols(xs: &[f64], ys: &[f64]) -> Option<(f64, f64, f64)> {
     let n = xs.len().min(ys.len());
     if n < 2 {
         return None;
@@ -4161,7 +4161,7 @@ pub(crate) fn fit_univariate_ols(xs: &[f64], ys: &[f64]) -> Option<(f64, f64, f6
 /// with `VIF <= 10.0` collinearity protection, Durbin-Watson, lag-1 AR(1)/HAC standard-error
 /// inflation, and Student-`t` 95% confidence intervals.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct BivariateDiagnostics {
+pub struct BivariateDiagnostics {
     pub intercept_at_t0_tref: f64,
     pub alpha_ppm_per_day: f64,
     pub ci95_alpha: Option<f64>,
@@ -4186,7 +4186,7 @@ pub(crate) struct BivariateDiagnostics {
 
 /// Computes lag-1 autocorrelation `rho1`, Durbin-Watson `DW`, and Bartlett/AR(1) HAC standard-error
 /// multiplier across regression residuals `res`, skipping pairs separated by large logging gaps.
-pub(crate) fn residual_autocorr_diagnostics(t_days: &[f64], res: &[f64]) -> (f64, f64, f64, f64) {
+pub fn residual_autocorr_diagnostics(t_days: &[f64], res: &[f64]) -> (f64, f64, f64, f64) {
     let n = res.len();
     if n < 3 {
         return (0.0, 2.0, 1.0, n as f64);
@@ -4225,7 +4225,7 @@ pub(crate) fn residual_autocorr_diagnostics(t_days: &[f64], res: &[f64]) -> (f64
 
 /// Univariate OLS `y = a + b * x` with `(a, b, r2, ci95_b, rms_resid, mean_x, sxx, hac_sigma2, t_crit)`.
 #[allow(clippy::type_complexity)]
-pub(crate) fn fit_univariate_ols_with_ci95(
+pub fn fit_univariate_ols_with_ci95(
     xs: &[f64],
     ys: &[f64],
 ) -> Option<(f64, f64, f64, Option<f64>, f64, f64, f64, f64, f64)> {
@@ -4272,7 +4272,7 @@ pub(crate) fn fit_univariate_ols_with_ci95(
     Some((a, b, r2, ci95, rms, mx, sxx, hac_sigma2, t_crit))
 }
 
-pub(crate) fn fit_bivariate_time_temp_full(
+pub fn fit_bivariate_time_temp_full(
     t_days: &[f64],
     temps_c: &[f64],
     y_ppm: &[f64],
@@ -4418,9 +4418,8 @@ pub(crate) fn fit_bivariate_time_temp_full(
 
 /// Unified CI-, span-, and sample-count-aware Service Note 3458A-18A verdict classifier
 /// shared across both [`analyze_slot`] and [`crate::cal72_analyzer::analyze_slot_deep`].
-#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn classify_u180_verdict(
+pub fn classify_u180_verdict(
     n: usize,
     span_hours: f64,
     any_hw_err: bool,
@@ -4444,7 +4443,7 @@ pub(crate) fn classify_u180_verdict(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn classify_u180_verdict_with_limit(
+pub fn classify_u180_verdict_with_limit(
     n: usize,
     span_hours: f64,
     any_hw_err: bool,

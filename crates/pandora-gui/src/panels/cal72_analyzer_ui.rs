@@ -31,10 +31,10 @@ use egui_plot::{
     Bar, BarChart, GridMark, HLine, Line, LineStyle, MarkerShape, PlotPoints, Points, Polygon,
     VLine,
 };
+use pandora_analysis::{analyze_slot_deep, AnalysisWindowMode, DeepSlotAnalysis};
 use pandora_core::{
-    analyze_slot_deep, canonical_constant_key_for_index, constant_short_title,
-    hp3458a_constant_official_name, hp3458a_constant_source_group, AnalysisWindowMode,
-    DeepSlotAnalysis, EngineCommand, ExternalLogFormat,
+    canonical_constant_key_for_index, constant_short_title, hp3458a_constant_official_name,
+    hp3458a_constant_source_group, EngineCommand, ExternalLogFormat,
 };
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -1051,7 +1051,7 @@ impl Cal72AnalyzerPanel {
                 pandora_core::datetime_to_unix_secs(p.timestamp_utc) - (p.hours * 3_600.0).max(0.0)
             })
             .unwrap_or_else(|| pandora_core::datetime_to_unix_secs(chrono::Utc::now()));
-        let pt_x = move |p: &pandora_core::WindowedPoint| -> f64 {
+        let pt_x = move |p: &pandora_analysis::WindowedPoint| -> f64 {
             if time_mode.is_timestamp() {
                 pandora_core::datetime_to_unix_secs(p.timestamp_utc)
             } else {
@@ -3049,7 +3049,7 @@ impl Cal72AnalyzerPanel {
                 pandora_core::datetime_to_unix_secs(p.timestamp_utc) - (p.hours * 3_600.0).max(0.0)
             })
             .unwrap_or_else(|| pandora_core::datetime_to_unix_secs(chrono::Utc::now()));
-        let pt_x = |p: &pandora_core::WindowedPoint| -> f64 {
+        let pt_x = |p: &pandora_analysis::WindowedPoint| -> f64 {
             if time_mode.is_timestamp() {
                 pandora_core::datetime_to_unix_secs(p.timestamp_utc)
             } else {
@@ -3415,7 +3415,7 @@ impl Cal72AnalyzerPanel {
         height: f32,
     ) {
         let st = &deep.stability;
-        let valid_strides: Vec<&pandora_core::AllanStridePoint> = st
+        let valid_strides: Vec<&pandora_analysis::AllanStridePoint> = st
             .allan_strides
             .iter()
             .filter(|a| {

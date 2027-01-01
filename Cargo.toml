@@ -6,7 +6,9 @@ members = [
     "crates/pandora-cal-specs",
     "crates/pandora-records",
     "crates/pandora-core",
+    "crates/pandora-analysis",
     "crates/pandora-reporting",
+    "crates/pandora-web",
     "crates/pandora-datavisualization",
     "crates/pandora-tui",
     "crates/pandora-gui",
@@ -14,7 +16,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.8.34"
+version = "0.8.35"
 edition = "2021"
 license = "MIT"
 rust-version = "1.80"
@@ -48,7 +50,9 @@ pandora-instruments = { path = "crates/pandora-instruments" }
 pandora-cal-specs = { path = "crates/pandora-cal-specs" }
 pandora-records = { path = "crates/pandora-records" }
 pandora-core = { path = "crates/pandora-core" }
+pandora-analysis = { path = "crates/pandora-analysis" }
 pandora-reporting = { path = "crates/pandora-reporting" }
+pandora-web = { path = "crates/pandora-web" }
 pandora-datavisualization = { path = "crates/pandora-datavisualization" }
 pandora-tui = { path = "crates/pandora-tui" }
 

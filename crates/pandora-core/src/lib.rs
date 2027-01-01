@@ -1,16 +1,14 @@
 //! Calibration sequencer, live point statistics, backup/diff/restore vault, and reporting.
 
 pub mod bench_coordinator;
-pub mod cal72_analyzer;
 pub mod cal72_monitor;
-pub mod cal_deep_analyzer;
+pub mod cal_history_store;
 pub use pandora_records::{cal_report, log_migration, record_upgrade};
 pub mod datalogger;
 pub mod diagnostics;
 pub mod divider;
 pub mod engine;
 pub mod gateway;
-pub mod gum_mc;
 pub mod live_eval;
 pub mod manual_specs;
 pub use pandora_cal_specs::{datron_specs, fluke57xx_specs};
@@ -33,9 +31,8 @@ pub mod vault;
 pub mod vi_tracer;
 
 pub use bench_coordinator::*;
-pub use cal72_analyzer::*;
 pub use cal72_monitor::*;
-pub use cal_deep_analyzer::*;
+pub use cal_history_store::*;
 pub use cal_report::*;
 pub use datalogger::*;
 pub use diagnostics::*;

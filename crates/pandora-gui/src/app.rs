@@ -30,14 +30,14 @@ use crate::web_server::{
 use crate::AppFlavor;
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
+use pandora_analysis::{AnalysisWindowMode, AnalysisWindowSpec, DeepSlotAnalysis};
 use pandora_core::{
     analyze_slot_with_limit, generate_example_log_template, renormalize_samples,
-    AnalysisWindowMode, AnalysisWindowSpec, Cal72MonitorConfig, Cal72PollMode, Cal72Sample,
-    Cal72SlotAnalysis, Cal72SlotConfig, CalibrationPhase, CalibratorFamily, ConstantCategory,
-    ConstantDiffRow, DeepSlotAnalysis, EngineChannels, EngineCommand, EngineEvent,
-    ExternalLogFormat, LiveSampleEvent, LogLevel, OperationMode, OperatorGate, RangePointResult,
-    RunConfiguration, SampleBurstStats, SampleStage, SimKnobs, SpecGrade, VaultComparison,
-    WebSecurityConfig,
+    Cal72MonitorConfig, Cal72PollMode, Cal72Sample, Cal72SlotAnalysis, Cal72SlotConfig,
+    CalibrationPhase, CalibratorFamily, ConstantCategory, ConstantDiffRow, EngineChannels,
+    EngineCommand, EngineEvent, ExternalLogFormat, LiveSampleEvent, LogLevel, OperationMode,
+    OperatorGate, RangePointResult, RunConfiguration, SampleBurstStats, SampleStage, SimKnobs,
+    SpecGrade, VaultComparison, WebSecurityConfig,
 };
 use pandora_datavisualization::{LinkedSelection, RecordKey};
 use pandora_instruments::{
@@ -541,7 +541,7 @@ pub struct ScreenshotTour {
 /// A Suncal run in flight: its (result index, As-Returned) key and where the answer arrives.
 pub type SuncalRun = (
     (usize, bool),
-    std::sync::mpsc::Receiver<Result<pandora_core::gum_mc::SuncalHostArtifacts, String>>,
+    std::sync::mpsc::Receiver<Result<pandora_analysis::gum_mc::SuncalHostArtifacts, String>>,
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4710,7 +4710,8 @@ impl Cal5700App {
         self.sync_config_from_forms();
         let as_returned = self.results_stage_as_returned;
         let yaml_path = self.suncal_yaml_path(pt, as_returned);
-        match pandora_core::gum_mc::export_suncal_yaml_stage(pt, Some(as_returned), &yaml_path) {
+        match pandora_analysis::gum_mc::export_suncal_yaml_stage(pt, Some(as_returned), &yaml_path)
+        {
             Ok(written) => {
                 self.push_log(
                     LogLevel::Success,
@@ -4750,13 +4751,13 @@ impl Cal5700App {
             ),
         );
         std::thread::spawn(move || {
-            let res = pandora_core::gum_mc::export_suncal_yaml_stage(
+            let res = pandora_analysis::gum_mc::export_suncal_yaml_stage(
                 &pt_clone,
                 Some(as_returned),
                 &yaml_path,
             )
             .map_err(|e| format!("Failed writing Suncal YAML {}: {e}", yaml_path.display()))
-            .and_then(|written| pandora_core::gum_mc::run_host_suncal_on_yaml(&written));
+            .and_then(|written| pandora_analysis::gum_mc::run_host_suncal_on_yaml(&written));
             let _ = tx.send(res);
         });
         self.suncal_running_point = Some((key, rx));
@@ -10147,9 +10148,9 @@ mod tests {
             zero_null_offset: None,
         };
         let fixed_yaml = std::env::temp_dir().join("pandora_corpus_pt08_fixed.yaml");
-        pandora_core::gum_mc::export_suncal_yaml_stage(&pt_real, Some(false), &fixed_yaml)
+        pandora_analysis::gum_mc::export_suncal_yaml_stage(&pt_real, Some(false), &fixed_yaml)
             .expect("export fixed YAML for pt08");
-        let art = pandora_core::gum_mc::run_host_suncal_on_yaml(&fixed_yaml)
+        let art = pandora_analysis::gum_mc::run_host_suncal_on_yaml(&fixed_yaml)
             .expect("real suncalf must succeed on tester's 29-sample -19 mV dataset");
         assert!(art.pdf_path.is_file());
         let _ = std::fs::remove_file(&fixed_yaml);

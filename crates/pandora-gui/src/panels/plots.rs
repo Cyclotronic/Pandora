@@ -2546,7 +2546,7 @@ impl PlotsPanel {
             .tur
             .filter(|&t| t > 0.0)
             .map(|t| last.spec_ppm.abs() / t);
-        let Some(dist) = pandora_core::gum_mc::compute_live_samples_gum_mc(
+        let Some(dist) = pandora_analysis::gum_mc::compute_live_samples_gum_mc(
             &combined_live,
             in_ppm,
             base_unit,
@@ -2607,7 +2607,7 @@ impl PlotsPanel {
     ) {
         type GumCacheEntry = (
             (usize, bool, bool, i64),
-            pandora_core::gum_mc::GumMcDistribution,
+            pandora_analysis::gum_mc::GumMcDistribution,
         );
         let is_zero = r.is_zero_point() || r.nominal.abs() <= 1e-15;
         let in_ppm = app.gum_hist_in_ppm && !is_zero;
@@ -2620,7 +2620,7 @@ impl PlotsPanel {
             .map(|(_, v)| v)
             .unwrap_or_else(|| {
                 let computed =
-                    pandora_core::gum_mc::compute_point_gum_mc(r, use_post, in_ppm, 25_000);
+                    pandora_analysis::gum_mc::compute_point_gum_mc(r, use_post, in_ppm, 25_000);
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(cache_id, (key, computed.clone())));
                 computed
@@ -2651,7 +2651,7 @@ impl PlotsPanel {
     #[allow(clippy::too_many_arguments)]
     fn render_gum_mc_distribution(
         app: &Cal5700App,
-        dist: &pandora_core::gum_mc::GumMcDistribution,
+        dist: &pandora_analysis::gum_mc::GumMcDistribution,
         spec_ppm: f64,
         is_zero: bool,
         fn_code: &str,
@@ -2741,7 +2741,7 @@ impl PlotsPanel {
                     &format!(
                         "Collecting samples ({}/{} for stable histogram)",
                         dist.sample_count,
-                        pandora_core::gum_mc::MIN_GUM_HISTOGRAM_SAMPLES
+                        pandora_analysis::gum_mc::MIN_GUM_HISTOGRAM_SAMPLES
                     ),
                     pal.text_primary,
                     pal.card_alt_bg,

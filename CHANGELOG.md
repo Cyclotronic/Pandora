@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.35] - 2027-01-01
+
+### Changed
+- **Workspace Modularization — Phase 2 Crate Extractions (`pandora-analysis`, `pandora-web`)**:
+  - Extracted metrology statistical analysis, Allan variance (OADEV/MDEV/TDEV), deep calibration drift & A/B comparison analytics, GUM/Monte Carlo distribution propagation, per-point uncertainty budget calculation engines, and Sandia PSL SunCAL YAML/HTML exporters (`cal72_analyzer`, `cal_deep_analyzer`, `gum_mc`, `datalog_suncal`, `uncertainty_budget`, ~7.6k lines) out of `pandora-core` into a dedicated `crates/pandora-analysis` workspace crate while keeping serializable config schemas and per-S/N history store writers in `pandora-core`.
+  - Extracted the embedded HTTP/1.1 + JSON web console servers, PPA web console, embedded HTML UI assets (`web_ui.html`, `wiring_help.html`, `ppa_web_ui.html`), shared numeric control limits (`limits`), GitHub release checker core (`updater`), `AppFlavor`, and embedded branding asset bytes (~16.2k lines) out of `pandora-gui` into a dedicated `crates/pandora-web` workspace crate with zero `egui`/`eframe` dependency, re-exported in `pandora-gui` for zero API churn.
+  - Pure structural refactor with zero functional regressions: all instrument safety boundaries (`WriteGateMode`, >100 V HV interlock, `ProtectionEnvelope`, mandatory pre-calibration backup, `StandbyOnDrop`, OEM live-adjustment validation gates), web PIN/origin/DNS-rebinding security gates, and pinned format/migration tests remain unchanged.
+
 ## [0.8.34] - 2027-01-01
 
 ### Fixed

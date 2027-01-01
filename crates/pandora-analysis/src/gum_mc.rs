@@ -1,4 +1,4 @@
-use crate::protocol::{LinearityPointRecord, LiveSampleEvent, RangePointResult};
+use pandora_core::protocol::{LinearityPointRecord, LiveSampleEvent, RangePointResult};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -87,7 +87,7 @@ fn format_si_uncertainty_value(val_si: f64, raw_unit: &str) -> String {
 
 /// Two-sided coverage factor $t_{p}(\nu)$ for confidence $p \in (0, 1)$ and effective DOF $\nu$.
 fn student_t_two_sided_k(confidence: f64, eff_df: f64) -> f64 {
-    crate::student_t_quantile_two_sided(confidence, eff_df)
+    pandora_core::student_t_quantile_two_sided(confidence, eff_df)
 }
 
 /// Computes a live streaming `GumMcDistribution` from incoming `LiveSampleEvent` samples
@@ -104,19 +104,19 @@ pub fn compute_live_samples_gum_mc(
     }
     let has_post = samples
         .iter()
-        .any(|s| s.stage == crate::protocol::SampleStage::Post);
+        .any(|s| s.stage == pandora_core::protocol::SampleStage::Post);
     let has_pre = samples
         .iter()
-        .any(|s| s.stage == crate::protocol::SampleStage::Pre);
+        .any(|s| s.stage == pandora_core::protocol::SampleStage::Pre);
     let active_samples: Vec<&LiveSampleEvent> = if has_post {
         samples
             .iter()
-            .filter(|s| s.stage == crate::protocol::SampleStage::Post)
+            .filter(|s| s.stage == pandora_core::protocol::SampleStage::Post)
             .collect()
     } else if has_pre {
         samples
             .iter()
-            .filter(|s| s.stage == crate::protocol::SampleStage::Pre)
+            .filter(|s| s.stage == pandora_core::protocol::SampleStage::Pre)
             .collect()
     } else {
         samples.iter().collect()
@@ -137,7 +137,7 @@ pub fn compute_live_samples_gum_mc(
         }
     };
 
-    let pre_stats = crate::SampleBurstStats::compute_with_discard_and_scale(
+    let pre_stats = pandora_core::SampleBurstStats::compute_with_discard_and_scale(
         last.nominal,
         zero_ref_scale,
         raw_readings,
@@ -152,7 +152,7 @@ pub fn compute_live_samples_gum_mc(
     let tmp_pt = RangePointResult {
         index: 0,
         completed_at: chrono::Utc::now(),
-        phase: crate::CalibrationPhase::PerformanceVerification,
+        phase: pandora_core::CalibrationPhase::PerformanceVerification,
         function: last.function.clone(),
         range_token: String::new(),
         point_label: last.point_label.clone(),
@@ -166,7 +166,7 @@ pub fn compute_live_samples_gum_mc(
         pre_stats,
         post_stats: None,
         applied_adjustment: None,
-        pre_grade: crate::SpecGrade::from_pct_of_spec(pct_pre),
+        pre_grade: pandora_core::SpecGrade::from_pct_of_spec(pct_pre),
         post_grade: None,
         pct_of_spec_pre: pct_pre,
         pct_of_spec_post: None,
@@ -372,8 +372,8 @@ pub fn compute_point_gum_mc(
     };
 
     let k68 = student_t_two_sided_k(0.682_689_49, eff_df);
-    let k95 = crate::student_t_crit_95(eff_df).max(2.0);
-    let k99 = crate::student_t_crit_99(eff_df);
+    let k95 = pandora_core::student_t_crit_95(eff_df).max(2.0);
+    let k99 = pandora_core::student_t_crit_99(eff_df);
     let interval_68 = (mean - k68 * u_c, mean + k68 * u_c);
     let interval_95 = (mean - k95 * u_c, mean + k95 * u_c);
     let interval_99 = (mean - k99 * u_c, mean + k99 * u_c);
@@ -1019,8 +1019,8 @@ pub fn run_host_suncal_linearity_pdf(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CalibrationPhase, SampleBurstStats, SpecGrade};
     use chrono::Utc;
+    use pandora_core::{CalibrationPhase, SampleBurstStats, SpecGrade};
 
     #[test]
     fn jcgm_100_101_monte_carlo_intervals_and_suncal_yaml_export_hold() {
@@ -1242,7 +1242,7 @@ mod tests {
 
     #[test]
     fn live_streaming_gum_and_zero_point_si_and_real_suncalf_execution() {
-        use crate::protocol::SampleStage;
+        use pandora_core::protocol::SampleStage;
 
         // 1. Live streaming GUM with < 8 samples grows sample-by-sample and returns integer bin counts
         assert!(compute_live_samples_gum_mc(&[], true, "V", None, Some(1.0)).is_none());
@@ -1584,8 +1584,12 @@ mod tests {
             10.000_004_5,
             10.000_030_0, // glitch outlier (+3.0 ppm vs +0.46 ppm cluster)
         ];
-        let stats =
-            crate::SampleBurstStats::compute_with_discard(10.0, readings.clone(), 0, Some(2.0));
+        let stats = pandora_core::SampleBurstStats::compute_with_discard(
+            10.0,
+            readings.clone(),
+            0,
+            Some(2.0),
+        );
         assert!(!stats.outlier_indices.is_empty());
         let mut pt = RangePointResult {
             index: 0,
@@ -1659,7 +1663,8 @@ mod tests {
 
         // 2. When ref_uncert_ppm is None, NEVER substitute UUT spec_ppm as Type B.
         readings.pop();
-        let stats_no_ref = crate::SampleBurstStats::compute_with_discard(10.0, readings, 0, None);
+        let stats_no_ref =
+            pandora_core::SampleBurstStats::compute_with_discard(10.0, readings, 0, None);
         pt.pre_stats = stats_no_ref.clone();
         pt.ref_uncert_ppm = None;
         let dist_no_ref = compute_point_gum_mc(&pt, false, true, 0);

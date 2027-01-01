@@ -17,12 +17,13 @@ use crate::theme::{
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{Bar, BarChart, HLine, Line, LineStyle, MarkerShape, Points};
-use pandora_core::{
+use pandora_analysis::cal_deep_analyzer::{
     analyze_calcheck_history, compute_ab_comparison, export_ab_comparison_csv,
     export_deep_analysis_csv, list_isolated_calibrator_stores,
     migrate_flat_calcheck_csv_to_sn_store, AbComparisonMode, AbComparisonReport, AbDeltaStatus,
-    CalCheckHistoryRow, DeepCalAnalysisReport, IsolatedCalibratorStore,
+    DeepCalAnalysisReport, IsolatedCalibratorStore,
 };
+use pandora_instruments::fluke5700::CalCheckHistoryRow;
 use pandora_reporting::write_deep_cal_pdf_report;
 use std::path::{Path, PathBuf};
 

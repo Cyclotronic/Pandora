@@ -11,7 +11,7 @@ pub mod file_dialog;
 pub mod formatting;
 pub mod gateway;
 pub mod grid;
-pub mod limits;
+pub use pandora_web::{limits, AppFlavor};
 pub mod linked_plot;
 pub mod panels;
 pub mod presets;
@@ -32,105 +32,6 @@ use crate::service_manager::{
 use crate::theme::{DisplayTheme, ThemeMode};
 use eframe::egui;
 use pandora_core::{EngineChannels, DEFAULT_WEB_PORT};
-use serde::{Deserialize, Serialize};
-
-/// Identifies which dedicated standalone application binary is running.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AppFlavor {
-    /// `Pandora-Calibration` — Unified Calibration Suite (Fluke 5700A/5720A/5730A + Datron 4708/4808).
-    Calibration,
-    /// Legacy alias: `Pandora-57xx` — Pandora - 5700A / 5720A / 5730A Metrology.
-    Cal57xx,
-    /// `Pandora-3458A` — Pandora - 3458A Stability Lab.
-    Study3458a,
-    /// Legacy alias: `Pandora-Datron` — Pandora - Datron 4708 / 4808 Metrology.
-    Datron4708,
-}
-
-impl AppFlavor {
-    pub fn is_calibrator_suite(self) -> bool {
-        matches!(self, Self::Calibration | Self::Cal57xx | Self::Datron4708)
-    }
-
-    pub fn bin_name(self) -> &'static str {
-        match self {
-            Self::Calibration => "Pandora-Calibration",
-            Self::Cal57xx => "Pandora-57xx",
-            Self::Study3458a => "Pandora-3458A",
-            Self::Datron4708 => "Pandora-Datron",
-        }
-    }
-
-    pub fn display_name(self) -> &'static str {
-        match self {
-            Self::Calibration => "Pandora - Calibration Suite",
-            Self::Cal57xx => "Pandora - 5700A / 5720A / 5730A Metrology",
-            Self::Study3458a => "Pandora - 3458A Stability Lab",
-            Self::Datron4708 => "Pandora - Datron 4708 / 4808 Metrology",
-        }
-    }
-
-    pub fn window_title(self) -> String {
-        format!("{} {}", self.display_name(), updater::APP_VERSION_TAG)
-    }
-
-    pub fn header_brand(self) -> &'static str {
-        let _ = self;
-        "Pandora"
-    }
-
-    pub fn header_subtitle(self) -> &'static str {
-        match self {
-            Self::Calibration => "Calibration",
-            Self::Cal57xx => "5700A / 5720A / 5730A Metrology",
-            Self::Study3458a => "3458A Stability Lab",
-            Self::Datron4708 => "Datron 4708 / 4808 Metrology",
-        }
-    }
-
-    pub fn default_web_bind(self) -> &'static str {
-        let _ = self;
-        "0.0.0.0:6380"
-    }
-
-    pub fn default_mcp_attach_addr(self) -> &'static str {
-        let _ = self;
-        "127.0.0.1:6380"
-    }
-
-    pub fn default_lan_bind(self) -> &'static str {
-        let _ = self;
-        "0.0.0.0:6380"
-    }
-
-    pub fn default_store_filename(self) -> &'static str {
-        match self {
-            Self::Calibration => "Pandora-Calibration.local.json",
-            Self::Cal57xx => "Pandora-57xx.local.json",
-            Self::Study3458a => "Pandora-3458A.local.json",
-            Self::Datron4708 => "Pandora-Datron.local.json",
-        }
-    }
-
-    pub fn legacy_store_filename(self) -> &'static str {
-        match self {
-            Self::Calibration => "Pandora-57xx.local.json",
-            Self::Cal57xx => "57xxCal.local.json",
-            Self::Study3458a => "3458aStudy.local.json",
-            Self::Datron4708 => "DatronCal.local.json",
-        }
-    }
-
-    pub fn default_bundle_filename(self) -> &'static str {
-        match self {
-            Self::Calibration => "Pandora-Calibration-bench.config.json",
-            Self::Cal57xx => "Pandora-57xx-bench.config.json",
-            Self::Study3458a => "Pandora-3458A-bench.config.json",
-            Self::Datron4708 => "Pandora-Datron-bench.config.json",
-        }
-    }
-}
 
 pub fn run_headless_smoke(flavor: AppFlavor) {
     let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
@@ -713,7 +614,7 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
 
         let neg_pt = &app.completed_results[next_idx + 1];
         let suncal_yaml = out_dir.join(format!("{}_suncal_neg19mv.yaml", flavor.bin_name()));
-        pandora_core::gum_mc::export_suncal_yaml_stage(neg_pt, Some(false), &suncal_yaml)
+        pandora_analysis::gum_mc::export_suncal_yaml_stage(neg_pt, Some(false), &suncal_yaml)
             .map_err(|e| format!("SunCAL YAML export failed: {e}"))?;
         println!("  wrote {}", suncal_yaml.display());
     }
@@ -1583,7 +1484,7 @@ mod entrypoint_tests {
 
     #[test]
     fn web_ui_includes_host_offline_header_indicator() {
-        let html = include_str!("web_ui.html");
+        let html = include_str!("../../pandora-web/src/web_ui.html");
         assert!(html.contains("id=\"hdr-host-offline\""));
         assert!(html.contains("Offline, missing connection to the host app"));
         assert!(html.contains("updateHostOfflineBanner"));

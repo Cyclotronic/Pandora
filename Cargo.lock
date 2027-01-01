@@ -2351,8 +2351,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pandora-analysis"
+version = "0.8.35"
+dependencies = [
+ "chrono",
+ "pandora-cal-specs",
+ "pandora-core",
+ "pandora-instruments",
+ "pandora-records",
+ "pandora-transport",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pandora-cal-specs"
-version = "0.8.34"
+version = "0.8.35"
 dependencies = [
  "pandora-instruments",
  "serde",
@@ -2360,7 +2374,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-core"
-version = "0.8.34"
+version = "0.8.35"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -2379,14 +2393,14 @@ dependencies = [
 
 [[package]]
 name = "pandora-datavisualization"
-version = "0.8.34"
+version = "0.8.35"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "pandora-environmentals"
-version = "0.8.34"
+version = "0.8.35"
 dependencies = [
  "chrono",
  "pandora-transport",
@@ -2397,13 +2411,14 @@ dependencies = [
 
 [[package]]
 name = "pandora-gui"
-version = "0.8.34"
+version = "0.8.35"
 dependencies = [
  "chrono",
  "eframe",
  "egui",
  "egui_extras",
  "egui_plot",
+ "pandora-analysis",
  "pandora-core",
  "pandora-datavisualization",
  "pandora-environmentals",
@@ -2411,6 +2426,7 @@ dependencies = [
  "pandora-reporting",
  "pandora-transport",
  "pandora-tui",
+ "pandora-web",
  "serde",
  "serde_json",
  "tracing-subscriber",
@@ -2419,7 +2435,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-instruments"
-version = "0.8.34"
+version = "0.8.35"
 dependencies = [
  "chrono",
  "pandora-environmentals",
@@ -2432,7 +2448,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-records"
-version = "0.8.34"
+version = "0.8.35"
 dependencies = [
  "chrono",
  "hex",
@@ -2446,11 +2462,12 @@ dependencies = [
 
 [[package]]
 name = "pandora-reporting"
-version = "0.8.34"
+version = "0.8.35"
 dependencies = [
  "chrono",
  "lopdf",
  "owned_ttf_parser 0.19.0",
+ "pandora-analysis",
  "pandora-cal-specs",
  "pandora-core",
  "pandora-instruments",
@@ -2464,7 +2481,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-transport"
-version = "0.8.34"
+version = "0.8.35"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -2478,7 +2495,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-tui"
-version = "0.8.34"
+version = "0.8.35"
 dependencies = [
  "chrono",
  "crossterm",
@@ -2486,6 +2503,22 @@ dependencies = [
  "pandora-datavisualization",
  "ratatui",
  "serde",
+]
+
+[[package]]
+name = "pandora-web"
+version = "0.8.35"
+dependencies = [
+ "chrono",
+ "pandora-analysis",
+ "pandora-core",
+ "pandora-environmentals",
+ "pandora-instruments",
+ "pandora-reporting",
+ "pandora-transport",
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

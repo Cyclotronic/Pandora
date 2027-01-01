@@ -18,8 +18,8 @@ const STEM_CAP: &str = concat!("Cal5", "700");
 
 const PRESETS_SRC: &str = include_str!("../src/presets.rs");
 const RESULTS_SRC: &str = include_str!("../src/panels/results.rs");
-const WEB_SERVER_SRC: &str = include_str!("../src/web_server.rs");
-const WEB_UI_HTML: &str = include_str!("../src/web_ui.html");
+const WEB_SERVER_SRC: &str = include_str!("../../pandora-web/src/web_server.rs");
+const WEB_UI_HTML: &str = include_str!("../../pandora-web/src/web_ui.html");
 
 fn assert_source_contains(source: &str, file: &str, needle: &str) {
     assert!(

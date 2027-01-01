@@ -1,10 +1,10 @@
 //! Vector PDF report generator for the Uncertainty Calculation & Specification Review Report.
 
 use chrono::Utc;
+use pandora_analysis::uncertainty_budget::*;
 use pandora_core::manual_specs::CalInterval;
 use pandora_core::protocol::RunConfiguration;
 use pandora_core::report::ReportError;
-use pandora_core::uncertainty_budget::*;
 use printpdf::*;
 use std::fs::File;
 use std::io::BufWriter;

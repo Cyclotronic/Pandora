@@ -19,7 +19,7 @@ const STEM_UPPER: &str = concat!("CAL5", "700");
 
 const LIB_SRC: &str = include_str!("../src/lib.rs");
 const VAULT_SRC: &str = include_str!("../src/vault.rs");
-const GUM_MC_SRC: &str = include_str!("../src/gum_mc.rs");
+const GUM_MC_SRC: &str = include_str!("../../pandora-analysis/src/gum_mc.rs");
 const RECORD_JOURNAL_SRC: &str = include_str!("../../pandora-records/src/journal_wire.rs");
 
 const FIXED_SALT_HEX: &str = "00112233445566778899aabbccddeeff";

@@ -766,7 +766,7 @@ impl PpaWebServer {
     }
 
     pub fn display_url(&self) -> String {
-        crate::service_manager::format_reachable_web_url(&self.local_addr.to_string())
+        crate::format_reachable_web_url(&self.local_addr.to_string())
     }
 
     pub fn stop(&mut self) {

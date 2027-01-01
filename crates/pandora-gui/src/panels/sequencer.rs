@@ -8891,11 +8891,11 @@ impl SequencerPanel {
         is_datron: bool,
         active_points: &[EditableTestPoint],
     ) {
-        use pandora_core::fluke57xx_specs::SpecConfidence;
-        use pandora_core::uncertainty_budget::{
+        use pandora_analysis::uncertainty_budget::{
             evaluate_plan_uncertainty, format_engineering_si, format_ppm_or_percent,
             ReferenceInstrumentKind,
         };
+        use pandora_core::fluke57xx_specs::SpecConfidence;
         use pandora_reporting::write_uncertainty_budget_pdf_report;
 
         // Keep BenchSetup, FootprintInventory, and EvaluationProfile synchronized with active bench.

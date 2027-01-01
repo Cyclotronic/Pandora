@@ -9,14 +9,14 @@
 //! - Multi-stride overlapping Allan deviation `sigma_y(tau)`, `ACAL` repeatability floor,
 //!   `CAL? 1,1` / `CAL? 2,1` continuity checks, and discrete `U180` step-jump detection.
 
-use crate::cal72_monitor::{
+use chrono::{DateTime, Utc};
+use pandora_core::cal72_monitor::{
     available_constants_in_samples, classify_u180_verdict_with_limit, constant_display_label,
     constant_kpi_stability_title, constant_uses_40k_ref, constant_uses_ltz_ref,
     fit_bivariate_time_temp_full, fit_univariate_ols, fit_univariate_ols_with_ci95,
     residual_autocorr_diagnostics, summarize_hp3458a_errors_refs, Cal72Sample, U180HealthVerdict,
     DEFAULT_DRIFT_LIMIT_PPM_PER_DAY, SN18A_MAX_DRIFT_PPM_PER_DAY, WATCH_DRIFT_PPM_PER_DAY,
 };
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -525,7 +525,7 @@ pub fn analyze_slot_deep(
     } else {
         spec.constant_key.trim()
     };
-    let active_key = if crate::cal72_monitor::is_known_constant_key(req_key)
+    let active_key = if pandora_core::cal72_monitor::is_known_constant_key(req_key)
         || samples.iter().any(|s| s.constant_value(req_key).is_some())
     {
         req_key.to_string()
@@ -1371,7 +1371,7 @@ fn compute_iso_thermal_report(
             .map(|&(dx, dy)| (dy - beta_fe * dx).powi(2))
             .sum();
         let se_fe = (sse_within / (df_fe * fe_den)).max(0.0).sqrt();
-        Some(crate::student_t_crit_95(df_fe) * se_fe)
+        Some(pandora_core::student_t_crit_95(df_fe) * se_fe)
     });
 
     IsoThermalReport {
@@ -1533,7 +1533,7 @@ fn fit_quadratic_tempco(
     let df_q = (n - 3) as f64;
     let s2 = sse_quad / df_q;
     let se_b2 = ((s2 * suu) / det).max(0.0).sqrt();
-    if se_b2 > 1e-12 && (beta2.abs() / se_b2) < crate::student_t_crit_95(df_q) {
+    if se_b2 > 1e-12 && (beta2.abs() / se_b2) < pandora_core::student_t_crit_95(df_q) {
         return None;
     }
     Some((beta1, beta2))
@@ -1714,7 +1714,9 @@ fn compute_drift_projections(
     let thermal_guard_ppm = beta_ppm_per_c.abs() * lab_temp_guard_c;
     let obs_pred_ci = if sample_count >= 3 && residual_rms_ppm > 0.0 {
         let df = (sample_count.saturating_sub(3).max(1)) as f64;
-        crate::student_t_crit_95(df) * residual_rms_ppm * (1.0 + 1.0 / (sample_count as f64)).sqrt()
+        pandora_core::student_t_crit_95(df)
+            * residual_rms_ppm
+            * (1.0 + 1.0 / (sample_count as f64)).sqrt()
     } else {
         0.0
     };
@@ -1911,8 +1913,8 @@ fn allan_ci95_bounds(sigma_hat: f64, edf: f64) -> (f64, f64) {
         return (0.0, 0.0);
     }
     let v = edf.max(1.0);
-    let chi_hi = crate::chi2_quantile(v, 0.975);
-    let chi_lo = crate::chi2_quantile(v, 0.025);
+    let chi_hi = pandora_core::chi2_quantile(v, 0.975);
+    let chi_lo = pandora_core::chi2_quantile(v, 0.025);
     (
         sigma_hat * (v / chi_hi).sqrt(),
         sigma_hat * (v / chi_lo).sqrt(),
@@ -2622,10 +2624,10 @@ fn compute_thp_environmental_analysis(points: &[WindowedPoint]) -> ThpEnvironmen
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cal72_monitor::{
+    use chrono::TimeZone;
+    use pandora_core::cal72_monitor::{
         classify_u180_verdict, ingest_external_log_str, renormalize_samples,
     };
-    use chrono::TimeZone;
 
     #[test]
     fn iso_thermal_matching_and_window_slicing_recover_true_u180_drift_and_step_jumps() {
@@ -2984,7 +2986,7 @@ Day,Date,Time,Temp,CAL? 72,CAL? 1,1 40k,CAL? 2,1 Vref,CAL? 1,1 Dev,CAL? 2,1 Dev,
             });
         }
         renormalize_samples(&mut step_samples);
-        let mon = crate::cal72_monitor::analyze_slot("u180_step", &step_samples);
+        let mon = pandora_core::cal72_monitor::analyze_slot("u180_step", &step_samples);
         let deep = analyze_slot_deep("u180_step", &step_samples, &AnalysisWindowSpec::default());
         assert!((deep.drift.recommended_ppm_per_day.unwrap() - 0.68).abs() < 0.02);
         assert_eq!(mon.verdict, U180HealthVerdict::Sn18aDriftFail);

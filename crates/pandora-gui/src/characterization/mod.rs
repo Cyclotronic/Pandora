@@ -12,7 +12,7 @@ pub mod markdown_view;
 pub mod multi_vi;
 pub mod ppa_cli_tui;
 pub mod ppa_datalogger_ui;
-pub mod ppa_web;
+pub use pandora_web::ppa_web;
 pub mod thermal_sweep_ui;
 pub mod wiring_diagram;
 

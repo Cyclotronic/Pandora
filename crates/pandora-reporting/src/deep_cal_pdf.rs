@@ -1,6 +1,6 @@
 //! Vector PDF report generator for Deep CalCheck / CalReport historical trend analysis.
 
-use pandora_core::cal_deep_analyzer::*;
+use pandora_analysis::cal_deep_analyzer::*;
 use printpdf::{BuiltinFont, Mm, PdfDocument};
 use std::collections::BTreeMap;
 use std::fs::File;

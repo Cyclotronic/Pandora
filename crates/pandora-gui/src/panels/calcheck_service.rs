@@ -2500,7 +2500,7 @@ pub const CALCHECK_HISTORY_HEADERS: [&str; 5] =
     ["Captured UTC", "Constant", "Shift", "Temp °C", "CAL_DAYS"];
 
 type SuncalPendingSlot = std::sync::Arc<
-    std::sync::Mutex<Option<Result<pandora_core::gum_mc::SuncalHostArtifacts, String>>>,
+    std::sync::Mutex<Option<Result<pandora_analysis::gum_mc::SuncalHostArtifacts, String>>>,
 >;
 
 #[cfg(test)]
@@ -4590,7 +4590,7 @@ impl LinearitySweepPanel {
                             "suncal_inl_step{:03}_{ts}.yaml",
                             sel_rec.step_index + 1
                         ));
-                        match pandora_core::gum_mc::export_linearity_suncal_yaml(
+                        match pandora_analysis::gum_mc::export_linearity_suncal_yaml(
                             &sel_rec, fs, ref_ppm_fs, &yaml_req,
                         ) {
                             Ok(written) => {
@@ -4624,7 +4624,7 @@ impl LinearitySweepPanel {
                         let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
                         let slot_bg = std::sync::Arc::clone(&slot);
                         std::thread::spawn(move || {
-                            let res = pandora_core::gum_mc::run_host_suncal_linearity_pdf(
+                            let res = pandora_analysis::gum_mc::run_host_suncal_linearity_pdf(
                                 &rec_bg, fs, ref_ppm_fs, &out_dir,
                             );
                             if let Ok(mut g) = slot_bg.lock() {
