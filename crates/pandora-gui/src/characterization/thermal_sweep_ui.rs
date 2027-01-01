@@ -9,16 +9,16 @@ use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, RichText};
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoint, PlotPoints, Points, Text};
 use pandora_core::thermal_sweep::{
-    analyze_thermal_sweep, export_thermal_dsv, spawn_thermal_sweep_worker,
-    write_thermal_tc_pdf_report, ThermalDurationUnit, ThermalLiveSyncSnapshot, ThermalSlopeShape,
-    ThermalSweepChannels, ThermalSweepCommand, ThermalSweepConfig, ThermalSweepEvent,
-    ThermalSweepSample, ThermalTcAnalysis,
+    analyze_thermal_sweep, export_thermal_dsv, spawn_thermal_sweep_worker, ThermalDurationUnit,
+    ThermalLiveSyncSnapshot, ThermalSlopeShape, ThermalSweepChannels, ThermalSweepCommand,
+    ThermalSweepConfig, ThermalSweepEvent, ThermalSweepSample, ThermalTcAnalysis,
 };
 use pandora_instruments::thermal::{
     Arroyo5300SensorType, Keithley2510Excitation, Keithley2510ResistanceRange,
     Keithley2510Transducer, TecControllerKind, ThermalReferenceSensor, ThermometerCalModel,
     ThermometerSensorType,
 };
+use pandora_reporting::write_thermal_tc_pdf_report;
 use pandora_transport::{resolve_app_path, EndpointConfig, LxiTerminator};
 use std::sync::atomic::Ordering;
 

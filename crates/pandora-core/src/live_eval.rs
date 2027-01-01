@@ -398,60 +398,7 @@ fn map_cal_function(func: &str) -> Option<CalFunction> {
     }
 }
 
-/// Infers an IAL `driver_id` from a free-text model/role label (used for legacy 0.7.x records
-/// that predate [`CaptureHardwareContext`]).
-pub fn infer_driver_id_from_label(label: &str) -> Option<&'static str> {
-    let up = label.to_ascii_uppercase();
-    if up.contains("4808") {
-        Some("datron_4808")
-    } else if up.contains("4708") {
-        Some("datron_4708")
-    } else if up.contains("4200") {
-        Some("datron_4200a")
-    } else if up.contains("5730") {
-        Some("fluke_5730a")
-    } else if up.contains("5720") {
-        Some("fluke_5720a")
-    } else if up.contains("5700A/EP") || up.contains("5700AEP") {
-        Some("fluke_5700aep")
-    } else if up.contains("5700") {
-        Some("fluke_5700a")
-    } else if up.contains("5440") {
-        Some("fluke_5440b")
-    } else if up.contains("5450") {
-        Some("fluke_5450a")
-    } else if up.contains("3458") {
-        Some("hp_3458a")
-    } else if up.contains("5790") {
-        Some("fluke_5790a")
-    } else if up.contains("1281") {
-        Some("datron_1281")
-    } else if up.contains("1271") {
-        Some("datron_1271")
-    } else if up.contains("4950") {
-        Some("datron_4950")
-    } else if up.contains("8508") {
-        Some("fluke_8508a")
-    } else if up.contains("2002") {
-        Some("keithley_2002")
-    } else if up.contains("2001") {
-        Some("keithley_2001")
-    } else if up.contains("3065") {
-        Some("siglent_sdm3065x")
-    } else if up.contains("34420") {
-        Some("hp_34420a")
-    } else if up.contains("2182A") {
-        Some("keithley_2182a")
-    } else if up.contains("2182") {
-        Some("keithley_2182")
-    } else if up.contains("182") {
-        Some("keithley_182")
-    } else if up.contains("6010") {
-        Some("mil_6010b")
-    } else {
-        None
-    }
-}
+pub use pandora_records::infer_driver_id_from_label;
 
 /// Evaluates the specification or uncertainty (in ppm) for a single instrument driver under the
 /// selected [`FootprintSpecProfile`], returning `(ppm, human_readable_source_label)`.

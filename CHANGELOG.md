@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.33] - 2027-01-01
+
+### Changed
+- **Workspace Modularization — Phase 1 Crate Extractions (`pandora-cal-specs`, `pandora-records`, `pandora-reporting`)**:
+  - Extracted static published OEM manufacturer specification tables (`fluke57xx_specs`, `datron_specs`, `manual_specs`, `CalibratorFamily`, `CalibrationValidationStatus`, ~15.2k lines) into a dedicated `crates/pandora-cal-specs` workspace crate, re-exported from `pandora-core` for zero API churn.
+  - Extracted digital calibration report schemas, pipe-delimited record journal wire framing, CSV/DSV schema helpers, versioned record migrations, and idempotent startup log migration (`cal_report`, `journal_wire`, `record_upgrade`, `log_migration`, ~2.5k lines) into `crates/pandora-records`, preserving all pinned JSON/CSV format and migration compatibility guarantees.
+  - Extracted all `printpdf` vector PDF certificate/report generators, embedded DejaVu font assets, and PPA PDF/Excel exporters (`report`, `vi_export`, `datalog_pdf`, `deep_cal_pdf`, `thermal_sweep_pdf`, `uncertainty_budget_pdf`, ~9.5k lines) into `crates/pandora-reporting` with runtime hook registration (`install_pdf_report_hooks`), removing `printpdf`, `owned_ttf_parser`, `lopdf`, and embedded TTF font bytes from `pandora-core`.
+  - Pure structural refactor with zero functional regressions: all instrument safety boundaries (`WriteGateMode`, >100 V HV interlock, `ProtectionEnvelope`, mandatory pre-calibration backup, `StandbyOnDrop`, OEM live-adjustment validation gates) and pinned format/migration tests remain unchanged.
+
 ## [0.8.32] - 2027-01-01
 
 ### Added

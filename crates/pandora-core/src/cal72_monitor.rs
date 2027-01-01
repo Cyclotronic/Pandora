@@ -423,10 +423,7 @@ pub struct Cal72Sample {
 }
 
 /// Comma-delimited schema v2 header (retained for v1 -> v2 upgrade chain).
-pub(crate) const CAL72_CSV_V2_HEADER: &str = "timestamp_utc,elapsed_hours,slot_id,meter_id,event_kind,temp_c,cal72,cal72_ppm,cal73,cal_40k_ohm,cal_7v_ref,calnum,dcv_mean_v,rms_noise_ppm,allan_dev_ppm,nplc1_vs_100_ppm,err_codes,extra_constants,env_temp_c,env_rh_pct,env_pressure_hpa,calstr,annotation,temp_imputed";
-
-/// Pipe-delimited (`|`) schema v3 header for 3458A stability-monitor slot logs.
-pub const CAL72_CSV_HEADER: &str = "timestamp_utc|elapsed_hours|slot_id|meter_id|event_kind|temp_c|cal72|cal72_ppm|cal73|cal_40k_ohm|cal_7v_ref|calnum|dcv_mean_v|rms_noise_ppm|allan_dev_ppm|nplc1_vs_100_ppm|err_codes|extra_constants|env_temp_c|env_rh_pct|env_pressure_hpa|calstr|annotation|temp_imputed";
+pub use pandora_records::{CAL72_CSV_HEADER, CAL72_CSV_V2_HEADER};
 
 fn csv_escape(s: &str) -> String {
     crate::csv_escape_text(s)
@@ -457,9 +454,6 @@ fn fmt_opt_sci(v: Option<f64>, prec: usize) -> String {
         _ => String::new(),
     }
 }
-
-/// Number of columns in the slot CSV before the trailing `temp_imputed` column was added.
-pub(crate) const CAL72_CSV_LEGACY_COLUMNS: usize = 23;
 
 impl Cal72Sample {
     /// True when this row records a communication/hardware cycle fault rather than a measurement.
@@ -2147,71 +2141,7 @@ pub fn write_all_samples_csv(csv_path: &Path, samples: &[Cal72Sample]) -> Result
     Ok(())
 }
 
-/// Splits RFC-4180 CSV text into logical records, keeping embedded `\n` / `\r\n` inside
-/// double-quoted fields attached to their parent record so multiline annotations round-trip cleanly.
-pub(crate) fn split_csv_records(text: &str) -> Vec<String> {
-    let mut records = Vec::new();
-    let mut cur = String::new();
-    let mut in_quotes = false;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                cur.push('"');
-                if in_quotes && chars.peek() == Some(&'"') {
-                    cur.push(chars.next().unwrap());
-                } else {
-                    in_quotes = !in_quotes;
-                }
-            }
-            '\r' if !in_quotes => {
-                if chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
-                records.push(std::mem::take(&mut cur));
-            }
-            '\n' if !in_quotes => {
-                records.push(std::mem::take(&mut cur));
-            }
-            _ => cur.push(c),
-        }
-    }
-    if !cur.is_empty() {
-        records.push(cur);
-    }
-    records
-}
-
-/// Splits a delimited CSV/DSV line honoring RFC-4180 double-quoted fields.
-pub(crate) fn split_delimited_line(line: &str, delim: char) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut chars = line.chars().peekable();
-    let mut in_quotes = false;
-    while let Some(c) = chars.next() {
-        if in_quotes {
-            if c == '"' {
-                if chars.peek() == Some(&'"') {
-                    cur.push('"');
-                    let _ = chars.next();
-                } else {
-                    in_quotes = false;
-                }
-            } else {
-                cur.push(c);
-            }
-        } else if c == '"' {
-            in_quotes = true;
-        } else if c == delim {
-            out.push(cur.trim().to_string());
-            cur.clear();
-        } else {
-            cur.push(c);
-        }
-    }
-    out.push(cur.trim().to_string());
-    out
-}
+pub(crate) use pandora_records::{split_csv_records, split_delimited_line};
 
 /// Copies an existing slot CSV to a unique dated archive file before an import overwrites it,
 /// returning `Ok(Some(archive_path))` when a backup was created or `Ok(None)` if no file existed.

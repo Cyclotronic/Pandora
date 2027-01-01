@@ -638,7 +638,7 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
         });
 
         let cert_pdf = out_dir.join(format!("{}_certificate.pdf", flavor.bin_name()));
-        let written_certs = pandora_core::report::generate_pdf_reports_for_session(
+        let written_certs = pandora_reporting::generate_pdf_reports_for_session(
             &app.completed_results,
             &app.config,
             flavor.display_name(),
@@ -701,7 +701,7 @@ pub fn export_headless_qa_pack(flavor: AppFlavor, out_dir: &std::path::Path) -> 
         }
         pandora_core::recompute_ac_flatness_relative_metrics(&mut flat_recs, flat_cfg.ref_freq_hz);
         let flat_pdf = out_dir.join(format!("{}_ac_flatness.pdf", flavor.bin_name()));
-        pandora_core::report::write_ac_flatness_pdf_report(
+        pandora_reporting::write_ac_flatness_pdf_report(
             &flat_cfg,
             &flat_recs,
             flavor.display_name(),
@@ -1117,6 +1117,7 @@ pub(crate) fn handle_upgrade_records_flag(args: &[String]) -> Option<i32> {
 }
 
 pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
+    pandora_reporting::install_pdf_report_hooks();
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     #[cfg(windows)]

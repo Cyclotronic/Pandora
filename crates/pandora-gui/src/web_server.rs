@@ -20,27 +20,27 @@ use pandora_core::protocol::{
     CaptureStageMode, CurrentPostChoice, EditableTestPoint, InstrumentUserTags,
     Meter5790ADfiltMode, Meter5790ADfiltRestart, Meter5790AInputChoice, MAX_POINT_RETRIES,
 };
-use pandora_core::report::{
-    export_results_csv, export_results_json_with_plans, generate_stage_pdf_report,
-    generate_stage_pdf_report_summary, CertificateStage,
-};
+use pandora_core::report::{export_results_csv, export_results_json_with_plans, CertificateStage};
 use pandora_core::{
     analyze_slot_deep, analyze_slot_with_limit, backfill_missing_custom_point_functions,
     default_editable_points_for_datron, default_editable_points_for_profile,
     export_ac_flatness_records, export_linearity_records, export_pps_spell,
     ingest_external_log_str_with_format, load_calibration_results_file_upgraded, parse_pps_spell,
-    renormalize_samples, write_ac_flatness_pdf_report, write_linearity_pdf_report,
-    AnalysisWindowMode, AnalysisWindowSpec, CableHarnessMode, Cal72MonitorConfig, Cal72Sample,
-    Cal72SlotAnalysis, CalibrationPhase, EngineChannels, EngineCommand, EngineEvent,
-    ExternalLogFormat, GateDecision, LinearityPointRecord, LinearityRefMeter, LinearitySweepConfig,
-    LogLevel, OperationMode, OperatorGate, RangePointResult, RunConfiguration,
-    SamplesToSettleConfig, WebSecurityConfig, ADJUSTMENT_UNLOCK_PASSWORD, CAL72_CSV_HEADER,
-    DEFAULT_WEB_PORT,
+    renormalize_samples, AnalysisWindowMode, AnalysisWindowSpec, CableHarnessMode,
+    Cal72MonitorConfig, Cal72Sample, Cal72SlotAnalysis, CalibrationPhase, EngineChannels,
+    EngineCommand, EngineEvent, ExternalLogFormat, GateDecision, LinearityPointRecord,
+    LinearityRefMeter, LinearitySweepConfig, LogLevel, OperationMode, OperatorGate,
+    RangePointResult, RunConfiguration, SamplesToSettleConfig, WebSecurityConfig,
+    ADJUSTMENT_UNLOCK_PASSWORD, CAL72_CSV_HEADER, DEFAULT_WEB_PORT,
 };
 use pandora_environmentals::LabConfiguration;
 use pandora_instruments::{
     CalibratorLiveState, Fluke5790ALiveState, Fluke5790Model, GpibScanHit, Meter3458ALiveState,
     MeterOcompMode,
+};
+use pandora_reporting::{
+    generate_stage_pdf_report, generate_stage_pdf_report_summary, write_ac_flatness_pdf_report,
+    write_linearity_pdf_report,
 };
 use pandora_transport::{BusEvent, DiscoveredResource, EndpointConfig};
 use serde::{Deserialize, Serialize};

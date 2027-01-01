@@ -1,0 +1,13 @@
+[package]
+name = "pandora-cal-specs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Static published OEM manufacturer specification tables for calibrators and reference DMMs."
+
+[dependencies]
+serde.workspace = true
+pandora-instruments.workspace = true

@@ -25,7 +25,6 @@ use crate::updater::{
     RELEASES_WEB_URL,
 };
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
-use pandora_core::vi_export::{export_family_pdf, export_family_xlsx};
 use pandora_core::vi_tracer::{
     export_family_csv, extract_vi_parameters, spawn_vi_tracer_worker, ManualBusOpKind,
     PpaFaultEntry, PpaHardwareParamConfig, PpaInstrumentRole, PpaServiceProcedure,
@@ -41,6 +40,7 @@ use pandora_instruments::smu::{
     KeithleyElectrometerModel, SmuFamily, SmuInterlockState, SmuSenseMode, SmuSourceMode,
 };
 use pandora_instruments::HardwareStateCertainty;
+use pandora_reporting::{export_family_pdf, export_family_xlsx};
 use pandora_transport::{
     default_lxi_raw_port, default_lxi_vxi11_device, resolve_app_path, BusEvent, EndpointConfig,
     LxiTerminator,

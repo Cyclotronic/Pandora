@@ -20,7 +20,7 @@
 //! To add a version: bump the format's `*_SCHEMA_VERSION`, add one step function to its `*_STEPS`
 //! list, and add one fixture to `tests/fixtures/records/`. See `docs/RECORD-FORMATS.md`.
 
-use crate::protocol::point_id_for;
+use crate::schema_helpers::point_id_for;
 use serde_json::{Map, Value};
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -340,16 +340,16 @@ fn fill_legacy_capture_context(record: &mut Value) {
         .get("instrument_roles")
         .and_then(|r| r.get("source"))
         .and_then(Value::as_str)
-        .and_then(crate::live_eval::infer_driver_id_from_label);
+        .and_then(crate::schema_helpers::infer_driver_id_from_label);
     let ref_drv = o
         .get("instrument_roles")
         .and_then(|r| r.get("reference_meter"))
         .and_then(Value::as_str)
-        .and_then(crate::live_eval::infer_driver_id_from_label)
+        .and_then(crate::schema_helpers::infer_driver_id_from_label)
         .or_else(|| {
             o.get("readback_source")
                 .and_then(Value::as_str)
-                .and_then(crate::live_eval::infer_driver_id_from_label)
+                .and_then(crate::schema_helpers::infer_driver_id_from_label)
         });
     if src_drv.is_none() && ref_drv.is_none() {
         return;
@@ -479,12 +479,12 @@ fn journal_line_v3_to_v4(mut line: Value) -> Result<Value, UpgradeError> {
 /// `# pandora_schema_version=4` and column headers.
 pub fn format_journal_v4_text(lines: &[Value]) -> Result<String, UpgradeError> {
     let mut out = String::new();
-    for h in crate::record_journal::journal_v4_header_lines() {
+    for h in crate::journal_wire::journal_v4_header_lines() {
         out.push_str(&h);
         out.push('\n');
     }
     for l in lines {
-        let pipe_line = crate::record_journal::format_journal_pipe_line(l)
+        let pipe_line = crate::journal_wire::format_journal_pipe_line(l)
             .map_err(|e| UpgradeError::Invalid(format!("Could not write a journal line: {e}")))?;
         out.push_str(&pipe_line);
         out.push('\n');
@@ -539,11 +539,11 @@ pub fn upgrade_journal_text(text: &str) -> Result<JournalFile, UpgradeError> {
         .lines()
         .map(str::trim)
         .filter(|l| {
-            !l.is_empty() && !l.starts_with('#') && *l != crate::record_journal::JOURNAL_PIPE_HEADER
+            !l.is_empty() && !l.starts_with('#') && *l != crate::journal_wire::JOURNAL_PIPE_HEADER
         })
         .collect();
     for (i, l) in lines.iter().enumerate() {
-        match crate::record_journal::parse_journal_line(l) {
+        match crate::journal_wire::parse_journal_line(l) {
             Ok(Some(v)) => parsed.push(v),
             Ok(None) => {}
             Err(_) if i + 1 == lines.len() => partial_last_line = true,
@@ -591,7 +591,7 @@ pub fn upgrade_journal_text(text: &str) -> Result<JournalFile, UpgradeError> {
 // ---------------------------------------------------------------------------------------------
 
 /// The column count of the native slot CSV before `temp_imputed` was added (version 1).
-const SLOT_CSV_V1_COLUMNS: usize = crate::cal72_monitor::CAL72_CSV_LEGACY_COLUMNS;
+const SLOT_CSV_V1_COLUMNS: usize = crate::schema_helpers::CAL72_CSV_LEGACY_COLUMNS;
 
 /// The version of a slot log text: the `# pandora_schema_version=N` comment when there is one,
 /// otherwise inferred from the header (pipe-delimited is v3, comma-delimited with `temp_imputed`
@@ -655,9 +655,9 @@ fn slot_csv_v1_to_v2(text: &str) -> Result<String, UpgradeError> {
         }
         if !header_done {
             header_done = true;
-            out.push_str(crate::cal72_monitor::CAL72_CSV_V2_HEADER);
+            out.push_str(crate::schema_helpers::CAL72_CSV_V2_HEADER);
         } else {
-            let n = crate::cal72_monitor::split_delimited_line(t, ',').len();
+            let n = crate::schema_helpers::split_delimited_line(t, ',').len();
             if n > SLOT_CSV_V1_COLUMNS {
                 return Err(UpgradeError::Invalid(
                     "A slot CSV row is wider than the version 1 layout.".into(),
@@ -680,7 +680,7 @@ fn slot_csv_v1_to_v2(text: &str) -> Result<String, UpgradeError> {
 fn slot_csv_v2_to_v3(text: &str) -> Result<String, UpgradeError> {
     let mut out = String::with_capacity(text.len() + 64);
     let mut header_done = false;
-    for record in crate::cal72_monitor::split_csv_records(text) {
+    for record in crate::schema_helpers::split_csv_records(text) {
         let t = record.trim();
         if t.is_empty() || t.starts_with('#') {
             if !t.starts_with(SLOT_CSV_VERSION_PREFIX) && !t.is_empty() {
@@ -691,9 +691,9 @@ fn slot_csv_v2_to_v3(text: &str) -> Result<String, UpgradeError> {
         }
         if !header_done {
             header_done = true;
-            out.push_str(crate::cal72_monitor::CAL72_CSV_HEADER);
+            out.push_str(crate::schema_helpers::CAL72_CSV_HEADER);
         } else {
-            let cols = crate::cal72_monitor::split_delimited_line(t, ',');
+            let cols = crate::schema_helpers::split_delimited_line(t, ',');
             out.push_str(&pandora_transport::join_pipe_fields(&cols));
         }
         out.push('\n');
@@ -889,7 +889,7 @@ pub fn upgrade_file(source: &Path) -> UpgradeOutcome {
                 .then(|| "a cut-off last line was left out".to_string());
             Ok((Kind::Journal, j.found_version, out.into_bytes(), note))
         }),
-        "log" if file_name.starts_with(crate::record_journal::JOURNAL_FILE_PREFIX) => {
+        "log" if file_name.starts_with(crate::journal_wire::JOURNAL_FILE_PREFIX) => {
             upgrade_journal_path(source).and_then(|j| {
                 if j.lines.is_empty() {
                     return Err(UpgradeError::Invalid("The journal is empty.".into()));

@@ -15,9 +15,9 @@ use pandora_core::{
     export_ac_flatness_records, flatness_diverging_rgb_u8, flatness_ppm_to_ramp_u,
     flatness_ramp_u_to_ppm, flatness_symmetric_bound_ppm, model_display_str,
     protocol::{AcFlatnessColorScale, AcFlatnessFreqScale, Meter5790AInputChoice},
-    recompute_ac_flatness_relative_metrics, write_ac_flatness_pdf_report, AcFlatnessPointRecord,
-    AcFlatnessSweepConfig, EngineChannels, EngineCommand, LinearityPreAcal, LinearityRefMeter,
-    RangePointResult, RunConfiguration,
+    recompute_ac_flatness_relative_metrics, AcFlatnessPointRecord, AcFlatnessSweepConfig,
+    EngineChannels, EngineCommand, LinearityPreAcal, LinearityRefMeter, RangePointResult,
+    RunConfiguration,
 };
 use pandora_datavisualization::{row_key, separate_repeated_keys, RecordKey, RowLink};
 use pandora_instruments::{
@@ -25,6 +25,7 @@ use pandora_instruments::{
     Fluke5790ALiveState, Meter3458ALiveState, FLUKE_5790A_RANGE_LABELS, HP3458A_ACI_RANGES_A,
     HP3458A_ACV_RANGES_V,
 };
+use pandora_reporting::write_ac_flatness_pdf_report;
 
 fn format_freq_axis_hz(f_hz: f64) -> String {
     if f_hz >= 1.0e6 {

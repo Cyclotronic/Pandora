@@ -20,11 +20,12 @@ use egui_plot::{
 };
 use pandora_core::{
     compute_datalog_stats, compute_datalog_tempco, datalog_line_segments, datalog_ppm_deviation,
-    effective_datalog_range, export_datalog_csv, export_datalog_pdf_reports_with_bounds,
-    export_datalog_suncal_reports, signal_supports_relative_ppm, DatalogAcvMode, DatalogFunction,
-    DatalogInputImpedance, DatalogMeterConfig, DatalogSample, DatalogSessionConfig,
-    DatalogSummaryChartBounds, EngineCommand,
+    effective_datalog_range, export_datalog_csv, export_datalog_suncal_reports,
+    signal_supports_relative_ppm, DatalogAcvMode, DatalogFunction, DatalogInputImpedance,
+    DatalogMeterConfig, DatalogSample, DatalogSessionConfig, DatalogSummaryChartBounds,
+    EngineCommand,
 };
+use pandora_reporting::export_datalog_pdf_reports_with_bounds;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 

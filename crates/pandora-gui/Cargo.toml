@@ -42,5 +42,6 @@ pandora-transport.workspace = true
 pandora-environmentals.workspace = true
 pandora-instruments.workspace = true
 pandora-core.workspace = true
+pandora-reporting.workspace = true
 pandora-datavisualization.workspace = true
 pandora-tui.workspace = true

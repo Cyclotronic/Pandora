@@ -4,18 +4,16 @@ pub mod bench_coordinator;
 pub mod cal72_analyzer;
 pub mod cal72_monitor;
 pub mod cal_deep_analyzer;
-pub mod cal_report;
+pub use pandora_records::{cal_report, log_migration, record_upgrade};
 pub mod datalogger;
-pub mod datron_specs;
 pub mod diagnostics;
 pub mod divider;
 pub mod engine;
-pub mod fluke57xx_specs;
 pub mod gateway;
 pub mod gum_mc;
 pub mod live_eval;
-pub mod log_migration;
 pub mod manual_specs;
+pub use pandora_cal_specs::{datron_specs, fluke57xx_specs};
 pub mod mcp;
 pub mod netlist;
 pub mod ppa_datalogger;
@@ -25,7 +23,6 @@ pub mod primary_dmm;
 pub mod protocol;
 pub mod raw_data;
 pub mod record_journal;
-pub mod record_upgrade;
 pub mod report;
 pub mod resolved_plan;
 pub mod settling;
@@ -33,7 +30,6 @@ pub mod thermal_sweep;
 pub mod time_axis;
 pub mod uncertainty_budget;
 pub mod vault;
-pub mod vi_export;
 pub mod vi_tracer;
 
 pub use bench_coordinator::*;
@@ -57,9 +53,7 @@ pub use protocol::*;
 pub use raw_data::*;
 pub use report::{
     flatness_diverging_rgb_f32, flatness_diverging_rgb_u8, flatness_ppm_to_ramp_u,
-    flatness_ramp_u_to_ppm, flatness_symmetric_bound_ppm, write_5790a_cal_pdf_report,
-    write_ac_flatness_pdf_report, write_calcheck_pdf_report, write_linearity_pdf_report,
-    write_protocol_spell_guide_pdf,
+    flatness_ramp_u_to_ppm, flatness_symmetric_bound_ppm,
 };
 pub use resolved_plan::*;
 pub use settling::*;

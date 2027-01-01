@@ -20,10 +20,10 @@ use egui_plot::{Bar, BarChart, HLine, Line, LineStyle, MarkerShape, Points};
 use pandora_core::{
     analyze_calcheck_history, compute_ab_comparison, export_ab_comparison_csv,
     export_deep_analysis_csv, list_isolated_calibrator_stores,
-    migrate_flat_calcheck_csv_to_sn_store, write_deep_cal_pdf_report, AbComparisonMode,
-    AbComparisonReport, AbDeltaStatus, CalCheckHistoryRow, DeepCalAnalysisReport,
-    IsolatedCalibratorStore,
+    migrate_flat_calcheck_csv_to_sn_store, AbComparisonMode, AbComparisonReport, AbDeltaStatus,
+    CalCheckHistoryRow, DeepCalAnalysisReport, IsolatedCalibratorStore,
 };
+use pandora_reporting::write_deep_cal_pdf_report;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]

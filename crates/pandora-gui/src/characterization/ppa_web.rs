@@ -14,7 +14,6 @@
 
 use crate::updater::APP_VERSION_TAG;
 use crate::web_server::validate_lan_bind_security;
-use pandora_core::vi_export::{export_family_pdf, export_family_xlsx};
 use pandora_core::vi_tracer::{
     export_family_csv, extract_vi_parameters, spawn_vi_tracer_worker, ManualBusOpKind,
     ViCurveFamily, ViCurveTrace, ViSamplePoint, ViTestTopology, ViTracerChannels, ViTracerCommand,
@@ -24,6 +23,7 @@ use pandora_instruments::scanner::GpibScanHit;
 use pandora_instruments::smu::sim_dut::SimDutProfile;
 use pandora_instruments::smu::SmuFamily;
 use pandora_instruments::HardwareStateCertainty;
+use pandora_reporting::{export_family_pdf, export_family_xlsx};
 use pandora_transport::{resolve_app_path, BusEvent};
 use serde::Deserialize;
 use std::collections::hash_map::RandomState;

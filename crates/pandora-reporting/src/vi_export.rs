@@ -5,7 +5,7 @@
 //! - `export_family_xlsx`: Standards-compliant OOXML `.xlsx` workbook (pure-Rust ZIP STORE + CRC32,
 //!   zero extra crate dependencies) with `Summary` and `Measurements` worksheets and true numeric cells.
 
-use crate::vi_tracer::{ViCurveFamily, ViTracerConfig};
+use pandora_core::vi_tracer::{ViCurveFamily, ViTracerConfig};
 use printpdf::path::{PaintMode, WindingOrder};
 use printpdf::*;
 use std::fs::File;
@@ -775,10 +775,10 @@ fn build_zip_store(entries: &[(&str, &[u8])]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vi_tracer::{
+    use chrono::Utc;
+    use pandora_core::vi_tracer::{
         extract_vi_parameters, ViCurveTrace, ViSamplePoint, ViTestTopology, ViTracerConfig,
     };
-    use chrono::Utc;
     use pandora_instruments::smu::SmuFamily;
 
     #[test]

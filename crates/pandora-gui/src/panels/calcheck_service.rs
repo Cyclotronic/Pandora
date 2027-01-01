@@ -11,16 +11,16 @@ use pandora_core::{
     append_cal_shifts_csv, append_calcheck_csv, build_calcheck_execution_from_text,
     compute_best_fit_inl_ppm_fs, export_linearity_records, load_calcheck_csv, model_display_str,
     parse_fluke_cal_report, protocol::Meter5790AInputChoice, truncate_to_source_digits,
-    write_calcheck_pdf_report, write_linearity_pdf_report, CalCheckHistoryRow, CalCheckSummary,
-    EngineChannels, EngineCommand, FlukeCalReportKind, LinearityAuxMeter, LinearityPointRecord,
-    LinearityPreAcal, LinearityRefMeter, LinearitySweepConfig, ParsedFlukeCalReport,
-    RangePointResult, RunConfiguration,
+    CalCheckHistoryRow, CalCheckSummary, EngineChannels, EngineCommand, FlukeCalReportKind,
+    LinearityAuxMeter, LinearityPointRecord, LinearityPreAcal, LinearityRefMeter,
+    LinearitySweepConfig, ParsedFlukeCalReport, RangePointResult, RunConfiguration,
 };
 use pandora_datavisualization::{row_key, separate_repeated_keys, RecordKey, RowLink};
 use pandora_instruments::{
     format_3458a_range_label, format_5790a_range_label, CalFunction, CalibratorLiveState,
     Fluke5790ALiveState, Meter3458ALiveState, FLUKE_5790A_RANGE_LABELS,
 };
+use pandora_reporting::{write_calcheck_pdf_report, write_linearity_pdf_report};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -1291,7 +1291,7 @@ impl ServiceFunctionsPanel {
                             },
                             rpt.kind.file_tag(),
                         ));
-                        match pandora_core::write_5790a_cal_pdf_report(
+                        match pandora_reporting::write_5790a_cal_pdf_report(
                             rpt,
                             &config.user_tags.meter_5790a,
                             &pdf_path,

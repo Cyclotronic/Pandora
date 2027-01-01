@@ -6039,7 +6039,7 @@ impl SequencerPanel {
                                 std::path::Path::new(&app.output_dir_text),
                             )
                             .join("Pandora_Protocol_Spell_Guide.pdf");
-                            match pandora_core::write_protocol_spell_guide_pdf(&pdf_path) {
+                            match pandora_reporting::write_protocol_spell_guide_pdf(&pdf_path) {
                                 Ok(p) => {
                                     app.push_log(
                                         LogLevel::Success,
@@ -8894,8 +8894,9 @@ impl SequencerPanel {
         use pandora_core::fluke57xx_specs::SpecConfidence;
         use pandora_core::uncertainty_budget::{
             evaluate_plan_uncertainty, format_engineering_si, format_ppm_or_percent,
-            write_uncertainty_budget_pdf_report, ReferenceInstrumentKind,
+            ReferenceInstrumentKind,
         };
+        use pandora_reporting::write_uncertainty_budget_pdf_report;
 
         // Keep BenchSetup, FootprintInventory, and EvaluationProfile synchronized with active bench.
         app.sync_block_diagram(false);

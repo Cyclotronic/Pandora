@@ -7,7 +7,7 @@
 //! - Fluke 5730A Multifunction Calibrator Service Manual Specifications
 
 use crate::manual_specs::CalInterval;
-use crate::protocol::CalibratorFamily;
+use crate::CalibratorFamily;
 use serde::{Deserialize, Serialize};
 
 /// Statistical confidence level for printed Fluke 57xx specification lookups.

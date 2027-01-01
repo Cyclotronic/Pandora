@@ -1,0 +1,25 @@
+[package]
+name = "pandora-reporting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Vector PDF certificate/report generation (printpdf) and Excel/OOXML exporters for the Pandora metrology suite."
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+printpdf.workspace = true
+owned_ttf_parser = "0.19.0"
+pandora-transport.workspace = true
+pandora-instruments.workspace = true
+pandora-cal-specs.workspace = true
+pandora-records.workspace = true
+pandora-core.workspace = true
+
+[dev-dependencies]
+lopdf = { version = "0.31.0", default-features = false, features = ["nom_parser"] }

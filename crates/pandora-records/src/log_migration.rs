@@ -14,13 +14,13 @@
 //! - **Never crashes or blocks startup**: Every failure is collected in [`LogMigrationReport::errors`]
 //!   so callers can surface it via the standing storage-fault indicator and Activity Log.
 
-use crate::datalogger::{
-    detect_datalog_log_version, upgrade_datalog_log_text, DATALOG_LOG_SCHEMA_VERSION,
-};
-use crate::record_journal::{parse_journal_line, JOURNAL_FILE_PREFIX};
+use crate::journal_wire::{parse_journal_line, JOURNAL_FILE_PREFIX};
 use crate::record_upgrade::{
     format_journal_v4_text, run_json_chain, slot_csv_version, upgrade_slot_csv_text,
     JOURNAL_SCHEMA_VERSION, JOURNAL_STEPS, SLOT_CSV_SCHEMA_VERSION,
+};
+use crate::schema_helpers::{
+    detect_datalog_log_version, upgrade_datalog_log_text, DATALOG_LOG_SCHEMA_VERSION,
 };
 use pandora_instruments::hp3458a::{
     detect_cal_constants_dsv_version, upgrade_cal_constants_dsv_text,
@@ -151,7 +151,7 @@ fn upgrade_record_journal_segment_text(text: &str) -> Result<Option<(String, u32
         .lines()
         .map(str::trim)
         .filter(|l| {
-            !l.is_empty() && !l.starts_with('#') && *l != crate::record_journal::JOURNAL_PIPE_HEADER
+            !l.is_empty() && !l.starts_with('#') && *l != crate::journal_wire::JOURNAL_PIPE_HEADER
         })
         .collect();
     if lines.is_empty() {
@@ -549,7 +549,7 @@ mod tests {
             &slot,
             format!(
                 "# pandora_schema_version=2\n{}\n2026-12-17T10:00:00Z,0.000000,slot_1,HP3458A,ACAL_DCV,35.100,+1.000000000E+00,+0.0000,,,,,,,,,,,23.100,44.20,1013.20,LAB CAL,\"note | with, comma\",0\n",
-                crate::cal72_monitor::CAL72_CSV_V2_HEADER
+                crate::schema_helpers::CAL72_CSV_V2_HEADER
             ),
         )
         .unwrap();
@@ -568,7 +568,7 @@ mod tests {
             &dl,
             format!(
                 "{}\n2026-12-17T10:00:00Z,0.000,slot_1,DCV,10.0000001000,V,23.100,45.00,1013.20,false,\n",
-                crate::datalogger::DATALOG_CSV_V1_HEADER
+                crate::schema_helpers::DATALOG_CSV_V1_HEADER
             ),
         )
         .unwrap();
@@ -604,9 +604,18 @@ mod tests {
         assert_eq!(j.found_version, JOURNAL_SCHEMA_VERSION);
         assert_eq!(j.lines.len(), 2);
 
-        let samples = crate::cal72_monitor::load_slot_csv(&slot, "slot_1").unwrap();
-        assert_eq!(samples.len(), 1);
-        assert_eq!(samples[0].annotation.as_deref(), Some("note | with, comma"));
+        let slot_text = std::fs::read_to_string(&slot).unwrap();
+        assert!(slot_text.contains(crate::schema_helpers::CAL72_CSV_HEADER));
+        let slot_lines: Vec<&str> = slot_text
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+            .collect();
+        assert_eq!(slot_lines.len(), 2);
+        let slot_fields = pandora_transport::split_pipe_fields(slot_lines[1]);
+        assert_eq!(
+            slot_fields.get(22).map(String::as_str),
+            Some("note | with, comma")
+        );
 
         // Second startup pass: 100% idempotent — zero files migrated, all 9 skipped as current.
         let r2 = migrate_legacy_logs_in_dirs(std::slice::from_ref(&dir));
