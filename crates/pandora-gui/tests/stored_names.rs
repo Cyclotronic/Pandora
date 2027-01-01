@@ -69,12 +69,12 @@ fn legacy_settings_names_are_pinned_in_source() {
 #[test]
 fn default_output_file_names_are_pinned_in_source() {
     for needle in [
-        format!("format!(\"{STEM}_as_returned_{{modes_slug}}_{{ts}}.pdf\")"),
-        format!("format!(\"{STEM}_as_found_{{modes_slug}}_{{ts}}.pdf\")"),
-        format!("format!(\"{STEM}_results_{{modes_slug}}_{{ts}}.csv\")"),
-        format!("format!(\"{STEM}_results_{{modes_slug}}_{{ts}}.json\")"),
+        "format!(\"{cal_slug}_as_returned_{modes_slug}_{ts}.pdf\")",
+        "format!(\"{cal_slug}_as_found_{modes_slug}_{ts}.pdf\")",
+        "format!(\"{cal_slug}_results_{modes_slug}_{ts}.csv\")",
+        "format!(\"{cal_slug}_results_{modes_slug}_{ts}.json\")",
     ] {
-        assert_source_contains(RESULTS_SRC, "panels/results.rs", &needle);
+        assert_source_contains(RESULTS_SRC, "panels/results.rs", needle);
     }
 }
 

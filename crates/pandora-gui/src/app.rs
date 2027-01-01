@@ -22,7 +22,7 @@ use crate::presets::{
     LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
 };
 use crate::service_manager::{detect_primary_lan_ipv4, OsServiceAsyncResult, OsServiceState};
-use crate::theme::{apply_theme, draw_pill, DisplayTheme, Palette, ThemeMode};
+use crate::theme::{draw_pill, DisplayTheme, Palette, ThemeMode};
 use crate::updater::{UpdateUiState, APP_GIT_HASH, APP_VERSION_TAG};
 use crate::web_server::{
     spawn_web_server_with_port_fallback, SharedWebSnapshot, WebServerHandle, WebSlotView,
@@ -579,6 +579,11 @@ pub struct Cal5700App {
     pub start_fullscreen: bool,
     pub fullscreen_sync_frames_skip: u8,
     pub ui_zoom: f32,
+    pub ui_font_family: crate::theme::UiFontFamily,
+    pub applied_ui_font: Option<crate::theme::UiFontFamily>,
+    pub ui_font_size: f32,
+    pub monochrome_verdicts: bool,
+    pub show_verdict_legend: bool,
     pub zoom_controller: crate::theme::UiZoomController,
     pub raw_scientific_readout: bool,
     pub graph_time_axis_mode: pandora_core::GraphTimeAxisMode,
@@ -1477,6 +1482,11 @@ impl Cal5700App {
             start_fullscreen: false,
             fullscreen_sync_frames_skip: 0,
             ui_zoom: 1.0,
+            ui_font_family: crate::theme::UiFontFamily::BuiltIn,
+            applied_ui_font: None,
+            ui_font_size: crate::theme::DEFAULT_UI_FONT_SIZE,
+            monochrome_verdicts: false,
+            show_verdict_legend: false,
             zoom_controller: crate::theme::UiZoomController::default(),
             raw_scientific_readout: false,
             graph_time_axis_mode: pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch,
@@ -2503,6 +2513,9 @@ impl Cal5700App {
             display_theme: self.display_theme,
             start_fullscreen: self.start_fullscreen,
             ui_zoom: self.ui_zoom,
+            ui_font_family: self.ui_font_family,
+            ui_font_size: self.ui_font_size,
+            monochrome_verdicts: self.monochrome_verdicts,
             raw_scientific_readout: self.raw_scientific_readout,
             graph_time_axis_mode: self.graph_time_axis_mode,
             left_panel_collapsed: self.left_panel_collapsed,
@@ -2920,6 +2933,12 @@ impl Cal5700App {
             self.display_theme = snap.display_theme;
             self.start_fullscreen = snap.start_fullscreen;
             self.ui_zoom = snap.ui_zoom.clamp(0.75, 2.25);
+            self.ui_font_family = snap.ui_font_family;
+            self.ui_font_size = snap.ui_font_size.clamp(
+                crate::theme::UI_FONT_SIZE_MIN,
+                crate::theme::UI_FONT_SIZE_MAX,
+            );
+            self.monochrome_verdicts = snap.monochrome_verdicts;
             self.raw_scientific_readout = snap.raw_scientific_readout;
             self.graph_time_axis_mode = snap.graph_time_axis_mode;
             self.left_panel_collapsed = snap.left_panel_collapsed;
@@ -6761,8 +6780,19 @@ impl Cal5700App {
             self.persist_local_state();
         }
 
+        if self.applied_ui_font != Some(self.ui_font_family) {
+            crate::theme::apply_ui_font(ctx, self.ui_font_family);
+            self.applied_ui_font = Some(self.ui_font_family);
+            self.style_dirty = true;
+        }
+
         if self.style_dirty {
-            apply_theme(ctx, self.theme_mode, self.ui_zoom);
+            crate::theme::apply_theme_with_font_size(
+                ctx,
+                self.theme_mode,
+                self.ui_zoom,
+                self.ui_font_size,
+            );
             self.style_dirty = false;
         }
 
@@ -7214,6 +7244,59 @@ impl Cal5700App {
                             });
                         });
                     ui.add_space(6.0);
+                }
+
+                // Unified workspace notification banner for PDF/CSV/JSON/dataset export & load status
+                // (rendered consistently in the top notification rail rather than between content blocks).
+                let mut clear_export_banner = false;
+                if let Some((ok, ref msg, ref paths)) = self.last_export_banner {
+                    let border_col = if ok { pal.good } else { pal.hv_danger };
+                    let fill_col = if ok {
+                        pal.good
+                            .gamma_multiply(if pal.is_dark { 0.16 } else { 0.12 })
+                    } else {
+                        pal.hv_danger
+                            .gamma_multiply(if pal.is_dark { 0.18 } else { 0.12 })
+                    };
+                    Frame::NONE
+                        .fill(fill_col)
+                        .stroke(Stroke::new(1.2_f32, border_col))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(12, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                crate::theme::draw_pill(
+                                    ui,
+                                    if ok { "DATA / REPORT" } else { "ERROR" },
+                                    Color32::WHITE,
+                                    border_col,
+                                );
+                                ui.label(
+                                    RichText::new(msg)
+                                        .size(12.8)
+                                        .strong()
+                                        .color(pal.text_primary),
+                                );
+                                if let Some(first) = paths.first() {
+                                    if first.exists() && ui.button("Open File").clicked() {
+                                        Cal5700App::open_file_with_os_default(first);
+                                    }
+                                    if let Some(parent) = first.parent() {
+                                        if ui.button("Open Folder").clicked() {
+                                            Cal5700App::open_file_with_os_default(parent);
+                                        }
+                                    }
+                                }
+                                if ui.button("Dismiss").clicked() {
+                                    clear_export_banner = true;
+                                }
+                            });
+                        });
+                    ui.add_space(6.0);
+                }
+                if clear_export_banner {
+                    self.last_export_banner = None;
                 }
 
                 match self.flavor {

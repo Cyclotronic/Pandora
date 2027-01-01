@@ -139,6 +139,12 @@ pub struct LastSessionSnapshot {
     #[serde(default = "default_ui_zoom")]
     pub ui_zoom: f32,
     #[serde(default)]
+    pub ui_font_family: crate::theme::UiFontFamily,
+    #[serde(default = "default_ui_font_size")]
+    pub ui_font_size: f32,
+    #[serde(default)]
+    pub monochrome_verdicts: bool,
+    #[serde(default)]
     pub raw_scientific_readout: bool,
     #[serde(default)]
     pub graph_time_axis_mode: GraphTimeAxisMode,
@@ -447,6 +453,10 @@ fn default_dark_theme() -> bool {
 
 fn default_ui_zoom() -> f32 {
     1.0
+}
+
+fn default_ui_font_size() -> f32 {
+    crate::theme::DEFAULT_UI_FONT_SIZE
 }
 
 fn default_cal72_log_dir() -> String {

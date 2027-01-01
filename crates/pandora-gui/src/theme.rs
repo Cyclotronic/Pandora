@@ -532,29 +532,157 @@ impl UiZoomController {
     }
 }
 
+/// Default base UI body font size (pt) used when scaling `TextStyle` entries.
+pub const DEFAULT_UI_FONT_SIZE: f32 = 13.5;
+pub const UI_FONT_SIZE_MIN: f32 = 10.5;
+pub const UI_FONT_SIZE_MAX: f32 = 20.0;
+
+/// User-selectable primary UI font family.
+///
+/// System fonts are loaded safely from standard OS font directories with egui's built-in
+/// fonts retained as fallbacks so technical Unicode glyphs (`µ`, `Ω`, `±`, `✓`, `≈`, `✕`)
+/// always render cleanly.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum UiFontFamily {
+    #[default]
+    BuiltIn,
+    SystemSans,
+    Arial,
+    Verdana,
+    Tahoma,
+    Monospace,
+}
+
+impl UiFontFamily {
+    pub const ALL: [Self; 6] = [
+        Self::BuiltIn,
+        Self::SystemSans,
+        Self::Arial,
+        Self::Verdana,
+        Self::Tahoma,
+        Self::Monospace,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::BuiltIn => "Default (Built-in)",
+            Self::SystemSans => "System Sans (Segoe UI / DejaVu)",
+            Self::Arial => "Arial / Liberation Sans",
+            Self::Verdana => "Verdana",
+            Self::Tahoma => "Tahoma",
+            Self::Monospace => "Monospace (Consolas / Courier)",
+        }
+    }
+
+    /// Candidate system font file paths checked in order for this family.
+    pub fn candidate_paths(self) -> &'static [&'static str] {
+        match self {
+            Self::BuiltIn => &[],
+            Self::SystemSans => &[
+                r"C:\Windows\Fonts\segoeui.ttf",
+                "/System/Library/Fonts/Supplemental/Arial.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            ],
+            Self::Arial => &[
+                r"C:\Windows\Fonts\arial.ttf",
+                "/System/Library/Fonts/Supplemental/Arial.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            ],
+            Self::Verdana => &[
+                r"C:\Windows\Fonts\verdana.ttf",
+                "/System/Library/Fonts/Supplemental/Verdana.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            ],
+            Self::Tahoma => &[
+                r"C:\Windows\Fonts\tahoma.ttf",
+                "/System/Library/Fonts/Supplemental/Tahoma.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            ],
+            Self::Monospace => &[
+                r"C:\Windows\Fonts\consola.ttf",
+                r"C:\Windows\Fonts\cour.ttf",
+                "/System/Library/Fonts/Supplemental/Courier New.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+            ],
+        }
+    }
+}
+
+/// Apply the user-selected UI font family to `ctx`.
+///
+/// Always keeps egui's built-in fonts as fallbacks so metrology Unicode symbols render cleanly.
+/// Returns `true` if the requested font (or built-in default) was applied, `false` if a system
+/// font file could not be found and egui fell back to built-in defaults.
+pub fn apply_ui_font(ctx: &egui::Context, family: UiFontFamily) -> bool {
+    let mut defs = egui::FontDefinitions::default();
+    if family == UiFontFamily::BuiltIn {
+        ctx.set_fonts(defs);
+        return true;
+    }
+    for path in family.candidate_paths() {
+        if let Ok(bytes) = std::fs::read(path) {
+            let key = format!("pandora_user_{family:?}");
+            defs.font_data.insert(
+                key.clone(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            if let Some(prop) = defs.families.get_mut(&FontFamily::Proportional) {
+                prop.insert(0, key.clone());
+            }
+            if family == UiFontFamily::Monospace {
+                if let Some(mono) = defs.families.get_mut(&FontFamily::Monospace) {
+                    mono.insert(0, key);
+                }
+            }
+            ctx.set_fonts(defs);
+            return true;
+        }
+    }
+    ctx.set_fonts(defs);
+    false
+}
+
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, zoom: f32) {
+    apply_theme_with_font_size(ctx, mode, zoom, DEFAULT_UI_FONT_SIZE);
+}
+
+pub fn apply_theme_with_font_size(
+    ctx: &egui::Context,
+    mode: ThemeMode,
+    zoom: f32,
+    base_font_size: f32,
+) {
     ctx.set_zoom_factor(zoom.clamp(0.75, 2.25));
     let pal = Palette::for_mode(mode);
+    let body_sz = base_font_size.clamp(UI_FONT_SIZE_MIN, UI_FONT_SIZE_MAX);
+    let font_scale = body_sz / DEFAULT_UI_FONT_SIZE;
 
     let mut style = (*ctx.style()).clone();
     style.text_styles.insert(
         TextStyle::Heading,
-        FontId::new(20.0, FontFamily::Proportional),
+        FontId::new((20.0 * font_scale).round(), FontFamily::Proportional),
     );
-    style
-        .text_styles
-        .insert(TextStyle::Body, FontId::new(13.5, FontFamily::Proportional));
+    style.text_styles.insert(
+        TextStyle::Body,
+        FontId::new(body_sz, FontFamily::Proportional),
+    );
     style.text_styles.insert(
         TextStyle::Button,
-        FontId::new(13.5, FontFamily::Proportional),
+        FontId::new(body_sz, FontFamily::Proportional),
     );
     style.text_styles.insert(
         TextStyle::Monospace,
-        FontId::new(12.5, FontFamily::Monospace),
+        FontId::new((12.5 * font_scale).max(9.5), FontFamily::Monospace),
     );
     style.text_styles.insert(
         TextStyle::Small,
-        FontId::new(12.0, FontFamily::Proportional),
+        FontId::new((12.0 * font_scale).max(9.0), FontFamily::Proportional),
     );
 
     style.spacing.scroll = egui::style::ScrollStyle::solid();
@@ -792,7 +920,7 @@ pub fn contrast_fg_for(bg: Color32) -> Color32 {
     }
 }
 
-pub fn draw_pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
+pub fn draw_pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) -> egui::Response {
     let eff_fg = if fg == Color32::WHITE {
         contrast_fg_for(bg)
     } else {
@@ -804,12 +932,39 @@ pub fn draw_pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
         .layout_no_wrap(text.to_string(), font_id, eff_fg);
     let pad = egui::vec2(8.0, 3.0);
     let desired = galley.size() + pad * 2.0;
-    let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         p.rect_filled(rect, CornerRadius::same(5), bg);
         p.galley(rect.min + pad, galley, eff_fg);
     }
+    resp
+}
+
+pub fn draw_outlined_pill(
+    ui: &mut egui::Ui,
+    text: &str,
+    fg: Color32,
+    bg: Color32,
+    border: Color32,
+) -> egui::Response {
+    let font_id = egui::FontId::new(12.0, egui::FontFamily::Proportional);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font_id, fg);
+    let pad = egui::vec2(8.0, 3.0);
+    let desired = galley.size() + pad * 2.0;
+    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect(
+            rect,
+            CornerRadius::same(5),
+            bg,
+            Stroke::new(1.2_f32, border),
+            egui::StrokeKind::Inside,
+        );
+        p.galley(rect.min + pad, galley, fg);
+    }
+    resp
 }
 
 /// Segmented Front-Panel VFD `ON` / `OFF` toggle control for HP 3458A meters.
@@ -924,7 +1079,9 @@ pub fn draw_vfd_toggle(
             draw_pill(ui, lbl, pal.weak, pal.card_alt_bg);
         } else {
             match hardware_state {
-                None => draw_pill(ui, "UNKNOWN", pal.weak, pal.card_alt_bg),
+                None => {
+                    draw_pill(ui, "UNKNOWN", pal.weak, pal.card_alt_bg);
+                }
                 Some(st @ (Hp3458ADisplayState::Msg | Hp3458ADisplayState::Clr)) => {
                     draw_pill(ui, st.short_label(), pal.good, pal.card_alt_bg);
                 }

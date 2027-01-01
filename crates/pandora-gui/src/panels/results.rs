@@ -6,17 +6,12 @@ use crate::app::Cal5700App;
 use crate::file_dialog::{pick_open_dataset_json, pick_save_dataset_json, DialogOutcome};
 use crate::grid::{sort_permutation, Cell, Grid};
 use crate::panels::stage::{stage_label, stage_stats};
-use crate::theme::{card_frame, draw_pill, Palette};
+use crate::theme::{card_frame, draw_outlined_pill, draw_pill, Palette};
 use chrono::Utc;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
 use pandora_core::report::CertificateStage;
 use pandora_core::{EngineCommand, SpecGrade};
-use std::path::Path;
-
-fn open_path_in_os(path: &Path) {
-    crate::app::Cal5700App::open_file_with_os_default(path);
-}
 
 fn func_filter_label(code: &str) -> &'static str {
     match code {
@@ -27,6 +22,31 @@ fn func_filter_label(code: &str) -> &'static str {
         "DCI" => "DC Current",
         "ACI" => "AC Current",
         _ => "All Functions",
+    }
+}
+
+/// Non-color symbol + label for each conformance verdict so color is never the sole data cue.
+pub fn verdict_accessible_label(short_label: &str) -> &'static str {
+    match short_label {
+        "PASS" => "✓ PASS",
+        "PASS*" => "≈ PASS*",
+        "INDET" => "? INDET",
+        "FAIL*" => "! FAIL*",
+        "FAIL" => "✕ FAIL",
+        "N/T" => "— N/T",
+        _ => "· NO DATA",
+    }
+}
+
+pub fn verdict_description(short_label: &str) -> &'static str {
+    match short_label {
+        "PASS" => "PASS: Measured error is within tolerance with full guardband margin (ILAC-G8 / ASME B89.7.3.1).",
+        "PASS*" => "PASS* (Conditional Pass): Measured error is within tolerance, but the expanded uncertainty band overlaps the tolerance boundary.",
+        "INDET" => "INDET (Indeterminate): Test Uncertainty Ratio (TUR) is too low to establish pass/fail conformance reliably.",
+        "FAIL*" => "FAIL* (Conditional Fail): Measured error exceeds tolerance, but the expanded uncertainty band still touches the tolerance boundary.",
+        "FAIL" => "FAIL: Measured error exceeds tolerance beyond the expanded uncertainty guardband.",
+        "N/T" => "N/T (Not Tested): Point was skipped or faulted before a valid reading was captured.",
+        _ => "No measurement data recorded for this stage.",
     }
 }
 
@@ -87,7 +107,7 @@ const RESULTS_COL_TIPS: &[&str] = &[
     "Lab ambient temperature",
     "Lab relative humidity",
     "Lab barometric pressure",
-    "ILAC-G8 / ASME B89.7.3.1 guardbanded conformance verdict",
+    "ILAC-G8 / ASME B89.7.3.1 guardbanded conformance verdict:\n• ✓ PASS — Within tolerance with full guardband margin\n• ≈ PASS* — Conditional Pass (in tolerance, uncertainty overlaps limit)\n• ? INDET — Indeterminate (TUR too low for reliable decision)\n• ! FAIL* — Conditional Fail (out of tolerance, uncertainty touches limit)\n• ✕ FAIL — Exceeds tolerance beyond guardband\n• — N/T — Not Tested / skipped",
     "Settling drift, outliers, rejected samples, and notes",
     "Inline operator point/row annotation (included in CSV/JSON exports, copy-paste, and PDF certificates)",
 ];
@@ -534,11 +554,12 @@ impl ResultsPanel {
                         app.duplicate_report_warn_fp = None;
                         app.sync_config_from_forms();
                         let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                        let cal_slug = app.config.calibrator_family.filename_slug();
                         let modes_slug = report_modes_slug(&app.completed_results);
                         let fname = if stage == Some(CertificateStage::AsReturned) {
-                            format!("cal5700_as_returned_{modes_slug}_{ts}.pdf")
+                            format!("{cal_slug}_as_returned_{modes_slug}_{ts}.pdf")
                         } else {
-                            format!("cal5700_as_found_{modes_slug}_{ts}.pdf")
+                            format!("{cal_slug}_as_found_{modes_slug}_{ts}.pdf")
                         };
                         app.last_pdf_report_fingerprint = Some((fp, fname.clone()));
                         let pdf_path = app.config.output_dir.join(&fname);
@@ -580,6 +601,27 @@ impl ResultsPanel {
                 }
 
                 if ui
+                    .selectable_label(app.monochrome_verdicts, "Color-Neutral Verdicts")
+                    .on_hover_text(
+                        "Render Verdict badges in high-contrast monochrome with explicit symbols (✓ / ≈ / ? / ! / ✕) instead of colored fills",
+                    )
+                    .clicked()
+                {
+                    app.monochrome_verdicts = !app.monochrome_verdicts;
+                    app.persist_local_state();
+                }
+
+                if ui
+                    .selectable_label(app.show_verdict_legend, "? Verdict Legend")
+                    .on_hover_text(
+                        "Show or hide definitions for PASS, PASS*, INDET, FAIL*, FAIL, and N/T conformance verdicts",
+                    )
+                    .clicked()
+                {
+                    app.show_verdict_legend = !app.show_verdict_legend;
+                }
+
+                if ui
                     .add_enabled(
                         !app.completed_results.is_empty(),
                         egui::Button::new("Export CSV + JSON"),
@@ -592,15 +634,16 @@ impl ResultsPanel {
                     app.sync_config_from_forms();
                     app.sync_ial_context_to_config();
                     let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                    let cal_slug = app.config.calibrator_family.filename_slug();
                     let modes_slug = report_modes_slug(&app.completed_results);
                     let csv_path = app
                         .config
                         .output_dir
-                        .join(format!("cal5700_results_{modes_slug}_{ts}.csv"));
+                        .join(format!("{cal_slug}_results_{modes_slug}_{ts}.csv"));
                     let json_path = app
                         .config
                         .output_dir
-                        .join(format!("cal5700_results_{modes_slug}_{ts}.json"));
+                        .join(format!("{cal_slug}_results_{modes_slug}_{ts}.json"));
                     let _ = app.channels.cmd_tx.send(EngineCommand::ExportCsvJson {
                         results: app.completed_results.clone(),
                         csv_path,
@@ -891,55 +934,46 @@ impl ResultsPanel {
                 }
             });
 
-            // Visual confirmation banner when PDF certificates or CSV/JSON/Dataset files are saved/loaded
-            let mut clear_banner = false;
-            if let Some((ok, ref msg, ref paths)) = app.last_export_banner {
-                let border_col = if ok { pal.good } else { pal.hv_danger };
-                let fill_col = if ok {
-                    pal.good.gamma_multiply(if pal.is_dark { 0.16 } else { 0.12 })
-                } else {
-                    pal.hv_danger
-                        .gamma_multiply(if pal.is_dark { 0.18 } else { 0.12 })
-                };
+            // Optional compact Verdict Legend (ILAC-G8 / ASME B89.7.3.1 context)
+            if app.show_verdict_legend {
                 Frame::NONE
-                    .fill(fill_col)
-                    .stroke(Stroke::new(1.2_f32, border_col))
+                    .fill(pal.card_alt_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(12, 7))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
-                            draw_pill(
-                                ui,
-                                if ok { "DATA / REPORT" } else { "ERROR" },
-                                Color32::WHITE,
-                                border_col,
-                            );
+                            ui.spacing_mut().item_spacing.x = 12.0;
                             ui.label(
-                                RichText::new(msg)
-                                    .size(12.8)
+                                RichText::new("Verdict Legend (ILAC-G8 / ASME B89.7.3.1):")
                                     .strong()
+                                    .size(12.0)
                                     .color(pal.text_primary),
                             );
-                            if let Some(first) = paths.first() {
-                                if first.exists() && ui.button("Open File").clicked() {
-                                    open_path_in_os(first);
-                                }
-                                if let Some(parent) = first.parent() {
-                                    if ui.button("Open Folder").clicked() {
-                                        open_path_in_os(parent);
-                                    }
-                                }
-                            }
-                            if ui.button("Dismiss").clicked() {
-                                clear_banner = true;
+                            for code in ["PASS", "PASS*", "INDET", "FAIL*", "FAIL", "N/T"] {
+                                let short_desc = match code {
+                                    "PASS" => "Within guardband",
+                                    "PASS*" => "In limit, U overlaps",
+                                    "INDET" => "Low TUR",
+                                    "FAIL*" => "Out of limit, U touches",
+                                    "FAIL" => "Beyond guardband",
+                                    _ => "Skipped / faulted",
+                                };
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} = {}",
+                                        verdict_accessible_label(code),
+                                        short_desc
+                                    ))
+                                    .size(11.8)
+                                    .color(pal.text_secondary),
+                                )
+                                .on_hover_text(verdict_description(code));
                             }
                         });
                     });
                 ui.add_space(6.0);
-            }
-            if clear_banner {
-                app.last_export_banner = None;
             }
 
             if let Some((ref src_label, ref diffs)) = app.imported_config_diff.clone() {
@@ -1404,19 +1438,20 @@ impl ResultsPanel {
                                                         ),
                                                     }
                                                 };
-                                                let v_tip = match v_lbl {
-                                                    "PASS" => "PASS: Measured error is within tolerance with full guardband margin (ILAC-G8 / ASME B89.7.3.1).",
-                                                    "PASS*" => "PASS* (Conditional Pass): Measured error is within tolerance, but the expanded uncertainty band overlaps the tolerance boundary.",
-                                                    "INDET" => "INDET (Indeterminate): Test Uncertainty Ratio (TUR) is too low to establish pass/fail conformance reliably.",
-                                                    "FAIL*" => "FAIL* (Conditional Fail): Measured error exceeds tolerance, but the expanded uncertainty band still touches the tolerance boundary.",
-                                                    "FAIL" => "FAIL: Measured error exceeds tolerance beyond the expanded uncertainty guardband.",
-                                                    "N/T" => "N/T (Not Tested): Point was skipped or faulted before a valid reading was captured.",
-                                                    _ => "No measurement data recorded for this stage.",
+                                                let v_tip = verdict_description(v_lbl);
+                                                let acc_lbl = verdict_accessible_label(v_lbl);
+                                                let pill_resp = if app.monochrome_verdicts {
+                                                    draw_outlined_pill(
+                                                        ui,
+                                                        acc_lbl,
+                                                        pal.text_primary,
+                                                        pal.card_bg,
+                                                        pal.text_secondary,
+                                                    )
+                                                } else {
+                                                    draw_pill(ui, acc_lbl, v_fg, v_bg)
                                                 };
-                                                let pill_resp = ui.scope(|ui| {
-                                                    draw_pill(ui, v_lbl, v_fg, v_bg);
-                                                });
-                                                pill_resp.response.on_hover_text(v_tip);
+                                                pill_resp.on_hover_text(v_tip);
                                             });
                                             grid.cell(&resp, r, view_c);
                                         }
@@ -1729,5 +1764,39 @@ mod tests {
         assert!(result_cell(&r, false, 17)
             .display
             .contains("HV >100 V safety lock is active"));
+    }
+
+    #[test]
+    fn verdict_accessible_labels_and_descriptions_are_unambiguous() {
+        for code in ["PASS", "PASS*", "INDET", "FAIL*", "FAIL", "N/T", "NO DATA"] {
+            let acc = verdict_accessible_label(code);
+            assert!(acc.contains(code), "{acc} should include {code}");
+            assert!(
+                acc.len() > code.len(),
+                "{acc} should carry a non-color symbol prefix"
+            );
+            let desc = verdict_description(code);
+            assert!(!desc.is_empty());
+        }
+    }
+
+    #[test]
+    fn calibrator_filename_slugs_never_leak_5700_for_other_models() {
+        assert_eq!(
+            pandora_core::CalibratorFamily::Datron4708.filename_slug(),
+            "datron4708"
+        );
+        assert_eq!(
+            pandora_core::CalibratorFamily::Datron4808.filename_slug(),
+            "datron4808"
+        );
+        assert_eq!(
+            pandora_core::CalibratorFamily::Fluke5440B.filename_slug(),
+            "fluke5440b"
+        );
+        assert_eq!(
+            pandora_core::CalibratorFamily::Fluke5720A.filename_slug(),
+            "fluke5720a"
+        );
     }
 }

@@ -4,6 +4,22 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.24] - 2026-12-31
+
+### Added
+- **User-Selectable UI Font Family & Base Font Size (`pandora-gui`)**:
+  - Added **UI Font** (`Default (Built-in)`, `System Sans`, `Arial / Liberation Sans`, `Verdana`, `Tahoma`, `Monospace`) and **Font Size** (`10.5–20.0 pt` presets and numeric control) in **Options -> Appearance, Notation & Panels**, persisted across sessions with built-in fallback glyphs preserved for metrology symbols (`µ`, `Ω`, `±`, `✓`, `≈`, `✕`).
+- **One-Click Instrument Settings Presets (`pandora-gui`)**:
+  - Added **1. Quick Function Test** (1 NPLC / 6.5-digit, 3 reads, OCOMP/True-Ohms off) and **2. Optimal Metrology** (10 NPLC / 8.5-digit, 10 reads, reject first 1, 0.1 s AC aperture, OCOMP/True-Ohms on with 0.20 s delay, Sync AutoZero & Line Sync on) presets in **Calibration Parameters -> Reference Measurement & Bus Timing**.
+- **Verdict Legend, Hover Tooltips & Color-Neutral Verdict Badges (`pandora-gui`)**:
+  - Added non-color symbol prefixes (`✓ PASS`, `≈ PASS*`, `? INDET`, `! FAIL*`, `✕ FAIL`, `— N/T`) to all conformance verdict badges with hit-tested per-cell hover tooltips, an enriched **Verdict** column header tooltip, a collapsible **? Verdict Legend** strip, and a persisted **Color-Neutral Verdicts** high-contrast monochrome toggle in **Calibration Results**.
+
+### Changed
+- **Calibrator-Specific Report & Data Filenames (`pandora-core`, `pandora-gui`)**:
+  - Replaced the hardcoded `cal5700_` filename prefix on exported PDF certificates and CSV/JSON results with the active calibrator's model slug (e.g. `datron4708_as_found_DCV_OHMS_<timestamp>.pdf`, `fluke5440b_results_DCV_<timestamp>.csv`).
+- **Consistent Top-Rail Workspace Notifications (`pandora-gui`)**:
+  - Unified PDF/CSV/JSON/dataset export and load confirmation/error banners (`DATA / REPORT` and `ERROR`) into the top workspace notification rail alongside abort and connection-gate banners rather than inserting them mid-page between UI blocks.
+
 ## [0.8.23] - 2026-12-31
 
 ### Changed

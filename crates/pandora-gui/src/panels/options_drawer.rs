@@ -394,6 +394,68 @@ impl OptionsDrawerPanel {
                 }
             });
 
+            ui.add_space(5.0);
+
+            // User-selectable UI Font Family row
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("UI Font:").strong());
+                crate::theme::combo_box("opt_drawer_ui_font_family")
+                    .selected_text(app.ui_font_family.label())
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        for fam in crate::theme::UiFontFamily::ALL {
+                            if ui
+                                .selectable_value(&mut app.ui_font_family, fam, fam.label())
+                                .changed()
+                            {
+                                app.applied_ui_font = None;
+                                app.style_dirty = true;
+                                app.persist_local_state();
+                            }
+                        }
+                    });
+            });
+
+            ui.add_space(5.0);
+
+            // User-selectable UI Font Size row
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Font Size:").strong());
+                for &(pt, lbl) in &[
+                    (11.5_f32, "Small"),
+                    (13.5_f32, "Default"),
+                    (15.0_f32, "Large"),
+                    (17.0_f32, "XL"),
+                ] {
+                    let active = (app.ui_font_size - pt).abs() < 0.25;
+                    if ui.selectable_label(active, lbl).clicked() {
+                        app.ui_font_size = pt;
+                        app.style_dirty = true;
+                        app.persist_local_state();
+                    }
+                }
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut app.ui_font_size)
+                            .speed(0.25)
+                            .range(crate::theme::UI_FONT_SIZE_MIN..=crate::theme::UI_FONT_SIZE_MAX)
+                            .fixed_decimals(1)
+                            .suffix(" pt"),
+                    )
+                    .on_hover_text(
+                        "Base UI font size (scales headings, body text, buttons, and tables)",
+                    )
+                    .changed()
+                {
+                    app.ui_font_size = app.ui_font_size.clamp(
+                        crate::theme::UI_FONT_SIZE_MIN,
+                        crate::theme::UI_FONT_SIZE_MAX,
+                    );
+                    app.style_dirty = true;
+                    app.persist_local_state();
+                }
+            });
+
             ui.add_space(6.0);
 
             // Left Panel toggle lives in Options only for Study3458a; Calibrator suites keep a single

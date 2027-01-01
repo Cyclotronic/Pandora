@@ -141,6 +141,21 @@ impl CalibratorFamily {
         }
     }
 
+    /// Filesystem-safe lowercase slug identifying the active calibrator in exported
+    /// report/data filenames (e.g. `datron4708`, `fluke5720a`, `fluke5440b`).
+    pub const fn filename_slug(self) -> &'static str {
+        match self {
+            Self::Fluke5700A => "fluke5700a",
+            Self::Fluke5700Aep => "fluke5700a_ep",
+            Self::Fluke5720A => "fluke5720a",
+            Self::Fluke5730A => "fluke5730a",
+            Self::Fluke5440B => "fluke5440b",
+            Self::Fluke5450A => "fluke5450a",
+            Self::Datron4808 => "datron4808",
+            Self::Datron4708 => "datron4708",
+        }
+    }
+
     pub const fn is_datron(self) -> bool {
         matches!(self, Self::Datron4808 | Self::Datron4708)
     }

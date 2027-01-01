@@ -580,7 +580,9 @@ impl PlotsPanel {
                         verdict_color(verdict, pal),
                     );
                 }
-                None => draw_pill(ui, "NO DATA", pal.text_primary, pal.card_alt_bg),
+                None => {
+                    draw_pill(ui, "NO DATA", pal.text_primary, pal.card_alt_bg);
+                }
             }
         });
         if r.is_skipped() {
