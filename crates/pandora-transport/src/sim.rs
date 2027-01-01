@@ -333,6 +333,7 @@ pub struct SimBench {
     pub sense_leads_open: bool,
     pub external_shunt_ohms: Option<f64>,
     pub calibrator: Sim5720AState,
+    pub fluke5440b: Sim5440BState,
     pub fluke5450a: Sim5450AState,
     pub datron: SimDatronState,
     pub meter: Sim3458AState,
@@ -349,6 +350,160 @@ pub struct SimBench {
     pub keithley2182: SimKeithley2182State,
     pub siglent_sdm3065x: SimSiglentSdm3065xState,
     pub mil6010b: SimMil6010bState,
+}
+
+/// Simulated Fluke 5440A/B Direct Voltage Calibrator (IEEE-488.1).
+#[derive(Debug, Clone)]
+pub struct Sim5440BState {
+    pub output_volts: f64,
+    pub operate: bool,
+    pub divider_on: bool,
+    pub internal_sense: bool,
+    pub internal_guard: bool,
+    pub rear_output: bool,
+    pub firmware_version: String,
+    pub error_code: u32,
+    pub doing_state: u32,
+    pub(crate) tx_queue: VecDeque<SimReply>,
+}
+
+impl Sim5440BState {
+    pub fn new() -> Self {
+        Self {
+            output_volts: 0.0,
+            operate: false,
+            divider_on: false,
+            internal_sense: true,
+            internal_guard: true,
+            rear_output: false,
+            firmware_version: "04.01".to_string(),
+            error_code: 0,
+            doing_state: 0,
+            tx_queue: VecDeque::new(),
+        }
+    }
+
+    pub fn terminal_output(&self) -> Option<f64> {
+        if self.operate {
+            Some(self.output_volts * (1.0 + 0.4e-6))
+        } else {
+            None
+        }
+    }
+
+    pub fn setup_status_byte(&self) -> u8 {
+        let mut b: u8 = 1; // Voltage Mode
+        if self.divider_on {
+            b |= 8;
+        }
+        if self.internal_sense {
+            b |= 16;
+        }
+        if self.operate {
+            b |= 32;
+        }
+        if self.internal_guard {
+            b |= 64;
+        }
+        if self.rear_output {
+            b |= 128;
+        }
+        b
+    }
+
+    pub fn stb_byte(&self) -> u8 {
+        let mut b: u8 = 16; // Output settled
+        if !self.tx_queue.is_empty() {
+            b |= 8; // Message ready
+        }
+        if self.error_code != 0 {
+            b |= 32; // Error condition
+        }
+        b
+    }
+
+    pub fn clear_io(&mut self) {
+        self.tx_queue.clear();
+    }
+
+    pub fn handle_command_chain(&mut self, full_cmd: &str) {
+        for raw_sub in full_cmd.split([',', ';']) {
+            let sub = raw_sub.trim();
+            if sub.is_empty() {
+                continue;
+            }
+            let uc = sub.to_ascii_uppercase();
+            let toks: Vec<&str> = uc.split_whitespace().collect();
+            let head = toks.first().copied().unwrap_or("");
+            match head {
+                "RESET" => {
+                    self.output_volts = 0.0;
+                    self.operate = false;
+                    self.divider_on = false;
+                    self.internal_sense = true;
+                    self.internal_guard = true;
+                    self.error_code = 0;
+                    self.doing_state = 0;
+                }
+                "OPER" => self.operate = true,
+                "STBY" => self.operate = false,
+                "ISNS" => self.internal_sense = true,
+                "ESNS" => self.internal_sense = false,
+                "IGRD" => self.internal_guard = true,
+                "EGRD" => self.internal_guard = false,
+                "DIVY" => self.divider_on = true,
+                "DIVN" => self.divider_on = false,
+                "BSTO" => {}
+                "SOUT" => {
+                    if let Some(v_str) = toks.get(1) {
+                        if let Ok(v) = v_str.parse::<f64>() {
+                            let max_v = if self.divider_on { 2.2 } else { 1100.0 };
+                            if v.is_finite() && v.abs() <= max_v + 1e-9 {
+                                self.output_volts = v;
+                                // Section 4-16: SOUT above ±22 V trips to Standby unless OPER follows.
+                                if v.abs() > 22.0 {
+                                    self.operate = false;
+                                }
+                            } else {
+                                self.error_code = 1;
+                            }
+                        } else {
+                            self.error_code = 1;
+                        }
+                    }
+                }
+                "GVRS" => self
+                    .tx_queue
+                    .push_back(SimReply::Message(self.firmware_version.clone())),
+                "GSTS" => self
+                    .tx_queue
+                    .push_back(SimReply::Message(self.setup_status_byte().to_string())),
+                "GERR" => {
+                    let e = self.error_code;
+                    self.error_code = 0;
+                    self.tx_queue.push_back(SimReply::Message(e.to_string()));
+                }
+                "GOUT" => self
+                    .tx_queue
+                    .push_back(SimReply::Message(format!("{:.7}", self.output_volts))),
+                "GDNG" => self
+                    .tx_queue
+                    .push_back(SimReply::Message(self.doing_state.to_string())),
+                "GSPB" => self
+                    .tx_queue
+                    .push_back(SimReply::Message(self.stb_byte().to_string())),
+                _ => {
+                    self.error_code = 2;
+                }
+            }
+        }
+    }
+}
+
+impl Default for Sim5440BState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Default for SimBench {
@@ -371,6 +526,7 @@ impl SimBench {
             sense_leads_open: false,
             external_shunt_ohms: None,
             calibrator: Sim5720AState::new(seed ^ 0x5720_AAAA_5555_0009),
+            fluke5440b: Sim5440BState::new(),
             fluke5450a: Sim5450AState::new(),
             datron: SimDatronState::new(seed ^ 0x4808_DDDD_7777_0010),
             meter: Sim3458AState::new(seed ^ 0x3458_BBBB_4444_0019),
@@ -3893,6 +4049,7 @@ impl Sim3458AState {
         full_cmd: &str,
         calibrator: &Sim5720AState,
         datron: &SimDatronState,
+        fluke5440b: &Sim5440BState,
         fluke5450a: &Sim5450AState,
         ambient_temp_c: f64,
         drift_ppm_per_read: f64,
@@ -3907,6 +4064,7 @@ impl Sim3458AState {
                     sub,
                     calibrator,
                     datron,
+                    fluke5440b,
                     fluke5450a,
                     ambient_temp_c,
                     drift_ppm_per_read,
@@ -3924,6 +4082,7 @@ impl Sim3458AState {
         sub: &str,
         calibrator: &Sim5720AState,
         datron: &SimDatronState,
+        fluke5440b: &Sim5440BState,
         fluke5450a: &Sim5450AState,
         ambient_temp_c: f64,
         drift_ppm_per_read: f64,
@@ -4372,6 +4531,7 @@ impl Sim3458AState {
                         let rdg = self.sample_terminal_reading(
                             calibrator,
                             datron,
+                            fluke5440b,
                             fluke5450a,
                             drift_ppm_per_read,
                             outlier_every_n,
@@ -4389,6 +4549,7 @@ impl Sim3458AState {
                     let rdg = self.sample_terminal_reading(
                         calibrator,
                         datron,
+                        fluke5440b,
                         fluke5450a,
                         drift_ppm_per_read,
                         outlier_every_n,
@@ -4607,6 +4768,7 @@ impl Sim3458AState {
         &mut self,
         calibrator: &Sim5720AState,
         datron: &SimDatronState,
+        fluke5440b: &Sim5440BState,
         fluke5450a: &Sim5450AState,
         drift_ppm_per_read: f64,
         outlier_every_n: Option<usize>,
@@ -4622,10 +4784,12 @@ impl Sim3458AState {
             return POS_OVERLOAD_STR.to_string();
         }
 
-        // Couple active Fluke 5450A, Datron 4708/4808 (`O1`), or Fluke 57xx (`OPER`) output into the 3458A.
+        // Couple active Fluke 5450A, Fluke 5440A/B, Datron 4708/4808 (`O1`), or Fluke 57xx (`OPER`) output into the 3458A.
         let active_source: Option<(f64, &'static str)> =
             if let Some(rv) = fluke5450a.terminal_output() {
                 Some((rv, "OHM"))
+            } else if let Some(v5440) = fluke5440b.terminal_output() {
+                Some((v5440, "DCV"))
             } else if let Some(dv) = datron.terminal_output() {
                 Some((dv, datron.active_function_code()))
             } else {
@@ -4820,6 +4984,8 @@ impl SimSession {
             }
         } else if sess.is_keithley2002() {
             // Keithley Model 2002 8½-digit reference DMM simulator — no calibrator override needed.
+        } else if sess.is_fluke5440b() {
+            // Fluke 5440A/B Direct Voltage Calibrator simulator — no 57xx model override needed.
         } else if sess.is_fluke5450a() {
             // Fluke 5450A Resistance Calibrator simulator — no 57xx model override needed.
         } else if sess.is_datron() {
@@ -4849,6 +5015,15 @@ impl SimSession {
     /// Attaches or replaces the `BusMonitor` on an existing `SimSession`.
     pub fn set_monitor(&mut self, monitor: Option<BusMonitor>) {
         self.monitor = monitor;
+    }
+
+    fn is_fluke5440b(&self) -> bool {
+        if let EndpointConfig::Simulated { ref profile, .. } = self.endpoint {
+            if profile.to_ascii_uppercase().contains("5440") {
+                return true;
+            }
+        }
+        self.target_name.to_ascii_uppercase().contains("5440")
     }
 
     fn is_fluke5450a(&self) -> bool {
@@ -5016,6 +5191,7 @@ impl SimSession {
             || self.is_keithley2182()
             || self.is_siglent_sdm3065x()
             || self.is_mil6010b()
+            || self.is_fluke5440b()
             || self.is_fluke5450a()
             || self.is_5790a()
         {
@@ -5127,6 +5303,7 @@ impl GpibSession for SimSession {
                         external_shunt_ohms,
                         ref calibrator,
                         ref datron,
+                        ref fluke5440b,
                         ref fluke5450a,
                         ref mut extra_meters,
                         ..
@@ -5136,6 +5313,7 @@ impl GpibSession for SimSession {
                             cmd,
                             calibrator,
                             datron,
+                            fluke5440b,
                             fluke5450a,
                             ambient_temp_c,
                             inject_linear_drift_ppm_per_read,
@@ -5153,6 +5331,7 @@ impl GpibSession for SimSession {
                         external_shunt_ohms,
                         ref calibrator,
                         ref datron,
+                        ref fluke5440b,
                         ref fluke5450a,
                         ref mut meter,
                         ..
@@ -5161,6 +5340,7 @@ impl GpibSession for SimSession {
                         cmd,
                         calibrator,
                         datron,
+                        fluke5440b,
                         fluke5450a,
                         ambient_temp_c,
                         inject_linear_drift_ppm_per_read,
@@ -5172,6 +5352,8 @@ impl GpibSession for SimSession {
             } else if self.is_datron1271() {
                 let (src_val, src_freq) = if let Some(rv) = b.fluke5450a.terminal_output() {
                     (Some(rv), 0.0)
+                } else if let Some(v5440) = b.fluke5440b.terminal_output() {
+                    (Some(v5440), 0.0)
                 } else if let Some(cv) = b.calibrator.terminal_output() {
                     (Some(cv), b.calibrator.freq_hz)
                 } else if let Some(dv) = b.datron.terminal_output() {
@@ -5183,6 +5365,8 @@ impl GpibSession for SimSession {
             } else if self.is_datron1281() {
                 let (src_val, src_freq) = if let Some(rv) = b.fluke5450a.terminal_output() {
                     (Some(rv), 0.0)
+                } else if let Some(v5440) = b.fluke5440b.terminal_output() {
+                    (Some(v5440), 0.0)
                 } else if let Some(cv) = b.calibrator.terminal_output() {
                     (Some(cv), b.calibrator.freq_hz)
                 } else if let Some(dv) = b.datron.terminal_output() {
@@ -5194,6 +5378,8 @@ impl GpibSession for SimSession {
             } else if self.is_datron4950() {
                 let (src_val, src_freq) = if let Some(rv) = b.fluke5450a.terminal_output() {
                     (Some(rv), 0.0)
+                } else if let Some(v5440) = b.fluke5440b.terminal_output() {
+                    (Some(v5440), 0.0)
                 } else if let Some(cv) = b.calibrator.terminal_output() {
                     (Some(cv), b.calibrator.freq_hz)
                 } else if let Some(dv) = b.datron.terminal_output() {
@@ -5205,6 +5391,8 @@ impl GpibSession for SimSession {
             } else if self.is_fluke8508a() {
                 let (src_val, src_freq) = if let Some(rv) = b.fluke5450a.terminal_output() {
                     (Some(rv), 0.0)
+                } else if let Some(v5440) = b.fluke5440b.terminal_output() {
+                    (Some(v5440), 0.0)
                 } else if let Some(cv) = b.calibrator.terminal_output() {
                     (Some(cv), b.calibrator.freq_hz)
                 } else if let Some(dv) = b.datron.terminal_output() {
@@ -5216,6 +5404,8 @@ impl GpibSession for SimSession {
             } else if self.is_keithley2001() {
                 let (src_val, src_freq) = if let Some(rv) = b.fluke5450a.terminal_output() {
                     (Some(rv), 0.0)
+                } else if let Some(v5440) = b.fluke5440b.terminal_output() {
+                    (Some(v5440), 0.0)
                 } else if let Some(cv) = b.calibrator.terminal_output() {
                     (Some(cv), b.calibrator.freq_hz)
                 } else if let Some(dv) = b.datron.terminal_output() {
@@ -5227,6 +5417,8 @@ impl GpibSession for SimSession {
             } else if self.is_keithley2002() {
                 let (src_val, src_freq) = if let Some(rv) = b.fluke5450a.terminal_output() {
                     (Some(rv), 0.0)
+                } else if let Some(v5440) = b.fluke5440b.terminal_output() {
+                    (Some(v5440), 0.0)
                 } else if let Some(cv) = b.calibrator.terminal_output() {
                     (Some(cv), b.calibrator.freq_hz)
                 } else if let Some(dv) = b.datron.terminal_output() {
@@ -5239,23 +5431,28 @@ impl GpibSession for SimSession {
                 let src_val = b
                     .fluke5450a
                     .terminal_output()
+                    .or_else(|| b.fluke5440b.terminal_output())
                     .or_else(|| b.calibrator.terminal_output())
                     .or_else(|| b.datron.terminal_output());
                 b.hp34420a.process_commands(cmd, src_val);
             } else if self.is_keithley182() {
                 let src_val = b
-                    .calibrator
+                    .fluke5440b
                     .terminal_output()
+                    .or_else(|| b.calibrator.terminal_output())
                     .or_else(|| b.datron.terminal_output());
                 b.keithley182.process_commands(cmd, src_val);
             } else if self.is_keithley2182() {
                 let src_val = b
-                    .calibrator
+                    .fluke5440b
                     .terminal_output()
+                    .or_else(|| b.calibrator.terminal_output())
                     .or_else(|| b.datron.terminal_output());
                 b.keithley2182.process_commands(cmd, src_val);
             } else if self.is_siglent_sdm3065x() {
-                let (src_val, src_freq) = if let Some(cv) = b.calibrator.terminal_output() {
+                let (src_val, src_freq) = if let Some(v5440) = b.fluke5440b.terminal_output() {
+                    (Some(v5440), 0.0)
+                } else if let Some(cv) = b.calibrator.terminal_output() {
                     (Some(cv), b.calibrator.freq_hz)
                 } else if let Some(dv) = b.datron.terminal_output() {
                     (Some(dv), b.datron.freq_hz)
@@ -5265,6 +5462,8 @@ impl GpibSession for SimSession {
                 b.siglent_sdm3065x.process_commands(cmd, src_val, src_freq);
             } else if self.is_mil6010b() {
                 b.mil6010b.process_command(cmd);
+            } else if self.is_fluke5440b() {
+                b.fluke5440b.handle_command_chain(cmd);
             } else if self.is_fluke5450a() {
                 b.fluke5450a.handle_command_chain(cmd);
             } else if self.is_datron() {
@@ -5344,6 +5543,8 @@ impl GpibSession for SimSession {
                 b.siglent_sdm3065x.tx_queue.pop_front()
             } else if self.is_mil6010b() {
                 b.mil6010b.next_reply()
+            } else if self.is_fluke5440b() {
+                b.fluke5440b.tx_queue.pop_front()
             } else if self.is_fluke5450a() {
                 b.fluke5450a.tx_queue.pop_front()
             } else if self.is_datron() {
@@ -5458,6 +5659,8 @@ impl GpibSession for SimSession {
                 }
             } else if self.is_mil6010b() {
                 b.mil6010b.stb_byte()
+            } else if self.is_fluke5440b() {
+                b.fluke5440b.stb_byte()
             } else if self.is_fluke5450a() {
                 b.fluke5450a.stb_byte()
             } else if self.is_datron() {
@@ -5520,6 +5723,8 @@ impl GpibSession for SimSession {
                 b.mil6010b.measuring = false;
                 b.mil6010b.sample_counter = 0;
                 b.mil6010b.pending_ratio = None;
+            } else if self.is_fluke5440b() {
+                b.fluke5440b.clear_io();
             } else if self.is_fluke5450a() {
                 b.fluke5450a.clear_io();
             } else if self.is_datron() {

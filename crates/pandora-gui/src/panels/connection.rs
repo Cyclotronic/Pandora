@@ -43,7 +43,7 @@ const BACKEND_CHOICES: [(&str, &str); 7] = [
     ),
 ];
 
-const FLUKE_SIM_PROFILES: [(&str, &str, CalibratorFamily); 4] = [
+const FLUKE_SIM_PROFILES: [(&str, &str, CalibratorFamily); 5] = [
     (
         "fluke5720a",
         "Fluke 5720A Series II (+ 5725A Amplifier)",
@@ -58,6 +58,11 @@ const FLUKE_SIM_PROFILES: [(&str, &str, CalibratorFamily); 4] = [
         "fluke5730a",
         "Fluke 5730A High-Performance Calibrator (+ 5725A)",
         CalibratorFamily::Fluke5730A,
+    ),
+    (
+        "Fluke5440B",
+        "Fluke 5440A/B Direct Voltage Calibrator (±1100 V DCV)",
+        CalibratorFamily::Fluke5440B,
     ),
     (
         "Fluke5450A",
@@ -903,11 +908,17 @@ impl ConnectionPanel {
                 let mut switch_cal_to: Option<CalibratorFamily> = None;
 
                 let is_datron = app.is_datron_active();
+                let is_5440 = app.is_fluke_5440_active();
                 let is_5450a = app.is_fluke_5450a_active();
                 let (cal_sub, cal_visa_hint) = if is_datron {
                     (
                         "Datron / Wavetek 4708 or 4808 Multifunction Standard",
                         "e.g. GPIB0::16::INSTR",
+                    )
+                } else if is_5440 {
+                    (
+                        "Fluke 5440A/B Direct Voltage Calibrator (IEEE-488.1, DCV only ±1100 V)",
+                        "e.g. GPIB0::3::INSTR",
                     )
                 } else if is_5450a {
                     (
@@ -924,6 +935,10 @@ impl ConnectionPanel {
                 // 1. Primary Required Instruments (Source + Multimeter)
                 let cal_probe_kind = if is_datron {
                     pandora_instruments::InstrumentProbeKind::Datron4708
+                } else if is_5440 {
+                    pandora_instruments::InstrumentProbeKind::Fluke5440B
+                } else if is_5450a {
+                    pandora_instruments::InstrumentProbeKind::Fluke5450A
                 } else {
                     pandora_instruments::InstrumentProbeKind::Fluke57xx
                 };
@@ -951,6 +966,7 @@ impl ConnectionPanel {
                     CalibratorFamily::Fluke5730A => "FP_CAL_5730A_A",
                     CalibratorFamily::Datron4808 => "FP_CAL_4808_A",
                     CalibratorFamily::Datron4708 => "FP_CAL_4708_A",
+                    CalibratorFamily::Fluke5440B => "FP_CAL_5440B_A",
                     CalibratorFamily::Fluke5450A => "FP_CAL_5450A_A",
                 };
                 let dmm_fp_id = match app.config.primary_dmm {
@@ -1096,6 +1112,7 @@ impl ConnectionPanel {
                                             CalibratorFamily::Fluke5700A,
                                             CalibratorFamily::Fluke5720A,
                                             CalibratorFamily::Fluke5730A,
+                                            CalibratorFamily::Fluke5440B,
                                             CalibratorFamily::Fluke5450A,
                                             CalibratorFamily::Datron4708,
                                             CalibratorFamily::Datron4808,

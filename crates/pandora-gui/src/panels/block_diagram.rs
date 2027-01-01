@@ -271,6 +271,7 @@ fn calibrator_footprint_meta(
         CalibratorFamily::Datron4708 => {
             ("FP_CAL_4708_A", "Datron / Wavetek", "4708", "datron_4708")
         }
+        CalibratorFamily::Fluke5440B => ("FP_CAL_5440B_A", "Fluke", "5440A/B", "fluke_5440b"),
         CalibratorFamily::Fluke5450A => ("FP_CAL_5450A_A", "Fluke", "5450A", "fluke_5450a"),
     }
 }
@@ -1248,7 +1249,7 @@ impl BlockDiagramState {
 
     /// Evaluates valid wired connections between enabled instruments and derives which calibration
     /// test functions are physically supported by the current Block Diagram netlist.
-    pub fn derive_enabled_tests(&self, is_fluke_5450a: bool) -> NetlistEnabledTests {
+    pub fn derive_enabled_tests(&self, cal_family: CalibratorFamily) -> NetlistEnabledTests {
         let mut out = NetlistEnabledTests::default();
         let enabled_ids: std::collections::BTreeSet<&FootprintId> = self
             .bench_setup
@@ -1328,10 +1329,12 @@ impl BlockDiagramState {
         let voltage_pair = has_force_hi && has_force_lo;
         let kelvin_4w = voltage_pair && has_sense_hi && has_sense_lo;
 
-        if is_fluke_5450a {
+        if cal_family.is_resistance_only() {
             out.ohm_2w = has_dmm_wired && voltage_pair;
             out.ohm_4w = has_dmm_wired && kelvin_4w;
             out.ohm_dcc = has_dcc_wired && voltage_pair;
+        } else if cal_family.is_dcv_only() {
+            out.dcv = has_dmm_wired && voltage_pair;
         } else {
             out.dcv = (has_dmm_wired || has_5790_wired) && voltage_pair;
             out.acv = (has_dmm_wired || has_5790_wired) && (voltage_pair || has_coax);
@@ -2234,7 +2237,7 @@ impl BlockDiagramPanel {
                     draw_pill(ui, "LIVE SYNC", Color32::WHITE, pal.good);
                     let enabled_tests = app
                         .block_diagram
-                        .derive_enabled_tests(app.is_fluke_5450a_active());
+                        .derive_enabled_tests(app.config.calibrator_family);
                     let badges = enabled_tests.active_badges();
                     if badges.is_empty() {
                         ui.label(
@@ -4582,7 +4585,7 @@ mod tests {
         // Clear wires -> no cross-instrument tests enabled; wire HI/LO -> DCV/ACV/OHM 2W enabled;
         // wire SENSE_HI/SENSE_LO -> OHM 4W enabled; wire AUX_CURRENT -> DCI/ACI enabled.
         state.active_netlist.edges.clear();
-        let t0 = state.derive_enabled_tests(false);
+        let t0 = state.derive_enabled_tests(CalibratorFamily::Fluke5720A);
         assert!(!t0.dcv && !t0.ohm_4w && !t0.dci);
 
         state
@@ -4601,7 +4604,10 @@ mod tests {
                 "INPUT_LO".into(),
             )
             .unwrap();
-        let t1 = state.derive_enabled_tests(false);
+        let t1 = state.derive_enabled_tests(CalibratorFamily::Fluke5720A);
+        let t1_5440 = state.derive_enabled_tests(CalibratorFamily::Fluke5440B);
+        assert!(t1_5440.dcv);
+        assert!(!t1_5440.acv && !t1_5440.dci && !t1_5440.aci && !t1_5440.ohm_4w && !t1_5440.ohm_2w);
         assert!(t1.dcv && t1.acv && t1.ohm_2w && !t1.ohm_4w && !t1.dci);
 
         // Duplicate wire must be rejected cleanly
@@ -4638,12 +4644,12 @@ mod tests {
                 "I_IN".into(),
             )
             .unwrap();
-        let t2 = state.derive_enabled_tests(false);
+        let t2 = state.derive_enabled_tests(CalibratorFamily::Fluke5720A);
         assert!(t2.ohm_4w && t2.dci && t2.aci);
 
         // Disabling DMM prevents wiring and disables cross-instrument tests
         state.set_footprint_enabled(&dmm_fp, false);
-        assert!(!state.derive_enabled_tests(false).dcv);
+        assert!(!state.derive_enabled_tests(CalibratorFamily::Fluke5720A).dcv);
     }
 
     #[test]

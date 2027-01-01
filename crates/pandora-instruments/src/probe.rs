@@ -19,6 +19,7 @@ use std::time::Duration;
 #[serde(rename_all = "snake_case")]
 pub enum InstrumentProbeKind {
     Fluke57xx,
+    Fluke5440B,
     Fluke5450A,
     Datron4708,
     Hp3458A,
@@ -40,6 +41,7 @@ impl InstrumentProbeKind {
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Fluke57xx => "Fluke 5700A / 5720A / 5730A",
+            Self::Fluke5440B => "Fluke 5440A/B Direct Voltage Calibrator",
             Self::Fluke5450A => "Fluke 5450A Resistance Calibrator",
             Self::Datron4708 => "Datron 4708 / 4808",
             Self::Hp3458A => "HP / Agilent / Keysight 3458A",
@@ -65,6 +67,13 @@ impl InstrumentProbeKind {
                 id_query: "*IDN?",
                 supports_serial: true,
                 supports_cal_date: true,
+                supports_display_text: false,
+                max_display_chars: 0,
+            },
+            Self::Fluke5440B => InstrumentProbeCapabilities {
+                id_query: "GVRS",
+                supports_serial: false,
+                supports_cal_date: false,
                 supports_display_text: false,
                 max_display_chars: 0,
             },
@@ -591,6 +600,33 @@ pub fn validate_instrument_endpoint(
                 }
             }
         }
+        InstrumentProbeKind::Fluke5440B => match session.query("GVRS", t) {
+            Ok(raw) => {
+                let ver = raw.trim().to_string();
+                out.raw_id = ver.clone();
+                if ver.is_empty() {
+                    out.error = Some("Fluke 5440A/B GVRS returned empty response".to_string());
+                    return out;
+                }
+                out.ok = true;
+                out.model = Some("Fluke 5440A/B".to_string());
+                out.firmware = Some(format!("FW {ver}"));
+                if let Ok(st_raw) = session.query("GSTS", t) {
+                    if let Ok(st) = crate::fluke5440b::Fluke5440bSetupStatus::parse(&st_raw) {
+                        out.firmware = Some(format!(
+                            "FW {ver} ({}, {}, {})",
+                            if st.operate { "OPER" } else { "STBY" },
+                            if st.internal_sense { "ISNS" } else { "ESNS" },
+                            if st.divider_on { "DIV" } else { "OUT" }
+                        ));
+                    }
+                }
+            }
+            Err(e) => {
+                out.error = Some(format!("Fluke 5440A/B GVRS query failed: {e}"));
+                return out;
+            }
+        },
         InstrumentProbeKind::Fluke5450A => match session.query("STAT;", t) {
             Ok(raw) => {
                 out.raw_id = raw.trim().to_string();

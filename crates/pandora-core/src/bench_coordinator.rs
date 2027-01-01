@@ -415,6 +415,7 @@ pub fn calibrator_family_driver_id(family: CalibratorFamily) -> &'static str {
         CalibratorFamily::Fluke5730A => "fluke_5730a",
         CalibratorFamily::Datron4708 => "datron_4708",
         CalibratorFamily::Datron4808 => "datron_4808",
+        CalibratorFamily::Fluke5440B => "fluke_5440b",
         CalibratorFamily::Fluke5450A => "fluke_5450a",
     }
 }

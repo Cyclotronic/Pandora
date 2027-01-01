@@ -652,6 +652,45 @@ pub fn evaluate_point_uncertainty(
         source_range_si,
         source_basis_label,
     ) = match cfg.calibrator_family {
+        CalibratorFamily::Fluke5440B => {
+            if !fc.eq_ignore_ascii_case("DCV") {
+                (
+                    None,
+                    None,
+                    None,
+                    None,
+                    0.0,
+                    "Fluke 5440A/B (DCV only)".to_string(),
+                )
+            } else {
+                let win = match source_interval {
+                    CalInterval::Hours24 => pandora_instruments::Fluke5440bCalWindow::Hours24,
+                    CalInterval::Days90 => pandora_instruments::Fluke5440bCalWindow::Days90,
+                    CalInterval::Days180 => pandora_instruments::Fluke5440bCalWindow::Days180,
+                    CalInterval::Year1 | CalInterval::Years2 => {
+                        pandora_instruments::Fluke5440bCalWindow::Year1
+                    }
+                };
+                let range_max = pandora_instruments::lookup_fluke5440b_range(pt.value, false)
+                    .map(|r| r.max_volts)
+                    .unwrap_or(0.0);
+                let abs_v = pandora_instruments::fluke5440b_uncertainty_abs_volts(
+                    pt.value, win, false, true,
+                );
+                let ppm =
+                    pandora_instruments::fluke5440b_uncertainty_ppm(pt.value, win, false, true);
+                let std_ppm = pandora_instruments::lookup_fluke5440b_range(pt.value, false)
+                    .map(|r| r.standard_traceability_ppm);
+                (
+                    ppm,
+                    abs_v,
+                    ppm,
+                    std_ppm,
+                    range_max,
+                    format!("Fluke 5440A/B DCV ({})", source_interval.as_str()),
+                )
+            }
+        }
         CalibratorFamily::Fluke5450A => {
             let win = match interval {
                 CalInterval::Hours24 => pandora_instruments::Fluke5450aCalWindow::Hours24,

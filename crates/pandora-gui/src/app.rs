@@ -1062,6 +1062,14 @@ impl Cal5700App {
             self.fn_ohm = self.config.meter_3458a_enabled;
             self.fn_ohm_2w = false;
             self.fn_ohm_dcc = false;
+        } else if new_family.is_dcv_only() {
+            self.fn_dcv = self.config.meter_3458a_enabled;
+            self.fn_acv = false;
+            self.fn_dci = false;
+            self.fn_aci = false;
+            self.fn_ohm = false;
+            self.fn_ohm_2w = false;
+            self.fn_ohm_dcc = false;
         }
         if self.config.operation_mode.writes_nvm() {
             self.config.operation_mode = OperationMode::BasicCalibration;
@@ -1094,6 +1102,8 @@ impl Cal5700App {
             } else {
                 self.console_query = if new_family.is_datron() {
                     "V3=".to_string()
+                } else if new_family.is_fluke_5440() {
+                    "GVRS".to_string()
                 } else if new_family.is_fluke_5450a() {
                     "STAT;".to_string()
                 } else {
@@ -1110,6 +1120,13 @@ impl Cal5700App {
                 self.cal_ep_form.sim_profile = "4708".to_string();
             } else if new_family == CalibratorFamily::Datron4808 {
                 self.cal_ep_form.sim_profile = "4808".to_string();
+            } else if new_family == CalibratorFamily::Fluke5440B {
+                self.cal_ep_form.sim_profile = "Fluke5440B".to_string();
+                self.cal_ep_form.sim_pad = 3;
+                self.cal_ep_form.prologix_pad = 3;
+                self.cal_ep_form.vxi11_pad = 3;
+                self.cal_ep_form.usb_pad = 3;
+                self.cal_ep_form.visa_resource = "GPIB0::3::INSTR".to_string();
             } else if new_family == CalibratorFamily::Fluke5450A {
                 self.cal_ep_form.sim_profile = "Fluke5450A".to_string();
                 self.cal_ep_form.sim_pad = 11;
@@ -1123,6 +1140,8 @@ impl Cal5700App {
             self.config.current_post = pandora_core::CurrentPostChoice::Aux;
             self.console_query = if new_family.is_datron() {
                 "V3=".to_string()
+            } else if new_family.is_fluke_5440() {
+                "GVRS".to_string()
             } else if new_family.is_fluke_5450a() {
                 "STAT;".to_string()
             } else {
@@ -1144,12 +1163,21 @@ impl Cal5700App {
         true
     }
 
+    pub fn is_fluke_5440_active(&self) -> bool {
+        self.config.calibrator_family.is_fluke_5440()
+    }
+
     pub fn is_fluke_5450a_active(&self) -> bool {
         self.config.calibrator_family.is_fluke_5450a()
     }
 
     fn reset_default_points_for_active_family(&mut self) {
-        if self.config.calibrator_family.is_fluke_5450a() {
+        if self.config.calibrator_family.is_fluke_5440() {
+            self.config.custom_points =
+                pandora_core::protocol::default_editable_points_for_fluke5440b(
+                    self.config.cal_spec_interval,
+                );
+        } else if self.config.calibrator_family.is_fluke_5450a() {
             self.config.custom_points =
                 pandora_core::protocol::default_editable_points_for_fluke5450a(
                     self.config.cal_spec_interval,
@@ -1810,7 +1838,7 @@ impl Cal5700App {
         // 2. Propagate valid wired connections to enabled test functions in Calibration Parameters.
         let tests = self
             .block_diagram
-            .derive_enabled_tests(self.is_fluke_5450a_active());
+            .derive_enabled_tests(self.config.calibrator_family);
         self.fn_dcv = tests.dcv;
         self.fn_acv = tests.acv;
         self.fn_dci = tests.dci;

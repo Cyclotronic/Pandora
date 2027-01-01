@@ -432,7 +432,21 @@ impl SharedWebSnapshot {
         }
         let old_fam = self.run_config.calibrator_family;
         self.run_config.calibrator_family = new_fam;
-        if new_fam.is_fluke_5450a() {
+        if new_fam.is_fluke_5440() {
+            self.run_config.custom_points =
+                pandora_core::protocol::default_editable_points_for_fluke5440b(
+                    self.run_config.cal_spec_interval,
+                );
+            self.run_config.enabled_functions = vec!["DCV".to_string()];
+            if let EndpointConfig::Simulated {
+                ref mut profile,
+                ref mut pad,
+            } = self.run_config.calibrator_endpoint
+            {
+                *profile = "Fluke5440B".to_string();
+                *pad = 3;
+            }
+        } else if new_fam.is_fluke_5450a() {
             self.run_config.custom_points =
                 pandora_core::protocol::default_editable_points_for_fluke5450a(
                     self.run_config.cal_spec_interval,

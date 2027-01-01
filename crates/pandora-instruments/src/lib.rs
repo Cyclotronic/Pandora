@@ -9,6 +9,7 @@ pub mod datron1281;
 pub mod datron4708;
 pub mod datron4950;
 pub mod dmm6500;
+pub mod fluke5440b;
 pub mod fluke5450a;
 pub mod fluke5700;
 pub mod fluke5790a;
@@ -56,6 +57,14 @@ pub use datron4950::{
     Datron4950Reading, Datron4950Resolution, Datron4950SelfTestResult, Datron4950Uncertainty,
     DATRON4950_ACI_RANGES_A, DATRON4950_ACV_RANGES_V, DATRON4950_DCI_RANGES_A,
     DATRON4950_DCV_RANGES_V, DATRON4950_OHM_RANGES, DATRON4950_TRUE_OHM_RANGES,
+};
+pub use fluke5440b::{
+    cmd_sout as build_5440b_sout_cmd, fluke5440b_uncertainty_abs_volts, fluke5440b_uncertainty_ppm,
+    format_sout_voltage as format_5440b_sout_voltage, lookup_fluke5440b_range, Fluke5440bCalWindow,
+    Fluke5440bDriver, Fluke5440bError, Fluke5440bLiveState, Fluke5440bRangeSpec,
+    Fluke5440bSetupStatus, Fluke5440bSpsb, FLUKE_5440B_DIVIDER_MAX_VOLTS,
+    FLUKE_5440B_DIVIDER_RANGES, FLUKE_5440B_HV_STBY_THRESHOLD_V, FLUKE_5440B_MAX_VOLTS,
+    FLUKE_5440B_NORMAL_RANGES,
 };
 pub use fluke5450a::{
     build_entry_cmd as build_5450a_entry_cmd, build_output_cmd as build_5450a_output_cmd,
@@ -203,9 +212,10 @@ pub struct InstrumentReferenceDocs {
 /// HP 3458A, Fluke 5700A series, Fluke 5450A, Datron 4708 / 4808, Fluke 5790A, Keithley 2002,
 /// Datron 1281, Datron 1271, Datron 4950, Fluke 8508A, Keithley 2001, HP / Agilent 34420A,
 /// Keithley 182 / 182-M, Keithley 2182 / 2182A, Siglent SDM3065X.
-pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 15] {
+pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 16] {
     static HP3458A: InstrumentReferenceDocs = hp3458a::REFERENCE_DOCS;
     static FLUKE5700: InstrumentReferenceDocs = fluke5700::REFERENCE_DOCS;
+    static FLUKE5440B: InstrumentReferenceDocs = fluke5440b::REFERENCE_DOCS;
     static FLUKE5450A: InstrumentReferenceDocs = fluke5450a::REFERENCE_DOCS;
     static DATRON4708: InstrumentReferenceDocs = datron4708::REFERENCE_DOCS;
     static FLUKE5790A: InstrumentReferenceDocs = fluke5790a::REFERENCE_DOCS;
@@ -222,6 +232,7 @@ pub fn all_reference_docs() -> [&'static InstrumentReferenceDocs; 15] {
     [
         &HP3458A,
         &FLUKE5700,
+        &FLUKE5440B,
         &FLUKE5450A,
         &DATRON4708,
         &FLUKE5790A,
@@ -280,6 +291,7 @@ pub enum CalibratorModel {
     Fluke5700A,
     Fluke5720A,
     Fluke5730A,
+    Fluke5440B,
     Fluke5450A,
     Datron4808,
     Datron4708,
@@ -476,7 +488,7 @@ mod reference_docs_tests {
     #[test]
     fn every_embedded_reference_text_is_non_empty_and_starts_with_a_title() {
         let all = all_reference_docs();
-        assert_eq!(all.len(), 15);
+        assert_eq!(all.len(), 16);
         for docs in all {
             assert!(!docs.family.trim().is_empty());
             for (name, text) in [

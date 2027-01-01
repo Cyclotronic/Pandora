@@ -742,6 +742,20 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                                                 } else {
                                                     reset_notes.push(format!("{} STBY+Clear+*RST", fam.short_label()));
                                                 }
+                                            } else if fam.is_fluke_5440() {
+                                                let mut drv = pandora_instruments::Fluke5440bDriver::new(&mut *sess)
+                                                    .with_timeout(Duration::from_secs(3));
+                                                if let Err(e) = drv.standby() {
+                                                    let _ = ev_stby.send(EngineEvent::Log {
+                                                        timestamp: Utc::now(),
+                                                        level: LogLevel::Error,
+                                                        message: format!(
+                                                            "Reset All Fluke 5440A/B STBY failed: {e}"
+                                                        ),
+                                                    });
+                                                } else {
+                                                    reset_notes.push("5440A/B STBY+SOUT 0".to_string());
+                                                }
                                             } else if fam.is_fluke_5450a() {
                                                 let mut drv = pandora_instruments::Fluke5450aDriver::new(&mut *sess)
                                                     .with_timeout(Duration::from_secs(2));
@@ -1639,6 +1653,34 @@ impl EngineWorker {
                                     self.emit_error(
                                         &format!(
                                             "Calibrator identify ({})",
+                                            config.calibrator_endpoint.bus_summary()
+                                        ),
+                                        e.to_string(),
+                                    );
+                                }
+                            }
+                        } else if config.calibrator_family.is_fluke_5440() {
+                            let mut f5440 = pandora_instruments::Fluke5440bDriver::new(&mut *sess)
+                                .with_timeout(tmo);
+                            match f5440.probe_identity() {
+                                Ok(st) => {
+                                    fluke_desc = Some(format!(
+                                        "Fluke 5440A/B (FW {}, {}, {})",
+                                        st.firmware_version,
+                                        if st.operate { "OPER" } else { "STBY" },
+                                        if st.divider_enabled { "DIV" } else { "OUT" }
+                                    ));
+                                    let synth = Self::synthesize_fluke5440b_live_state(&st);
+                                    let _ = self.ev_tx.send(EngineEvent::CalibratorState(synth));
+                                }
+                                Err(e) => {
+                                    let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                                        target: "calibrator".to_string(),
+                                        reason: e.to_string(),
+                                    });
+                                    self.emit_error(
+                                        &format!(
+                                            "Fluke 5440A/B identify ({})",
                                             config.calibrator_endpoint.bus_summary()
                                         ),
                                         e.to_string(),
@@ -2581,6 +2623,12 @@ impl EngineWorker {
                         let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
                         let _ = fluke.restore_safe_idle_state();
                         let _ = fluke.disconnect_local();
+                    } else if config.calibrator_family.is_fluke_5440() {
+                        let mut f5440 = pandora_instruments::Fluke5440bDriver::new(&mut *sess)
+                            .with_timeout(tmo);
+                        let _ = f5440.standby();
+                        drop(f5440);
+                        let _ = sess.go_local();
                     } else if config.calibrator_family.is_fluke_5450a() {
                         let mut f5450 = pandora_instruments::Fluke5450aDriver::new(&mut *sess)
                             .with_timeout(tmo);
@@ -4259,6 +4307,33 @@ impl EngineWorker {
                                     ));
                                 }
                             }
+                        } else if config.calibrator_family.is_fluke_5440() {
+                            let mut f5440 = pandora_instruments::Fluke5440bDriver::new(&mut *sess)
+                                .with_timeout(tmo);
+                            match f5440.probe_identity() {
+                                Ok(st) => {
+                                    let synth = Self::synthesize_fluke5440b_live_state(&st);
+                                    let _ = self.ev_tx.send(EngineEvent::CalibratorState(synth));
+                                    lines.push(format!(
+                                        "[OK] Fluke 5440A/B (FW {}, {}) on {} — {:.1} ms",
+                                        st.firmware_version,
+                                        if st.operate { "OPER" } else { "STBY" },
+                                        config.calibrator_endpoint.bus_summary(),
+                                        t0.elapsed().as_secs_f64() * 1000.0
+                                    ));
+                                }
+                                Err(e) => {
+                                    ok = false;
+                                    let _ = self.ev_tx.send(EngineEvent::InstrumentStateUnknown {
+                                        target: "calibrator".to_string(),
+                                        reason: e.to_string(),
+                                    });
+                                    lines.push(format!(
+                                        "[FAIL] Fluke 5440A/B on {}: {e}",
+                                        config.calibrator_endpoint.bus_summary()
+                                    ));
+                                }
+                            }
                         } else if config.calibrator_family.is_fluke_5450a() {
                             let mut f5450 = pandora_instruments::Fluke5450aDriver::new(&mut *sess)
                                 .with_timeout(tmo);
@@ -4596,6 +4671,10 @@ impl EngineWorker {
             if fam.is_fluke() {
                 let mut drv = Fluke5700Driver::new(sess).with_io_timeout(Duration::from_secs(3));
                 let _ = drv.standby();
+            } else if fam.is_fluke_5440() {
+                let mut drv = pandora_instruments::Fluke5440bDriver::new(&mut *sess)
+                    .with_timeout(Duration::from_secs(3));
+                let _ = drv.standby();
             } else if fam.is_fluke_5450a() {
                 let mut drv = pandora_instruments::Fluke5450aDriver::new(&mut *sess)
                     .with_timeout(Duration::from_secs(3));
@@ -4919,6 +4998,49 @@ impl EngineWorker {
         let cal_tgt = config
             .calibrator_endpoint
             .format_bus_target(config.calibrator_family.short_label(), false);
+        if config.calibrator_family.is_fluke_5440() {
+            self.emit_phase(
+                None,
+                "Checking Fluke 5440A/B GSTS / GERR status...",
+                0.5,
+                true,
+            );
+            match self.hub.open_session_with_timeout(
+                &cal_tgt,
+                config.calibrator_endpoint.clone(),
+                WriteGateMode::ReadOnly,
+                tmo,
+            ) {
+                Ok(mut sess) => {
+                    let mut f5440 =
+                        pandora_instruments::Fluke5440bDriver::new(&mut *sess).with_timeout(tmo);
+                    match f5440.probe_identity() {
+                        Ok(st) => {
+                            let status_code = if st.error_code != 0 { 1 } else { 0 };
+                            let faults = if st.error_code != 0 {
+                                vec![(
+                                    st.error_code.min(u16::MAX as u32) as u16,
+                                    format!("Fluke 5440A/B GERR error code {}", st.error_code),
+                                )]
+                            } else {
+                                Vec::new()
+                            };
+                            let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                                Self::synthesize_fluke5440b_live_state(&st),
+                            ));
+                            let _ = self.ev_tx.send(EngineEvent::SelfTestCompleted {
+                                status_code,
+                                faults,
+                            });
+                        }
+                        Err(e) => self.emit_error("Fluke 5440A/B status check", e.to_string()),
+                    }
+                }
+                Err(e) => self.emit_error("Fluke 5440A/B open for status check", e.to_string()),
+            }
+            self.emit_phase(None, "Idle", 1.0, false);
+            return;
+        }
         if config.calibrator_family.is_fluke_5450a() {
             self.emit_phase(
                 None,
@@ -5414,6 +5536,9 @@ impl EngineWorker {
             );
         }
 
+        if config.calibrator_family.is_fluke_5440() {
+            return self.run_fluke5440b_campaign(&config, &phases, is_both_sim);
+        }
         if config.calibrator_family.is_fluke_5450a() {
             return self.run_fluke5450a_campaign(&config, &phases, is_both_sim);
         }
@@ -11916,6 +12041,339 @@ impl EngineWorker {
         }
     }
 
+    fn synthesize_fluke5440b_live_state(
+        st: &pandora_instruments::Fluke5440bLiveState,
+    ) -> CalibratorLiveState {
+        let active_range =
+            pandora_instruments::lookup_fluke5440b_range(st.output_volts, st.divider_enabled)
+                .map(|r| r.label.to_string())
+                .unwrap_or_else(|| "11V".to_string());
+        CalibratorLiveState {
+            state_certainty: pandora_instruments::HardwareStateCertainty::Verified,
+            live_uncert_ppm: pandora_instruments::fluke5440b_uncertainty_ppm(
+                st.output_volts,
+                pandora_instruments::Fluke5440bCalWindow::Days90,
+                st.divider_enabled,
+                true,
+            ),
+            cur_post: String::new(),
+            updated_at: st.updated_at,
+            model: CalibratorModel::Fluke5440B,
+            serial: String::new(),
+            firmware: st.firmware_version.clone(),
+            operate: st.operate,
+            high_voltage_active: st.operate && st.output_volts.abs() > 42.0,
+            function: Some(CalFunction::DcVolts),
+            output_value: st.output_volts,
+            output_unit: "V".to_string(),
+            frequency_hz: 0.0,
+            active_range,
+            range_locked: false,
+            ext_sense: !st.internal_sense,
+            ext_guard: !st.internal_guard,
+            boost_5725a: false,
+            cal_switch_enabled: None,
+            cal_temp_c: None,
+            last_fault: if st.error_code != 0 {
+                Some((
+                    st.error_code.min(u16::MAX as u32) as u16,
+                    format!("5440A/B GERR code {}", st.error_code),
+                ))
+            } else {
+                None
+            },
+        }
+    }
+
+    fn run_fluke5440b_campaign(
+        &mut self,
+        config: &RunConfiguration,
+        _phases: &[CalibrationPhase],
+        is_both_sim: bool,
+    ) -> Result<String, CampaignAbort> {
+        let tmo = config.io_timeout();
+        let cal_tgt = config
+            .calibrator_endpoint
+            .format_bus_target("5440A/B", false);
+
+        let all_pts: Vec<crate::EditableTestPoint> = if config.point_profile
+            == VerificationPointProfile::CustomTable
+            && !config.custom_points.is_empty()
+        {
+            config.custom_points.clone()
+        } else {
+            crate::protocol::default_editable_points_for_fluke5440b(config.cal_spec_interval)
+        };
+
+        let mut dcv_pts = Vec::new();
+        let mut skipped_non_dcv = 0usize;
+        for pt in all_pts {
+            if !pt.enabled || pt.is_gate_row() {
+                continue;
+            }
+            if pt.function.trim().eq_ignore_ascii_case("DCV") {
+                dcv_pts.push(pt);
+            } else {
+                skipped_non_dcv += 1;
+            }
+        }
+        if skipped_non_dcv > 0 {
+            self.log(
+                LogLevel::Warn,
+                format!(
+                    "Fluke 5440A/B is DCV-only: skipped {skipped_non_dcv} non-DCV test point(s)."
+                ),
+            );
+        }
+        if dcv_pts.is_empty() {
+            return Err(CampaignAbort::Error(
+                "No enabled DCV test points found for Fluke 5440A/B.".to_string(),
+            ));
+        }
+
+        let needs_hv = dcv_pts.iter().any(|p| p.value.abs() > 42.0);
+        if needs_hv && !config.allow_hv_above_100v {
+            return Err(CampaignAbort::Error(
+                "Fluke 5440A/B plan includes voltages > ±42 V; enable High-Voltage authorization before running.".to_string(),
+            ));
+        }
+
+        let mut cal_sess = self
+            .hub
+            .open_session_with_timeout(
+                &cal_tgt,
+                config.calibrator_endpoint.clone(),
+                WriteGateMode::VerificationOutput {
+                    allow_hv_above_42v: needs_hv && config.allow_hv_above_100v,
+                },
+                tmo,
+            )
+            .map_err(|e| CampaignAbort::Error(format!("Fluke 5440A/B connect failed: {e}")))?;
+
+        let mut f5440 =
+            pandora_instruments::Fluke5440bDriver::new(&mut *cal_sess).with_timeout(tmo);
+        let init_state = f5440
+            .probe_identity()
+            .map_err(|e| CampaignAbort::Error(format!("Fluke 5440A/B probe failed: {e}")))?;
+        let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+            Self::synthesize_fluke5440b_live_state(&init_state),
+        ));
+        let _ = f5440.standby();
+        let _ = f5440.configure_terminals(false, false, false);
+
+        if !config.meter_3458a_enabled {
+            let _ = f5440.standby();
+            return Err(CampaignAbort::Error(
+                "Reference DMM must be enabled for Fluke 5440A/B DCV verification.".to_string(),
+            ));
+        }
+        let dmm_tgt = config.meter_endpoint.format_bus_target(
+            config.primary_dmm.short_label(),
+            config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A,
+        );
+        let dmm_sess = self
+            .hub
+            .open_session_with_timeout(
+                &dmm_tgt,
+                config.meter_endpoint.clone(),
+                WriteGateMode::VerificationOutput {
+                    allow_hv_above_42v: false,
+                },
+                tmo,
+            )
+            .map_err(|e| {
+                let _ = f5440.standby();
+                CampaignAbort::Error(format!("Reference DMM connect failed: {e}"))
+            })?;
+        let mut dmm = PrimaryDmmSession::new(dmm_sess, config, tmo);
+        dmm.initialize_for_metrology(config.nplc).map_err(|e| {
+            let _ = f5440.standby();
+            CampaignAbort::Error(format!("Reference DMM init failed: {e}"))
+        })?;
+
+        let win = match config.cal_spec_interval {
+            crate::manual_specs::CalInterval::Hours24 => {
+                pandora_instruments::Fluke5440bCalWindow::Hours24
+            }
+            crate::manual_specs::CalInterval::Days90 => {
+                pandora_instruments::Fluke5440bCalWindow::Days90
+            }
+            crate::manual_specs::CalInterval::Days180 => {
+                pandora_instruments::Fluke5440bCalWindow::Days180
+            }
+            crate::manual_specs::CalInterval::Year1 | crate::manual_specs::CalInterval::Years2 => {
+                pandora_instruments::Fluke5440bCalWindow::Year1
+            }
+        };
+
+        let total = dcv_pts.len();
+        let mut completed = 0usize;
+        for (idx, pt) in dcv_pts.iter().enumerate() {
+            if self.is_aborted_flag_or_epoch() {
+                let _ = f5440.standby();
+                dmm.release_to_free_run();
+                return Err(CampaignAbort::EmergencyStop);
+            }
+            let nplc = pt.nplc_override.unwrap_or(config.nplc);
+            let dmm_range = pt.dmm_range_override.unwrap_or_else(|| {
+                crate::primary_dmm::optimal_dmm_range_for_point(
+                    config.primary_dmm,
+                    CalFunction::DcVolts,
+                    pt.value.abs().max(0.1),
+                    None,
+                )
+                .unwrap_or_else(|| pt.value.abs().max(10.0))
+            });
+            dmm.configure_measurement_with_range(
+                CalFunction::DcVolts,
+                pt.value.abs().max(0.1),
+                Some(dmm_range),
+                None,
+                Some(nplc),
+            )
+            .map_err(|e| {
+                let _ = f5440.standby();
+                dmm.release_to_free_run();
+                CampaignAbort::Error(format!("DMM configure failed at {} V: {e}", pt.value))
+            })?;
+
+            f5440.set_dcv_output(pt.value, false, true).map_err(|e| {
+                let _ = f5440.standby();
+                dmm.release_to_free_run();
+                CampaignAbort::Error(format!("Fluke 5440A/B SOUT {} V failed: {e}", pt.value))
+            })?;
+            if let Ok(live) = f5440.probe_identity() {
+                let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                    Self::synthesize_fluke5440b_live_state(&live),
+                ));
+            }
+
+            self.emit_phase(
+                Some(CalibrationPhase::PerformanceVerification),
+                &format!("5440A/B {}/{total}: {} V DC", idx + 1, pt.value),
+                (idx as f32) / (total.max(1) as f32),
+                true,
+            );
+
+            let soak_s = if is_both_sim {
+                0.05
+            } else {
+                pt.soak_delay_secs.unwrap_or(5.0).max(0.5)
+            };
+            std::thread::sleep(Duration::from_secs_f64(soak_s));
+
+            let zero_null_offset =
+                self.apply_zero_null_action(&mut dmm, pt.zero_null_action, "DCV");
+
+            let nreads = pt
+                .samples_override
+                .unwrap_or(config.readings_per_point)
+                .max(1);
+            let discard = pt.reject_override.unwrap_or(config.discard_first_readings);
+            let stop_flag = self.emergency_stop.clone();
+            let rds = dmm
+                .read_burst_streaming_with_live_state(
+                    nreads + discard,
+                    nplc,
+                    &self.ev_tx,
+                    || stop_flag.load(Ordering::SeqCst),
+                    |_, _, _| std::ops::ControlFlow::Continue(()),
+                )
+                .map_err(|e| {
+                    let _ = f5440.standby();
+                    dmm.release_to_free_run();
+                    CampaignAbort::Error(format!("DMM read failed at {} V: {e:?}", pt.value))
+                })?;
+            dmm.emit_live_state(&self.ev_tx);
+            let active_rng_lbl = dmm.active_range_label(CalFunction::DcVolts);
+
+            let is_zero = pt.value.abs() < 1e-12;
+            let spec_ppm = if is_zero {
+                let floor_v =
+                    pandora_instruments::fluke5440b_uncertainty_abs_volts(0.0, win, false, true)
+                        .unwrap_or(5e-6);
+                (floor_v / dmm_range.max(1e-9)) * 1e6
+            } else {
+                pandora_instruments::fluke5440b_uncertainty_ppm(pt.value, win, false, true)
+                    .unwrap_or(10.0)
+            };
+            let zero_scale = if is_zero { Some(dmm_range) } else { None };
+            let pre_stats = SampleBurstStats::compute_with_discard_and_scale(
+                pt.value, zero_scale, rds, discard, None,
+            );
+            let pct_pre = (pre_stats.mean_ppm / spec_ppm.abs().max(1e-9)) * 100.0;
+            let pre_grade = SpecGrade::from_pct_of_spec(pct_pre);
+
+            completed += 1;
+            self.emit_point(RangePointResult {
+                index: completed,
+                completed_at: Utc::now(),
+                phase: CalibrationPhase::PerformanceVerification,
+                function: "DCV".to_string(),
+                range_token: pt.range_token.clone(),
+                point_label: format!("{} V ({})", pt.value, pt.range_token),
+                nominal_setpoint: Some(pt.value),
+                nominal: pt.value,
+                unit: "V".to_string(),
+                freq_hz: 0.0,
+                spec_ppm,
+                ref_uncert_ppm: None,
+                tur: None,
+                pre_stats,
+                post_stats: None,
+                applied_adjustment: None,
+                pre_grade,
+                post_grade: None,
+                pct_of_spec_pre: pct_pre,
+                pct_of_spec_post: None,
+                notes: format!("Fluke 5440A/B DCV ({})", config.cal_spec_interval.as_str()),
+                spec_source: format!("Fluke 5440A/B DCV ({})", config.cal_spec_interval.as_str()),
+                skipped_reason: None,
+                env_temp_c: Some(config.ambient_temp_c),
+                env_rh_pct: None,
+                env_pressure_hpa: None,
+                env_temp_std_c: None,
+                env_rh_std_pct: None,
+                env_pressure_std_hpa: None,
+                env_sample_count: 0,
+                env_temp_samples_c: Vec::new(),
+                env_rh_samples_pct: Vec::new(),
+                env_pressure_samples_hpa: Vec::new(),
+                measured_freq_hz: None,
+                annotation: None,
+                dmm_range_label: Some(active_rng_lbl),
+                run_id: None,
+                attempt: Some(1),
+                capture_stage: None,
+                units_basis: None,
+                readback_source: Some(readback_source_3458a(config)),
+                instrument_roles: None,
+                post_run_id: None,
+                post_attempt: None,
+                superseded_post: Vec::new(),
+                point_id: String::new(),
+                readback_at: Some(Utc::now()),
+                failed_attempts: Vec::new(),
+                env_age_secs: None,
+                capture_context: None,
+                disciplined_audit: None,
+                zero_null_offset,
+            });
+        }
+
+        let _ = f5440.standby();
+        if let Ok(live) = f5440.probe_identity() {
+            let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                Self::synthesize_fluke5440b_live_state(&live),
+            ));
+        }
+        dmm.release_to_free_run();
+
+        Ok(format!(
+            "Fluke 5440A/B DCV verification completed ({completed}/{total} points)."
+        ))
+    }
+
     fn synthesize_fluke5450a_live_state(
         st: &pandora_instruments::Fluke5450aLiveState,
     ) -> CalibratorLiveState {
@@ -14683,6 +15141,148 @@ impl EngineWorker {
                 "Linearity sweep is not supported on Fluke 5450A (discrete cardinal resistance calibrator only)".to_string(),
             ));
         }
+        if config.calibrator_family.is_fluke_5440() {
+            if func_up != "DCV" {
+                return Err((
+                    Vec::new(),
+                    format!(
+                        "Fluke 5440A/B Linearity sweep supports DCV only (selected function `{func_up}` is not supported)"
+                    ),
+                ));
+            }
+            let mut f5440 =
+                pandora_instruments::Fluke5440bDriver::new(&mut *cal_sess).with_timeout(tmo);
+            let _ = f5440.standby();
+            let _ = f5440.configure_terminals(false, false, false);
+            for (order_idx, &(step_idx, pct, nominal)) in planned_steps.iter().enumerate() {
+                if self.check_abort_no_stby().is_err() || self.wait_if_paused().is_err() {
+                    let _ = f5440.standby();
+                    release_3458_and_aux(&mut meter_3458, &mut aux_drivers);
+                    return Err((records, "Aborted by operator".to_string()));
+                }
+                self.emit_phase(
+                    None,
+                    &format!(
+                        "Linearity DCV (5440A/B): {pct:+.2}% FS ({nominal:.7} V) [{}/{}]",
+                        order_idx + 1,
+                        step_n
+                    ),
+                    (order_idx as f32) / (step_n as f32),
+                    true,
+                );
+                if let Err(e) = f5440.set_dcv_output(nominal, false, true) {
+                    let _ = f5440.standby();
+                    release_3458_and_aux(&mut meter_3458, &mut aux_drivers);
+                    return Err((
+                        records,
+                        format!("Fluke 5440A/B SOUT {nominal} V failed: {e}"),
+                    ));
+                }
+                if let Ok(live) = f5440.probe_identity() {
+                    let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                        Self::synthesize_fluke5440b_live_state(&live),
+                    ));
+                }
+                let soak_s = if is_both_sim {
+                    0.05
+                } else {
+                    sweep.soak_secs.max(0.5)
+                };
+                std::thread::sleep(Duration::from_secs_f64(soak_s));
+
+                let dmm = meter_3458.as_mut().ok_or_else(|| {
+                    let _ = f5440.standby();
+                    (
+                        records.clone(),
+                        "Reference DMM session is not open for Fluke 5440A/B Linearity sweep"
+                            .to_string(),
+                    )
+                })?;
+                let stop_ref = &self.emergency_stop;
+                let rds_vec = match dmm.read_burst_streaming_with_live_state(
+                    sweep.samples_per_step.max(1) + sweep.reject_first_samples,
+                    sweep.nplc,
+                    &self.ev_tx,
+                    || stop_ref.load(Ordering::SeqCst),
+                    |_, _, _| std::ops::ControlFlow::Continue(()),
+                ) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let _ = f5440.standby();
+                        release_3458_and_aux(&mut meter_3458, &mut aux_drivers);
+                        return Err((records, format!("{e:?}")));
+                    }
+                };
+                let _ = dmm.query_temp_c();
+                dmm.emit_live_state(&self.ev_tx);
+                let meter_temp_c = dmm.internal_temp_c();
+
+                let st = SampleBurstStats::compute_with_discard(
+                    nominal,
+                    rds_vec,
+                    sweep.reject_first_samples,
+                    None,
+                );
+                let raw_err_ppm_fs = ((st.mean - nominal) / fs) * 1e6;
+                let stdev_ppm_fs = if st.readings.len() >= 2 {
+                    let m = st.mean;
+                    let var = st.readings.iter().map(|&x| (x - m).powi(2)).sum::<f64>()
+                        / ((st.readings.len() - 1) as f64);
+                    (var.sqrt() / fs) * 1e6
+                } else {
+                    0.0
+                };
+                let (env_t, env_h, env_p) = match self.latest_env {
+                    Some((t, h, p)) => (Some(t), Some(h), p),
+                    None => (None, None, None),
+                };
+                let rec = LinearityPointRecord {
+                    step_index: step_idx,
+                    sweep_order_index: order_idx,
+                    completed_at: Utc::now(),
+                    function: func_up.clone(),
+                    range_token: sweep.range_token.clone(),
+                    pct_full_scale: pct,
+                    nominal,
+                    unit: sweep.unit.clone(),
+                    freq_hz: 0.0,
+                    measured_mean: st.mean,
+                    measured_median: st.median,
+                    raw_error_ppm_fs: raw_err_ppm_fs,
+                    inl_residual_ppm_fs: raw_err_ppm_fs,
+                    stdev_ppm_fs,
+                    kept_samples: st.effective_kept_count(),
+                    discarded_samples: st.effective_discarded_count(),
+                    meter_temp_c,
+                    env_temp_c: env_t,
+                    env_rh_pct: env_h,
+                    env_pressure_hpa: env_p,
+                    aux_readings: Vec::new(),
+                    raw_readings: st.all_raw_kept_readings().to_vec(),
+                    discarded_readings: st.all_raw_discarded_readings().to_vec(),
+                    annotation: None,
+                    spec_ppm: None,
+                    ref_uncert_ppm: None,
+                    tur: None,
+                    pct_of_spec: None,
+                    grade: None,
+                    spec_source: None,
+                    capture_context: None,
+                };
+                let _ = self
+                    .ev_tx
+                    .send(EngineEvent::LinearityPointCompleted(rec.clone()));
+                records.push(rec);
+            }
+            let _ = f5440.standby();
+            if let Ok(live) = f5440.probe_identity() {
+                let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                    Self::synthesize_fluke5440b_live_state(&live),
+                ));
+            }
+            release_3458_and_aux(&mut meter_3458, &mut aux_drivers);
+            return Ok(records);
+        }
         let is_datron = config.calibrator_family.is_datron();
 
         if !is_datron {
@@ -15848,6 +16448,13 @@ impl EngineWorker {
             return Err((
                 Vec::new(),
                 "AC Flatness sweep is not supported on Fluke 5450A (resistance-only calibrator)"
+                    .to_string(),
+            ));
+        }
+        if config.calibrator_family.is_fluke_5440() {
+            return Err((
+                Vec::new(),
+                "AC Flatness sweep is not supported on Fluke 5440A/B (DC voltage-only calibrator)"
                     .to_string(),
             ));
         }

@@ -87,17 +87,20 @@ pub enum CalibratorFamily {
     #[serde(alias = "fluke57xx")]
     Fluke5720A,
     Fluke5730A,
+    #[serde(alias = "fluke5440a", alias = "fluke5440")]
+    Fluke5440B,
     Fluke5450A,
     Datron4808,
     Datron4708,
 }
 
 impl CalibratorFamily {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Fluke5700A,
         Self::Fluke5700Aep,
         Self::Fluke5720A,
         Self::Fluke5730A,
+        Self::Fluke5440B,
         Self::Fluke5450A,
         Self::Datron4808,
         Self::Datron4708,
@@ -118,6 +121,7 @@ impl CalibratorFamily {
             Self::Fluke5700Aep => "Fluke 5700A/EP",
             Self::Fluke5720A => "Fluke 5720A",
             Self::Fluke5730A => "Fluke 5730A",
+            Self::Fluke5440B => "Fluke 5440A/B (DCV)",
             Self::Fluke5450A => "Fluke 5450A (Resistance)",
             Self::Datron4808 => "Datron / Wavetek 4808",
             Self::Datron4708 => "Datron / Wavetek 4708",
@@ -130,6 +134,7 @@ impl CalibratorFamily {
             Self::Fluke5700Aep => "5700A/EP",
             Self::Fluke5720A => "5720A",
             Self::Fluke5730A => "5730A",
+            Self::Fluke5440B => "5440A/B",
             Self::Fluke5450A => "5450A",
             Self::Datron4808 => "Datron 4808",
             Self::Datron4708 => "Datron 4708",
@@ -147,6 +152,16 @@ impl CalibratorFamily {
             self,
             Self::Fluke5700A | Self::Fluke5700Aep | Self::Fluke5720A | Self::Fluke5730A
         )
+    }
+
+    /// True for the Fluke 5440A / 5440B IEEE-488.1 Direct Voltage Calibrator.
+    pub const fn is_fluke_5440(self) -> bool {
+        matches!(self, Self::Fluke5440B)
+    }
+
+    /// True when this calibrator supports DC voltage outputs only (AC, current, and resistance disabled).
+    pub const fn is_dcv_only(self) -> bool {
+        matches!(self, Self::Fluke5440B)
     }
 
     /// True for the Fluke 5450A IEEE-488.1 Resistance Calibrator.
@@ -168,7 +183,7 @@ impl CalibratorFamily {
             | Self::Fluke5730A
             | Self::Datron4808
             | Self::Datron4708 => CalibrationValidationStatus::OemValidated,
-            Self::Fluke5450A => CalibrationValidationStatus::DryRunOnly,
+            Self::Fluke5440B | Self::Fluke5450A => CalibrationValidationStatus::DryRunOnly,
         }
     }
 
@@ -183,6 +198,7 @@ impl CalibratorFamily {
             Self::Fluke5700Aep => "fluke5700aep",
             Self::Fluke5720A => "fluke5720a",
             Self::Fluke5730A => "fluke5730a",
+            Self::Fluke5440B => "fluke5440b",
             Self::Fluke5450A => "fluke5450a",
             Self::Datron4808 => "datron4808",
             Self::Datron4708 => "datron4708",
@@ -8254,6 +8270,7 @@ pub fn model_display_str(model: CalibratorModel) -> &'static str {
         CalibratorModel::Fluke5730A => "Fluke 5730A",
         CalibratorModel::Datron4808 => "Datron 4808",
         CalibratorModel::Datron4708 => "Datron 4708",
+        CalibratorModel::Fluke5440B => "Fluke 5440A/B",
         CalibratorModel::Fluke5450A => "Fluke 5450A",
     }
 }
@@ -8513,6 +8530,54 @@ pub fn apply_optimal_dmm_ranges_to_points(
             }
         }
     }
+}
+
+/// Builds the default Fluke 5440A/B DCV-only verification table across its normal OUTPUT ranges
+/// (`0 V` through `±1000 V`, within the `±1100 V` ceiling).
+pub fn default_editable_points_for_fluke5440b(_interval: CalInterval) -> Vec<EditableTestPoint> {
+    const POINTS: &[(&str, f64, f64)] = &[
+        ("11V", 0.0, 3.0),
+        ("11V", 0.1, 3.0),
+        ("11V", -0.1, 3.0),
+        ("11V", 1.0, 3.0),
+        ("11V", -1.0, 3.0),
+        ("11V", 10.0, 5.0),
+        ("11V", -10.0, 5.0),
+        ("22V", 20.0, 5.0),
+        ("22V", -20.0, 5.0),
+        ("275V", 100.0, 8.0),
+        ("275V", -100.0, 8.0),
+        ("1100V", 1000.0, 12.0),
+        ("1100V", -1000.0, 12.0),
+    ];
+    POINTS
+        .iter()
+        .map(|&(rng, val, soak)| EditableTestPoint {
+            enabled: true,
+            function: "DCV".to_string(),
+            range_token: rng.to_string(),
+            value: val,
+            unit: "V".to_string(),
+            freq_hz: 0.0,
+            range_lock_from: None,
+            custom_ref_uncert_ppm: None,
+            dmm_range_override: if val.abs() < 1e-12 { Some(10.0) } else { None },
+            samples_override: None,
+            reject_override: None,
+            nplc_override: None,
+            aper_override: None,
+            soak_delay_secs: Some(soak),
+            detector_override: PointDetectorChoice::Auto,
+            max_retries: 2,
+            gate_before: None,
+            wiring_group: None,
+            parallel_triggers: Vec::new(),
+            sense_mode: SenseModeChoice::TwoWire,
+            mil6010b_override: None,
+            source_footprint_id: None,
+            zero_null_action: Default::default(),
+        })
+        .collect()
 }
 
 /// Builds the complete Fluke 5450A resistance-only verification table (`SHORT` + all 17 cardinal

@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.22] - 2026-12-31
+
+### Added
+- **Fluke 5440A/B Direct Voltage Calibrator Support (`pandora-instruments`, `pandora-transport`, `pandora-core`, `pandora-gui`)**:
+  - Added a clean-room IEEE-488.1 driver (`Fluke5440bDriver`), status/serial-poll parsers (`GSTS`, `GSPB`, `GERR`, `GOUT`, `GVRS`, `GDNG`), and published Fluke 5440B DCV accuracy, stability, and linearity specifications across all normal (`0–11 V`, `11–22 V`, `22–275 V`, `275–1100 V`) and divided (`0–220 mV`, `0.22–2.2 V`) ranges.
+  - Enforced fixed-point `SOUT` formatting (up to 8 significant digits, preserving full DAC resolution), >±22 V trip-to-standby `OPER` sequencing, inter-command pacing on live hardware, unconditional `STBY` + `SOUT 0` standby on drop, transport >±42 V HV interlocks on `SOUT`, and calibration-unlocked gating for `CALI`/`CALE`/self-test commands.
+  - Wired `CalibratorFamily::Fluke5440B` into **Bench Connections**, **Block Diagram**, **Uncertainty Budget**, **DCV Verification**, **Linearity Sweep** (DCV-only), and the built-in **Simulator** (`Fluke5440B` profile), automatically deactivating unsupported AC, current, and resistance functions whenever Fluke 5440A/B is selected.
+
+### Fixed
+- **Full-Height Simulate Adjustment Dry-Run Protocol Preview (`pandora-gui`)**:
+  - Removed the fixed `420 px` vertical viewport cap and inner vertical scrollbar from the **Simulate Adjustment (Dry-Run Command & Protocol Preview)** table in **5. Adjustments**, expanding the table to the full height of all steps so operators can scroll naturally through the entire protocol on the page.
+
 ## [0.8.21] - 2026-12-31
 
 ### Added

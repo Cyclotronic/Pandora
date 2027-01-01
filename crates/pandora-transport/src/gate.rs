@@ -695,6 +695,7 @@ fn check_single_subcommand(
                 || is_safe_keithley182_readonly(&uc)
                 || is_safe_keithley2182_readonly(&uc)
                 || is_safe_mil6010b_readonly(&uc)
+                || is_safe_fluke5440b_readonly(&uc)
                 || is_safe_fluke5450a_readonly(&uc);
             if !ok {
                 return Err(TransportError::GateRefused {
@@ -928,6 +929,8 @@ fn check_single_subcommand(
                 || is_safe_keithley2182_config(&uc, base)
                 || is_safe_mil6010b_readonly(&uc)
                 || is_safe_mil6010b_config(&uc)
+                || is_safe_fluke5440b_readonly(&uc)
+                || is_safe_fluke5440b_output(&uc, &tokens)
                 || is_safe_fluke5450a_readonly(&uc)
                 || is_safe_fluke5450a_output(&uc, &tokens)
                 || is_safe_smu_or_thermal_command(&uc, base);
@@ -1173,6 +1176,8 @@ fn check_single_subcommand(
                 || is_safe_keithley2182_config(&uc, base)
                 || is_safe_mil6010b_readonly(&uc)
                 || is_safe_mil6010b_config(&uc)
+                || is_safe_fluke5440b_readonly(&uc)
+                || is_safe_fluke5440b_output(&uc, &tokens)
                 || is_safe_fluke5450a_readonly(&uc)
                 || is_safe_fluke5450a_output(&uc, &tokens);
             if !ok {
@@ -1519,6 +1524,9 @@ fn check_single_subcommand(
                 || is_safe_keithley2182_readonly(&uc)
                 || is_safe_keithley2182_config(&uc, base)
                 || is_keithley2182_cal_unlocked(&uc, base)
+                || is_safe_fluke5440b_readonly(&uc)
+                || is_safe_fluke5440b_output(&uc, &tokens)
+                || is_fluke5440b_cal_unlocked(&uc, &tokens)
                 || is_safe_fluke5450a_readonly(&uc)
                 || is_safe_fluke5450a_output(&uc, &tokens)
                 || is_fluke5450a_cal_unlocked(&uc, &tokens);
@@ -2196,6 +2204,15 @@ fn commands_high_voltage(uc: &str, raw_tokens: &[&str]) -> bool {
         .first()
         .map(|t| t.to_ascii_uppercase())
         .unwrap_or_default();
+    if base == "SOUT" {
+        if let Some(val_tok) = raw_tokens.get(1) {
+            if let Ok(v) = val_tok.parse::<f64>() {
+                return !v.is_finite() || v.abs() > HV_PROTECTION_THRESHOLD_VOLTS;
+            }
+            return true;
+        }
+        return false;
+    }
     if base != "OUT" && base != "CAL_RNG" {
         return false;
     }
@@ -3649,6 +3666,65 @@ fn is_safe_mil6010b_config(uc: &str) -> bool {
     }
 }
 
+/// Read-only status, output, error, and firmware queries for the Fluke 5440A/B Direct Voltage Calibrator.
+fn is_safe_fluke5440b_readonly(uc: &str) -> bool {
+    matches!(
+        uc,
+        "GSTS"
+            | "GERR"
+            | "GOUT"
+            | "GVRS"
+            | "GDNG"
+            | "GSPB"
+            | "GSRQ"
+            | "GVLM"
+            | "GCLM"
+            | "GSEP"
+            | "GTRM"
+            | "GBDR"
+            | "GREF"
+            | "GPCT"
+            | "GEPF"
+    )
+}
+
+/// Non-calibration DCV output and terminal configuration commands for the Fluke 5440A/B.
+/// High-voltage >±42 V outputs via `SOUT` are separately enforced by `commands_high_voltage()`.
+/// Explicitly excludes `CALI`, `CALE`, `CSTD`, `CNUL`, `CSKP`, `TSTA`, `TSTD`, `TSTH`.
+fn is_safe_fluke5440b_output(uc: &str, tokens: &[&str]) -> bool {
+    if matches!(
+        uc,
+        "OPER" | "STBY" | "RESET" | "ISNS" | "ESNS" | "IGRD" | "EGRD" | "DIVY" | "DIVN" | "BSTO"
+    ) {
+        return true;
+    }
+    if tokens.first().copied() == Some("SOUT") && tokens.len() == 2 {
+        return tokens[1]
+            .parse::<f64>()
+            .is_ok_and(|v| v.is_finite() && v.abs() <= 1100.0);
+    }
+    false
+}
+
+/// Calibration-unlocked Fluke 5440A/B commands (internal/external calibration and self-tests).
+fn is_fluke5440b_cal_unlocked(uc: &str, tokens: &[&str]) -> bool {
+    if matches!(
+        uc,
+        "CALI" | "CALE" | "CNUL" | "CSKP" | "TSTA" | "TSTD" | "TSTH"
+    ) {
+        return true;
+    }
+    if tokens.first().copied() == Some("CSTD") && tokens.len() == 2 {
+        return tokens[1]
+            .parse::<f64>()
+            .is_ok_and(|v| v.is_finite() && v.abs() <= 1100.0);
+    }
+    if tokens.first().copied() == Some("GCAL") && tokens.len() == 2 {
+        return tokens[1].parse::<u32>().is_ok();
+    }
+    false
+}
+
 /// Read-only status and characterized value queries for the Fluke 5450A Resistance Calibrator.
 fn is_safe_fluke5450a_readonly(uc: &str) -> bool {
     matches!(uc, "STAT" | "STATUS" | "VALUE" | "?")
@@ -4590,6 +4666,57 @@ mod tests {
         assert!(
             check_gate_with_envelope("STBY", WriteGateMode::ReadOnly, Some(&d1281_env)).is_ok()
         );
+    }
+
+    #[test]
+    fn fluke5440b_gate_enforces_hv_and_cal_boundaries() {
+        let ro = WriteGateMode::ReadOnly;
+        let verif_lv = WriteGateMode::VerificationOutput {
+            allow_hv_above_42v: false,
+        };
+        let verif_hv = WriteGateMode::VerificationOutput {
+            allow_hv_above_42v: true,
+        };
+        let cal_lv = WriteGateMode::CalibrationUnlocked {
+            allow_hv_above_42v: false,
+        };
+
+        for cmd in ["GVRS", "GSTS", "GERR", "GOUT", "GDNG", "GSPB", "STBY"] {
+            assert!(check_gate(cmd, ro).is_ok(), "`{cmd}` must pass ReadOnly");
+        }
+        assert!(check_gate("SOUT 10", ro).is_err());
+        assert!(check_gate("OPER", ro).is_err());
+
+        for cmd in [
+            "SOUT 0", "SOUT 10", "SOUT -22", "OPER", "STBY", "RESET", "ISNS", "ESNS", "IGRD",
+            "EGRD", "DIVY", "DIVN", "BSTO",
+        ] {
+            assert!(
+                check_gate(cmd, verif_lv).is_ok(),
+                "`{cmd}` must pass LV verif"
+            );
+        }
+        // >±42 V HV interlock on SOUT
+        assert!(check_gate("SOUT 100", verif_lv).is_err());
+        assert!(check_gate("SOUT -1000", verif_lv).is_err());
+        assert!(check_gate("SOUT 100", verif_hv).is_ok());
+        assert!(check_gate("SOUT -1000", verif_hv).is_ok());
+        // Out of instrument range (>1100 V) blocked
+        assert!(check_gate("SOUT 1200", verif_hv).is_err());
+
+        // Calibration & self-test commands blocked in VerificationOutput, allowed in CalibrationUnlocked
+        for cmd in [
+            "CALI", "CALE", "CSTD 10", "CNUL", "CSKP", "TSTA", "TSTD", "TSTH",
+        ] {
+            assert!(
+                check_gate(cmd, verif_hv).is_err(),
+                "`{cmd}` must be blocked in Verif"
+            );
+            assert!(
+                check_gate(cmd, cal_lv).is_ok(),
+                "`{cmd}` must pass CalUnlocked"
+            );
+        }
     }
 
     #[test]

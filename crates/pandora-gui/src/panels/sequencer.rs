@@ -1369,7 +1369,28 @@ impl SequencerPanel {
         );
         let dcc_disabled_tip = "Enable MIL 6010B DCC Resistance Bridge in 1. Bench Connection -> Optional Configurations for OHM-DCC";
 
-        if app.is_fluke_5450a_active() {
+        if app.is_fluke_5440_active() {
+            app.fn_acv = false;
+            app.fn_dci = false;
+            app.fn_aci = false;
+            app.fn_ohm = false;
+            app.fn_ohm_2w = false;
+            app.fn_ohm_dcc = false;
+            ui.add_enabled(
+                m3458a_on,
+                egui::Checkbox::new(
+                    &mut app.fn_dcv,
+                    "DC Voltage (DCV)  —  Fluke 5440A/B (±1100 V OUTPUT, ±2.2 V DIVIDER; DCV-only)",
+                ),
+            );
+            ui.label(
+                RichText::new(
+                    "Fluke 5440A/B is a DC voltage-only calibrator; AC, current, and resistance functions are deactivated.",
+                )
+                .size(11.8)
+                .color(pal.text_muted),
+            );
+        } else if app.is_fluke_5450a_active() {
             app.fn_dcv = false;
             app.fn_acv = false;
             app.fn_dci = false;
@@ -8151,19 +8172,33 @@ impl SequencerPanel {
             );
             grid.toolbar(ui);
 
-            let scroll_out = crate::theme::show_bidirectional_table(
-                ui,
-                "adj_dry_run_preview_hscroll",
-                42.0,
-                80.0,
-                Some(420.0),
-                |ui, tbl_h| {
+            // Extend Dry-Run Command & Protocol Preview to full content height so the entire table
+            // scrolls smoothly with the Adjustments page without a cramped inner vertical viewport.
+            let full_table_h: f32 = 30.0
+                + rows_extracted
+                    .iter()
+                    .map(|cols| {
+                        let line_cnt = cols[5]
+                            .lines()
+                            .count()
+                            .max(cols[6].lines().count())
+                            .max(cols[2].lines().count())
+                            .max(1);
+                        22.0 + (line_cnt.saturating_sub(1) as f32) * 15.0 + 4.0
+                    })
+                    .sum::<f32>();
+
+            let scroll_out = egui::ScrollArea::horizontal()
+                .id_salt("adj_dry_run_preview_hscroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
                     let mut builder = TableBuilder::new(ui)
                         .id_salt("adj_dry_run_preview_tbl")
                         .striped(true)
                         .resizable(true)
-                        .min_scrolled_height(80.0)
-                        .max_scroll_height(tbl_h)
+                        .vscroll(false)
+                        .min_scrolled_height(full_table_h)
+                        .max_scroll_height(full_table_h)
                         .column(Column::initial(40.0))
                         .column(Column::initial(104.0))
                         .column(Column::initial(176.0))
@@ -8251,10 +8286,9 @@ impl SequencerPanel {
                             grid.cell(&resp, r, 7);
                         });
                     }
-                })
-                },
-            );
-            crate::theme::finish_bidirectional_table_grid(ui, &mut grid, &scroll_out);
+                });
+                });
+            grid.finish(ui, scroll_out.inner_rect);
         });
     }
 
