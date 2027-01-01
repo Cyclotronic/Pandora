@@ -753,11 +753,20 @@ pub fn apply_theme_with_font_size(
     base_font_size: f32,
 ) {
     ctx.set_zoom_factor(zoom.clamp(0.75, 2.25));
+    // Touchscreen-friendly single-tap responsiveness: raise the default click jitter tolerance
+    // from egui's 6 pt to 11 pt (expanded to 20 pt whenever `Event::Touch` is active in `app.rs`)
+    // so finger taps register on the first touch while preserving intentional 12+ pt mouse drags.
+    ctx.options_mut(|opts| {
+        opts.input_options.max_click_dist = 11.0;
+        opts.input_options.max_click_duration = 0.8;
+    });
     let pal = Palette::for_mode(mode);
     let body_sz = base_font_size.clamp(UI_FONT_SIZE_MIN, UI_FONT_SIZE_MAX);
     let font_scale = body_sz / DEFAULT_UI_FONT_SIZE;
 
     let mut style = (*ctx.style()).clone();
+    style.interaction.interact_radius = 6.0;
+    style.animation_time = 0.06;
     style.text_styles.insert(
         TextStyle::Heading,
         FontId::new((20.0 * font_scale).round(), FontFamily::Proportional),

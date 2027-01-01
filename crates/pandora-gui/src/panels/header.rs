@@ -3060,8 +3060,8 @@ impl HeaderPanel {
                                                 let unit_hint = if let Some(ls) = live_sample {
                                                     if !ls.function.trim().is_empty() {
                                                         Self::resolve_dmm_unit_hint(
-                                                            unit_s,
                                                             &ls.function,
+                                                            unit_s,
                                                         )
                                                     } else {
                                                         Self::resolve_dmm_unit_hint(unit_s, &func_s)
@@ -3535,10 +3535,17 @@ impl HeaderPanel {
                                                     None
                                                 };
                                                 let unit_hint = if let Some(ls) = live_sample {
-                                                    Self::resolve_dmm_unit_hint(
-                                                        &ms.active_function,
-                                                        &ls.function,
-                                                    )
+                                                    if !ls.function.trim().is_empty() {
+                                                        Self::resolve_dmm_unit_hint(
+                                                            &ls.function,
+                                                            &ms.active_function,
+                                                        )
+                                                    } else {
+                                                        Self::resolve_dmm_unit_hint(
+                                                            &ms.active_function,
+                                                            "",
+                                                        )
+                                                    }
                                                 } else {
                                                     Self::resolve_dmm_unit_hint(
                                                         &ms.active_function,
@@ -4528,6 +4535,11 @@ mod tests {
         assert_eq!(HeaderPanel::resolve_dmm_unit_hint("OHM2W", ""), "OHM");
         assert_eq!(HeaderPanel::resolve_dmm_unit_hint("DCI", ""), "A");
         assert_eq!(HeaderPanel::resolve_dmm_unit_hint("DCV", ""), "V");
+        // Live sample function must override stale polled bezel units (e.g. OHM sample when bezel was V)
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("OHM", "V"), "OHM");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("OHM2W", "DCV"), "OHM");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("DCI", "V"), "A");
+        assert_eq!(HeaderPanel::resolve_dmm_unit_hint("DCV", "Ω"), "V");
     }
 
     #[test]

@@ -914,16 +914,48 @@ impl Hp3458ADriver {
             }
 
             let mut valid_sample = None;
+            let mut last_parse_err: Option<String> = None;
             let sample_start = std::time::Instant::now();
-            for _attempt in 0..3 {
+            for attempt in 0..3 {
+                if should_abort() {
+                    return Err(MeterError::Cancelled);
+                }
                 self.session.write("TARM SGL", t_cmd)?;
                 let raw = self.session.read_to_eoi(per_read_timeout)?;
-                let parsed = raw.trim().parse::<f64>().map_err(|e| {
-                    MeterError::Parse(format!("reading parse failed ({raw:?}): {e}"))
-                })?;
-                if parsed.abs() <= 1e30 {
-                    valid_sample = Some(parsed);
-                    break;
+                let parsed_opt = match raw.trim().parse::<f64>() {
+                    Ok(v) if v.is_finite() => Some(v),
+                    Ok(_) => {
+                        last_parse_err = Some(format!("non-finite reading ({raw:?})"));
+                        None
+                    }
+                    Err(e) => {
+                        // A stray/out-of-sync query response (e.g. `0,"NO ERROR"`) may sit ahead
+                        // of the real `TARM SGL` reading in the output buffer; try one quick drain
+                        // read before retrying `TARM SGL` cleanly.
+                        last_parse_err = Some(format!("reading parse failed ({raw:?}): {e}"));
+                        if let Ok(drain_raw) = self
+                            .session
+                            .read_to_eoi(Duration::from_millis(750).min(per_read_timeout))
+                        {
+                            drain_raw
+                                .trim()
+                                .parse::<f64>()
+                                .ok()
+                                .filter(|v| v.is_finite())
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some(parsed) = parsed_opt {
+                    if parsed.abs() <= 1e30 {
+                        valid_sample = Some(parsed);
+                        break;
+                    }
+                } else if attempt == 2 {
+                    if let Some(err_msg) = last_parse_err.take() {
+                        return Err(MeterError::Parse(err_msg));
+                    }
                 }
             }
             let sample_ms = sample_start.elapsed().as_secs_f64() * 1000.0;

@@ -7,7 +7,8 @@ use crate::datron_specs::{
 };
 use crate::fluke57xx_specs::SpecConfidence;
 use crate::manual_specs::{
-    compute_tur, fluke_5790a_acv_uncert_ppm_checked, meter_3458a_uncertainty_for_tier, CalInterval,
+    compute_tur, fluke_5790a_acv_uncert_ppm_checked, meter_3458a_uncertainty_for_tier,
+    meter_3458a_zero_uncertainty_ppm_fs, CalInterval,
 };
 use crate::protocol::{CalibratorFamily, EditableTestPoint, PointDetectorChoice, RunConfiguration};
 use crate::report::ReportError;
@@ -779,7 +780,7 @@ pub fn evaluate_point_uncertainty(
             }
         }
         CalibratorFamily::Fluke5450A => {
-            let win = match interval {
+            let win = match source_interval {
                 CalInterval::Hours24 => pandora_instruments::Fluke5450aCalWindow::Hours24,
                 CalInterval::Days90 | CalInterval::Days180 => {
                     pandora_instruments::Fluke5450aCalWindow::Days90
@@ -789,8 +790,9 @@ pub fn evaluate_point_uncertainty(
                 }
             };
             let is_2w = fc.eq_ignore_ascii_case("OHM2W") || fc.eq_ignore_ascii_case("RES2W");
+            let enhanced_24h = matches!(source_interval, CalInterval::Hours24);
             if let Some(ppm) =
-                pandora_instruments::fluke5450a_uncertainty_ppm(pt.value, win, is_2w, false)
+                pandora_instruments::fluke5450a_uncertainty_ppm(pt.value, win, is_2w, enhanced_24h)
             {
                 (
                     Some(ppm),
@@ -801,7 +803,7 @@ pub fn evaluate_point_uncertainty(
                     format!(
                         "Fluke 5450A {} ({})",
                         if is_2w { "2W Comp" } else { "4W" },
-                        interval.as_str()
+                        source_interval.as_str()
                     ),
                 )
             } else {
@@ -1335,19 +1337,26 @@ pub fn evaluate_point_uncertainty(
                 })
             }
             _ => {
-                // HP 3458A zero-point range-floor uncertainty: evaluate at tiny fraction of range
-                // (passing explicit `pt.dmm_range_override` when set, otherwise letting 3458A
-                // select its lowest native range such as 0.1 V / 10 Ω / 100 µA).
-                let eps = (zero_range * 1.0e-6).max(1.0e-9);
-                meter_3458a_uncertainty_for_tier(
+                // HP 3458A zero-point range-floor uncertainty from OEM published range-floor specs
+                // (passing explicit `pt.dmm_range_override` when set, otherwise selecting the
+                // lowest native 3458A range for the active function: 10 Ω / 0.1 V / 100 µA).
+                let default_dmm_range = match fc.as_str() {
+                    "OHM" | "OHMF" | "OHM2W" | "RES4W" | "RES2W" | "OHM-DCC" => 10.0,
+                    "DCI" | "ACI" => 1.0e-4,
+                    _ => 0.1,
+                };
+                let dmm_range = pt
+                    .dmm_range_override
+                    .filter(|r| r.is_finite() && *r > 0.0)
+                    .unwrap_or(default_dmm_range);
+                meter_3458a_zero_uncertainty_ppm_fs(
                     &fc,
-                    eps,
-                    pt.freq_hz,
+                    dmm_range,
+                    dmm_range,
                     interval,
                     cfg.meter_ref_tier,
-                    pt.dmm_range_override,
                 )
-                .map(|ppm| ppm * 1.0e-6 * eps)
+                .map(|ppm| ppm * 1.0e-6 * dmm_range)
             }
         }
         .filter(|v| v.is_finite() && *v > 0.0)
@@ -2006,5 +2015,60 @@ mod tests {
         let d_rows = evaluate_plan_uncertainty(&d_cfg, &[d_zero]);
         assert!(d_rows[0].source_printed_ppm.is_none());
         assert!(d_rows[0].source_tolerance_abs_si.is_some_and(|v| v > 0.0));
+    }
+
+    #[test]
+    fn fluke_5450a_dut_and_ref_intervals_are_independent_and_short_zero_floor_is_exact() {
+        let mut cfg = RunConfiguration {
+            calibrator_family: CalibratorFamily::Fluke5450A,
+            cal_spec_interval: CalInterval::Year1,
+            ref_spec_interval: CalInterval::Year1,
+            primary_dmm: crate::PrimaryReferenceDmm::Hp3458A,
+            ..Default::default()
+        };
+        let mut short_pt = sample_pt("OHM", 0.0, "OHM", 0.0);
+        short_pt.dmm_range_override = Some(10.0);
+        let one_k_pt = sample_pt("OHM", 1_000.0, "OHM", 0.0);
+
+        let base = evaluate_plan_uncertainty(&cfg, &[short_pt.clone(), one_k_pt.clone()]);
+        let src_1y = base[1].source_printed_ppm.unwrap();
+        let ref_1y = base[1].ref_printed_ppm.unwrap();
+        // HP 3458A 10 Ω 4W 1y range floor = 5 ppm × 10 Ω = 50 µΩ
+        assert!(
+            (base[0].ref_tolerance_abs_si.unwrap() - 50.0e-6).abs() < 1e-12,
+            "expected 50 uOhm, got {:?}",
+            base[0].ref_tolerance_abs_si
+        );
+
+        // Changing DUT interval ONLY must change source_printed_ppm, leaving ref_printed_ppm unchanged
+        cfg.cal_spec_interval = CalInterval::Hours24;
+        let dut_24h = evaluate_plan_uncertainty(&cfg, &[short_pt.clone(), one_k_pt.clone()]);
+        let src_24h = dut_24h[1].source_printed_ppm.unwrap();
+        assert!(
+            src_24h < src_1y,
+            "expected 5450A 24h ({src_24h}) < 1y ({src_1y})"
+        );
+        assert!(
+            (dut_24h[1].ref_printed_ppm.unwrap() - ref_1y).abs() < 1e-12,
+            "changing DUT interval must not alter reference uncertainty"
+        );
+
+        // Changing Reference interval ONLY must change ref_printed_ppm and zero floor, leaving source_printed_ppm unchanged
+        cfg.ref_spec_interval = CalInterval::Hours24;
+        let ref_24h = evaluate_plan_uncertainty(&cfg, &[short_pt, one_k_pt]);
+        assert!(
+            (ref_24h[1].source_printed_ppm.unwrap() - src_24h).abs() < 1e-12,
+            "changing Reference interval must not alter DUT uncertainty"
+        );
+        assert!(
+            ref_24h[1].ref_printed_ppm.unwrap() < ref_1y,
+            "expected 3458A 24h < 1y"
+        );
+        // HP 3458A 10 Ω 4W 24h range floor = 3 ppm × 10 Ω = 30 µΩ
+        assert!(
+            (ref_24h[0].ref_tolerance_abs_si.unwrap() - 30.0e-6).abs() < 1e-12,
+            "expected 30 uOhm, got {:?}",
+            ref_24h[0].ref_tolerance_abs_si
+        );
     }
 }

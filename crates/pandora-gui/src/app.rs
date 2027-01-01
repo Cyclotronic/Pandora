@@ -6985,6 +6985,20 @@ impl Cal5700App {
     pub fn update_ui(&mut self, ctx: &egui::Context) {
         self.drive_screenshot_tour(ctx);
 
+        // Adapt click jitter tolerance for touchscreen single-tap responsiveness:
+        // expand to 20 pt while touch events are active, and keep 11 pt for mouse input.
+        let saw_touch = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Touch { .. }))
+        });
+        if saw_touch {
+            ctx.options_mut(|opts| {
+                opts.input_options.max_click_dist = 20.0;
+                opts.input_options.max_click_duration = 0.8;
+            });
+        }
+
         // Global smooth multitouch pinch & Ctrl+MouseWheel UI scale control (#574-8, #678).
         let (zoom_dirty, zoom_persist) = self.zoom_controller.update(ctx, &mut self.ui_zoom);
         if zoom_dirty {

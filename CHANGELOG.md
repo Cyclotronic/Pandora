@@ -4,6 +4,22 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.29] - 2027-01-01
+
+### Fixed
+- **Independent DUT vs. Reference Uncertainty Intervals & Zero-Point 4W Resistance Floor (`pandora-core`)**:
+  - Fixed `CalibratorFamily::Fluke5450A` in `evaluate_point_uncertainty` using the reference interval instead of the DUT interval (`cal_spec_interval`), ensuring DUT and reference specification intervals are evaluated strictly independently and combined only at the intersection.
+  - Added `SampleBurstStats::compute_zero_point_with_discard` and zero-point floor handling in `live_eval::lookup_published_driver_spec_ppm` and `uncertainty_budget::evaluate_point_uncertainty` so zero/short points with small characterized residuals (e.g. `35 µΩ` `SHORT` readback on a `10 Ω` 4-wire range) normalize against the active DMM full-scale range instead of dividing by the tiny residual resistance (yielding the exact published `±50 µΩ` 1-year / `±30 µΩ` 24-hour HP 3458A 10 Ω 4W zero floor).
+  - Populated `ref_uncert_ppm` and `tur` directly during Fluke 5450A verification campaigns.
+- **Live Sample Bezel Units Across All Reference DMMs (`pandora-core`, `pandora-gui`)**:
+  - Prioritized the active `LiveSampleEvent::function` over stale polled bezel units in `HeaderPanel::resolve_dmm_unit_hint` (both the unified DMM bezel and the standalone 3458A bezel) and emitted updated DMM live state immediately after range configuration in `run_fluke5450a_campaign`, so resistance always displays in `Ω`, voltage in `V`, and current in `A`.
+- **HP 3458A `TARM SGL` Resilience to Out-of-Sync GPIB Responses (`pandora-instruments`)**:
+  - Updated `read_burst_streaming_cancellable` so a stray non-numeric response on a shared GPIB/VXI-11 bus (e.g. an out-of-sync `0,"NO ERROR"` string) performs a short drain read and retries within the 3-attempt loop instead of aborting the entire campaign on attempt 0.
+- **Full-Page Auto-Showing Vertical Scrollbar on Test Points & Uncertainty Editor (`pandora-gui`)**:
+  - Wrapped both **Points Table** and **Test Points Uncertainty Editor** in the unified full-page vertical `ScrollArea` (visible only when content overflows the viewport) with horizontal scrolling dedicated to the wide uncertainty budget table.
+- **Touchscreen Single-Tap Responsiveness (`pandora-gui`)**:
+  - Increased `egui::InputOptions::max_click_dist` from `6.0` pt to `11.0` pt for pointer input and `20.0` pt whenever `Event::Touch` is active (with `max_click_duration = 0.8 s`, `interact_radius = 6.0`, and `animation_time = 0.06 s`) so finger taps on touchscreens register reliably on the first tap without interfering with mouse header drags.
+
 ## [0.8.28] - 2027-01-01
 
 ### Added

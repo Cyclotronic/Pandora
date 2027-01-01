@@ -5548,23 +5548,16 @@ impl SequencerPanel {
             ui.add_space(6.0);
         };
 
-        if show_uncertainty_editor {
-            render_tp_header(ui, &mut show_uncertainty_editor, app);
-            if show_uncertainty_editor {
-                let active_points: Vec<EditableTestPoint> = builtin_preview
-                    .clone()
-                    .unwrap_or_else(|| app.config.custom_points.clone());
-                Self::show_uncertainty_editor_panel(app, ui, pal, is_datron, &active_points);
-                return;
-            }
-        }
-
         egui::ScrollArea::vertical()
             .id_salt("test_point_protocol_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 render_tp_header(ui, &mut show_uncertainty_editor, app);
                 if show_uncertainty_editor {
+                    let active_points: Vec<EditableTestPoint> = builtin_preview
+                        .clone()
+                        .unwrap_or_else(|| app.config.custom_points.clone());
+                    Self::show_uncertainty_editor_panel(app, ui, pal, is_datron, &active_points);
                     return;
                 }
 
@@ -9125,11 +9118,9 @@ impl SequencerPanel {
             });
             ui.add_space(4.0);
 
-            let table_h = ui.available_height().max(220.0);
-            egui::ScrollArea::both()
+            egui::ScrollArea::horizontal()
                 .id_salt("tp_uncertainty_table_scroll")
-                .auto_shrink([false, false])
-                .max_height(table_h)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
                     egui::Grid::new("tp_uncertainty_budget_grid")
                         .striped(true)

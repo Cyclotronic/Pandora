@@ -825,7 +825,7 @@ impl SampleBurstStats {
     /// computation (`|nominal| > 1e-15`, then a finite non-zero `zero_ref_scale`), so it describes
     /// the stored numbers rather than the way they are displayed.
     pub fn units_basis(&self) -> UnitsBasis {
-        if self.nominal.abs() > 1e-15 {
+        if !self.is_zero_nominal && self.nominal.abs() > 1e-15 {
             UnitsBasis::RelativeToNominal
         } else if self
             .zero_ref_scale
@@ -839,7 +839,7 @@ impl SampleBurstStats {
 
     /// Sample standard deviation ($1\sigma$) in physical SI units (`V`, `Ω`, or `A`).
     pub fn stdev_si(&self) -> f64 {
-        let denom = if self.nominal.abs() > 1e-15 {
+        let denom = if !self.is_zero_nominal && self.nominal.abs() > 1e-15 {
             Some(self.nominal.abs())
         } else {
             self.zero_ref_scale
@@ -949,6 +949,68 @@ impl SampleBurstStats {
             discard_first,
             ref_uncert_ppm,
         )
+    }
+
+    /// Computes burst statistics for a zero-amplitude point that may have a small non-zero
+    /// characterized residual (such as a calibrator `SHORT` read back as `35 µΩ`), normalizing all
+    /// deviations and repeatability to `zero_ref_scale` (the active DMM range full scale) rather
+    /// than dividing by the tiny residual resistance.
+    pub fn compute_zero_point_with_discard(
+        characterized_nominal: f64,
+        zero_ref_scale: f64,
+        mut all_readings: Vec<f64>,
+        discard_first: usize,
+        ref_uncert_ppm: Option<f64>,
+    ) -> Self {
+        let eff_discard = if all_readings.len() <= 1 {
+            0
+        } else {
+            discard_first.min(all_readings.len() - 1)
+        };
+        let clean_scale = (zero_ref_scale.is_finite() && zero_ref_scale.abs() > 1e-15)
+            .then_some(zero_ref_scale.abs());
+        let discarded_slice = &all_readings[..eff_discard];
+        let full_discarded_readings = if eff_discard > MAX_STORED_BURST_SAMPLES {
+            discarded_slice.to_vec()
+        } else {
+            Vec::new()
+        };
+        let discarded_readings = stride_decimate_slice(discarded_slice, MAX_STORED_BURST_SAMPLES);
+        let discarded_errors_ppm: Vec<f64> = if let Some(denom) = clean_scale {
+            discarded_readings
+                .iter()
+                .map(|&r| ((r - characterized_nominal) / denom) * 1e6)
+                .collect()
+        } else {
+            vec![0.0; discarded_readings.len()]
+        };
+        let kept = if eff_discard == 0 {
+            all_readings
+        } else {
+            all_readings.split_off(eff_discard)
+        };
+        // Shift kept readings by `-characterized_nominal` so `compute_with_scale(0.0, ...)`
+        // normalizes all deviations & repeatability to `zero_ref_scale`, then restore raw readings
+        // and characterized nominal on the returned summary.
+        let shifted: Vec<f64> = kept.iter().map(|&r| r - characterized_nominal).collect();
+        let mut stats = Self::compute_with_scale(0.0, clean_scale, shifted);
+        stats.nominal = characterized_nominal;
+        stats.is_zero_nominal = true;
+        stats.mean += characterized_nominal;
+        stats.median += characterized_nominal;
+        stats.outlier_free_mean += characterized_nominal;
+        for r in &mut stats.readings {
+            *r += characterized_nominal;
+        }
+        for r in &mut stats.full_raw_readings {
+            *r += characterized_nominal;
+        }
+        stats.total_discarded_count = eff_discard;
+        stats.discarded_readings = discarded_readings;
+        stats.discarded_errors_ppm = discarded_errors_ppm;
+        stats.full_discarded_readings = full_discarded_readings;
+        stats.recompute_full_meas_uncert_ppm(ref_uncert_ppm);
+        stats
     }
 
     pub fn compute_with_discard_and_scale(

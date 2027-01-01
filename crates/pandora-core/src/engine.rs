@@ -13340,6 +13340,11 @@ impl EngineWorker {
                     release_5450_dmm(&mut dmm);
                     CampaignAbort::Error(format!("DMM configure failed at {}: {e}", pt.range_token))
                 })?;
+            // Immediately publish configured DMM function & range so the live bezel displays
+            // ohms/range accurately from the very first sample.
+            if let Some(ref mut d) = dmm {
+                d.emit_live_state(&self.ev_tx);
+            }
 
             let nreads = pt
                 .samples_override
@@ -13422,10 +13427,71 @@ impl EngineWorker {
                 })
                 .unwrap_or_default();
 
-            let zero_scale = if is_short { Some(dmm_range) } else { None };
-            let pre_stats = SampleBurstStats::compute_with_discard_and_scale(
-                r_ref, zero_scale, rds, discard, None,
-            );
+            let ref_drv_id = match config.primary_dmm {
+                crate::PrimaryReferenceDmm::Hp3458A => "hp_3458a",
+                crate::PrimaryReferenceDmm::Datron1271 => "datron_1271",
+                crate::PrimaryReferenceDmm::Datron1281 => "datron_1281",
+                crate::PrimaryReferenceDmm::Datron4950 => "datron_4950",
+                crate::PrimaryReferenceDmm::Fluke8508a => "fluke_8508a",
+                crate::PrimaryReferenceDmm::Keithley2001 => "keithley_2001",
+                crate::PrimaryReferenceDmm::Keithley2002 => "keithley_2002",
+                crate::PrimaryReferenceDmm::Hp34420a => "hp_34420a",
+                crate::PrimaryReferenceDmm::Keithley182 => "keithley_182",
+                crate::PrimaryReferenceDmm::Keithley2182 => "keithley_2182a",
+                crate::PrimaryReferenceDmm::SiglentSdm3065x => "siglent_sdm3065x",
+            };
+            let ref_uncert_ppm =
+                if is_short && config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A {
+                    manual_specs::meter_3458a_zero_uncertainty_ppm_fs(
+                        &live_fn,
+                        dmm_range,
+                        dmm_range,
+                        config.ref_spec_interval,
+                        config.meter_ref_tier,
+                    )
+                } else {
+                    let fp_id = pandora_instruments::ial::FootprintId::new("FP_REF_DMM")
+                        .expect("static footprint id");
+                    let mut ref_prof = crate::live_eval::FootprintSpecProfile::published(
+                        fp_id,
+                        ref_drv_id,
+                        config.ref_spec_interval,
+                    );
+                    ref_prof.meter_3458a_tier = Some(config.meter_ref_tier);
+                    crate::live_eval::lookup_driver_spec_ppm(
+                        ref_drv_id,
+                        &live_fn,
+                        if is_short { 0.0 } else { r_ref },
+                        0.0,
+                        Some(dmm_range),
+                        &ref_prof,
+                        &crate::live_eval::CaptureModeFlags::default(),
+                        None,
+                    )
+                    .map(|(ppm, _)| ppm)
+                };
+
+            let pre_stats = if is_short {
+                SampleBurstStats::compute_zero_point_with_discard(
+                    r_ref,
+                    dmm_range,
+                    rds,
+                    discard,
+                    ref_uncert_ppm,
+                )
+            } else {
+                SampleBurstStats::compute_with_discard_and_scale(
+                    r_ref,
+                    None,
+                    rds,
+                    discard,
+                    ref_uncert_ppm,
+                )
+            };
+            let tur = pre_stats
+                .full_meas_uncert_ppm
+                .or(ref_uncert_ppm)
+                .and_then(|u| manual_specs::compute_tur(spec_ppm, u));
             let pct_pre = (pre_stats.mean_ppm / spec_ppm.abs().max(1e-9)) * 100.0;
             let pre_grade = SpecGrade::from_pct_of_spec(pct_pre);
             let (env_t, env_h, env_p) = (Some(config.ambient_temp_c), None, None);
@@ -13443,8 +13509,8 @@ impl EngineWorker {
                 unit: "OHM".to_string(),
                 freq_hz: 0.0,
                 spec_ppm,
-                ref_uncert_ppm: None,
-                tur: None,
+                ref_uncert_ppm,
+                tur,
                 pre_stats,
                 post_stats: None,
                 applied_adjustment: None,

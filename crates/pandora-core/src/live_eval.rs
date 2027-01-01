@@ -16,8 +16,8 @@ use crate::cal_report::{DigitalCalReport, MeasureFunction};
 use crate::datron_specs::{lookup_datron_cal_uncertainty, lookup_datron_spec, DatronSpecInterval};
 use crate::fluke57xx_specs::{lookup_fluke57xx_spec_with_booster, SpecConfidence};
 use crate::manual_specs::{
-    compute_tur, fluke_5790a_acv_uncert_ppm_checked, meter_3458a_uncertainty_for_tier, CalInterval,
-    Meter3458ARefTier,
+    compute_tur, fluke_5790a_acv_uncert_ppm_checked, meter_3458a_uncertainty_for_tier,
+    meter_3458a_zero_uncertainty_ppm_fs, CalInterval, Meter3458ARefTier,
 };
 use crate::protocol::{
     AcFlatnessPointRecord, CalibratorFamily, LinearityPointRecord, Meter5790AInputChoice,
@@ -684,9 +684,19 @@ fn lookup_published_driver_spec_ppm(
                 .meter_3458a_tier
                 .or(mode_flags.meter_3458a_tier)
                 .unwrap_or_default();
-            let ppm = meter_3458a_uncertainty_for_tier(
-                fc, nominal_si, freq_hz, interval, tier, range_si,
-            )?;
+            let ppm = if nominal_si.abs() <= 1e-15 {
+                let default_rng = match fc {
+                    "OHM" | "OHMF" | "OHM2W" | "RES4W" | "RES2W" | "OHM-DCC" => 10.0,
+                    "DCI" | "ACI" => 1.0e-4,
+                    _ => 0.1,
+                };
+                let dmm_rng = range_si
+                    .filter(|r| r.is_finite() && *r > 0.0)
+                    .unwrap_or(default_rng);
+                meter_3458a_zero_uncertainty_ppm_fs(fc, dmm_rng, dmm_rng, interval, tier)?
+            } else {
+                meter_3458a_uncertainty_for_tier(fc, nominal_si, freq_hz, interval, tier, range_si)?
+            };
             Some((
                 ppm,
                 format!("{} ({})", tier.cert_label(), interval.as_str()),
@@ -728,9 +738,15 @@ fn lookup_published_driver_spec_ppm(
                     Datron1281CalWindow::Year1
                 }
             };
-            let ppm =
-                datron1281_uncertainty_for_value(dfn, nominal_si, ac_freq_opt(1.0), win, range_si)?
-                    .ppm_uncertainty?;
+            let u =
+                datron1281_uncertainty_for_value(dfn, nominal_si, ac_freq_opt(1.0), win, range_si)?;
+            let ppm = u.ppm_uncertainty.or_else(|| {
+                let z_rng = range_si
+                    .filter(|r| r.is_finite() && *r > 0.0)
+                    .unwrap_or(u.range);
+                (z_rng > 1e-15 && u.abs_uncertainty.is_finite())
+                    .then_some((u.abs_uncertainty / z_rng) * 1.0e6)
+            })?;
             Some((ppm, format!("Datron 1281 ({})", interval.as_str())))
         }
         "datron_1271" => {
@@ -756,9 +772,15 @@ fn lookup_published_driver_spec_ppm(
                     Datron1271CalWindow::Year1
                 }
             };
-            let ppm =
-                datron1271_uncertainty_for_value(dfn, nominal_si, ac_freq_opt(1.0), win, range_si)?
-                    .ppm_uncertainty?;
+            let u =
+                datron1271_uncertainty_for_value(dfn, nominal_si, ac_freq_opt(1.0), win, range_si)?;
+            let ppm = u.ppm_uncertainty.or_else(|| {
+                let z_rng = range_si
+                    .filter(|r| r.is_finite() && *r > 0.0)
+                    .unwrap_or(u.range);
+                (z_rng > 1e-15 && u.abs_uncertainty.is_finite())
+                    .then_some((u.abs_uncertainty / z_rng) * 1.0e6)
+            })?;
             Some((ppm, format!("Datron 1271 ({})", interval.as_str())))
         }
         "datron_4950" => {
@@ -784,14 +806,20 @@ fn lookup_published_driver_spec_ppm(
                     Datron4950CalWindow::Year1
                 }
             };
-            let ppm = datron4950_uncertainty_for_value(
+            let u = datron4950_uncertainty_for_value(
                 dfn,
                 nominal_si,
                 ac_freq_opt(10.0),
                 win,
                 range_si,
-            )?
-            .ppm_uncertainty?;
+            )?;
+            let ppm = u.ppm_uncertainty.or_else(|| {
+                let z_rng = range_si
+                    .filter(|r| r.is_finite() && *r > 0.0)
+                    .unwrap_or(u.range);
+                (z_rng > 1e-15 && u.abs_uncertainty.is_finite())
+                    .then_some((u.abs_uncertainty / z_rng) * 1.0e6)
+            })?;
             Some((ppm, format!("Datron 4950 ({})", interval.as_str())))
         }
         "fluke_8508a" => {
@@ -817,9 +845,15 @@ fn lookup_published_driver_spec_ppm(
                     Fluke8508aCalWindow::Year1
                 }
             };
-            let ppm =
-                fluke8508a_uncertainty_for_value(ffn, nominal_si, ac_freq_opt(1.0), win, range_si)?
-                    .ppm_uncertainty?;
+            let u =
+                fluke8508a_uncertainty_for_value(ffn, nominal_si, ac_freq_opt(1.0), win, range_si)?;
+            let ppm = u.ppm_uncertainty.or_else(|| {
+                let z_rng = range_si
+                    .filter(|r| r.is_finite() && *r > 0.0)
+                    .unwrap_or(u.range);
+                (z_rng > 1e-15 && u.abs_uncertainty.is_finite())
+                    .then_some((u.abs_uncertainty / z_rng) * 1.0e6)
+            })?;
             Some((ppm, format!("Fluke 8508A ({})", interval.as_str())))
         }
         "keithley_2002" => {
@@ -1973,5 +2007,54 @@ mod tests {
                 nom
             );
         }
+    }
+
+    #[test]
+    fn fluke_5450a_short_zero_point_hp3458a_ref_uncertainty_is_50uohm_not_inflated() {
+        let fp_src = FootprintId::new("FP_5450A").unwrap();
+        let fp_ref = FootprintId::new("FP_3458A").unwrap();
+        let ctx = CaptureHardwareContext {
+            source_footprint_id: Some(fp_src.clone()),
+            source_driver_id: Some("fluke_5450a".to_string()),
+            source_range_si: Some(10.0),
+            reference_footprint_id: Some(fp_ref.clone()),
+            reference_driver_id: Some("hp_3458a".to_string()),
+            reference_range_si: Some(10.0),
+            ..CaptureHardwareContext::default()
+        };
+        let mut rec = make_range_point("OHM", "SHORT", 0.0, 0.0, 0.0, ctx);
+        rec.nominal_setpoint = Some(0.0);
+        rec.nominal = 0.000035; // 35 uOhm characterized 5450A SHORT residual
+        rec.unit = "OHM".to_string();
+        rec.spec_ppm = 10.0; // 100 uOhm / 10 Ohm = 10 ppm FS
+        rec.pre_stats = crate::SampleBurstStats::compute_zero_point_with_discard(
+            0.000035,
+            10.0,
+            vec![0.000034, 0.000035, 0.000036, 0.000035],
+            0,
+            Some(5.0),
+        );
+
+        let mut profile = EvaluationProfile::new("5450A SHORT Zero");
+        profile.set_footprint_profile(FootprintSpecProfile::published(
+            fp_src,
+            "fluke_5450a",
+            CalInterval::Year1,
+        ));
+        profile.set_footprint_profile(FootprintSpecProfile::published(
+            fp_ref,
+            "hp_3458a",
+            CalInterval::Year1,
+        ));
+
+        let out = recalculate_range_point(&mut rec, &profile);
+        assert!(out.updated);
+        // 3458A 10 Ohm 4W 1y range floor = 5.0 ppm of 10 Ohm = 50 uOhm
+        assert!((rec.ref_uncert_ppm.unwrap() - 5.0).abs() < 1e-9);
+        let dmm_unc_txt = rec.format_dmm_unc_with_unit(&rec.pre_stats, false);
+        assert!(
+            dmm_unc_txt.contains("50.") && dmm_unc_txt.contains("µΩ"),
+            "expected ~±50 µΩ, got {dmm_unc_txt}"
+        );
     }
 }
