@@ -75,9 +75,9 @@ pub const RESULTS_COL_HEADERS: &[&str] = &[
     "% Total",
     "Total Uncertainty",
     "TUR",
-    "Temperature (°C)",
-    "Humidity (%)",
-    "Pressure (hPa)",
+    "Temperature [°C]",
+    "Humidity [%]",
+    "Pressure [hPa]",
     "Verdict",
     "Flags / Notes",
     "Annotation",
@@ -1672,9 +1672,9 @@ mod tests {
         assert_eq!(RESULTS_COL_HEADERS[10], "% Total");
         assert_eq!(RESULTS_COL_HEADERS[11], "Total Uncertainty");
         assert_eq!(RESULTS_COL_HEADERS[12], "TUR");
-        assert_eq!(RESULTS_COL_HEADERS[13], "Temperature (°C)");
-        assert_eq!(RESULTS_COL_HEADERS[14], "Humidity (%)");
-        assert_eq!(RESULTS_COL_HEADERS[15], "Pressure (hPa)");
+        assert_eq!(RESULTS_COL_HEADERS[13], "Temperature [°C]");
+        assert_eq!(RESULTS_COL_HEADERS[14], "Humidity [%]");
+        assert_eq!(RESULTS_COL_HEADERS[15], "Pressure [hPa]");
         assert_eq!(RESULTS_COL_HEADERS[16], "Verdict");
         assert_eq!(RESULTS_COL_HEADERS[17], "Flags / Notes");
         assert_eq!(RESULTS_COL_HEADERS[18], "Annotation");

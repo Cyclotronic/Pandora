@@ -1744,7 +1744,7 @@ impl ServiceFunctionsPanel {
                     ui.selectable_value(
                         &mut self.plot_pct_of_spec,
                         false,
-                        RichText::new("Shift (ppm)").size(12.0),
+                        RichText::new("Shift [ppm]").size(12.0),
                     );
                     ui.selectable_value(
                         &mut self.plot_pct_of_spec,
@@ -1859,7 +1859,7 @@ impl ServiceFunctionsPanel {
             let y_axis_lbl = if self.plot_pct_of_spec {
                 "Shift (% of Spec)"
             } else {
-                "Shift (ppm)"
+                "Shift [ppm]"
             };
 
             if by_group.is_empty() {
@@ -2591,7 +2591,18 @@ impl Default for LinearitySweepPanel {
 fn range_presets_for(
     func: &str,
     is_datron: bool,
+    is_fluke_5440: bool,
 ) -> &'static [(&'static str, &'static str, f64, &'static str)] {
+    if is_fluke_5440 {
+        return &[
+            ("220 mV [Divider, DIVY]", "DIV220MV", 0.2, "V"),
+            ("2.2 V [Divider, DIVY]", "DIV2.2V", 2.0, "V"),
+            ("11 V [±10 V FS]", "DC11V", 10.0, "V"),
+            ("22 V [±20 V FS]", "DC22V", 20.0, "V"),
+            ("275 V [±250 V FS]", "DC275V", 250.0, "V"),
+            ("1100 V [±1000 V FS]", "DC1100V", 1000.0, "V"),
+        ];
+    }
     match (is_datron, func) {
         (false, "DCV") => &[
             ("220 mV (DC220MV)", "DC220MV", 0.2, "V"),
@@ -2844,6 +2855,10 @@ impl LinearitySweepPanel {
         campaign_paused: bool,
     ) {
         let is_datron = config.calibrator_family.is_datron();
+        let is_fluke_5440 = config.calibrator_family.is_fluke_5440();
+        if is_fluke_5440 && !self.sweep.function.eq_ignore_ascii_case("DCV") {
+            self.apply_function_defaults("DCV", false, config.primary_dmm);
+        }
         if is_datron && self.sweep.range_token == "DC11V" {
             self.sweep.range_token = "R6".to_string();
         }
@@ -2898,7 +2913,15 @@ impl LinearitySweepPanel {
                     .show_ui(ui, |ui| {
                         for f in ["DCV", "ACV", "OHM", "DCI", "ACI"] {
                             let active = self.sweep.function.eq_ignore_ascii_case(f);
-                            if ui.selectable_label(active, f).clicked() && !active {
+                            let supported = !is_fluke_5440 || f == "DCV";
+                            if ui
+                                .add_enabled(supported, egui::Button::new(f).selected(active))
+                                .on_disabled_hover_text(
+                                    "Fluke 5440A/B is a DC Voltage calibrator (DCV only)",
+                                )
+                                .clicked()
+                                && !active
+                            {
                                 self.apply_function_defaults(f, is_datron, config.primary_dmm);
                                 self.sweep.source_digits = 6.5;
                             }
@@ -3005,20 +3028,20 @@ impl LinearitySweepPanel {
 
                 ui.separator();
                 ui.label(RichText::new("Cal Range:").strong());
-                let presets = range_presets_for(&self.sweep.function, is_datron);
+                let presets = range_presets_for(&self.sweep.function, is_datron, is_fluke_5440);
                 let cur_range_lbl = presets
                     .iter()
                     .find(|(_, tok, _, _)| *tok == self.sweep.range_token)
                     .map(|(lbl, _, _, _)| (*lbl).to_string())
                     .unwrap_or_else(|| {
                         format!(
-                            "{} ({} {})",
+                            "{} [{} {}]",
                             self.sweep.range_token, self.sweep.full_scale_value, self.sweep.unit
                         )
                     });
                 crate::theme::combo_box("linearity_range_dropdown")
                     .selected_text(cur_range_lbl)
-                    .width(168.0)
+                    .width(180.0)
                     .show_ui(ui, |ui| {
                         for &(lbl, tok, fs_v, u_str) in presets {
                             let selected = self.sweep.range_token == tok;
@@ -3026,14 +3049,49 @@ impl LinearitySweepPanel {
                                 self.sweep.range_token = tok.to_string();
                                 self.sweep.full_scale_value = fs_v;
                                 self.sweep.unit = u_str.to_string();
+                                if is_fluke_5440 {
+                                    self.sweep.fluke_5440_divider_mode = tok.starts_with("DIV");
+                                }
                                 self.reset_bounds_nonce = self.reset_bounds_nonce.wrapping_add(1);
                             }
                         }
                     });
-                ui.checkbox(
-                    &mut self.sweep.range_lock,
-                    if is_datron { "Fixed Range" } else { "Range Lock" },
-                );
+                if is_fluke_5440 {
+                    let peak_v = self.sweep.full_scale_value.abs()
+                        * self
+                            .sweep
+                            .start_pct_fs
+                            .abs()
+                            .max(self.sweep.stop_pct_fs.abs())
+                        / 100.0;
+                    let div_allowed =
+                        peak_v <= pandora_instruments::FLUKE_5440B_DIVIDER_MAX_VOLTS + 1e-9;
+                    if !div_allowed {
+                        self.sweep.fluke_5440_divider_mode = false;
+                    }
+                    ui.add_enabled(
+                        div_allowed,
+                        egui::Checkbox::new(
+                            &mut self.sweep.fluke_5440_divider_mode,
+                            "5440B Divider [DIVY, ≤ 2.2 V]",
+                        ),
+                    )
+                    .on_hover_text(
+                        "Enables the Fluke 5440A/B internal precision voltage divider (DIVY) on the \
+                         front-panel DIVIDED OUTPUT posts (0–220 mV and 0.22–2.2 V ranges; prompts \
+                         a wiring gate before sweep start).",
+                    )
+                    .on_disabled_hover_text(
+                        "Fluke 5440A/B DIVIDED OUTPUT (DIVY) is hardware-limited to ±2.2 V. \
+                         Select the 220 mV or 2.2 V range (peak ≤ 2.2 V) to use Divider mode; \
+                         the 11 V range uses the normal OUTPUT terminals.",
+                    );
+                } else {
+                    ui.checkbox(
+                        &mut self.sweep.range_lock,
+                        if is_datron { "Fixed Range" } else { "Range Lock" },
+                    );
+                }
 
                 ui.separator();
                 ui.label(RichText::new("Meter Range:").strong());
@@ -3179,9 +3237,24 @@ impl LinearitySweepPanel {
                                 LinearityPreAcal::Dcv,
                                 LinearityPreAcal::All,
                             ] {
-                                ui.selectable_value(&mut self.sweep.pre_acal, mode, mode.label());
+                                let item_lbl = match mode.estimated_duration_label() {
+                                    Some(est) => format!("{} ({est})", mode.label()),
+                                    None => mode.label().to_string(),
+                                };
+                                ui.selectable_value(&mut self.sweep.pre_acal, mode, item_lbl);
                             }
                         });
+                    if let Some(est) = self.sweep.pre_acal.estimated_duration_label() {
+                        ui.label(
+                            RichText::new(format!("Est. {est}"))
+                                .size(11.0)
+                                .color(pal.text_muted),
+                        )
+                        .on_hover_text(
+                            "Approximate wall-clock time for the HP 3458A internal ACAL sequence \
+                             before the first linearity step begins.",
+                        );
+                    }
                 } else if self.sweep.ref_meter != LinearityRefMeter::Fluke5790A
                     && matches!(
                         config.primary_dmm,
@@ -3203,9 +3276,20 @@ impl LinearitySweepPanel {
                         .width(116.0)
                         .show_ui(ui, |ui| {
                             for mode in [LinearityPreAcal::Off, LinearityPreAcal::Selfcal] {
-                                ui.selectable_value(&mut self.sweep.pre_acal, mode, mode.label());
+                                let item_lbl = match mode.estimated_duration_label() {
+                                    Some(est) => format!("{} ({est})", mode.label()),
+                                    None => mode.label().to_string(),
+                                };
+                                ui.selectable_value(&mut self.sweep.pre_acal, mode, item_lbl);
                             }
                         });
+                    if let Some(est) = self.sweep.pre_acal.estimated_duration_label() {
+                        ui.label(
+                            RichText::new(format!("Est. {est}"))
+                                .size(11.0)
+                                .color(pal.text_muted),
+                        );
+                    }
                 }
             });
 
@@ -4016,14 +4100,14 @@ impl LinearitySweepPanel {
                     .selectable_value(
                         &mut self.plot_raw_error_instead_of_inl,
                         false,
-                        "Best-Fit INL (ppm FS)",
+                        "Best-Fit INL [ppm FS]",
                     )
                     .changed()
                     || ui
                         .selectable_value(
                             &mut self.plot_raw_error_instead_of_inl,
                             true,
-                            "Raw Error (ppm FS)",
+                            "Raw Error [ppm FS]",
                         )
                         .changed()
                 {
@@ -4243,9 +4327,9 @@ impl LinearitySweepPanel {
                     .y_axis_min_width(52.0)
                     .x_axis_label(x_lbl)
                     .y_axis_label(if self.plot_raw_error_instead_of_inl {
-                        "Error (ppm FS)"
+                        "Error [ppm FS]"
                     } else {
-                        "INL (ppm FS)"
+                        "INL [ppm FS]"
                     })
                     .show(ui, |plot_ui| {
                     crate::theme::apply_plot_zoom_and_preset_bounds(
@@ -4913,9 +4997,9 @@ impl LinearitySweepPanel {
                     &env_str,
                     vec![
                         ("Samples", Some(r.kept_samples as f64)),
-                        ("Temp (°C)", r.env_temp_c),
-                        ("RH (%)", r.env_rh_pct),
-                        ("Pressure (hPa)", r.env_pressure_hpa),
+                        ("Temp [°C]", r.env_temp_c),
+                        ("RH [%]", r.env_rh_pct),
+                        ("Pressure [hPa]", r.env_pressure_hpa),
                     ],
                 );
                 (cell, env_str)
@@ -4931,10 +5015,10 @@ pub const LINEARITY_HEADERS: [&str; 10] = [
     "% FS",
     "Nominal",
     "Measured Mean",
-    "Raw (ppm FS)",
-    "INL (ppm FS)",
-    "1σ (ppm FS)",
-    "DMM °C",
+    "Raw [ppm FS]",
+    "INL [ppm FS]",
+    "1σ [ppm FS]",
+    "DMM_int [°C]",
     "Kept / Lab THP",
 ];
 
@@ -5747,5 +5831,17 @@ mod linearity_grid_regression_tests {
 
         let (_, c4) = ServiceFunctionsPanel::build_calcheck_history_cell(&row, 4);
         assert_eq!(c4, "180");
+    }
+
+    #[test]
+    fn linearity_headers_use_square_brackets_and_dmm_int_title() {
+        assert_eq!(LINEARITY_HEADERS[5], "Raw [ppm FS]");
+        assert_eq!(LINEARITY_HEADERS[6], "INL [ppm FS]");
+        assert_eq!(LINEARITY_HEADERS[7], "1σ [ppm FS]");
+        assert_eq!(LINEARITY_HEADERS[8], "DMM_int [°C]");
+
+        let presets = range_presets_for("DCV", false, true);
+        assert!(presets.iter().any(|(_, tok, _, _)| *tok == "DIV220MV"));
+        assert!(presets.iter().any(|(_, tok, _, _)| *tok == "DIV2.2V"));
     }
 }

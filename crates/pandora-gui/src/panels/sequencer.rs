@@ -1431,6 +1431,19 @@ impl SequencerPanel {
                     "DC Voltage (DCV)  —  Fluke 5440A/B (±1100 V OUTPUT, ±2.2 V DIVIDER; DCV-only)",
                 ),
             );
+            ui.add_enabled(
+                m3458a_on && app.fn_dcv,
+                egui::Checkbox::new(
+                    &mut app.config.fluke_5440_divider_mode,
+                    "Use 5440A/B Divided Output (DIVY) for points ≤ 2.2 V (prompts wiring gate)",
+                ),
+            )
+            .on_hover_text(
+                "Routes DCV points at or below ±2.2 V through the Fluke 5440A/B front-panel DIVIDED OUTPUT \
+                 posts (0–220 mV at 0.01 µV res, 0.22–2.2 V at 0.1 µV res) using DIVY. The calibrator parks \
+                 in STANDBY and prompts an operator wiring gate whenever switching between DIVIDED OUTPUT \
+                 and normal OUTPUT (> 2.2 V).",
+            );
             ui.label(
                 RichText::new(
                     "Fluke 5440A/B is a DC voltage-only calibrator; AC, current, and resistance functions are deactivated.",

@@ -2352,7 +2352,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-analysis"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "pandora-cal-specs",
@@ -2366,7 +2366,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-cal-specs"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "pandora-instruments",
  "serde",
@@ -2374,7 +2374,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-core"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -2393,14 +2393,14 @@ dependencies = [
 
 [[package]]
 name = "pandora-datavisualization"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "pandora-environmentals"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "pandora-transport",
@@ -2411,7 +2411,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-gui"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "eframe",
@@ -2436,7 +2436,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-instruments"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "pandora-environmentals",
@@ -2454,7 +2454,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-instruments-bridges"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "pandora-transport",
@@ -2466,7 +2466,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-instruments-calibrators"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "pandora-instruments-common",
@@ -2479,7 +2479,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-instruments-common"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "pandora-environmentals",
@@ -2491,7 +2491,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-instruments-dmms"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "pandora-instruments-common",
@@ -2504,7 +2504,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-instruments-smu"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "pandora-transport",
@@ -2516,7 +2516,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-records"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "hex",
@@ -2530,7 +2530,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-reporting"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "lopdf",
@@ -2549,7 +2549,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-transport"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -2563,7 +2563,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-tui"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "crossterm",
@@ -2575,7 +2575,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-ui-common"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "eframe",
@@ -2593,7 +2593,7 @@ dependencies = [
 
 [[package]]
 name = "pandora-web"
-version = "0.8.38"
+version = "0.8.39"
 dependencies = [
  "chrono",
  "pandora-analysis",

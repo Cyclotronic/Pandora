@@ -3962,6 +3962,11 @@ pub struct RunConfiguration {
     pub auto_confirm_gates_in_sim: bool,
     #[serde(default)]
     pub calibrator_family: CalibratorFamily,
+    /// When using a Fluke 5440A/B calibrator, route DCV points `<= ±2.2 V` through the
+    /// precision internal voltage divider (`DIVY` on the front-panel `DIVIDED OUTPUT` posts),
+    /// pausing at an operator wiring gate whenever switching between `DIVIDED OUTPUT` and `OUTPUT`.
+    #[serde(default)]
+    pub fluke_5440_divider_mode: bool,
     #[serde(default)]
     pub current_post: CurrentPostChoice,
     #[serde(default)]
@@ -4398,6 +4403,7 @@ impl Default for RunConfiguration {
             sim_fast_settle: true,
             auto_confirm_gates_in_sim: false,
             calibrator_family: CalibratorFamily::Fluke5720A,
+            fluke_5440_divider_mode: false,
             current_post: CurrentPostChoice::Aux,
             ext_guard_enabled: false,
             custom_ref_uncert_ppm: None,
@@ -6197,6 +6203,16 @@ impl LinearityPreAcal {
             Self::Selfcal => "Selfcal (*CAL?)",
         }
     }
+
+    /// Estimated wall-clock duration on physical bench hardware for operator guidance.
+    pub const fn estimated_duration_label(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::Dcv => Some("~2.5 min"),
+            Self::All => Some("~12–14 min"),
+            Self::Selfcal => Some("~2–3 min"),
+        }
+    }
 }
 
 /// Secondary / multi-meter channel configuration for `DUT Linearity / AC Flatness Sweep` (up to 7 aux meters).
@@ -6387,6 +6403,10 @@ pub struct LinearitySweepConfig {
     /// When enabled, append new sweep points to existing records instead of clearing on rerun.
     #[serde(default)]
     pub keep_data_on_reruns: bool,
+    /// When using a Fluke 5440A/B calibrator on ranges `<= ±2.2 V`, enable the internal voltage
+    /// divider (`DIVY` on `DIVIDED OUTPUT` posts) and pause for an operator wiring gate first.
+    #[serde(default)]
+    pub fluke_5440_divider_mode: bool,
 }
 
 impl Default for LinearitySweepConfig {
@@ -6420,6 +6440,7 @@ impl Default for LinearitySweepConfig {
             aux_meters: Vec::new(),
             samples_to_settle: crate::settling::SamplesToSettleConfig::default(),
             keep_data_on_reruns: true,
+            fluke_5440_divider_mode: false,
         }
     }
 }

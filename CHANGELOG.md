@@ -4,6 +4,27 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.39] - 2027-01-01
+
+### Added
+- **Fluke 5440A/B Precision Voltage Divider (`DIVY`/`DIVN`) with Operator Wiring Gate**:
+  - Added opt-in Divided Output support (`fluke_5440_divider_mode`) for Fluke 5440A/B DCV verification and DUT Linearity sweeps on ranges up to `±2.2 V` (`0–220 mV` at `0.01 µV` resolution and `0.22–2.2 V` at `0.1 µV` resolution).
+  - Automatically parks the calibrator in `STBY` and pauses at an operator wiring gate whenever switching between the front-panel `DIVIDED OUTPUT` binding posts (`DIVY`, `≤ 2.2 V`) and the normal `OUTPUT` binding posts (`DIVN`, `> 2.2 V`), and applies the published Fluke 5440B divider specification table when divider mode is active.
+  - Added Fluke 5440A/B range presets (`220 mV [Divider, DIVY]`, `2.2 V [Divider, DIVY]`, `11 V`, `22 V`, `275 V`, `1100 V`) and a `5440B Divider [DIVY, ≤ 2.2 V]` toggle in the Linearity panel, enforcing the `±2.2 V` hardware divider ceiling with a clear operator message on higher ranges.
+- **Pre-ACAL Estimated Completion Time Indicators**:
+  - Displayed estimated hardware durations (`~2.5 min` for `ACAL DCV`, `~12–14 min` for `ACAL ALL`, `~2–3 min` for `Selfcal (*CAL?)`) in the Linearity Pre-ACAL selector, inline beside the dropdown, and inside live engine status banners while ACAL executes.
+
+### Changed
+- **Fluke 5440A/B Linearity Mode Gating**:
+  - Disabled non-DCV function choices (`ACV`, `OHM`, `DCI`, `ACI`) in the Linearity panel whenever a Fluke 5440A/B calibrator is assigned, automatically keeping the sweep on `DCV`.
+- **Linearity & Calibration Results Unit Brackets & Column Title**:
+  - Renamed the Linearity DMM internal temperature column header from `DMM °C` to `DMM_int [°C]`.
+  - Standardized unit delimiters to square brackets (`[...]`) across Linearity and Calibration Results headers and plot labels (`Raw [ppm FS]`, `INL [ppm FS]`, `1σ [ppm FS]`, `Shift [ppm]`, `Temperature [°C]`, `Humidity [%]`, `Pressure [hPa]`).
+
+### Fixed
+- **Missing Environmental Sensor Temperature Placeholder (`23 °C`)**:
+  - Fixed Fluke 5440A/B and Fluke 5450A verification runs (and Fluke 5440A/B Linearity sweeps) recording a hardcoded `23.0 °C` fallback from `config.ambient_temp_c` when no environmental sensor is configured; all paths now poll the unified throttled lab/THP sensor reader and record `None` (blank) when no temperature sensor is active.
+
 ## [0.8.38] - 2027-01-01
 
 ### Fixed

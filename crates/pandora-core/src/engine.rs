@@ -12266,11 +12266,59 @@ impl EngineWorker {
 
         let total = dcv_pts.len();
         let mut completed = 0usize;
+        let mut active_divider: Option<bool> = None;
+        let auto_confirm_gate = is_both_sim || config.auto_confirm_gates_in_sim;
         for (idx, pt) in dcv_pts.iter().enumerate() {
             if self.is_aborted_flag_or_epoch() {
                 let _ = f5440.standby();
                 dmm.release_to_free_run();
                 return Err(CampaignAbort::EmergencyStop);
+            }
+            let want_divider = config.fluke_5440_divider_mode
+                && pt.value.abs() <= pandora_instruments::FLUKE_5440B_DIVIDER_MAX_VOLTS + 1e-9;
+            if config.fluke_5440_divider_mode && active_divider != Some(want_divider) {
+                let stby_ok = f5440.standby().is_ok();
+                if let Ok(live) = f5440.probe_identity() {
+                    let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                        Self::synthesize_fluke5440b_live_state(&live),
+                    ));
+                }
+                let (title, instructions) = if want_divider {
+                    (
+                        "Fluke 5440A/B: Connect DIVIDED OUTPUT (≤ 2.2 V)".to_string(),
+                        "1. Confirm the Fluke 5440A/B is in STANDBY.\n\
+                         2. Connect the Reference DMM HI / LO leads to the Fluke 5440A/B front-panel DIVIDED OUTPUT binding posts (0 mV–220 mV and 0.22 V–2.2 V precision divider).\n\
+                         3. Click Proceed to engage DIVY and continue low-voltage verification."
+                            .to_string(),
+                    )
+                } else {
+                    (
+                        "Fluke 5440A/B: Connect Normal OUTPUT (> 2.2 V)".to_string(),
+                        "1. Confirm the Fluke 5440A/B is in STANDBY.\n\
+                         2. Move the Reference DMM HI / LO leads from DIVIDED OUTPUT back to the Fluke 5440A/B normal OUTPUT binding posts (0–1100 V).\n\
+                         3. Click Proceed to engage DIVN and continue verification."
+                            .to_string(),
+                    )
+                };
+                let decision = self.await_meter_only_gate(
+                    OperatorGate::WiringChange {
+                        group: WiringGroup::DmmVoltageLeads,
+                        title,
+                        instructions,
+                    },
+                    auto_confirm_gate,
+                    self.gate_context(GateCalibrator::Fluke57xx, stby_ok),
+                )?;
+                match decision {
+                    GateDecision::AbortToStandby => {
+                        let _ = f5440.standby();
+                        dmm.release_to_free_run();
+                        return Err(CampaignAbort::GateAborted);
+                    }
+                    GateDecision::SkipStep => continue,
+                    _ => {}
+                }
+                active_divider = Some(want_divider);
             }
             let nplc = pt.nplc_override.unwrap_or(config.nplc);
             let dmm_range = pt.dmm_range_override.unwrap_or_else(|| {
@@ -12295,20 +12343,23 @@ impl EngineWorker {
                 CampaignAbort::Error(format!("DMM configure failed at {} V: {e}", pt.value))
             })?;
 
-            f5440.set_dcv_output(pt.value, false, true).map_err(|e| {
-                let _ = f5440.standby();
-                dmm.release_to_free_run();
-                CampaignAbort::Error(format!("Fluke 5440A/B SOUT {} V failed: {e}", pt.value))
-            })?;
+            f5440
+                .set_dcv_output(pt.value, want_divider, true)
+                .map_err(|e| {
+                    let _ = f5440.standby();
+                    dmm.release_to_free_run();
+                    CampaignAbort::Error(format!("Fluke 5440A/B SOUT {} V failed: {e}", pt.value))
+                })?;
             if let Ok(live) = f5440.probe_identity() {
                 let _ = self.ev_tx.send(EngineEvent::CalibratorState(
                     Self::synthesize_fluke5440b_live_state(&live),
                 ));
             }
 
+            let div_tag = if want_divider { " [DIVY]" } else { "" };
             self.emit_phase(
                 Some(CalibrationPhase::PerformanceVerification),
-                &format!("5440A/B {}/{total}: {} V DC", idx + 1, pt.value),
+                &format!("5440A/B {}/{total}: {} V DC{div_tag}", idx + 1, pt.value),
                 (idx as f32) / (total.max(1) as f32),
                 true,
             );
@@ -12323,6 +12374,18 @@ impl EngineWorker {
             let zero_null_offset =
                 self.apply_zero_null_action(&mut dmm, pt.zero_null_action, "DCV");
 
+            let env_cur = poll_env_sample_throttled(
+                &config.lab_config.sensors,
+                &config.env_sensor,
+                &self.hub.monitor,
+                is_both_sim,
+                &mut self.latest_env,
+                &mut self.latest_env_read_at,
+                &mut self.last_real_env_poll,
+                &self.ev_tx,
+            );
+            let (env_t, env_h, env_p) = unpack_env_tuple(env_cur);
+
             let nreads = pt
                 .samples_override
                 .unwrap_or(config.readings_per_point)
@@ -12330,15 +12393,19 @@ impl EngineWorker {
             let discard = pt.reject_override.unwrap_or(config.discard_first_readings);
             let is_zero = pt.value.abs() < 1e-12;
             let spec_ppm = if is_zero {
-                let floor_v =
-                    pandora_instruments::fluke5440b_uncertainty_abs_volts(0.0, win, false, true)
-                        .unwrap_or(5e-6);
+                let floor_v = pandora_instruments::fluke5440b_uncertainty_abs_volts(
+                    0.0,
+                    win,
+                    want_divider,
+                    true,
+                )
+                .unwrap_or(5e-6);
                 (floor_v / dmm_range.max(1e-9)) * 1e6
             } else {
-                pandora_instruments::fluke5440b_uncertainty_ppm(pt.value, win, false, true)
+                pandora_instruments::fluke5440b_uncertainty_ppm(pt.value, win, want_divider, true)
                     .unwrap_or(10.0)
             };
-            let live_pt_label = format!("{} V DC", pt.value);
+            let live_pt_label = format!("{} V DC{div_tag}", pt.value);
             let active_sample_stage = if config.capture_stage == CaptureStageMode::AsReturned {
                 SampleStage::Post
             } else {
@@ -12374,9 +12441,9 @@ impl EngineWorker {
                             spec_ppm,
                             tur: None,
                             meter_temp_c: st.and_then(|s| s.internal_temp_c),
-                            env_temp_c: Some(config.ambient_temp_c),
-                            env_rh_pct: None,
-                            env_pressure_hpa: None,
+                            env_temp_c: env_t,
+                            env_rh_pct: env_h,
+                            env_pressure_hpa: env_p,
                             measured_freq_hz: None,
                         }));
                         std::ops::ControlFlow::Continue(())
@@ -12396,6 +12463,14 @@ impl EngineWorker {
             );
             let pct_pre = (pre_stats.mean_ppm / spec_ppm.abs().max(1e-9)) * 100.0;
             let pre_grade = SpecGrade::from_pct_of_spec(pct_pre);
+            let spec_label = if want_divider {
+                format!(
+                    "Fluke 5440A/B DCV Divider ({})",
+                    config.cal_spec_interval.as_str()
+                )
+            } else {
+                format!("Fluke 5440A/B DCV ({})", config.cal_spec_interval.as_str())
+            };
 
             completed += 1;
             self.emit_point(RangePointResult {
@@ -12419,12 +12494,12 @@ impl EngineWorker {
                 post_grade: None,
                 pct_of_spec_pre: pct_pre,
                 pct_of_spec_post: None,
-                notes: format!("Fluke 5440A/B DCV ({})", config.cal_spec_interval.as_str()),
-                spec_source: format!("Fluke 5440A/B DCV ({})", config.cal_spec_interval.as_str()),
+                notes: spec_label.clone(),
+                spec_source: spec_label,
                 skipped_reason: None,
-                env_temp_c: Some(config.ambient_temp_c),
-                env_rh_pct: None,
-                env_pressure_hpa: None,
+                env_temp_c: env_t,
+                env_rh_pct: env_h,
+                env_pressure_hpa: env_p,
                 env_temp_std_c: None,
                 env_rh_std_pct: None,
                 env_pressure_std_hpa: None,
@@ -13276,6 +13351,17 @@ impl EngineWorker {
                     .and_then(|u| manual_specs::compute_tur(spec_ppm, u));
                 let pct_pre = (pre_stats.mean_ppm / spec_ppm.abs().max(1e-9)) * 100.0;
                 let pre_grade = SpecGrade::from_pct_of_spec(pct_pre);
+                let env_cur = poll_env_sample_throttled(
+                    &config.lab_config.sensors,
+                    &config.env_sensor,
+                    &self.hub.monitor,
+                    is_both_sim,
+                    &mut self.latest_env,
+                    &mut self.latest_env_read_at,
+                    &mut self.last_real_env_poll,
+                    &self.ev_tx,
+                );
+                let (dcc_env_t, dcc_env_h, dcc_env_p) = unpack_env_tuple(env_cur);
                 completed += 1;
                 self.emit_point(RangePointResult {
                     index: completed,
@@ -13312,9 +13398,9 @@ impl EngineWorker {
                         config.cal_spec_interval.as_str()
                     ),
                     skipped_reason: None,
-                    env_temp_c: Some(config.ambient_temp_c),
-                    env_rh_pct: None,
-                    env_pressure_hpa: None,
+                    env_temp_c: dcc_env_t,
+                    env_rh_pct: dcc_env_h,
+                    env_pressure_hpa: dcc_env_p,
                     env_temp_std_c: None,
                     env_rh_std_pct: None,
                     env_pressure_std_hpa: None,
@@ -13415,6 +13501,18 @@ impl EngineWorker {
                 pt.range_token,
                 if two_wire { "2W" } else { "4W" }
             );
+            let env_cur = poll_env_sample_throttled(
+                &config.lab_config.sensors,
+                &config.env_sensor,
+                &self.hub.monitor,
+                is_both_sim,
+                &mut self.latest_env,
+                &mut self.latest_env_read_at,
+                &mut self.last_real_env_poll,
+                &self.ev_tx,
+            );
+            let (env_t, env_h, env_p) = unpack_env_tuple(env_cur);
+
             let burst_started = Instant::now();
             let ev_tx = self.ev_tx.clone();
             let stop_flag = self.emergency_stop.clone();
@@ -13446,9 +13544,9 @@ impl EngineWorker {
                             spec_ppm,
                             tur: None,
                             meter_temp_c: st.and_then(|s| s.internal_temp_c),
-                            env_temp_c: Some(config.ambient_temp_c),
-                            env_rh_pct: None,
-                            env_pressure_hpa: None,
+                            env_temp_c: env_t,
+                            env_rh_pct: env_h,
+                            env_pressure_hpa: env_p,
                             measured_freq_hz: None,
                         }));
                         std::ops::ControlFlow::Continue(())
@@ -13534,7 +13632,6 @@ impl EngineWorker {
                 .and_then(|u| manual_specs::compute_tur(spec_ppm, u));
             let pct_pre = (pre_stats.mean_ppm / spec_ppm.abs().max(1e-9)) * 100.0;
             let pre_grade = SpecGrade::from_pct_of_spec(pct_pre);
-            let (env_t, env_h, env_p) = (Some(config.ambient_temp_c), None, None);
 
             completed += 1;
             let mut pt_res = RangePointResult {
@@ -15098,7 +15195,12 @@ impl EngineWorker {
                 crate::protocol::LinearityPreAcal::Off => {}
                 crate::protocol::LinearityPreAcal::Dcv => {
                     if let Some(m3458) = meter.as_3458a_mut() {
-                        self.emit_phase(None, "Primary 3458A: Running ACAL DCV...", 0.02, true);
+                        self.emit_phase(
+                            None,
+                            "Primary 3458A: Running ACAL DCV (est. ~2.5 min)...",
+                            0.02,
+                            true,
+                        );
                         let stop_ref = &self.emergency_stop;
                         m3458
                             .run_acal_cancellable(AcalKind::DcVolts, || {
@@ -15111,7 +15213,12 @@ impl EngineWorker {
                 }
                 crate::protocol::LinearityPreAcal::All => {
                     if let Some(m3458) = meter.as_3458a_mut() {
-                        self.emit_phase(None, "Primary 3458A: Running ACAL ALL...", 0.02, true);
+                        self.emit_phase(
+                            None,
+                            "Primary 3458A: Running ACAL ALL (est. ~12–14 min)...",
+                            0.02,
+                            true,
+                        );
                         let stop_ref = &self.emergency_stop;
                         m3458
                             .run_acal_cancellable(AcalKind::All, || stop_ref.load(Ordering::SeqCst))
@@ -15130,7 +15237,7 @@ impl EngineWorker {
                         self.emit_phase(
                             None,
                             &format!(
-                                "{}: Running Pre-Selfcal (*CAL?)...",
+                                "{}: Running Pre-Selfcal (*CAL?, est. ~2–3 min)...",
                                 meter.kind().short_label()
                             ),
                             0.02,
@@ -15210,7 +15317,7 @@ impl EngineWorker {
                     if let Some(m3458) = aux_dmm.as_3458a_mut() {
                         self.emit_phase(
                             None,
-                            &format!("{}: Running ACAL DCV...", aux_cfg.label),
+                            &format!("{}: Running ACAL DCV (est. ~2.5 min)...", aux_cfg.label),
                             0.04,
                             true,
                         );
@@ -15231,7 +15338,7 @@ impl EngineWorker {
                     if let Some(m3458) = aux_dmm.as_3458a_mut() {
                         self.emit_phase(
                             None,
-                            &format!("{}: Running ACAL ALL...", aux_cfg.label),
+                            &format!("{}: Running ACAL ALL (est. ~12–14 min)...", aux_cfg.label),
                             0.04,
                             true,
                         );
@@ -15255,7 +15362,10 @@ impl EngineWorker {
                     ) {
                         self.emit_phase(
                             None,
-                            &format!("{}: Running Pre-Selfcal (*CAL?)...", aux_cfg.label),
+                            &format!(
+                                "{}: Running Pre-Selfcal (*CAL?, est. ~2–3 min)...",
+                                aux_cfg.label
+                            ),
                             0.04,
                             true,
                         );
@@ -15388,10 +15498,66 @@ impl EngineWorker {
                     ),
                 ));
             }
+            let max_abs_v = planned_steps
+                .iter()
+                .map(|(_, _, nom)| nom.abs())
+                .fold(0.0_f64, f64::max);
+            let use_divider = sweep.fluke_5440_divider_mode;
+            if use_divider && max_abs_v > pandora_instruments::FLUKE_5440B_DIVIDER_MAX_VOLTS + 1e-9
+            {
+                release_3458_and_aux(&mut meter_3458, &mut aux_drivers);
+                return Err((
+                    Vec::new(),
+                    format!(
+                        "Fluke 5440A/B Divided Output (DIVY) is hardware-limited to ±2.2 V \
+                         (0–220 mV and 0.22–2.2 V ranges); sweep peak is ±{max_abs_v:.4} V. \
+                         Disable 5440B Divider mode to use the normal 11 V / 22 V / 275 V / 1100 V OUTPUT terminals."
+                    ),
+                ));
+            }
             let mut f5440 =
                 pandora_instruments::Fluke5440bDriver::new(&mut *cal_sess).with_timeout(tmo);
-            let _ = f5440.standby();
-            let _ = f5440.configure_terminals(false, false, false);
+            let stby_ok = f5440.standby().is_ok();
+            if use_divider {
+                if let Ok(live) = f5440.probe_identity() {
+                    let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                        Self::synthesize_fluke5440b_live_state(&live),
+                    ));
+                }
+                let auto_confirm = is_both_sim || config.auto_confirm_gates_in_sim;
+                let decision = self
+                    .await_meter_only_gate(
+                        OperatorGate::WiringChange {
+                            group: WiringGroup::DmmVoltageLeads,
+                            title: "Fluke 5440A/B Linearity: Connect DIVIDED OUTPUT (≤ 2.2 V)"
+                                .to_string(),
+                            instructions: "1. Confirm the Fluke 5440A/B is in STANDBY.\n\
+                                           2. Connect the Reference DMM HI / LO leads to the Fluke 5440A/B front-panel DIVIDED OUTPUT binding posts (0 mV–220 mV / 0.22 V–2.2 V).\n\
+                                           3. Click Proceed to engage DIVY and start the Linearity sweep."
+                                .to_string(),
+                        },
+                        auto_confirm,
+                        self.gate_context(GateCalibrator::Fluke57xx, stby_ok),
+                    )
+                    .map_err(|e| {
+                        let _ = f5440.standby();
+                        release_3458_and_aux(&mut meter_3458, &mut aux_drivers);
+                        (Vec::new(), format!("Wiring gate interrupted: {e:?}"))
+                    })?;
+                if matches!(
+                    decision,
+                    GateDecision::AbortToStandby | GateDecision::SkipStep
+                ) {
+                    let _ = f5440.standby();
+                    release_3458_and_aux(&mut meter_3458, &mut aux_drivers);
+                    return Err((
+                        Vec::new(),
+                        "Linearity sweep aborted at 5440A/B Divided Output wiring gate".to_string(),
+                    ));
+                }
+            }
+            let _ = f5440.configure_terminals(false, false, use_divider);
+            let div_tag = if use_divider { " [DIVY]" } else { "" };
             for (order_idx, &(step_idx, pct, nominal)) in planned_steps.iter().enumerate() {
                 if self.check_abort_no_stby().is_err() || self.wait_if_paused().is_err() {
                     let _ = f5440.standby();
@@ -15401,14 +15567,14 @@ impl EngineWorker {
                 self.emit_phase(
                     None,
                     &format!(
-                        "Linearity DCV (5440A/B): {pct:+.2}% FS ({nominal:.7} V) [{}/{}]",
+                        "Linearity DCV (5440A/B{div_tag}): {pct:+.2}% FS ({nominal:.7} V) [{}/{}]",
                         order_idx + 1,
                         step_n
                     ),
                     (order_idx as f32) / (step_n as f32),
                     true,
                 );
-                if let Err(e) = f5440.set_dcv_output(nominal, false, true) {
+                if let Err(e) = f5440.set_dcv_output(nominal, use_divider, true) {
                     let _ = f5440.standby();
                     release_3458_and_aux(&mut meter_3458, &mut aux_drivers);
                     return Err((
@@ -15470,7 +15636,17 @@ impl EngineWorker {
                 } else {
                     0.0
                 };
-                let (env_t, env_h, env_p) = unpack_env_tuple(self.latest_env);
+                let env_cur = poll_env_sample_throttled(
+                    &config.lab_config.sensors,
+                    &config.env_sensor,
+                    &self.hub.monitor,
+                    is_both_sim,
+                    &mut self.latest_env,
+                    &mut self.latest_env_read_at,
+                    &mut self.last_real_env_poll,
+                    &self.ev_tx,
+                );
+                let (env_t, env_h, env_p) = unpack_env_tuple(env_cur);
                 let rec = LinearityPointRecord {
                     step_index: step_idx,
                     sweep_order_index: order_idx,
@@ -29997,5 +30173,220 @@ mod tests {
                 pt.function,
             );
         }
+    }
+
+    #[test]
+    fn fluke_5440b_verification_omits_fake_23c_and_supports_divider_mode() {
+        let ch = spawn_engine_with_hub(TransportHub::new());
+        let out_dir =
+            std::env::temp_dir().join(format!("pandora_test_5440b_div_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out_dir);
+
+        let mk_pt = |rng: &str, v: f64| {
+            let mut p = crate::EditableTestPoint::new_gate("");
+            p.gate_before = None;
+            p.function = "DCV".to_string();
+            p.range_token = rng.to_string();
+            p.value = v;
+            p.unit = "V".to_string();
+            p.freq_hz = 0.0;
+            p.soak_delay_secs = Some(0.05);
+            p
+        };
+
+        let config = RunConfiguration {
+            calibrator_family: CalibratorFamily::Fluke5440B,
+            fluke_5440_divider_mode: true,
+            primary_dmm: crate::PrimaryReferenceDmm::Hp3458A,
+            calibrator_endpoint: EndpointConfig::Simulated {
+                profile: "fluke5440b".into(),
+                pad: 3,
+            },
+            meter_endpoint: EndpointConfig::Simulated {
+                profile: "3458a".into(),
+                pad: 22,
+            },
+            point_profile: VerificationPointProfile::CustomTable,
+            custom_points: vec![mk_pt("DIV2.2V", 1.0), mk_pt("11V", 10.0)],
+            enabled_functions: vec!["DCV".into()],
+            readings_per_point: 2,
+            discard_first_readings: 0,
+            sim_fast_settle: true,
+            auto_confirm_gates_in_sim: true,
+            output_dir: out_dir.clone(),
+            ..Default::default()
+        };
+
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config,
+                phases: vec![CalibrationPhase::PerformanceVerification],
+            })
+            .unwrap();
+
+        let mut results = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            match ch
+                .event_rx
+                .recv_timeout(std::time::Duration::from_millis(50))
+            {
+                Ok(EngineEvent::PointCompleted(pt)) => results.push(pt),
+                Ok(EngineEvent::CampaignFinished { .. }) => break,
+                _ => {}
+            }
+        }
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+
+        assert_eq!(
+            results.len(),
+            2,
+            "Expected 1.0 V (divider) and 10.0 V (normal) points"
+        );
+        assert!(
+            results[0].env_temp_c.is_none(),
+            "Must NOT assign fake 23°C placeholder when no environmental sensor is configured"
+        );
+        assert!(
+            results[1].env_temp_c.is_none(),
+            "Must NOT assign fake 23°C placeholder when no environmental sensor is configured"
+        );
+        assert!(
+            results[0].spec_source.contains("Divider"),
+            "1.0 V point must use Fluke 5440B Divider specification when divider mode is enabled, got: {}",
+            results[0].spec_source
+        );
+        assert!(
+            !results[1].spec_source.contains("Divider"),
+            "10.0 V point (> 2.2 V) must fall back to normal OUTPUT specification, got: {}",
+            results[1].spec_source
+        );
+    }
+
+    #[test]
+    fn fluke_5440b_linearity_divider_enforces_2_2v_ceiling_and_runs_within_range() {
+        assert_eq!(
+            crate::protocol::LinearitySweepConfig::default().pre_acal,
+            crate::protocol::LinearityPreAcal::Dcv
+        );
+        assert_eq!(
+            crate::protocol::LinearityPreAcal::Dcv.estimated_duration_label(),
+            Some("~2.5 min")
+        );
+        assert_eq!(
+            crate::protocol::LinearityPreAcal::All.estimated_duration_label(),
+            Some("~12–14 min")
+        );
+        assert_eq!(
+            crate::protocol::LinearityPreAcal::Off.estimated_duration_label(),
+            None
+        );
+
+        let ch = spawn_engine_with_hub(TransportHub::new());
+        let config = RunConfiguration {
+            calibrator_family: CalibratorFamily::Fluke5440B,
+            primary_dmm: crate::PrimaryReferenceDmm::Hp3458A,
+            calibrator_endpoint: EndpointConfig::Simulated {
+                profile: "fluke5440b".into(),
+                pad: 3,
+            },
+            meter_endpoint: EndpointConfig::Simulated {
+                profile: "3458a".into(),
+                pad: 22,
+            },
+            sim_fast_settle: true,
+            auto_confirm_gates_in_sim: true,
+            ..Default::default()
+        };
+
+        // 1. Valid 2.0 V FS sweep with divider enabled (peak = ±2.0 V <= 2.2 V)
+        let sweep_ok = crate::protocol::LinearitySweepConfig {
+            function: "DCV".to_string(),
+            range_token: "DIV2.2V".to_string(),
+            full_scale_value: 2.0,
+            start_pct_fs: -100.0,
+            stop_pct_fs: 100.0,
+            step_count: 3,
+            randomized_order: false,
+            samples_per_step: 2,
+            reject_first_samples: 0,
+            pre_acal: crate::protocol::LinearityPreAcal::Off,
+            fluke_5440_divider_mode: true,
+            ..Default::default()
+        };
+
+        ch.cmd_tx
+            .send(EngineCommand::StartLinearitySweep {
+                config: config.clone(),
+                sweep: sweep_ok,
+            })
+            .unwrap();
+        let mut finished_ok = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            if let Ok(EngineEvent::LinearitySweepCompleted { records, aborted }) = ch
+                .event_rx
+                .recv_timeout(std::time::Duration::from_millis(50))
+            {
+                finished_ok = Some((records, aborted));
+                break;
+            }
+        }
+        let (recs, aborted) = finished_ok.expect("Expected LinearitySweepCompleted");
+        assert!(
+            !aborted,
+            "Expected non-aborted 2.0 V divider linearity sweep"
+        );
+        assert_eq!(recs.len(), 3);
+        assert!(recs.iter().all(|r| r.env_temp_c.is_none()));
+
+        // 2. Over-ceiling 10.0 V FS sweep with divider enabled must fail cleanly
+        let sweep_over = crate::protocol::LinearitySweepConfig {
+            function: "DCV".to_string(),
+            range_token: "DC11V".to_string(),
+            full_scale_value: 10.0,
+            start_pct_fs: -100.0,
+            stop_pct_fs: 100.0,
+            step_count: 3,
+            pre_acal: crate::protocol::LinearityPreAcal::Off,
+            fluke_5440_divider_mode: true,
+            ..Default::default()
+        };
+
+        ch.cmd_tx
+            .send(EngineCommand::StartLinearitySweep {
+                config,
+                sweep: sweep_over,
+            })
+            .unwrap();
+        let mut finished_over = None;
+        let mut err_logs = Vec::new();
+        let deadline2 = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline2 {
+            match ch
+                .event_rx
+                .recv_timeout(std::time::Duration::from_millis(50))
+            {
+                Ok(EngineEvent::Log {
+                    level: LogLevel::Warn | LogLevel::Error,
+                    message,
+                    ..
+                }) => err_logs.push(message),
+                Ok(EngineEvent::LinearitySweepCompleted { records, aborted }) => {
+                    finished_over = Some((records, aborted));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let (recs2, aborted2) =
+            finished_over.expect("Expected LinearitySweepCompleted for over-ceiling");
+        assert!(aborted2 && recs2.is_empty());
+        assert!(
+            err_logs.iter().any(|m| m.contains("2.2 V")),
+            "Error log should explain ±2.2 V hardware divider limit, got: {err_logs:?}"
+        );
     }
 }
