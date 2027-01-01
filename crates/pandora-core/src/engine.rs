@@ -28759,8 +28759,9 @@ mod tests {
         let mut abort_reason = None;
         let mut bundle_path = None;
         let mut finished = None;
+        let mut reset_completed = false;
         let deadline = Instant::now() + Duration::from_secs(6);
-        while Instant::now() < deadline && finished.is_none() {
+        while Instant::now() < deadline && (finished.is_none() || !reset_completed) {
             match ch.event_rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(EngineEvent::PointCompleted(r)) => kept.push(r),
                 Ok(EngineEvent::CampaignAborted {
@@ -28773,9 +28774,16 @@ mod tests {
                 Ok(EngineEvent::CampaignFinished { aborted, summary }) => {
                     finished = Some((aborted, summary));
                 }
+                Ok(EngineEvent::ResetAllCompleted { .. }) => {
+                    reset_completed = true;
+                }
                 _ => {}
             }
         }
+        assert!(
+            reset_completed,
+            "out-of-band Reset All handler must emit ResetAllCompleted"
+        );
 
         // The run ended as an abort and the record says why.
         let (aborted, summary) = finished.expect("interrupted run must finish");

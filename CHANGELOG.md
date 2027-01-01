@@ -4,6 +4,13 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.34] - 2027-01-01
+
+### Fixed
+- **Deterministic Post-Timeout MAV Drain & Emergency Standby Tests (`pandora-transport`, `pandora-core`)**:
+  - Replaced wall-clock `thread::sleep` injection of late replies in `prologix_post_timeout_mav_drain_discards_late_reply_retained_across_clear` and `vxi11_post_timeout_mav_drain_discards_late_reply_retained_across_clear` with deterministic post-Q2 output-queue injection, eliminating intermittent CI test flakes on loaded Windows runners when timeout and quiet-drain windows exceeded the 260 ms sleep threshold.
+  - Updated `emergency_standby_mid_point_keeps_completed_points_parks_source_and_records_abort` to await `EngineEvent::ResetAllCompleted` alongside `EngineEvent::CampaignFinished` before inspecting post-interrupt bus events, eliminating the race between the campaign abort path and the out-of-band emergency standby thread.
+
 ## [0.8.33] - 2027-01-01
 
 ### Changed

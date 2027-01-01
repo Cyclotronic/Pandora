@@ -1480,11 +1480,8 @@ mod tests {
                         thread::sleep(Duration::from_millis(160));
                     }
                 } else if trimmed == "*IDN?" {
-                    let q_late = q_srv.clone();
-                    thread::spawn(move || {
-                        thread::sleep(Duration::from_millis(260));
-                        q_late.lock().push_back("STALE_Q1_REPLY".into());
-                    });
+                    // Non-standard instrument: Q1 times out without producing an immediate reply;
+                    // the late reply is injected deterministically after Q2 below.
                 } else if trimmed == "MEAS?" {
                     q_srv.lock().push_back("REPLY_A".into());
                 } else if trimmed == "TEMP?" {
@@ -1517,12 +1514,14 @@ mod tests {
         let r2 = sess.query("MEAS?", Duration::from_secs(1)).unwrap();
         assert_eq!(r2, "REPLY_A");
 
-        // Wait until STALE_Q1_REPLY lands in the instrument output buffer (setting MAV).
-        thread::sleep(Duration::from_millis(250));
+        // Deterministically inject STALE_Q1_REPLY into the instrument output buffer (setting MAV)
+        // after Q2 completes, avoiding wall-clock races on loaded CI runners.
+        queue.lock().push_back("STALE_Q1_REPLY".into());
 
         // Q3 must drain STALE_Q1_REPLY via MAV check before sending TEMP? and return REPLY_B.
         let r3 = sess.query("TEMP?", Duration::from_secs(1)).unwrap();
         assert_eq!(r3, "REPLY_B");
+        assert!(queue.lock().is_empty());
 
         drop(sess);
         drop(pool);
