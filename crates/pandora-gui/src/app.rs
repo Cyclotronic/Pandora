@@ -3223,7 +3223,13 @@ impl Cal5700App {
             }
             if snap.linearity_defaults_v2 {
                 if let Some(ref lin) = snap.linearity_sweep {
-                    self.service_linearity_ws.linearity.sweep = lin.clone();
+                    let mut restored = lin.clone();
+                    if restored.function.trim().is_empty()
+                        || (restored.start_pct_fs.abs() < 1e-6 && restored.stop_pct_fs.abs() < 1e-6)
+                    {
+                        restored = pandora_core::LinearitySweepConfig::default();
+                    }
+                    self.service_linearity_ws.linearity.sweep = restored;
                 }
             } else {
                 self.service_linearity_ws.linearity.sweep =
@@ -3756,6 +3762,21 @@ impl Cal5700App {
                 self.phase_verification = true;
                 self.phase_meter_3458a_artifact = false;
                 self.config.perform_adjustment = false;
+                match mode {
+                    OperationMode::QuickCheck => {
+                        crate::panels::sequencer::apply_instrument_settings_preset(
+                            &mut self.config,
+                            crate::panels::sequencer::InstrumentSettingsPreset::QuickFunctionTest,
+                        );
+                    }
+                    OperationMode::BasicCalibration => {
+                        crate::panels::sequencer::apply_instrument_settings_preset(
+                            &mut self.config,
+                            crate::panels::sequencer::InstrumentSettingsPreset::OptimalMetrology,
+                        );
+                    }
+                    _ => {}
+                }
             }
             OperationMode::ArtifactAdjustment57xx => {
                 self.active_preset = ProcedurePreset::FullChapter3Cal;
@@ -6152,21 +6173,136 @@ impl Cal5700App {
             });
     }
 
-    /// Returns `true` when at least one instrument (calibrator source OR reference meter)
-    /// has a Wideband AC option configured or detected.
+    /// Returns `true` when the active calibrator + meter combination supports Wideband AC (WBV):
+    /// - Fluke 57xx: requires Fluke 5790A/B enabled with WBV option.
+    /// - Datron 4808: requires Option 70 Wideband.
+    /// - All other calibrators (4708, 4200A, 5440A/B, 5450A): not supported.
     pub fn wbv_option_available(&self) -> bool {
-        let source_has_wb = if self.config.calibrator_family.is_datron() {
-            self.config.datron_opt_70_wideband
-        } else {
-            self.phase_wideband
-                || self
-                    .calibrator_state
-                    .as_ref()
-                    .is_some_and(|c| c.active_range.eq_ignore_ascii_case("WB"))
-        };
-        let meter_has_wb = self.meter_5790a_state.as_ref().is_some_and(|s| s.has_wbnd)
-            || (self.meter_5790a_enabled && self.meter_5790a_state.is_none());
-        source_has_wb || meter_has_wb
+        use pandora_core::CalibratorFamily;
+        match self.config.calibrator_family {
+            CalibratorFamily::Datron4808 => self.config.datron_opt_70_wideband,
+            CalibratorFamily::Fluke5700A
+            | CalibratorFamily::Fluke5700Aep
+            | CalibratorFamily::Fluke5720A
+            | CalibratorFamily::Fluke5730A => {
+                self.meter_5790a_enabled
+                    && self.meter_5790a_state.as_ref().map_or(true, |s| s.has_wbnd)
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns `true` when the active calibrator supports AC Flatness sweeps (ACV/ACI).
+    pub fn ac_flatness_available(&self) -> bool {
+        !self.config.calibrator_family.is_dcv_only()
+            && !self.config.calibrator_family.is_resistance_only()
+    }
+
+    /// Returns `true` when the active calibrator supports Linearity / INL sweeps.
+    pub fn linearity_available(&self) -> bool {
+        !self.config.calibrator_family.is_resistance_only()
+    }
+
+    /// Triggers the context-appropriate run from the global left-pane Start button.
+    pub fn trigger_global_start(&mut self) {
+        self.sync_config_from_forms();
+        self.persist_local_state();
+        match self.active_workspace {
+            WorkspaceTab::ServiceAndLinearity => {
+                for (m, form) in self
+                    .service_linearity_ws
+                    .linearity
+                    .sweep
+                    .aux_meters
+                    .iter_mut()
+                    .zip(self.service_linearity_ws.linearity.aux_forms.iter())
+                {
+                    m.endpoint = form.to_endpoint();
+                }
+                if self
+                    .service_linearity_ws
+                    .linearity
+                    .sweep
+                    .keep_data_on_reruns
+                {
+                    self.service_linearity_ws.linearity.rerun_base_len =
+                        self.service_linearity_ws.linearity.records.len();
+                } else {
+                    self.service_linearity_ws.linearity.records.clear();
+                    self.service_linearity_ws.linearity.rerun_base_len = 0;
+                    self.service_linearity_ws.linearity.suncal_reports.clear();
+                    self.service_linearity_ws.linearity.suncal_pending = None;
+                }
+                self.service_linearity_ws.linearity.link.follow_live();
+                self.service_linearity_ws.linearity.sync_link();
+                self.service_linearity_ws.linearity.running = true;
+                self.campaign_paused = false;
+                self.channels.set_paused(false);
+                let _ = self
+                    .channels
+                    .cmd_tx
+                    .send(EngineCommand::StartLinearitySweep {
+                        config: self.config.clone(),
+                        sweep: self.service_linearity_ws.linearity.sweep.clone(),
+                    });
+            }
+            WorkspaceTab::AcFlatness | WorkspaceTab::WbvTest => {
+                let is_datron = self.config.calibrator_family.is_datron();
+                let ws = if self.active_workspace == WorkspaceTab::WbvTest {
+                    &mut self.wbv_test_ws
+                } else {
+                    &mut self.ac_flatness_ws
+                };
+                if let Some(warn) = crate::panels::ac_flatness::validate_ac_flatness_freq_bounds(
+                    &ws.sweep, is_datron,
+                ) {
+                    ws.status_banner = Some((false, warn, None));
+                } else {
+                    if ws.sweep.keep_data_on_reruns {
+                        ws.rerun_base_len = ws.records.len();
+                    } else {
+                        ws.records.clear();
+                        ws.rerun_base_len = 0;
+                    }
+                    ws.link.follow_live();
+                    ws.sync_link();
+                    ws.running = true;
+                    self.campaign_paused = false;
+                    self.channels.set_paused(false);
+                    let _ = self
+                        .channels
+                        .cmd_tx
+                        .send(EngineCommand::StartAcFlatnessSweep {
+                            config: self.config.clone(),
+                            sweep: ws.sweep.clone(),
+                        });
+                }
+            }
+            _ => {
+                let phases = self.selected_phases();
+                if phases.is_empty() {
+                    self.push_log(
+                        LogLevel::Warn,
+                        "Select at least one procedure phase before starting.".to_string(),
+                    );
+                } else {
+                    self.clear_fault_toast_on_new_run();
+                    self.aborted_banner = None;
+                    self.campaign_paused = false;
+                    self.channels.set_paused(false);
+                    self.phase_status = (None, "Starting run".into(), 0.0, false);
+                    self.run_index_base = self.completed_results.len();
+                    self.live_pre_samples.clear();
+                    self.live_post_samples.clear();
+                    self.sync_ial_context_to_config();
+                    self.active_workspace = WorkspaceTab::BlockDiagram;
+                    let _ = self.channels.cmd_tx.send(EngineCommand::StartCampaign {
+                        config: self.config.clone(),
+                        phases,
+                    });
+                }
+            }
+        }
     }
 
     fn show_left_rail(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -6197,13 +6333,13 @@ impl Cal5700App {
         let resp = Frame::NONE
             .fill(fill)
             .stroke(stroke)
-            .corner_radius(CornerRadius::same(7))
+            .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(
-                11,
-                if ui.ctx().screen_rect().height() < 820.0 {
-                    2
+                10,
+                if ui.ctx().screen_rect().height() < 860.0 {
+                    1
                 } else {
-                    4
+                    2
                 },
             ))
             .show(ui, |ui| {
@@ -6260,7 +6396,7 @@ impl Cal5700App {
             })
             .response
             .interact(egui::Sense::click());
-        ui.add_space(3.0);
+        ui.add_space(1.5);
         resp.clicked()
     }
 
@@ -6295,15 +6431,110 @@ impl Cal5700App {
 
     fn show_calibration_left_rail(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let rail_w = ui.available_width();
+        let is_running = self.phase_status.3
+            || self.service_linearity_ws.linearity.running
+            || self.ac_flatness_ws.running
+            || self.wbv_test_ws.running;
+        let is_locked = is_running || self.service_op_progress.is_some();
+
+        // Global context-aware Start / Pause / Stop bar directly above Reset All
+        let start_context = match self.active_workspace {
+            WorkspaceTab::ServiceAndLinearity => "Start Linearity Sweep",
+            WorkspaceTab::AcFlatness => "Start AC Flatness Sweep",
+            WorkspaceTab::WbvTest => "Start WBV Test Sweep",
+            _ => "Start Calibration Sequence",
+        };
+        let btn_gap = 4.0;
+        let third_w = ((rail_w - btn_gap * 2.0) / 3.0).max(52.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = btn_gap;
+            let can_start = !is_locked
+                && self.active_workspace != WorkspaceTab::Adjustments
+                && self.active_workspace != WorkspaceTab::Vault;
+            let start_fill = if can_start {
+                pal.btn_start_fill()
+            } else {
+                pal.card_alt_bg
+            };
+            let start_fg = if can_start {
+                Palette::contrast_fg(start_fill)
+            } else {
+                pal.text_muted
+            };
+            let start_btn =
+                egui::Button::new(RichText::new("▶ Start").size(12.2).strong().color(start_fg))
+                    .fill(start_fill)
+                    .corner_radius(CornerRadius::same(6))
+                    .min_size(egui::vec2(third_w, crate::theme::UNIFORM_CONTROL_HEIGHT));
+            if ui
+                .add_enabled(can_start, start_btn)
+                .on_hover_text(start_context)
+                .clicked()
+            {
+                self.trigger_global_start();
+            }
+
+            let can_pause = is_running || self.campaign_paused;
+            let pause_fill = if can_pause {
+                pal.btn_warn_fill()
+            } else {
+                pal.card_alt_bg
+            };
+            let pause_fg = if can_pause {
+                Palette::contrast_fg(pause_fill)
+            } else {
+                pal.text_muted
+            };
+            let pause_lbl = if self.campaign_paused {
+                "▶ Res."
+            } else {
+                "⏸ Pause"
+            };
+            let pause_btn =
+                egui::Button::new(RichText::new(pause_lbl).size(12.0).strong().color(pause_fg))
+                    .fill(pause_fill)
+                    .corner_radius(CornerRadius::same(6))
+                    .min_size(egui::vec2(third_w, crate::theme::UNIFORM_CONTROL_HEIGHT));
+            if ui
+                .add_enabled(can_pause, pause_btn)
+                .on_hover_text("Pause or resume the active measurement run")
+                .clicked()
+            {
+                let next = !self.campaign_paused;
+                self.campaign_paused = next;
+                self.channels.set_paused(next);
+            }
+
+            let stop_fill = pal.btn_danger_fill();
+            let stop_btn = egui::Button::new(
+                RichText::new("⏹ Stop")
+                    .size(12.2)
+                    .strong()
+                    .color(Palette::contrast_fg(stop_fill)),
+            )
+            .fill(stop_fill)
+            .corner_radius(CornerRadius::same(6))
+            .min_size(egui::vec2(third_w, crate::theme::UNIFORM_CONTROL_HEIGHT));
+            if ui
+                .add(stop_btn)
+                .on_hover_text("Stop the active run and place calibrator in STANDBY")
+                .clicked()
+            {
+                self.channels.trigger_emergency_standby();
+            }
+        });
+        ui.add_space(3.0);
+
+        let danger_fill = pal.btn_danger_fill();
         let stby_btn = egui::Button::new(
             RichText::new("Reset All (Esc)")
-                .color(Color32::WHITE)
-                .size(13.0)
+                .color(Palette::contrast_fg(danger_fill))
+                .size(12.5)
                 .strong(),
         )
-        .fill(pal.hv_danger)
+        .fill(danger_fill)
         .stroke(Stroke::new(1.2_f32, Color32::from_rgb(252, 165, 165)))
-        .corner_radius(CornerRadius::same(7))
+        .corner_radius(CornerRadius::same(6))
         .min_size(egui::vec2(rail_w, crate::theme::UNIFORM_CONTROL_HEIGHT));
         let stby_resp = ui.add(stby_btn).on_hover_text(
             "Reset All: immediately aborts all running workers, drops outputs to STANDBY, sends dialect-specific GPIB Clear/Reset, and returns the app to Start/Idle",
@@ -6318,14 +6549,13 @@ impl Cal5700App {
             self.channels.trigger_emergency_standby();
         }
 
-        ui.add_space(5.0);
+        ui.add_space(3.0);
         let any_connected = self.calibrator_state.is_some()
             || self.meter_state.is_some()
             || self.meter_5790a_state.is_some();
-        let is_locked = self.phase_status.3 || self.service_op_progress.is_some();
         let rel_btn = egui::Button::new(
             RichText::new("Release Instruments to Local Control")
-                .size(12.2)
+                .size(12.0)
                 .strong()
                 .color(if any_connected && !is_locked {
                     pal.text_primary
@@ -6334,7 +6564,7 @@ impl Cal5700App {
                 }),
         )
         .wrap_mode(egui::TextWrapMode::Wrap)
-        .corner_radius(CornerRadius::same(7))
+        .corner_radius(CornerRadius::same(6))
         .min_size(egui::vec2(rail_w, crate::theme::UNIFORM_CONTROL_HEIGHT));
         if ui
             .add_enabled(any_connected && !is_locked, rel_btn)
@@ -6349,9 +6579,9 @@ impl Cal5700App {
             });
         }
 
-        ui.add_space(6.0);
+        ui.add_space(3.0);
         ui.separator();
-        ui.add_space(4.0);
+        ui.add_space(2.0);
 
         let meter_ok = if self.config.meter_3458a_enabled {
             self.meter_state.is_some()
@@ -6489,13 +6719,21 @@ impl Cal5700App {
                     continue;
                 }
                 if tab == WorkspaceTab::WbvTest && !self.wbv_option_available() {
-                    ui.add_enabled_ui(false, |ui| {
-                        let _ = Self::draw_rail_item(ui, pal, false, label, Some("NO OPT"), None);
-                    })
-                    .response
-                    .on_disabled_hover_text(
-                        "Requires Wideband option on either the Calibrator or Reference Meter",
-                    );
+                    if self.active_workspace == WorkspaceTab::WbvTest {
+                        self.active_workspace = WorkspaceTab::Workflow;
+                    }
+                    continue;
+                }
+                if tab == WorkspaceTab::AcFlatness && !self.ac_flatness_available() {
+                    if self.active_workspace == WorkspaceTab::AcFlatness {
+                        self.active_workspace = WorkspaceTab::Workflow;
+                    }
+                    continue;
+                }
+                if tab == WorkspaceTab::ServiceAndLinearity && !self.linearity_available() {
+                    if self.active_workspace == WorkspaceTab::ServiceAndLinearity {
+                        self.active_workspace = WorkspaceTab::Workflow;
+                    }
                     continue;
                 }
                 let (tip_title, tip_summary) = Self::novice_tab_summary(tab);

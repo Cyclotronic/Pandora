@@ -2557,7 +2557,7 @@ pub struct LinearitySweepPanel {
     pub suncal_pending: Option<(usize, SuncalPendingSlot)>,
     pub last_table_panel_rect: Option<egui::Rect>,
     /// Number of prior records preserved at the start of an active rerun when `keep_data_on_reruns` is ON.
-    rerun_base_len: usize,
+    pub(crate) rerun_base_len: usize,
     /// Mirrors `Cal5700App::novice_mode` to hide advanced sweep controls & data export/import buttons.
     pub novice_mode: bool,
 }

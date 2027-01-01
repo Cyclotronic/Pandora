@@ -2388,24 +2388,19 @@ fn generate_stage_pdf_report_inner(
                     .measurement_uncert_ppm(stats)
                     .unwrap_or(stats.expanded_u_k2_ppm);
 
-                let mut y_min = stats.mean_ppm - u_meas.max(0.5) * 1.3;
-                let mut y_max = stats.mean_ppm + u_meas.max(0.5) * 1.3;
+                let mut peak_abs = (stats.mean_ppm.abs() + u_meas.max(0.0)).max(0.05);
                 for &v in &stats.errors_ppm {
-                    y_min = y_min.min(v);
-                    y_max = y_max.max(v);
+                    peak_abs = peak_abs.max(v.abs() + u_meas.max(0.0));
                 }
                 for &v in &stats.discarded_errors_ppm {
-                    y_min = y_min.min(v);
-                    y_max = y_max.max(v);
+                    peak_abs = peak_abs.max(v.abs());
                 }
-                if r.spec_ppm > 0.0 && r.spec_ppm <= (y_max.abs().max(y_min.abs()) * 3.0).max(10.0)
-                {
-                    y_min = y_min.min(-r.spec_ppm * 1.1);
-                    y_max = y_max.max(r.spec_ppm * 1.1);
+                if r.spec_ppm > 0.0 && r.spec_ppm <= (peak_abs * 3.0).max(10.0) {
+                    peak_abs = peak_abs.max(r.spec_ppm * 1.05);
                 }
-                let pad = ((y_max - y_min) * 0.12).max(0.2);
-                y_min -= pad;
-                y_max += pad;
+                let y_bound = RangePointResult::nice_standard_symmetric_bound(peak_abs);
+                let y_min = -y_bound;
+                let y_max = y_bound;
 
                 let map_py = |ppm: f64| -> f32 {
                     let frac = ((ppm - y_min) / (y_max - y_min)).clamp(0.0, 1.0) as f32;
@@ -2501,6 +2496,18 @@ fn generate_stage_pdf_report_inner(
                     let sx = map_px(n_disc + idx);
                     let sy = map_py(val_ppm);
                     let is_out = stats.outlier_indices.contains(&idx);
+                    if u_meas > 0.0 {
+                        let ey_lo = map_py(val_ppm - u_meas);
+                        let ey_hi = map_py(val_ppm + u_meas);
+                        let eb_col = if is_out {
+                            rgb(0.85, 0.35, 0.35)
+                        } else {
+                            rgb(0.32, 0.56, 0.82)
+                        };
+                        draw_line_seg(&l, sx, ey_lo, sx, ey_hi, eb_col.clone(), 0.45);
+                        draw_line_seg(&l, sx - 0.8, ey_lo, sx + 0.8, ey_lo, eb_col.clone(), 0.45);
+                        draw_line_seg(&l, sx - 0.8, ey_hi, sx + 0.8, ey_hi, eb_col, 0.45);
+                    }
                     let col = if is_out {
                         rgb(0.90, 0.12, 0.12)
                     } else {

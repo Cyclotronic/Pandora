@@ -13051,7 +13051,9 @@ impl EngineWorker {
             let two_wire = !use_mil6010b_this_pt
                 && (matches!(fc_up.as_str(), "OHM2W" | "RES2W")
                     || pt.sense_mode == crate::SenseModeChoice::TwoWire);
-            let two_wire_comp_hw = two_wire && pt.value <= 190.0e3;
+            // Default Fluke 5450A verification keeps 2-Wire Compensation OFF
+            // (2-wire enhancement is an explicit adjustment/service operation).
+            let two_wire_comp_hw = false;
             let ext_guard = pt.value >= 10.0e6;
             let is_short = pt.value.abs() < 1e-6;
 

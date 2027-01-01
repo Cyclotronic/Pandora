@@ -572,25 +572,28 @@ impl BlockDiagramState {
             }
         }
 
-        // 5. Interconnect footprints (default lead set + preserved user interconnects)
+        // 5. Interconnect footprints (default PTFE Combined 5W lead set + preserved user interconnects)
         if preserved_interconnects.is_empty() {
             if let Ok(lead_fp) = FootprintId::new("FP_LEAD_SET_1") {
                 inv.upsert(InstrumentFootprint {
                     footprint_id: lead_fp.clone(),
-                    display_tag: "PTFE Kelvin cable 4W".to_string(),
+                    display_tag: "PTFE Combined 5W".to_string(),
                     serial_number: String::new(),
                     manufacturer: "Interconnect".to_string(),
-                    model: "PTFE Kelvin cable 4W".to_string(),
+                    model: "PTFE Combined 5W (HI/LO/SENSE_HI/SENSE_LO/AUX_I-GUARD)".to_string(),
                     family: InstrumentFamily::Interconnect,
                     driver_id: "interconnect_ptfe_kelvin_4w".to_string(),
-                    user_notes: "Default calibration interconnect".to_string(),
+                    user_notes:
+                        "Default 5-wire PTFE interconnect: HI, LO, SENSE_HI, SENSE_LO, AUX_I/GUARD"
+                            .to_string(),
                     pdf_report_path: None,
                     pdf_report_sha256: None,
                     cal_report_id: None,
                     interconnect: Some(InterconnectMetadata {
-                        wire_type: "PTFE Kelvin cable 4W".to_string(),
+                        wire_type: "PTFE Combined 5W (HI, LO, SENSE_HI, SENSE_LO, AUX_I/GUARD)"
+                            .to_string(),
                         length_m: Some(1.0),
-                        connector_type: "Low-Thermal Spade / Banana".to_string(),
+                        connector_type: "Low-Thermal Spade / Banana + Guard".to_string(),
                         thermal_emf_uv: Some(0.5),
                         lead_resistance_ohm: Some(0.05),
                     }),
@@ -1656,14 +1659,14 @@ fn instrument_type_colors(inst_type: InstrumentType, is_dark: bool) -> (Color32,
             Color32::from_rgb(217, 119, 6),
         ),
         (InstrumentType::Auxiliary, true) => (
-            Color32::from_rgb(36, 44, 58),
-            Color32::from_rgb(148, 163, 184),
-            Color32::from_rgb(71, 85, 105),
+            Color32::from_rgb(50, 50, 54),
+            Color32::from_rgb(156, 156, 162),
+            Color32::from_rgb(94, 94, 100),
         ),
         (InstrumentType::Auxiliary, false) => (
-            Color32::from_rgb(241, 245, 249),
-            Color32::from_rgb(100, 116, 139),
-            Color32::from_rgb(71, 85, 105),
+            Color32::from_rgb(236, 236, 238),
+            Color32::from_rgb(112, 112, 118),
+            Color32::from_rgb(92, 92, 98),
         ),
     }
 }
@@ -3003,12 +3006,16 @@ impl BlockDiagramPanel {
 
                 // Handle pointer drag: pin drag => manual wiring; block drag => move block;
                 // wire segment drag => create/move rounded-corner pivot waypoint at grabbed segment!
+                const GRID_SNAP: f64 = 20.0;
                 if response.drag_started_by(egui::PointerButton::Primary) {
-                    if let Some(pos) = response.interact_pointer_pos() {
+                    let start_pos = ui
+                        .input(|i| i.pointer.press_origin())
+                        .or_else(|| response.interact_pointer_pos());
+                    if let Some(pos) = start_pos {
                         app.block_diagram.dragging_footprint = None;
                         app.block_diagram.dragging_wire_pivot = None;
                         app.block_diagram.wiring_from = None;
-                        if let Some((pin_fp, pin_term, _)) = find_pin_near(pos, 12.0 * zoom) {
+                        if let Some((pin_fp, pin_term, _)) = find_pin_near(pos, 18.0 * zoom) {
                             app.block_diagram.wiring_from = Some((pin_fp.clone(), pin_term));
                             app.block_diagram.selected_footprint = Some(pin_fp);
                             app.block_diagram.selected_edge_id = None;
@@ -3019,12 +3026,13 @@ impl BlockDiagramPanel {
                         } else if let Some((edge_id, wire_hit)) = find_wire_near(
                             &app.block_diagram.active_netlist.edges,
                             pos,
-                            12.0 * zoom,
+                            14.0 * zoom,
                         ) {
-                            let canvas_pt = [
-                                ((pos.x - origin.x) / zoom).round() as i32,
-                                ((pos.y - origin.y) / zoom).round() as i32,
-                            ];
+                            let gx = (((pos.x - origin.x) / zoom) as f64 / GRID_SNAP).round()
+                                * GRID_SNAP;
+                            let gy = (((pos.y - origin.y) / zoom) as f64 / GRID_SNAP).round()
+                                * GRID_SNAP;
+                            let canvas_pt = [gx as i32, gy as i32];
                             if let Some(edge) = app
                                 .block_diagram
                                 .active_netlist
@@ -3062,8 +3070,14 @@ impl BlockDiagramPanel {
                                 .find(|e| &e.id == edge_id)
                             {
                                 if let Some(wp) = edge.waypoints.get_mut(wp_idx) {
-                                    wp[0] = ((pos.x - origin.x) / zoom).round() as i32;
-                                    wp[1] = ((pos.y - origin.y) / zoom).round() as i32;
+                                    let gx =
+                                        (((pos.x - origin.x) / zoom) as f64 / GRID_SNAP).round()
+                                            * GRID_SNAP;
+                                    let gy =
+                                        (((pos.y - origin.y) / zoom) as f64 / GRID_SNAP).round()
+                                            * GRID_SNAP;
+                                    wp[0] = gx as i32;
+                                    wp[1] = gy as i32;
                                     app.block_diagram.user_customized = true;
                                 }
                             }
@@ -3077,19 +3091,31 @@ impl BlockDiagramPanel {
                             .iter_mut()
                             .find(|n| &n.footprint_id == drag_fp)
                         {
-                            node.x = (node.x + delta.x as f64).max(12.0);
-                            node.y = (node.y + delta.y as f64).max(12.0);
+                            node.x = (node.x + delta.x as f64).max(20.0);
+                            node.y = (node.y + delta.y as f64).max(20.0);
                             app.block_diagram.user_customized = true;
                         }
                     }
                 }
                 if response.drag_stopped_by(egui::PointerButton::Primary) {
+                    if let Some(ref drag_fp) = app.block_diagram.dragging_footprint {
+                        if let Some(node) = app
+                            .block_diagram
+                            .active_netlist
+                            .nodes
+                            .iter_mut()
+                            .find(|n| &n.footprint_id == drag_fp)
+                        {
+                            node.x = ((node.x / GRID_SNAP).round() * GRID_SNAP).max(20.0);
+                            node.y = ((node.y / GRID_SNAP).round() * GRID_SNAP).max(20.0);
+                        }
+                    }
                     if let Some((from_fp, from_term)) = app.block_diagram.wiring_from.take() {
                         if let Some(pos) = response
                             .interact_pointer_pos()
                             .or_else(|| ui.ctx().pointer_latest_pos())
                         {
-                            if let Some((to_fp, to_term, _)) = find_pin_near(pos, 16.0 * zoom) {
+                            if let Some((to_fp, to_term, _)) = find_pin_near(pos, 20.0 * zoom) {
                                 match app
                                     .block_diagram
                                     .connect_ports(from_fp, from_term, to_fp, to_term)
@@ -3260,6 +3286,55 @@ impl BlockDiagramPanel {
                     if wps.is_empty() && edge.from.footprint_id == edge.to.footprint_id {
                         let out_x = p1.x - 36.0 * zoom;
                         wps.push(Pos2::new(out_x, (p1.y + p2.y) * 0.5));
+                    } else if wps.is_empty() && (p1.x - p2.x).abs() > 8.0 && (p1.y - p2.y).abs() > 8.0 {
+                        // Default orthogonal rounded-corner routing that avoids obstructing blocks.
+                        let mut mid_x = (p1.x + p2.x) * 0.5;
+                        let y_lo = p1.y.min(p2.y);
+                        let y_hi = p1.y.max(p2.y);
+                        let pad = 14.0 * zoom;
+                        let obstacles: Vec<egui::Rect> = block_rects
+                            .iter()
+                            .filter(|(fp, _)| {
+                                **fp != edge.from.footprint_id && **fp != edge.to.footprint_id
+                            })
+                            .map(|(_, r)| r.expand(pad))
+                            .collect();
+                        let v_blocked = |x: f32| {
+                            obstacles
+                                .iter()
+                                .any(|r| x >= r.left() && x <= r.right() && y_hi >= r.top() && y_lo <= r.bottom())
+                        };
+                        if v_blocked(mid_x) {
+                            // Try routing cleanly around obstructing blocks via top or bottom clear lane.
+                            let top_clear = obstacles
+                                .iter()
+                                .map(|r| r.top())
+                                .fold(y_lo, f32::min)
+                                - 12.0 * zoom;
+                            let bot_clear = obstacles
+                                .iter()
+                                .map(|r| r.bottom())
+                                .fold(y_hi, f32::max)
+                                + 12.0 * zoom;
+                            let lane_y = if (p1.y - top_clear).abs() <= (p1.y - bot_clear).abs() {
+                                top_clear
+                            } else {
+                                bot_clear
+                            };
+                            let stub = 20.0 * zoom * if p2.x >= p1.x { 1.0 } else { -1.0 };
+                            wps.push(Pos2::new(p1.x + stub, p1.y));
+                            wps.push(Pos2::new(p1.x + stub, lane_y));
+                            wps.push(Pos2::new(p2.x - stub, lane_y));
+                            wps.push(Pos2::new(p2.x - stub, p2.y));
+                        } else {
+                            // Snap vertical channel to 20px grid when unobstructed.
+                            let grid_px = 20.0 * zoom;
+                            if grid_px > 1.0 {
+                                mid_x = origin.x + ((mid_x - origin.x) / grid_px).round() * grid_px;
+                            }
+                            wps.push(Pos2::new(mid_x, p1.y));
+                            wps.push(Pos2::new(mid_x, p2.y));
+                        }
                     }
 
                     let is_guard = edge.signal_role == SignalRole::Guard;
@@ -3381,7 +3456,12 @@ impl BlockDiagramPanel {
                     } else {
                         lbl
                     };
-                    let label_pos = if let Some(&mid_wp) = wps.first() {
+                    let label_pos = if wps.len() >= 2 {
+                        let mid = wps.len() / 2;
+                        let a = wps[mid - 1];
+                        let b = wps[mid];
+                        Pos2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 - 8.0 * zoom)
+                    } else if let Some(&mid_wp) = wps.first() {
                         Pos2::new(mid_wp.x, mid_wp.y - 10.0 * zoom)
                     } else {
                         Pos2::new((p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5 - 8.0 * zoom)

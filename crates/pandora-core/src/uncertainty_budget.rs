@@ -259,12 +259,100 @@ pub struct UncertaintyBudgetConfig {
     /// Per-point source calibrator specification overrides (ppm), keyed by [`point_uncertainty_key`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_point_source_overrides: BTreeMap<String, f64>,
+    /// Per-point source calibrator absolute SI specification overrides (in base unit V, A, Ω),
+    /// keyed by [`point_uncertainty_key`]. Works on both zero points and non-zero points.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_point_source_abs_overrides: BTreeMap<String, f64>,
     /// Per-point reference instrument uncertainty overrides (ppm), keyed by [`point_uncertainty_key`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_point_ref_overrides: BTreeMap<String, f64>,
     /// Per-point additional uncertainty contributor (ppm, RSS-combined), keyed by [`point_uncertainty_key`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_point_extra_overrides: BTreeMap<String, f64>,
+}
+
+/// Parsed user entry for a per-point uncertainty override (relative ppm/% or absolute SI).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UncertaintyOverrideValue {
+    RelativePpm(f64),
+    AbsoluteSi(f64),
+}
+
+/// Parses an operator uncertainty override string supporting:
+/// - Relative: `"12.5"`, `"12.5 ppm"`, `"0.01%"` (1% = 10,000 ppm)
+/// - Absolute SI / exponent: `"5 uV"`, `"5 µV"`, `"2.5 mV"`, `"1e-6 V"`, `"3 mOhm"`, `"3 mΩ"`, `"10 nA"`
+///
+/// On zero points (`is_zero == true`), bare numbers without `%` or `ppm` are treated as base SI units
+/// (e.g. `"1e-6"` -> `1e-6` V/A/Ω).
+pub fn parse_uncertainty_override_input(
+    raw: &str,
+    is_zero: bool,
+) -> Option<UncertaintyOverrideValue> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let s_clean = s.trim_start_matches('±').trim_start_matches("+/-").trim();
+    let mut split_at = 0usize;
+    let bytes = s_clean.as_bytes();
+    while split_at < bytes.len() {
+        let b = bytes[split_at];
+        if b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-' | b'e' | b'E') {
+            split_at += 1;
+        } else {
+            break;
+        }
+    }
+    if split_at == 0 {
+        return None;
+    }
+    let num: f64 = s_clean[..split_at].parse().ok()?;
+    if !num.is_finite() || num <= 0.0 {
+        return None;
+    }
+    let unit = s_clean[split_at..].trim();
+    if unit.is_empty() {
+        return Some(if is_zero {
+            UncertaintyOverrideValue::AbsoluteSi(num)
+        } else {
+            UncertaintyOverrideValue::RelativePpm(num)
+        });
+    }
+    let u_low = unit.to_ascii_lowercase();
+    if u_low == "ppm" {
+        return Some(UncertaintyOverrideValue::RelativePpm(num));
+    }
+    if u_low == "%" || u_low == "pct" {
+        return Some(UncertaintyOverrideValue::RelativePpm(num * 10_000.0));
+    }
+    // Check SI prefix + optional physical unit (V, A, Ohm, Ω, Hz)
+    let prefix_mult = [
+        ('p', 1e-12),
+        ('n', 1e-9),
+        ('u', 1e-6),
+        ('µ', 1e-6),
+        ('μ', 1e-6),
+        ('m', 1e-3),
+        ('k', 1e3),
+        ('K', 1e3),
+        ('M', 1e6),
+        ('G', 1e9),
+    ]
+    .into_iter()
+    .find_map(|(ch, mult)| unit.strip_prefix(ch).map(|rest| (mult, rest)));
+    let is_base_unit = |rest: &str| {
+        let r = rest.trim().to_ascii_lowercase();
+        matches!(r.as_str(), "" | "v" | "a" | "ohm" | "ohms" | "ω" | "hz")
+    };
+    if let Some((mult, rest)) = prefix_mult {
+        if is_base_unit(rest) {
+            return Some(UncertaintyOverrideValue::AbsoluteSi(num * mult));
+        }
+    }
+    if is_base_unit(unit) {
+        return Some(UncertaintyOverrideValue::AbsoluteSi(num));
+    }
+    None
 }
 
 /// Canonical stable key for per-point uncertainty overrides (`"FUNC|nominal|freq_hz"`).
@@ -849,8 +937,19 @@ pub fn evaluate_point_uncertainty(
         }
     };
 
+    let source_override_abs_si = budget
+        .per_point_source_abs_overrides
+        .get(&key)
+        .copied()
+        .filter(|v| v.is_finite() && *v > 0.0);
     let source_override_ppm = budget.per_point_source_overrides.get(&key).copied();
-    let effective_source_ppm = if let Some(ov) = source_override_ppm {
+    let effective_source_ppm = if let Some(abs_ov) = source_override_abs_si {
+        if pt.value.abs() > 1e-15 {
+            Some((abs_ov / pt.value.abs()) * 1.0e6)
+        } else {
+            source_override_ppm
+        }
+    } else if let Some(ov) = source_override_ppm {
         Some(ov)
     } else {
         source_printed_ppm.map(|base| {
@@ -1123,8 +1222,19 @@ pub fn evaluate_point_uncertainty(
     let extra_rss_ppm = extra_rss_sq.sqrt();
 
     let combined_ref_ppm = base_ref_ppm.map(|b| (b * b + extra_rss_sq).sqrt());
-    let source_tolerance_abs_si = if pt.value.abs() <= 1e-15 {
-        source_floor_si.filter(|v| v.is_finite() && *v > 0.0)
+    let source_tolerance_abs_si = if let Some(abs_ov) = source_override_abs_si {
+        Some(abs_ov)
+    } else if pt.value.abs() <= 1e-15 {
+        if let Some(ov_ppm) = source_override_ppm.filter(|v| v.is_finite() && *v > 0.0) {
+            let z_rng = if source_range_si > 0.0 {
+                source_range_si
+            } else {
+                0.1
+            };
+            Some(ov_ppm * 1.0e-6 * z_rng)
+        } else {
+            source_floor_si.filter(|v| v.is_finite() && *v > 0.0)
+        }
     } else {
         effective_source_ppm
             .map(|p| p * 1.0e-6 * pt.value.abs())

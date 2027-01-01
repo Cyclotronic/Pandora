@@ -839,19 +839,16 @@ impl SequencerPanel {
             Stroke::new(1.0_f32, pal.border)
         };
         let is_verify_mode = !mode.writes_nvm();
-        let (badge_fg, badge_bg) = match mode {
-            OperationMode::BasicCalibration => (Color32::WHITE, pal.good),
-            OperationMode::ExtendedCalibration => (Color32::WHITE, pal.pass),
-            OperationMode::DisciplinedCalibration => {
-                (Color32::WHITE, Color32::from_rgb(14, 116, 144))
-            }
-            OperationMode::QuickCheck => (Color32::WHITE, pal.weak),
-            OperationMode::ArtifactAdjustment57xx => (Color32::WHITE, pal.weak),
-            OperationMode::FullRangeAdjustment57xx => (Color32::WHITE, pal.accent),
-            OperationMode::ArtifactAdjustment3458A => {
-                (Color32::WHITE, Color32::from_rgb(124, 58, 237))
-            }
+        let badge_bg = match mode {
+            OperationMode::BasicCalibration => pal.btn_start_fill(),
+            OperationMode::ExtendedCalibration => pal.pass,
+            OperationMode::DisciplinedCalibration => Color32::from_rgb(14, 116, 144),
+            OperationMode::QuickCheck => pal.btn_warn_fill(),
+            OperationMode::ArtifactAdjustment57xx => pal.btn_warn_fill(),
+            OperationMode::FullRangeAdjustment57xx => pal.accent,
+            OperationMode::ArtifactAdjustment3458A => Color32::from_rgb(124, 58, 237),
         };
+        let badge_fg = Palette::contrast_fg(badge_bg);
 
         let resp = Frame::NONE
             .fill(fill)
@@ -1146,15 +1143,15 @@ impl SequencerPanel {
                     && app.service_op_progress.is_none()
                     && (!for_adjustments || (app.config.adjustments_unlocked && !dry_run_blocked));
                 let start_fill = if for_adjustments {
-                    Color32::from_rgb(217, 119, 6)
+                    pal.btn_warn_fill()
                 } else {
-                    pal.good
+                    pal.btn_start_fill()
                 };
                 let start_btn = egui::Button::new(
                     RichText::new(start_lbl)
                         .size(14.5)
                         .strong()
-                        .color(Color32::WHITE),
+                        .color(Palette::contrast_fg(start_fill)),
                 )
                 .fill(start_fill)
                 .min_size(egui::vec2(240.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
@@ -1251,6 +1248,7 @@ impl SequencerPanel {
                     app.channels.set_paused(next);
                 }
 
+                let stop_fill = pal.btn_danger_fill();
                 let stop_btn = egui::Button::new(
                     RichText::new(if is_datron {
                         "Stop & Standby (O0=)"
@@ -1259,9 +1257,9 @@ impl SequencerPanel {
                     })
                     .size(14.0)
                     .strong()
-                    .color(Color32::WHITE),
+                    .color(Palette::contrast_fg(stop_fill)),
                 )
-                .fill(pal.hv_danger)
+                .fill(stop_fill)
                 .min_size(egui::vec2(172.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui.add(stop_btn).clicked() {
                     app.channels.trigger_emergency_standby();
@@ -1435,7 +1433,7 @@ impl SequencerPanel {
                 m3458a_on,
                 egui::Checkbox::new(
                     &mut app.fn_ohm_2w,
-                    "2-Wire Resistance (OHM 2W)  —  2 WIRE COMP ON (SHORT + 1 Ω .. 100 MΩ)",
+                    "2-Wire Resistance (OHM 2W)  —  SHORT + 1 Ω .. 100 MΩ (2W Comp OFF by default)",
                 ),
             )
             .on_disabled_hover_text(&ohm_disabled_tip);
@@ -1447,70 +1445,6 @@ impl SequencerPanel {
                 ),
             )
             .on_disabled_hover_text(dcc_disabled_tip);
-
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Poll STAT;").clicked() {
-                    app.sync_config_from_forms();
-                    let _ = app
-                        .channels
-                        .cmd_tx
-                        .send(EngineCommand::Fluke5450aPollStatus {
-                            config: Box::new(app.config.clone()),
-                        });
-                }
-                let tw_on = app
-                    .fluke5450a_state
-                    .as_ref()
-                    .is_some_and(|s| s.two_wire_comp);
-                let eg_on = app.fluke5450a_state.as_ref().is_some_and(|s| s.ext_guard);
-                if ui
-                    .button(if tw_on {
-                        "2 WIRE COMP: ON -> OFF"
-                    } else {
-                        "2 WIRE COMP: OFF -> ON"
-                    })
-                    .clicked()
-                {
-                    app.sync_config_from_forms();
-                    let _ = app
-                        .channels
-                        .cmd_tx
-                        .send(EngineCommand::Fluke5450aSetControl {
-                            config: Box::new(app.config.clone()),
-                            two_wire_comp: Some(!tw_on),
-                            ext_guard: None,
-                        });
-                }
-                if ui
-                    .button(if eg_on {
-                        "EXT GUARD: ON -> OFF"
-                    } else {
-                        "EXT GUARD: OFF -> ON"
-                    })
-                    .clicked()
-                {
-                    app.sync_config_from_forms();
-                    let _ = app
-                        .channels
-                        .cmd_tx
-                        .send(EngineCommand::Fluke5450aSetControl {
-                            config: Box::new(app.config.clone()),
-                            two_wire_comp: None,
-                            ext_guard: Some(!eg_on),
-                        });
-                }
-                if ui
-                    .button(
-                        RichText::new("Open Fluke 5450A Adjustments (2W / SPCAL) ->")
-                            .strong()
-                            .color(pal.accent_fg()),
-                    )
-                    .clicked()
-                {
-                    app.active_workspace = WorkspaceTab::Adjustments;
-                }
-            });
         } else if is_datron {
             ui.checkbox(&mut app.fn_dcv, "DC Voltage (DCV)  —  100 µV to 1000 V");
             if !m3458a_on && app.meter_5790a_enabled {
@@ -2382,89 +2316,87 @@ impl SequencerPanel {
 
                         Self::show_function_checkboxes(app, ui, pal, is_datron);
 
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.add_space(4.0);
                         let active_dmm_label = app.config.primary_dmm.label();
                         let active_dmm_short = app.config.primary_dmm.short_label();
-                        let _c_acv = ui
-                            .checkbox(
-                                &mut app.config.use_5790a_for_acv,
-                                if is_datron {
-                                    "Alternate ACV via Fluke 5790A — 10 mV to 1000 V (10 Hz - 1 MHz)"
-                                } else {
-                                    "Alternate ACV via Fluke 5790A — 2.2 mV to 1100 V (10 Hz - 1 MHz)"
-                                },
-                            )
-                            .on_hover_text(format!(
-                                "Runs the Alternate ACV suite on the Fluke 5790A / 5790B independently of standard {active_dmm_label} ACV (you can enable either or both)."
-                            ));
-                        let _c_aci = ui
-                            .checkbox(
-                                &mut app.config.use_5790a_for_aci,
-                                if is_datron {
-                                    "Alternate ACI via Fluke 5790A — 100 µA to 1 A (10 A Opt 60) via A40B"
-                                } else {
-                                    "Alternate ACI via Fluke 5790A — 220 µA to 2.2 A (11 A) via A40B"
-                                },
-                            )
-                            .on_hover_text(format!(
-                                "Runs the Alternate ACI suite across an A40B shunt on the Fluke 5790A / 5790B independently of standard {active_dmm_label} ACI (you can enable either or both)."
-                            ));
-                        if app.config.use_5790a_for_acv || app.config.use_5790a_for_aci {
+                        let show_5790a_alt = app.meter_5790a_enabled
+                            && !app.config.calibrator_family.is_dcv_only()
+                            && !app.config.calibrator_family.is_resistance_only();
+                        if !show_5790a_alt {
+                            app.config.use_5790a_for_acv = false;
+                            app.config.use_5790a_for_aci = false;
+                        }
+                        if show_5790a_alt {
+                            ui.add_space(8.0);
+                            ui.separator();
                             ui.add_space(4.0);
-                            ui.checkbox(
-                                &mut app.config.keep_source_alive_5790a,
-                                "Do not turn off source (1 mV keep-alive between 5790A AC points)",
-                            )
-                            .on_hover_text(
-                                "Suppresses dropping the calibrator to STBY between Alternate 5790A ACV/ACI points; holds a 1 mV low-potential output during range/frequency transitions so cables do not float.",
-                            );
-                            ui.add_space(4.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(
-                                        "↳ 5790A AC Standard active: granular wide-band ACV/ACI frequency points can be customized in 'Test Points Editor'.",
-                                    )
-                                    .size(12.0)
-                                    .color(pal.accent_fg()),
+                            let _c_acv = ui
+                                .checkbox(
+                                    &mut app.config.use_5790a_for_acv,
+                                    if is_datron {
+                                        "Alternate ACV via Fluke 5790A — 10 mV to 1000 V (10 Hz - 1 MHz)"
+                                    } else {
+                                        "Alternate ACV via Fluke 5790A — 2.2 mV to 1100 V (10 Hz - 1 MHz)"
+                                    },
+                                )
+                                .on_hover_text(format!(
+                                    "Runs the Alternate ACV suite on the Fluke 5790A / 5790B independently of standard {active_dmm_label} ACV (you can enable either or both)."
+                                ));
+                            let _c_aci = ui
+                                .checkbox(
+                                    &mut app.config.use_5790a_for_aci,
+                                    if is_datron {
+                                        "Alternate ACI via Fluke 5790A — 100 µA to 1 A (10 A Opt 60) via A40B"
+                                    } else {
+                                        "Alternate ACI via Fluke 5790A — 220 µA to 2.2 A (11 A) via A40B"
+                                    },
+                                )
+                                .on_hover_text(format!(
+                                    "Runs the Alternate ACI suite across an A40B shunt on the Fluke 5790A / 5790B independently of standard {active_dmm_label} ACI (you can enable either or both)."
+                                ));
+                            if app.config.use_5790a_for_acv || app.config.use_5790a_for_aci {
+                                ui.add_space(4.0);
+                                ui.checkbox(
+                                    &mut app.config.keep_source_alive_5790a,
+                                    "Do not turn off source (1 mV keep-alive between 5790A AC points)",
+                                )
+                                .on_hover_text(
+                                    "Suppresses dropping the calibrator to STBY between Alternate 5790A ACV/ACI points; holds a 1 mV low-potential output during range/frequency transitions so cables do not float.",
                                 );
-                                if ui
-                                    .button("Load 5790A Granular ACV/ACI -> Custom")
-                                    .clicked()
-                                {
-                                    let has_5725a = app
-                                        .calibrator_state
-                                        .as_ref()
-                                        .is_some_and(|c| c.boost_5725a)
-                                        || app.config.current_post
-                                            == CurrentPostChoice::Boost5725A;
-                                    app.config.custom_points = default_editable_points_for_5790a_ac(
-                                        is_datron,
-                                        app.config.calibrator_family,
-                                        has_5725a,
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(
+                                            "↳ 5790A AC Standard active: granular wide-band ACV/ACI frequency points can be customized in 'Test Points Editor'.",
+                                        )
+                                        .size(12.0)
+                                        .color(pal.accent_fg()),
                                     );
-                                    app.config.point_profile =
-                                        VerificationPointProfile::CustomTable;
-                                    app.active_workspace = WorkspaceTab::TestPointProtocol;
-                                }
-                            });
+                                    if ui
+                                        .button("Load 5790A Granular ACV/ACI -> Custom")
+                                        .clicked()
+                                    {
+                                        let has_5725a = app
+                                            .calibrator_state
+                                            .as_ref()
+                                            .is_some_and(|c| c.boost_5725a)
+                                            || app.config.current_post
+                                                == CurrentPostChoice::Boost5725A;
+                                        app.config.custom_points =
+                                            default_editable_points_for_5790a_ac(
+                                                is_datron,
+                                                app.config.calibrator_family,
+                                                has_5725a,
+                                            );
+                                        app.config.point_profile =
+                                            VerificationPointProfile::CustomTable;
+                                        app.active_workspace = WorkspaceTab::TestPointProtocol;
+                                    }
+                                });
+                            }
                         }
 
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
-                            if !is_datron {
-                                ui.label("Current Output Post:");
-                                for post in CurrentPostChoice::ALL {
-                                    ui.selectable_value(
-                                        &mut app.config.current_post,
-                                        post,
-                                        post.short_label(),
-                                    )
-                                    .on_hover_text(post.label());
-                                }
-                                ui.separator();
-                            }
                             ui.checkbox(
                                 &mut app.config.ext_guard_enabled,
                                 if is_datron {
@@ -2504,34 +2436,36 @@ impl SequencerPanel {
                                     .suffix(" ppm"),
                                 );
                             });
-                            ui.horizontal_wrapped(|ui| {
-                                let acv_ceil_v = match app.config.primary_dmm {
-                                    PrimaryReferenceDmm::Hp3458A => 700,
-                                    PrimaryReferenceDmm::Keithley2001
-                                    | PrimaryReferenceDmm::Keithley2002
-                                    | PrimaryReferenceDmm::SiglentSdm3065x => 750,
-                                    _ => 1000,
-                                };
-                                ui.checkbox(
-                                    &mut app.config.extended_standards.use_5790a_acv,
-                                    format!(
-                                        "Fluke 5790A AC Note (>{acv_ceil_v} V manual; <={acv_ceil_v} V via {active_dmm_short}):"
-                                    ),
-                                )
-                                .on_hover_text(format!(
-                                    "Automated GPIB ACV measurements run on {active_dmm_label} within {acv_ceil_v} V RMS using its published specs; >{acv_ceil_v} V AC points are marked for manual 5790A readout."
-                                ));
-                                ui.add_enabled(
-                                    app.config.extended_standards.use_5790a_acv,
-                                    egui::DragValue::new(
-                                        &mut app.config.extended_standards.acv_5790a_uncert_ppm,
+                            if show_5790a_alt {
+                                ui.horizontal_wrapped(|ui| {
+                                    let acv_ceil_v = match app.config.primary_dmm {
+                                        PrimaryReferenceDmm::Hp3458A => 700,
+                                        PrimaryReferenceDmm::Keithley2001
+                                        | PrimaryReferenceDmm::Keithley2002
+                                        | PrimaryReferenceDmm::SiglentSdm3065x => 750,
+                                        _ => 1000,
+                                    };
+                                    ui.checkbox(
+                                        &mut app.config.extended_standards.use_5790a_acv,
+                                        format!(
+                                            "Fluke 5790A AC Note (>{acv_ceil_v} V manual; <={acv_ceil_v} V via {active_dmm_short}):"
+                                        ),
                                     )
-                                    .speed(0.5)
-                                    .range(1.0..=500.0)
-                                    .fixed_decimals(1)
-                                    .suffix(" ppm"),
-                                );
-                            });
+                                    .on_hover_text(format!(
+                                        "Automated GPIB ACV measurements run on {active_dmm_label} within {acv_ceil_v} V RMS using its published specs; >{acv_ceil_v} V AC points are marked for manual 5790A readout."
+                                    ));
+                                    ui.add_enabled(
+                                        app.config.extended_standards.use_5790a_acv,
+                                        egui::DragValue::new(
+                                            &mut app.config.extended_standards.acv_5790a_uncert_ppm,
+                                        )
+                                        .speed(0.5)
+                                        .range(1.0..=500.0)
+                                        .fixed_decimals(1)
+                                        .suffix(" ppm"),
+                                    );
+                                });
+                            }
                             ui.horizontal_wrapped(|ui| {
                                 ui.checkbox(
                                     &mut app.config.extended_standards.use_fixed_current_shunts,
@@ -2648,48 +2582,31 @@ impl SequencerPanel {
                         );
                         ui.add_space(6.0);
 
-                        // One-click Instrument Settings Presets: Quick Function Test vs. Optimal Metrology
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new("Instrument Preset:")
-                                    .strong()
-                                    .color(pal.text_secondary),
-                            );
-                            let is_quick = is_quick_function_preset(&app.config);
-                            let is_optimal = is_optimal_metrology_preset(&app.config);
-                            if ui
-                                .selectable_label(is_quick, "1. Quick Function Test")
-                                .on_hover_text(
-                                    "Fast functional check: 1 NPLC (or 6.5-digit resolution), 3 readings/point, 0 rejected, 0 settle samples, 10 ms AC aperture, OCOMP / True-Ohms Off.",
-                                )
-                                .clicked()
-                            {
-                                apply_instrument_settings_preset(
-                                    &mut app.config,
-                                    InstrumentSettingsPreset::QuickFunctionTest,
-                                );
-                                app.persist_local_state();
-                            }
-                            if ui
-                                .selectable_label(is_optimal, "2. Optimal Metrology")
-                                .on_hover_text(
-                                    "Recommended publication-grade defaults: 10 NPLC (or 8.5-digit resolution), 10 readings/point, reject first 1, 0.1 s AC aperture, OCOMP / True-Ohms ON (0.20 s delay), Sync AutoZero & Line Sync ON.",
-                                )
-                                .clicked()
-                            {
-                                apply_instrument_settings_preset(
-                                    &mut app.config,
-                                    InstrumentSettingsPreset::OptimalMetrology,
-                                );
-                                app.persist_local_state();
-                            }
-                        });
-                        ui.add_space(6.0);
-
                         egui::Grid::new("seq_metrology_grid")
                             .num_columns(2)
                             .spacing([12.0, 6.0])
                             .show(ui, |ui| {
+                                if matches!(
+                                    app.config.calibrator_family,
+                                    pandora_core::CalibratorFamily::Fluke5700A
+                                        | pandora_core::CalibratorFamily::Fluke5700Aep
+                                        | pandora_core::CalibratorFamily::Fluke5720A
+                                        | pandora_core::CalibratorFamily::Fluke5730A
+                                ) {
+                                    ui.label("Current Output Post:");
+                                    crate::theme::combo_box("seq_current_post_combo")
+                                        .selected_text(app.config.current_post.short_label())
+                                        .show_ui(ui, |ui| {
+                                            for post in CurrentPostChoice::ALL {
+                                                ui.selectable_value(
+                                                    &mut app.config.current_post,
+                                                    post,
+                                                    post.label(),
+                                                );
+                                            }
+                                        });
+                                    ui.end_row();
+                                }
                                 let dmm_kind = app.config.primary_dmm;
                                 let dmm_lbl = dmm_kind.short_label();
                                 let nplc_bounds = pandora_core::dmm_nplc_bounds(dmm_kind);
@@ -9280,32 +9197,82 @@ impl SequencerPanel {
                                 });
                                 ui.label(rel_fmt_src(row.source_printed_ppm));
 
-                                // Editable per-point Source Override
-                                let mut src_ov = app
+                                // Editable per-point Source Override (supports ppm, %, or absolute SI / exponent e.g. "5 uV", "1e-6 V", "2 mOhm")
+                                let buf_id = ui.make_persistent_id(("src_ov_txt", &row.point_key));
+                                let current_display = if let Some(&abs_v) = app
+                                    .config
+                                    .uncertainty_budget
+                                    .per_point_source_abs_overrides
+                                    .get(&row.point_key)
+                                {
+                                    format_engineering_si(abs_v, &row.unit)
+                                } else if let Some(&ppm_v) = app
                                     .config
                                     .uncertainty_budget
                                     .per_point_source_overrides
                                     .get(&row.point_key)
-                                    .copied()
-                                    .unwrap_or(0.0);
-                                let resp_s = ui.add(
-                                    egui::DragValue::new(&mut src_ov)
-                                        .range(0.0..=100_000.0)
-                                        .speed(0.1),
-                                );
+                                {
+                                    format!("{ppm_v:.3} ppm")
+                                } else {
+                                    String::new()
+                                };
+                                let mut edit_buf: String = ui
+                                    .ctx()
+                                    .data_mut(|d| d.get_temp::<String>(buf_id))
+                                    .unwrap_or(current_display);
+                                let resp_s = ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut edit_buf)
+                                            .desired_width(88.0)
+                                            .hint_text(if is_zero { "e.g. 5 uV" } else { "ppm / % / SI" }),
+                                    )
+                                    .on_hover_text(
+                                        "Override source uncertainty using relative ppm (e.g. 12.5 ppm), percent (0.01%), or absolute SI / exponent (e.g. 5 uV, 2 mOhm, 1e-6 V). Clear to restore published spec.",
+                                    );
                                 if resp_s.changed() {
-                                    if src_ov > 0.0 {
-                                        app.config
-                                            .uncertainty_budget
-                                            .per_point_source_overrides
-                                            .insert(row.point_key.clone(), src_ov);
-                                    } else {
+                                    let trimmed = edit_buf.trim();
+                                    if trimmed.is_empty() {
                                         app.config
                                             .uncertainty_budget
                                             .per_point_source_overrides
                                             .remove(&row.point_key);
+                                        app.config
+                                            .uncertainty_budget
+                                            .per_point_source_abs_overrides
+                                            .remove(&row.point_key);
+                                        any_override_changed = true;
+                                    } else if let Some(parsed) =
+                                        pandora_core::uncertainty_budget::parse_uncertainty_override_input(
+                                            trimmed, is_zero,
+                                        )
+                                    {
+                                        match parsed {
+                                            pandora_core::uncertainty_budget::UncertaintyOverrideValue::RelativePpm(p) => {
+                                                app.config
+                                                    .uncertainty_budget
+                                                    .per_point_source_abs_overrides
+                                                    .remove(&row.point_key);
+                                                app.config
+                                                    .uncertainty_budget
+                                                    .per_point_source_overrides
+                                                    .insert(row.point_key.clone(), p);
+                                            }
+                                            pandora_core::uncertainty_budget::UncertaintyOverrideValue::AbsoluteSi(a) => {
+                                                app.config
+                                                    .uncertainty_budget
+                                                    .per_point_source_overrides
+                                                    .remove(&row.point_key);
+                                                app.config
+                                                    .uncertainty_budget
+                                                    .per_point_source_abs_overrides
+                                                    .insert(row.point_key.clone(), a);
+                                            }
+                                        }
+                                        any_override_changed = true;
                                     }
-                                    any_override_changed = true;
+                                    ui.ctx().data_mut(|d| d.insert_temp(buf_id, edit_buf));
+                                } else if !resp_s.has_focus() {
+                                    ui.ctx().data_mut(|d| d.remove::<String>(buf_id));
                                 }
 
                                 ui.label(

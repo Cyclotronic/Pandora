@@ -198,7 +198,7 @@ fn flatness_ramp_color32(
 
 /// Validates frequency sweep bounds against the active calibrator's hardware limits.
 /// Returns `Some(warning)` when the configured frequencies exceed hardware capability.
-fn validate_ac_flatness_freq_bounds(
+pub(crate) fn validate_ac_flatness_freq_bounds(
     sweep: &AcFlatnessSweepConfig,
     is_datron: bool,
 ) -> Option<String> {
@@ -319,7 +319,7 @@ pub struct AcFlatnessPanel {
     pub status_banner: Option<(bool, String, Option<PathBuf>)>,
     pub last_table_panel_rect: Option<egui::Rect>,
     /// Number of prior records preserved at the start of an active rerun when `keep_data_on_reruns` is ON.
-    rerun_base_len: usize,
+    pub(crate) rerun_base_len: usize,
     /// Mirrors `Cal5700App::novice_mode` to hide advanced sweep controls & data export/import buttons.
     pub novice_mode: bool,
 }

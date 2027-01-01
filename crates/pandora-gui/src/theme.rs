@@ -389,6 +389,49 @@ impl Palette {
         }
     }
 
+    /// Returns high-contrast foreground text color (`Color32::WHITE` or near-black)
+    /// against `bg` using sRGB relative luminance so colored buttons are always legible
+    /// in both Dark and Light themes.
+    pub fn contrast_fg(bg: Color32) -> Color32 {
+        let to_lin = |c: u8| -> f32 {
+            let s = c as f32 / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let lum = 0.2126 * to_lin(bg.r()) + 0.7152 * to_lin(bg.g()) + 0.0722 * to_lin(bg.b());
+        if lum > 0.34 {
+            Color32::from_rgb(12, 18, 28)
+        } else {
+            Color32::WHITE
+        }
+    }
+
+    /// High-contrast emerald fill for primary Start / Run buttons (paired with `Color32::WHITE`).
+    pub fn btn_start_fill(&self) -> Color32 {
+        if self.is_dark {
+            Color32::from_rgb(21, 128, 61)
+        } else {
+            Color32::from_rgb(5, 122, 85)
+        }
+    }
+
+    /// High-contrast crimson fill for Stop / Emergency Reset buttons (paired with `Color32::WHITE`).
+    pub fn btn_danger_fill(&self) -> Color32 {
+        if self.is_dark {
+            Color32::from_rgb(185, 28, 28)
+        } else {
+            Color32::from_rgb(198, 22, 22)
+        }
+    }
+
+    /// High-contrast amber fill for Pause / Adjustment Run buttons (paired with `Color32::WHITE`).
+    pub fn btn_warn_fill(&self) -> Color32 {
+        Color32::from_rgb(180, 83, 9)
+    }
+
     pub fn bus_dir_color(&self, d: BusDirection) -> Color32 {
         match d {
             BusDirection::Tx => self.pass,

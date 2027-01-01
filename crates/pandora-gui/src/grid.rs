@@ -324,6 +324,11 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
         }
         if with_default_context_menu {
             resp.context_menu(|ui| {
+                if ui.button("Select All  (Ctrl+A)").clicked() {
+                    self.select_all();
+                    ui.close_menu();
+                }
+                ui.separator();
                 if ui.button("Copy as text").clicked() {
                     let (rows, cols) = self.get_selected_row_col_slices();
                     let include_headers = rows.len() > 1 || cols.len() > 1;
@@ -497,6 +502,29 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
         }
         let other_widget_editing_text =
             ui.ctx().wants_keyboard_input() && ui.memory(|m| m.focused() != Some(self.focus_id));
+        if !self.state.is_focused
+            && self.state.editing_cell.is_none()
+            && !other_widget_editing_text
+            && !self.ids.is_empty()
+            && ui.input(|i| i.modifiers.command && i.key_pressed(Key::A))
+        {
+            focus.request_focus();
+            self.state.is_focused = true;
+            self.select_all();
+            ui.input_mut(|i| {
+                i.events.retain(|e| {
+                    !matches!(
+                        e,
+                        egui::Event::Key {
+                            key: Key::A,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if modifiers.command
+                    )
+                });
+            });
+        }
         if self.state.is_focused && self.state.editing_cell.is_none() && !other_widget_editing_text
         {
             ui.memory_mut(|m| {

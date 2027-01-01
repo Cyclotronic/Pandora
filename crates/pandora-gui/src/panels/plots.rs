@@ -1642,10 +1642,14 @@ impl PlotsPanel {
                             y_max = q_half;
                         }
                     }
-                    let pad_y = if app.selected_result_idx.is_none() && (use_ppm || is_strip_zero) {
-                        0.0
+                    let (final_y_min, final_y_max) = if use_ppm || is_strip_zero {
+                        let peak = y_min.abs().max(y_max.abs()).max(1e-6);
+                        let sym =
+                            pandora_core::RangePointResult::nice_standard_symmetric_bound(peak);
+                        (-sym, sym)
                     } else {
-                        ((y_max - y_min).abs() * 0.15).max(1e-6)
+                        let pad_y = ((y_max - y_min).abs() * 0.15).max(1e-6);
+                        (y_min - pad_y, y_max + pad_y)
                     };
                     let strip_x_bounds = if use_time_x && time_mode.is_timestamp() {
                         (burst_origin_unix, burst_origin_unix + x_max)
@@ -1662,7 +1666,7 @@ impl PlotsPanel {
                             pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch
                         },
                         strip_x_bounds,
-                        (y_min - pad_y, y_max + pad_y),
+                        (final_y_min, final_y_max),
                         None,
                         None,
                     );

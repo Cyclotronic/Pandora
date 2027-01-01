@@ -4,6 +4,40 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.28] - 2027-01-01
+
+### Added
+- **Global Left-Pane Run Controls & Instrument Compatibility Matrix (`pandora-gui`)**:
+  - Added context-aware **Start / Pause / Stop** buttons directly above **Reset All (Esc)** in the left navigation rail (controlling the active Linearity, AC Flatness, or WBV sweep when on those pages, and the main calibration sequence on primary pages), with compressed vertical spacing for smaller screens.
+  - Applied the active instrument compatibility matrix to hide unsupported test pages (**WBV Test** gated to Fluke 57xx + 5790A WBV or Datron 4808 Opt 70; **AC Flatness** hidden for DCV-only / resistance-only calibrators; **Linearity** hidden for resistance-only calibrators).
+- **Universal `Ctrl+A` & Right-Click `"Select All"` Across Data Tables (`pandora-gui`)**:
+  - Added `"Select All (Ctrl+A)"` to the shared `Grid` cell context menu and enabled `Ctrl+A` table selection even before clicking a cell when no text input has keyboard focus.
+- **Per-Point Source Uncertainty Override in Relative (`ppm` / `%`) or Absolute SI Units (`pandora-core`, `pandora-gui`)**:
+  - Added `per_point_source_abs_overrides` and `parse_uncertainty_override_input` so **Test Points Uncertainty Editor** accepts relative (`12.5 ppm`, `0.01%`) or physical SI / exponent entries (`5 uV`, `2 mOhm`, `1e-6 V`) on both zero points and non-zero points.
+- **Per-Point Measurement Uncertainty Error Bars & Global Symmetric Metrology Y-Axis Snapping (`pandora-core`, `pandora-gui`)**:
+  - Added vertical `±U(k=2)` measurement uncertainty error bars with end-caps to every kept sample on PDF per-point charts (`report.rs`).
+  - Applied standard symmetric metrology y-axis snapping (`±0.05, ±0.1, ±0.2, ±0.25, ±0.5, ±1.0, ±2.0, ±2.5, ±5.0, ...`) to both PDF per-point plots and GUI calibration strip charts (`plots.rs`).
+
+### Changed
+- **Zero-Bleed Instrument Controls & Mode-Driven Defaults (`pandora-core`, `pandora-gui`)**:
+  - Hid Fluke 5790A Alternate ACV/ACI, 1 mV keep-alive, and Extended Standards 5790A controls whenever Fluke 5790A is not enabled or the active calibrator does not support AC functions.
+  - Moved **Current Output Post** to **Reference Measurement & Bus Timing** as a `ComboBox`, visible only for Fluke 5700A/5720A/5730A calibrators.
+  - Removed inline Fluke 5450A `Poll STAT;`, `2 WIRE COMP`, `EXT GUARD`, and `Open Fluke 5450A Adjustments` controls from **Function Suites**, and defaulted Fluke 5450A verification to `2 WIRE COMP OFF`.
+  - Replaced the standalone **1. Quick Function Test** / **2. Optimal Metrology** preset buttons with automatic defaults applied when selecting **Quick Check** vs **Basic Calibration** mode.
+- **Full-Table `SI / ppm` Unit Propagation (`pandora-core`, `pandora-gui`)**:
+  - Extended the **Calibration Results** `Table Units: SI` / `Table Units: ppm` toggle across **Error**, **DMM Unc**, **UUT Spec**, and **Total Unc** columns using each point's function-aware physical SI units (`V`, `A`, `Ω`, etc.).
+- **High-Contrast Button Readability (`pandora-gui`)**:
+  - Added WCAG luminance-based `Palette::contrast_fg` and saturated button fills (`btn_start_fill`, `btn_warn_fill`, `btn_danger_fill`) so Start, Pause, Stop, Reset All, and mode badges maintain crisp legibility in both Dark and Light themes.
+- **Block Diagram Grid Snapping, Obstacle-Avoiding Routing, Port Hit-Testing & Neutral Auxiliary Styling (`pandora-gui`)**:
+  - Upgraded default Slot 5 interconnect to **PTFE Combined 5W** (`HI`, `LO`, `SENSE_HI`, `SENSE_LO`, `AUX_I/GUARD`) and changed Auxiliary / Interconnect block styling from bluish to neutral grey.
+  - Added 20 px grid snapping for blocks and waypoints, press-origin port hit-testing (`18 px` radius) for reliable wire creation from connection ports, default orthogonal rounded-corner routing avoiding obstructing blocks, and centered wire labels.
+
+### Fixed
+- **Deep Cal Analyzer Constant Selection (`pandora-gui`)**:
+  - Clicking a constant in the **Deep Cal Analyzer** table now isolates and plots that selected constant with a quick **Show All Filtered** toggle.
+- **Linearity Sweep Restored Defaults Guard (`pandora-gui`)**:
+  - Guarded stale persisted linearity sessions against empty functions or zero spans, preserving `-110% FS` to `+110% FS` on `DCV` as defaults.
+
 ## [0.8.27] - 2027-01-01
 
 ### Fixed

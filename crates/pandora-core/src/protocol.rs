@@ -6183,6 +6183,71 @@ impl RangePointResult {
         }
     }
 
+    /// Formats an absolute magnitude `abs_val` using the point's own physical SI unit (`V`, `A`, `Ω`, etc.)
+    /// with an auto-scaled engineering prefix (`n`, `µ`, `m`, ` `, `k`, `M`).
+    pub fn format_abs_si_magnitude(&self, abs_val: f64, ascii_units: bool) -> String {
+        let pm = if ascii_units { "+/-" } else { "±" };
+        let base_u = match self.unit.trim().to_ascii_uppercase().as_str() {
+            "V" | "VOLT" | "VOLTS" => "V",
+            "A" | "AMP" | "AMPS" => "A",
+            "OHM" | "OHMS" | "Ω" => {
+                if ascii_units {
+                    "Ohm"
+                } else {
+                    "Ω"
+                }
+            }
+            _ => self.unit.trim(),
+        };
+        let mu = if ascii_units { "u" } else { "µ" };
+        let a = abs_val.abs();
+        let (scale, prefix, dec) = if a < 1.0e-6 {
+            (1.0e-9, "n", 2)
+        } else if a < 1.0e-3 {
+            (1.0e-6, mu, 2)
+        } else if a < 1.0 {
+            (1.0e-3, "m", 3)
+        } else if a < 1.0e3 {
+            (1.0, "", 4)
+        } else if a < 1.0e6 {
+            (1.0e3, "k", 4)
+        } else {
+            (1.0e6, "M", 4)
+        };
+        format!("{pm}{:.dec$} {prefix}{base_u}", a / scale)
+    }
+
+    /// Formats DMM/standard measurement uncertainty ($k=2$) in absolute physical SI units.
+    pub fn format_dmm_unc_abs_unit(&self, stats: &SampleBurstStats, ascii_units: bool) -> String {
+        if self.is_zero_point() {
+            return self.format_dmm_unc_with_unit(stats, ascii_units);
+        }
+        let Some(u_ppm) = self.measurement_uncert_ppm(stats) else {
+            return "—".to_string();
+        };
+        self.format_abs_si_magnitude((u_ppm.abs() * 1e-6) * self.nominal.abs(), ascii_units)
+    }
+
+    /// Formats UUT specification limit in absolute physical SI units.
+    pub fn format_uut_spec_abs_unit(&self, stats: &SampleBurstStats, ascii_units: bool) -> String {
+        if self.is_zero_point() {
+            return self.format_uut_spec_with_unit(stats, ascii_units);
+        }
+        self.format_abs_si_magnitude(
+            (self.spec_ppm.abs() * 1e-6) * self.nominal.abs(),
+            ascii_units,
+        )
+    }
+
+    /// Formats RSS Total Uncertainty in absolute physical SI units.
+    pub fn format_total_unc_abs_unit(&self, stats: &SampleBurstStats, ascii_units: bool) -> String {
+        if self.is_zero_point() {
+            return self.format_total_unc_with_unit(stats, ascii_units);
+        }
+        let tot_ppm = self.total_uncertainty_ppm(stats);
+        self.format_abs_si_magnitude((tot_ppm.abs() * 1e-6) * self.nominal.abs(), ascii_units)
+    }
+
     /// Formats RSS Total Uncertainty with explicit unit (`µV`/`mΩ`/`nA`, `%`, or `ppm`).
     pub fn format_total_unc_with_unit(
         &self,

@@ -586,14 +586,14 @@ impl ResultsPanel {
                 }
 
                 let unit_toggle_lbl = if app.results_show_abs_units {
-                    "Error Units: µV / SI"
+                    "Table Units: SI"
                 } else {
-                    "Error Units: ppm"
+                    "Table Units: ppm"
                 };
                 if ui
                     .selectable_label(app.results_show_abs_units, unit_toggle_lbl)
                     .on_hover_text(
-                        "Toggle the Error column between relative (ppm / %) and absolute SI units (µV, mV, µA, mΩ)",
+                        "Toggle all deviation, uncertainty, and specification columns between relative (ppm / %) and function-aware absolute SI units (V, A, Ω, etc.)",
                     )
                     .clicked()
                 {
@@ -1330,7 +1330,13 @@ impl ResultsPanel {
                                         8 => {
                                             let resp = grid.column(&mut row, false, |ui| {
                                                 let dmm_u_str = measured_stats
-                                                    .map(|s| res.format_dmm_unc_with_unit(s, false))
+                                                    .map(|s| {
+                                                        if app.results_show_abs_units {
+                                                            res.format_dmm_unc_abs_unit(s, false)
+                                                        } else {
+                                                            res.format_dmm_unc_with_unit(s, false)
+                                                        }
+                                                    })
                                                     .unwrap_or_else(|| "—".to_string());
                                                 ui.label(RichText::new(dmm_u_str).monospace());
                                             });
@@ -1338,10 +1344,12 @@ impl ResultsPanel {
                                         }
                                         9 => {
                                             let resp = grid.column(&mut row, false, |ui| {
-                                                let spec_str = res.format_uut_spec_with_unit(
-                                                    stats.unwrap_or(&res.pre_stats),
-                                                    false,
-                                                );
+                                                let st = stats.unwrap_or(&res.pre_stats);
+                                                let spec_str = if app.results_show_abs_units {
+                                                    res.format_uut_spec_abs_unit(st, false)
+                                                } else {
+                                                    res.format_uut_spec_with_unit(st, false)
+                                                };
                                                 ui.label(RichText::new(spec_str).monospace());
                                             });
                                             grid.cell(&resp, r, view_c);
@@ -1364,7 +1372,11 @@ impl ResultsPanel {
                                             let resp = grid.column(&mut row, false, |ui| {
                                                 let tot_u_str = measured_stats
                                                     .map(|s| {
-                                                        res.format_total_unc_with_unit(s, false)
+                                                        if app.results_show_abs_units {
+                                                            res.format_total_unc_abs_unit(s, false)
+                                                        } else {
+                                                            res.format_total_unc_with_unit(s, false)
+                                                        }
                                                     })
                                                     .unwrap_or_else(|| "—".to_string());
                                                 ui.label(RichText::new(tot_u_str).monospace());

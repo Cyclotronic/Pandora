@@ -646,6 +646,34 @@ impl CalDeepAnalyzerPanel {
             let mut trend_legend: Vec<(LegendGlyph, String)> =
                 vec![(LegendGlyph::DashedLine(pal.text_muted), "0 ppm".to_string())];
             let mut has_step_jumps = false;
+            if let Some(sel_name) = self.selected_constant.clone() {
+                ui.horizontal(|ui| {
+                    draw_pill(
+                        ui,
+                        &format!("Focused Constant: {sel_name}"),
+                        Color32::WHITE,
+                        pal.accent,
+                    );
+                    if ui.small_button("Show All Filtered").clicked() {
+                        self.selected_constant = None;
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            let plotted_series: Vec<_> = if let Some(ref sel_name) = self.selected_constant {
+                let matched: Vec<_> = filtered
+                    .iter()
+                    .copied()
+                    .filter(|s| s.constant_name == *sel_name)
+                    .collect();
+                if matched.is_empty() {
+                    filtered.iter().copied().take(12).collect()
+                } else {
+                    matched
+                }
+            } else {
+                filtered.iter().copied().take(12).collect()
+            };
             let trend_h =
                 resizable_chart_height(ui, "deep_cal_historical_trends_plot", 280.0, 140.0, 720.0);
             egui_plot::Plot::new("deep_cal_historical_trends_plot")
@@ -661,7 +689,7 @@ impl CalDeepAnalyzerPanel {
                             .style(LineStyle::Dashed { length: 6.0 })
                             .color(pal.text_muted),
                     );
-                    for (idx, s) in filtered.iter().take(12).enumerate() {
+                    for (idx, s) in plotted_series.iter().enumerate() {
                         let col = trace_palette[idx % trace_palette.len()];
                         trend_legend.push((LegendGlyph::SolidLine(col), s.constant_name.clone()));
                         let pts: Vec<[f64; 2]> = s
