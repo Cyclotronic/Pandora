@@ -133,6 +133,50 @@ impl DisciplinedTransferMode {
     }
 }
 
+/// Role assignment for the A-B-A / A-B / Synchronous Parallel topology in
+/// [`OperationMode::DisciplinedCalibration`].
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DisciplinedRoleAssignment {
+    /// Standard topology: Instrument B (Reference DMM) is `A`, DUT DMM is `B`.
+    #[default]
+    RefAToDutB,
+    /// Reversed topology: DUT DMM is `A`, Instrument B (Reference DMM) is `B`.
+    DutAToRefB,
+}
+
+impl DisciplinedRoleAssignment {
+    pub const ALL: [Self; 2] = [Self::RefAToDutB, Self::DutAToRefB];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::RefAToDutB => "A = Reference DMM  ->  B = DUT DMM",
+            Self::DutAToRefB => "A = DUT DMM  ->  B = Reference DMM",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::RefAToDutB => "A: Ref  |  B: DUT",
+            Self::DutAToRefB => "A: DUT  |  B: Ref",
+        }
+    }
+
+    pub const fn dut_slot_letter(self) -> &'static str {
+        match self {
+            Self::RefAToDutB => "B",
+            Self::DutAToRefB => "A",
+        }
+    }
+
+    pub const fn ref_slot_letter(self) -> &'static str {
+        match self {
+            Self::RefAToDutB => "A",
+            Self::DutAToRefB => "B",
+        }
+    }
+}
+
 /// Per-point DMM hardware Zero NULL (`MATH NULL` / `REL` / `SUB_C`) action for low-level signals.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

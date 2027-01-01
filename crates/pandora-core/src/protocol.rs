@@ -610,6 +610,8 @@ pub struct InstrumentUserTags {
     pub meter_5790a: String,
     #[serde(default)]
     pub thp_sensor: String,
+    #[serde(default)]
+    pub disciplined_dut_dmm: String,
 }
 
 impl InstrumentUserTags {
@@ -618,6 +620,7 @@ impl InstrumentUserTags {
             && self.meter_3458a.trim().is_empty()
             && self.meter_5790a.trim().is_empty()
             && self.thp_sensor.trim().is_empty()
+            && self.disciplined_dut_dmm.trim().is_empty()
     }
 }
 
@@ -631,6 +634,8 @@ pub struct InstrumentKeepDisplayFlags {
     pub meter_3458a: bool,
     #[serde(default)]
     pub meter_5790a: bool,
+    #[serde(default)]
+    pub disciplined_dut_dmm: bool,
 }
 
 /// Optional LAN Temperature / Humidity / Barometric Pressure (THP) sensor configuration (`host:port`).
@@ -4057,6 +4062,9 @@ pub struct RunConfiguration {
     /// (`Aba`, `Ab`, or `SynchronousParallel`).
     #[serde(default)]
     pub disciplined_transfer_mode: crate::DisciplinedTransferMode,
+    /// Role assignment (`A` vs `B`) between Reference DMM and DUT DMM in Disciplined Calibration.
+    #[serde(default)]
+    pub disciplined_role_assignment: crate::DisciplinedRoleAssignment,
     /// Under-test (DUT) multimeter model when `operation_mode == OperationMode::DisciplinedCalibration`.
     #[serde(default)]
     pub disciplined_dut_dmm: PrimaryReferenceDmm,
@@ -4539,6 +4547,7 @@ impl Default for RunConfiguration {
             keep_display_name: InstrumentKeepDisplayFlags::default(),
             operation_mode: OperationMode::BasicCalibration,
             disciplined_transfer_mode: crate::DisciplinedTransferMode::Aba,
+            disciplined_role_assignment: crate::DisciplinedRoleAssignment::RefAToDutB,
             disciplined_dut_dmm: PrimaryReferenceDmm::Datron1281,
             disciplined_dut_endpoint: None,
             disciplined_dut_enabled: true,
@@ -10399,6 +10408,218 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
         return steps;
     }
 
+    if config.calibrator_family.is_fluke_5450a() {
+        steps.push(SimulatedAdjustmentStep {
+            step_number: next_no,
+            group: "5450A Pre-Check".to_string(),
+            title: "Poll Fluke 5450A Status & Rear CALIBRATION Switch (STAT;)".to_string(),
+            standard: "Rear Panel CALIBRATION / SP CAL Switch".to_string(),
+            wiring: "5450A in OPEN; confirm 4W/2W leads and rear switch position before writes."
+                .to_string(),
+            soak_secs: 1.0,
+            timeout_secs: io_to,
+            calibrator_commands: vec![
+                "OPEN;".to_string(),
+                "STAT;".to_string(),
+                "VALUE;".to_string(),
+            ],
+            meter_commands: vec!["END ALWAYS; OFORMAT ASCII; TARM HOLD".to_string()],
+            nvm_write_effect: "Read-only status & characterized value query (zero EAROM writes)"
+                .to_string(),
+        });
+        next_no += 1;
+
+        steps.push(SimulatedAdjustmentStep {
+            step_number: next_no,
+            group: "5450A 2W Enh".to_string(),
+            title: "Volatile 2-Wire Enhancement (24 h, CALIBRATION Switch DISABLED)".to_string(),
+            standard: "Measured 2-Wire Lead Short Resistance".to_string(),
+            wiring: "Connect 2-wire leads to Reference DMM; rear CALIBRATION switch = DISABLED."
+                .to_string(),
+            soak_secs: 5.0,
+            timeout_secs: io_to.max(30),
+            calibrator_commands: vec![
+                "2 WIRE COMP ON;".to_string(),
+                "ENTRY <measured_short_ohms>;".to_string(),
+                "ENTRY MODE;".to_string(),
+                "ENTER;".to_string(),
+                "STAT;".to_string(),
+            ],
+            meter_commands: vec!["OHM 10; NPLC 50; TARM SGL,1".to_string()],
+            nvm_write_effect: "Updates volatile 2-Wire Enhancement RAM (no EAROM write)"
+                .to_string(),
+        });
+        next_no += 1;
+
+        steps.push(SimulatedAdjustmentStep {
+            step_number: next_no,
+            group: "5450A SPCAL".to_string(),
+            title: "Non-Volatile SPCAL EAROM Adjustment (SP CAL + CALIBRATION ENABLE)".to_string(),
+            standard: "Reference DMM (3458A) or MIL 6010B DCC Bridge (1 Ω .. 100 kΩ)".to_string(),
+            wiring: "4-Wire Kelvin (or 2W for 2W Short); rear SP CAL + CALIBRATION ENABLE."
+                .to_string(),
+            soak_secs: 10.0,
+            timeout_secs: io_to.max(60),
+            calibrator_commands: vec![
+                "STAT;  (verify SPCAL mode)".to_string(),
+                "OHMS <nominal_ohms>;".to_string(),
+                "ENTRY <measured_actual_ohms>;".to_string(),
+                "VALUE;".to_string(),
+                "OPEN;".to_string(),
+            ],
+            meter_commands: vec!["OHMF <range>; OCOMP ON; NPLC 50; TARM SGL,1".to_string()],
+            nvm_write_effect: "WRITES Fluke 5450A non-volatile SPCAL EAROM cardinal constant"
+                .to_string(),
+        });
+        next_no += 1;
+
+        steps.push(SimulatedAdjustmentStep {
+            step_number: next_no,
+            group: "5450A Personality".to_string(),
+            title: "Optional PERSONALITY String & Return to OPEN".to_string(),
+            standard: "Rear Panel CALIBRATION Switch = ENABLE".to_string(),
+            wiring: "Return rear CALIBRATION switch to DISABLE after completion.".to_string(),
+            soak_secs: 1.0,
+            timeout_secs: io_to,
+            calibrator_commands: vec![
+                "STAT;".to_string(),
+                "PERSONALITY <<=8 chars>;".to_string(),
+                "OPEN;".to_string(),
+            ],
+            meter_commands: Vec::new(),
+            nvm_write_effect: "WRITES Fluke 5450A EAROM personality identifier".to_string(),
+        });
+        return steps;
+    }
+
+    if config.calibrator_family == CalibratorFamily::Fluke5440B {
+        steps.push(SimulatedAdjustmentStep {
+            step_number: next_no,
+            group: "5440B Dry-Run".to_string(),
+            title: "[DRY-RUN ONLY] Fluke 5440A/B Standby & Pre-Check".to_string(),
+            standard: "External 10 V DC Reference & 10 kΩ / 1 Ω Artifacts (OEM Manual)".to_string(),
+            wiring:
+                "Calibrator in STBY; live hardware NVM adjustment blocked pending OEM sign-off."
+                    .to_string(),
+            soak_secs: 2.0,
+            timeout_secs: io_to,
+            calibrator_commands: vec!["OUT 0V; STBY;".to_string(), "RPT_CAL?;".to_string()],
+            meter_commands: vec!["END ALWAYS; OFORMAT ASCII; TARM HOLD".to_string()],
+            nvm_write_effect: "DRY-RUN PREVIEW ONLY (live hardware NVM writes blocked)".to_string(),
+        });
+        next_no += 1;
+
+        steps.push(SimulatedAdjustmentStep {
+            step_number: next_no,
+            group: "5440B DCV Ref".to_string(),
+            title: "[DRY-RUN ONLY] Fluke 5440A/B 10 V DC Reference Verification Transfer"
+                .to_string(),
+            standard: "Fluke 732B / 732C 10 V DC Standard".to_string(),
+            wiring: "4-Wire Kelvin PTFE leads (HI/LO/SENSE HI/SENSE LO) to Reference DMM."
+                .to_string(),
+            soak_secs: 15.0,
+            timeout_secs: 60,
+            calibrator_commands: vec!["OUT 10.000000V; OPER;".to_string(), "STBY;".to_string()],
+            meter_commands: vec!["DCV 10; NPLC 100; AZERO ON; TARM SGL,1".to_string()],
+            nvm_write_effect: "DRY-RUN PREVIEW ONLY (zero NVM writes on live hardware)".to_string(),
+        });
+        return steps;
+    }
+
+    if config.calibrator_family == CalibratorFamily::Datron4200A {
+        steps.push(SimulatedAdjustmentStep {
+            step_number: next_no,
+            group: "4200A Enable".to_string(),
+            title: "[DRY-RUN ONLY] Datron 4200A Standby & Rear Calibration Key Enable".to_string(),
+            standard: "Rear Panel CAL Key Switch".to_string(),
+            wiring: "Turn rear Calibration Enable key switch to ENABLE before W1=.".to_string(),
+            soak_secs: 2.0,
+            timeout_secs: io_to,
+            calibrator_commands: vec![
+                "O0=".to_string(),
+                "V2=".to_string(),
+                "W1=".to_string(),
+                "I=".to_string(),
+            ],
+            meter_commands: vec!["END ALWAYS; OFORMAT ASCII; TARM HOLD".to_string()],
+            nvm_write_effect: "DRY-RUN PREVIEW ONLY (Datron 4200A AC-only Sec. 8)".to_string(),
+        });
+        next_no += 1;
+
+        let enabled = |code: &str| {
+            config
+                .enabled_functions
+                .iter()
+                .any(|f| f.trim().eq_ignore_ascii_case(code))
+        };
+
+        if enabled("ACV") || config.enabled_functions.is_empty() {
+            steps.push(SimulatedAdjustmentStep {
+                step_number: next_no,
+                group: "4200A ACV (F1)".to_string(),
+                title: "AC Voltage Midband & Flatness Adjustment (F1, R2..R8, 10 Hz .. 1 MHz)"
+                    .to_string(),
+                standard: if config.use_5790a_for_acv {
+                    "Fluke 5790A AC Measurement Standard".to_string()
+                } else {
+                    format!("{} ACV Reference", config.primary_dmm.label())
+                },
+                wiring: "AC Output HI/LO/Guard (HV > 75 V RMS interlock on R8 Opt 10).".to_string(),
+                soak_secs: 15.0,
+                timeout_secs: 90,
+                calibrator_commands: vec![
+                    "O0=; F1R6S1=; M10.000000=; H1.0000e+3=; O1=".to_string(),
+                    "C2=; M<measured_rms_V>=; C0=".to_string(),
+                ],
+                meter_commands: if config.use_5790a_for_acv {
+                    vec!["INPUT1; RANGE 22; HIRES ON; TRIG; VAL?".to_string()]
+                } else {
+                    vec!["SETACV SYNC; ACV 10; LFILTER ON; NPLC 100; TARM SGL,1".to_string()]
+                },
+                nvm_write_effect: "DRY-RUN PREVIEW ONLY (Datron 4200A ACV NVM constants)"
+                    .to_string(),
+            });
+            next_no += 1;
+        }
+
+        if enabled("ACI") {
+            steps.push(SimulatedAdjustmentStep {
+                step_number: next_no,
+                group: "4200A ACI (F3)".to_string(),
+                title:
+                    "AC Current Option 30 Adjustment (F3, R1..R5, 100 µA .. 1 A, 10 Hz .. 5 kHz)"
+                        .to_string(),
+                standard: format!("{} ACI / External Shunt", config.primary_dmm.label()),
+                wiring: "Dedicated AC Current I+ / I- terminals (Option 30).".to_string(),
+                soak_secs: 15.0,
+                timeout_secs: 90,
+                calibrator_commands: vec![
+                    "O0=; V2=".to_string(),
+                    "F3R3S0=; M10.0000e-3=; H1.0000e+3=; O1=".to_string(),
+                    "C2=; M<measured_rms_A>=; C0=".to_string(),
+                ],
+                meter_commands: vec!["ACI 1E-2; NPLC 100; TARM SGL,1".to_string()],
+                nvm_write_effect: "DRY-RUN PREVIEW ONLY (Datron 4200A ACI Opt 30 constants)"
+                    .to_string(),
+            });
+            next_no += 1;
+        }
+
+        steps.push(SimulatedAdjustmentStep {
+            step_number: next_no,
+            group: "4200A Lock".to_string(),
+            title: "Return to Standby & Re-Lock Calibration Memory (W0=)".to_string(),
+            standard: "Rear Panel CAL Key Switch".to_string(),
+            wiring: "Turn rear Calibration Enable key switch back to NORMAL after W0=.".to_string(),
+            soak_secs: 1.0,
+            timeout_secs: io_to,
+            calibrator_commands: vec!["O0=".to_string(), "W0=".to_string(), "V2=".to_string()],
+            meter_commands: vec!["TARM AUTO".to_string()],
+            nvm_write_effect: "Disables NVM write access (W0=)".to_string(),
+        });
+        return steps;
+    }
+
     if config.calibrator_family.is_datron() {
         let model_lbl = config.calibrator_family.short_label();
         steps.push(SimulatedAdjustmentStep {
@@ -11068,6 +11289,7 @@ mod tests {
             meter_3458a: "Gold-3458A".to_string(),
             meter_5790a: String::new(),
             thp_sensor: "Bench-BME280".to_string(),
+            disciplined_dut_dmm: String::new(),
         };
         save_calibration_results_file(
             std::slice::from_ref(&zero_pt),
@@ -12166,5 +12388,55 @@ mod tests {
         assert!(!Fluke5450aSpcalReference::dcc_bridge_supports_point(
             1_000_000.0
         ));
+    }
+
+    #[test]
+    fn universal_dry_run_plan_covers_5450a_5440b_and_4200a() {
+        // Fluke 5450A dry-run steps
+        let mut cfg = RunConfiguration {
+            calibrator_family: CalibratorFamily::Fluke5450A,
+            operation_mode: OperationMode::FullRangeAdjustment57xx,
+            ..Default::default()
+        };
+        let steps_5450 = simulate_adjustment_plan(&cfg);
+        assert!(steps_5450.len() >= 4);
+        assert!(steps_5450.iter().any(|s| s.group.contains("5450A SPCAL")));
+        assert!(steps_5450
+            .iter()
+            .all(|s| !s.calibrator_commands.iter().any(|c| c.contains("CAL_CLST"))));
+
+        // Fluke 5440B dry-run steps
+        cfg.calibrator_family = CalibratorFamily::Fluke5440B;
+        let steps_5440 = simulate_adjustment_plan(&cfg);
+        assert!(steps_5440.len() >= 2);
+        assert!(steps_5440.iter().any(|s| s.title.contains("5440A/B")));
+
+        // Datron 4200A AC-only dry-run steps (zero DCV/OHM steps)
+        cfg.calibrator_family = CalibratorFamily::Datron4200A;
+        cfg.enabled_functions = vec!["ACV".into(), "ACI".into()];
+        let steps_4200 = simulate_adjustment_plan(&cfg);
+        assert!(steps_4200.iter().any(|s| s.group.contains("4200A ACV")));
+        assert!(steps_4200.iter().any(|s| s.group.contains("4200A ACI")));
+        assert!(steps_4200
+            .iter()
+            .all(|s| !s.group.contains("DCV") && !s.group.contains("OHM")));
+
+        // Disciplined role assignment slot letters
+        assert_eq!(
+            crate::DisciplinedRoleAssignment::RefAToDutB.ref_slot_letter(),
+            "A"
+        );
+        assert_eq!(
+            crate::DisciplinedRoleAssignment::RefAToDutB.dut_slot_letter(),
+            "B"
+        );
+        assert_eq!(
+            crate::DisciplinedRoleAssignment::DutAToRefB.ref_slot_letter(),
+            "B"
+        );
+        assert_eq!(
+            crate::DisciplinedRoleAssignment::DutAToRefB.dut_slot_letter(),
+            "A"
+        );
     }
 }

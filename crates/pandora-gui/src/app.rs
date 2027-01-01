@@ -600,6 +600,7 @@ pub struct Cal5700App {
     pub cal_ep_form: EndpointFormState,
     pub meter_ep_form: EndpointFormState,
     pub meter_5790a_form: EndpointFormState,
+    pub disciplined_dut_form: EndpointFormState,
     pub meter_5790a_enabled: bool,
     pub discovered_visa: Vec<DiscoveredResource>,
     pub visa_scan_error: Option<String>,
@@ -1402,6 +1403,16 @@ impl Cal5700App {
         } else {
             meter_5790a_form.visa_resource = "GPIB0::6::INSTR".to_string();
         }
+        let mut disciplined_dut_form = EndpointFormState::default_meter(start_in_sim);
+        if start_in_sim {
+            disciplined_dut_form.sim_profile = "3458a".to_string();
+            disciplined_dut_form.sim_pad = 23;
+        } else {
+            disciplined_dut_form.visa_resource = "GPIB0::23::INSTR".to_string();
+            disciplined_dut_form.vxi11_pad = 23;
+            disciplined_dut_form.prologix_pad = 23;
+            disciplined_dut_form.usb_pad = 23;
+        }
 
         let mut config = RunConfiguration {
             calibrator_endpoint: cal_ep_form.to_endpoint(),
@@ -1512,6 +1523,7 @@ impl Cal5700App {
             cal_ep_form,
             meter_ep_form,
             meter_5790a_form,
+            disciplined_dut_form,
             meter_5790a_enabled: false,
             discovered_visa: Vec::new(),
             visa_scan_error: None,
@@ -3852,6 +3864,10 @@ impl Cal5700App {
             || self.config.use_5790a_for_acv
             || self.config.use_5790a_for_aci)
             .then(|| self.meter_5790a_form.to_endpoint());
+        self.config.disciplined_dut_endpoint = (self.config.operation_mode
+            == pandora_core::OperationMode::DisciplinedCalibration
+            && self.config.disciplined_dut_enabled)
+            .then(|| self.disciplined_dut_form.to_endpoint());
         self.config.mil6010b_endpoint = self
             .config
             .mil6010b_enabled

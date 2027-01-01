@@ -4,6 +4,24 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.32] - 2027-01-01
+
+### Added
+- **Shared IAL Parameter Editor Across Bench Connection & Block Diagram (`pandora-gui`)**:
+  - Added unified `BlockDiagramPanel::show_ial_footprint_editor` reused in both **1. Bench Connection** (for additional IAL instruments such as Fluke 742A fixed point standards) and the **Block Diagram** Inspector, allowing direct editing of role, enabled state, display tag, manufacturer, model, serial number, user notes, Fixed Point Standard parameters (function, nominal/calibrated value, uncertainty, TC α/β, reference temperature, calibration date, max power), and Interconnect properties (cable driver, wire type, length, connector, thermal EMF, lead resistance) with live synchronization.
+  - Displayed key IAL parameters (calibrated value, expanded uncertainty, TC/Tref/calibration date, or interconnect specs) directly on **Block Diagram** instrument boxes with automatic vertical spacing so labels never overlap terminal binding posts.
+- **Disciplined Mode DUT DMM Card Parity & Topology Role Assignment (`pandora-core`, `pandora-gui`)**:
+  - Added `DisciplinedRoleAssignment` (`A = Reference DMM -> B = DUT DMM` vs `A = DUT DMM -> B = Reference DMM`) configurable both on the **Calibration Parameters → Transfer Method** line and inside **1. Bench Connection** when Disciplined Calibration mode is active.
+  - Replaced the standalone Disciplined DMM block in **1. Bench Connection** with the standard Instrument endpoint card (`DUT DMM (B)` / `DUT DMM (A)`) with full backend, user tag, display-identify, and Test/Validate parity.
+- **Universal Adjustment Dry-Run Protocol Support (`pandora-core`, `pandora-gui`)**:
+  - Extended `simulate_adjustment_plan` with dedicated zero-bus-I/O Dry-Run command previews for **Fluke 5450A** (2-Wire Enhancement, SPCAL EAROM, and `PERSONALITY`), **Fluke 5440A/B**, and **Datron 4200A** (AC-only Section 8, zero DCV/OHM steps), alongside existing Fluke 57xx, Datron 4708/4808, and Reference DMM adjustment previews, and added a one-click **Preview 5450A Dry-Run Protocol** action in the Fluke 5450A Adjustments card.
+
+### Changed
+- **Test Points Editor Bench-Support Filtering & Suite-Disabled Row Graying (`pandora-gui`)**:
+  - Points and function tabs that cannot be executed by the active bench instrument configuration are now hidden in **Test Points Editor**, while supported points whose function suite is currently unchecked in **Calibration Parameters → Function Suites** remain visible and grayed out with an explanatory hover hint and suite-disabled badge.
+- **Per-Instrument Adjustments Page Card Gating (`pandora-gui`)**:
+  - **5. Adjustments** now dynamically displays only adjustment procedure cards matching the active enabled calibrator and/or enabled Reference DMM (hiding unrelated 57xx or DMM cards when those instruments are not active), and displays an informational banner noting that passive Fixed Point Standards support verification/calibration only (no electronic NVM adjustment).
+
 ## [0.8.31] - 2027-01-01
 
 ### Changed

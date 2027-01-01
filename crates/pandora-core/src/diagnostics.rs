@@ -259,6 +259,7 @@ mod tests {
             meter_3458a: "Gold-DMM".to_string(),
             meter_5790a: "AC-Std".to_string(),
             thp_sensor: "Lab-BME280".to_string(),
+            disciplined_dut_dmm: String::new(),
         };
         let bundle = write_debug_capture_bundle_with_tags(
             Some(&dir),

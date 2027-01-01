@@ -378,6 +378,73 @@ fn display_footprint_id(id: &str) -> &str {
     id.strip_prefix("FP_").unwrap_or(id)
 }
 
+/// Formats compact IAL parameter lines shown directly on Block Diagram instrument boxes
+/// (e.g. Fixed Point Standard calibrated value / uncertainty / TC / cal date, Interconnect
+/// wire properties, or user notes).
+pub(crate) fn format_ial_block_param_lines(fp: &InstrumentFootprint) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(ref meta) = fp.fixed_point_standard {
+        let unit_sym = match meta.function.trim().to_ascii_uppercase().as_str() {
+            "DCV" | "ACV" => "V",
+            "DCI" | "ACI" => "A",
+            _ => "Ω",
+        };
+        let val = if meta.calibrated_value_si.is_finite() && meta.calibrated_value_si.abs() > 0.0 {
+            meta.calibrated_value_si
+        } else {
+            meta.nominal_value_si
+        };
+        let val_str = pandora_instruments::units::format_trimmed_value(val, 7);
+        lines.push(format!(
+            "{} {val_str} {unit_sym} • ±{:.2} ppm (k=2)",
+            meta.function.trim(),
+            meta.uncertainty_ppm
+        ));
+        let mut detail_parts = Vec::new();
+        if meta.tc_alpha_ppm_per_c.abs() > 0.0 || meta.tc_beta_ppm_per_c2.abs() > 0.0 {
+            detail_parts.push(format!("α={:+.2} ppm/°C", meta.tc_alpha_ppm_per_c));
+        }
+        detail_parts.push(format!("Tref={:.1}°C", meta.ref_temp_c));
+        if !meta.calibration_date.trim().is_empty() {
+            detail_parts.push(format!("Cal {}", meta.calibration_date.trim()));
+        }
+        if let Some(p_w) = meta.max_power_w.filter(|p| *p > 0.0) {
+            detail_parts.push(format!("Pmax={p_w:.2}W"));
+        }
+        if !detail_parts.is_empty() {
+            lines.push(detail_parts.join(" • "));
+        }
+    } else if let Some(ref ic) = fp.interconnect {
+        let mut parts = Vec::new();
+        if !ic.wire_type.trim().is_empty() {
+            parts.push(ic.wire_type.trim().to_string());
+        }
+        if let Some(len) = ic.length_m.filter(|v| *v > 0.0) {
+            parts.push(format!("{len:.2} m"));
+        }
+        if let Some(r) = ic.lead_resistance_ohm.filter(|v| *v > 0.0) {
+            parts.push(format!("{r:.3} Ω"));
+        }
+        if let Some(emf) = ic.thermal_emf_uv.filter(|v| *v > 0.0) {
+            parts.push(format!("{emf:.2} µV"));
+        }
+        if !parts.is_empty() {
+            lines.push(parts.join(" • "));
+        }
+    }
+    if !fp.user_notes.trim().is_empty() && lines.len() < 2 {
+        let note = fp.user_notes.trim();
+        let clipped = if note.chars().count() > 34 {
+            let s: String = note.chars().take(33).collect();
+            format!("{s}…")
+        } else {
+            note.to_string()
+        };
+        lines.push(clipped);
+    }
+    lines
+}
+
 impl BlockDiagramState {
     fn bench_signature(
         config: &pandora_core::RunConfiguration,
@@ -2849,12 +2916,23 @@ impl BlockDiagramPanel {
                     let side_rows = left_terms.len().max(right_terms.len()).max(1);
                     let top_pad_h = if top_terms.is_empty() { 0.0 } else { 28.0 };
                     let bottom_pad_h = if bottom_terms.is_empty() { 14.0 } else { 36.0 };
-                    let min_h =
-                        (62.0 + top_pad_h + (side_rows as f64) * 19.5 + bottom_pad_h).max(node.height);
+                    let param_lines_cnt = app
+                        .block_diagram
+                        .inventory
+                        .get(&inst.footprint_id)
+                        .map(|f| format_ial_block_param_lines(f).len())
+                        .unwrap_or(0);
+                    let ial_param_h = (param_lines_cnt as f64) * 13.0;
+                    let min_h = (62.0
+                        + top_pad_h
+                        + ial_param_h
+                        + (side_rows as f64) * 19.5
+                        + bottom_pad_h)
+                        .max(node.height);
                     let horiz_max = top_terms.len().max(bottom_terms.len());
                     let min_w = if has_rear_ports || horiz_max >= 4 {
                         node.width.max(276.0)
-                    } else if horiz_max >= 3 {
+                    } else if horiz_max >= 3 || param_lines_cnt > 0 {
                         node.width.max(230.0)
                     } else {
                         node.width
@@ -2865,7 +2943,7 @@ impl BlockDiagramPanel {
                     );
                     block_rects.insert(inst.footprint_id.clone(), r);
 
-                    let top_pad = (58.0 + top_pad_h as f32) * zoom;
+                    let top_pad = (58.0 + top_pad_h as f32 + ial_param_h as f32) * zoom;
                     let bot_reserve = if bottom_terms.is_empty() {
                         12.0 * zoom
                     } else {
@@ -3605,6 +3683,25 @@ impl BlockDiagramPanel {
                         pal.text_secondary,
                     );
 
+                    // Compact IAL parameter lines (e.g. Fixed Point Standard nominal/calibrated/uncertainty/TC,
+                    // Interconnect wire/length/resistance, or user notes)
+                    if let Some(f) = fp {
+                        for (line_idx, p_line) in
+                            format_ial_block_param_lines(f).into_iter().enumerate()
+                        {
+                            let y_pos = r.top()
+                                + hdr_y_off
+                                + (60.0 + (line_idx as f32) * 13.0) * zoom;
+                            painter.text(
+                                Pos2::new(r.left() + 10.0 * zoom, y_pos),
+                                Align2::LEFT_CENTER,
+                                p_line,
+                                FontId::monospace((9.0 * zoom).clamp(7.5, 11.5)),
+                                pal.accent_fg(),
+                            );
+                        }
+                    }
+
                     // Fixed always-visible predefined terminal binding posts
                     let terms = predefined_terminals_for_footprint(
                         &app.block_diagram.active_netlist,
@@ -4082,6 +4179,369 @@ impl BlockDiagramPanel {
             });
     }
 
+    /// Shared IAL instrument parameter editor used across both `1. Bench Connection` and
+    /// `Block Diagram` Inspector so every IAL-defined field (display tag, manufacturer, model,
+    /// serial number, role, notes, Fixed Point Standard calibration parameters, and Interconnect
+    /// electrical/physical properties) stays editable and synchronized everywhere.
+    pub fn show_ial_footprint_editor(
+        app: &mut Cal5700App,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        fp_id: &FootprintId,
+        id_salt_prefix: &str,
+    ) -> bool {
+        let Some(fp_snapshot) = app.block_diagram.inventory.get(fp_id).cloned() else {
+            return false;
+        };
+        let mut changed = false;
+        let clean_id = display_footprint_id(fp_id.as_str());
+
+        ui.label(
+            RichText::new(format!("{}  [{clean_id}]", fp_snapshot.display_tag))
+                .strong()
+                .size(12.5),
+        );
+        ui.label(
+            RichText::new(format!(
+                "Family: {}  •  Driver: {}",
+                fp_snapshot.family.label(),
+                fp_snapshot.driver_id
+            ))
+            .size(11.3)
+            .color(pal.text_secondary),
+        );
+        ui.add_space(4.0);
+
+        // Role & Enabled state from bench_setup.instances
+        if let Some(inst) = app
+            .block_diagram
+            .bench_setup
+            .instances
+            .iter_mut()
+            .find(|i| &i.footprint_id == fp_id)
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Role:").size(11.8).strong());
+                egui::ComboBox::from_id_salt((id_salt_prefix, "ial_role", fp_id.as_str()))
+                    .selected_text(inst.instrument_type.label())
+                    .width(155.0)
+                    .show_ui(ui, |ui| {
+                        for role in [
+                            InstrumentType::Dut,
+                            InstrumentType::MeasurementReference,
+                            InstrumentType::Standard,
+                            InstrumentType::Auxiliary,
+                        ] {
+                            if ui
+                                .selectable_value(&mut inst.instrument_type, role, role.label())
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+                if ui.checkbox(&mut inst.enabled, "Enabled").changed() {
+                    changed = true;
+                }
+            });
+            ui.add_space(4.0);
+        }
+
+        // Interconnect driver picker (when family == Interconnect)
+        if fp_snapshot.family == InstrumentFamily::Interconnect {
+            let mut chosen_drv = fp_snapshot.driver_id.clone();
+            let ic_drivers: Vec<(String, String)> = app
+                .driver_registry
+                .by_family(InstrumentFamily::Interconnect)
+                .into_iter()
+                .map(|d| (d.metadata().driver_id.clone(), d.metadata().model.clone()))
+                .collect();
+            let cur_lbl = ic_drivers
+                .iter()
+                .find(|(id, _)| id == &chosen_drv)
+                .map(|(_, m)| m.as_str())
+                .unwrap_or(&fp_snapshot.model);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Cable Driver:").size(11.8).strong());
+                egui::ComboBox::from_id_salt((id_salt_prefix, "ic_drv", fp_id.as_str()))
+                    .selected_text(cur_lbl)
+                    .width(180.0)
+                    .show_ui(ui, |ui| {
+                        for (id, model) in &ic_drivers {
+                            ui.selectable_value(&mut chosen_drv, id.clone(), model);
+                        }
+                    });
+            });
+            if chosen_drv != fp_snapshot.driver_id {
+                app.block_diagram
+                    .set_interconnect_driver(fp_id, &chosen_drv, &app.driver_registry);
+                app.propagate_diagram_to_bench_and_params();
+                changed = true;
+            }
+            ui.add_space(4.0);
+        }
+
+        // Footprint metadata fields
+        if let Some(fp) = app.block_diagram.inventory.footprints.get_mut(fp_id) {
+            egui::Grid::new((id_salt_prefix, "ial_fp_grid", fp_id.as_str()))
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Display Tag:");
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut fp.display_tag).desired_width(170.0))
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.end_row();
+
+                    ui.label("Manufacturer:");
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut fp.manufacturer).desired_width(170.0))
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.end_row();
+
+                    ui.label("Model:");
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut fp.model).desired_width(170.0))
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.end_row();
+
+                    ui.label("Serial Number:");
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut fp.serial_number).desired_width(170.0))
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.end_row();
+
+                    ui.label("User Notes:");
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut fp.user_notes).desired_width(170.0))
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.end_row();
+
+                    // Family-specific Fixed Point Standard fields (e.g. Fluke 742A, 732B, SR104)
+                    if fp.family == InstrumentFamily::FixedPointStandard {
+                        let meta = fp.fixed_point_standard.get_or_insert_with(
+                            pandora_instruments::ial::FixedPointStandardMetadata::default,
+                        );
+                        ui.label("Function:");
+                        egui::ComboBox::from_id_salt((id_salt_prefix, "fs_fn", fp_id.as_str()))
+                            .selected_text(&meta.function)
+                            .width(120.0)
+                            .show_ui(ui, |ui| {
+                                for f_code in ["OHM", "OHM2W", "DCV", "ACV", "DCI", "ACI"] {
+                                    if ui
+                                        .selectable_value(
+                                            &mut meta.function,
+                                            f_code.to_string(),
+                                            f_code,
+                                        )
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                }
+                            });
+                        ui.end_row();
+
+                        let unit_sym = match meta.function.trim().to_ascii_uppercase().as_str() {
+                            "DCV" | "ACV" => "V",
+                            "DCI" | "ACI" => "A",
+                            _ => "Ω",
+                        };
+
+                        ui.label(format!("Source Point ({unit_sym}):"));
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut meta.nominal_value_si)
+                                    .speed(1.0)
+                                    .max_decimals(6),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.end_row();
+
+                        ui.label(format!("Calibrated Val ({unit_sym}):"));
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut meta.calibrated_value_si)
+                                    .speed(0.001)
+                                    .max_decimals(9),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.end_row();
+
+                        ui.label("Uncertainty (ppm, k=2):");
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut meta.uncertainty_ppm)
+                                    .speed(0.05)
+                                    .range(0.0..=1e5),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.end_row();
+
+                        ui.label("TC α (ppm/°C):");
+                        if ui
+                            .add(egui::DragValue::new(&mut meta.tc_alpha_ppm_per_c).speed(0.01))
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.end_row();
+
+                        ui.label("TC β (ppm/°C²):");
+                        if ui
+                            .add(egui::DragValue::new(&mut meta.tc_beta_ppm_per_c2).speed(0.001))
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.end_row();
+
+                        ui.label("Ref Temp (°C):");
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut meta.ref_temp_c)
+                                    .speed(0.1)
+                                    .range(0.0..=60.0),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.end_row();
+
+                        ui.label("Calibration Date:");
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut meta.calibration_date)
+                                    .hint_text("YYYY-MM-DD")
+                                    .desired_width(140.0),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.end_row();
+
+                        ui.label("Max Power (W):");
+                        let mut p_w = meta.max_power_w.unwrap_or(0.0);
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut p_w)
+                                    .speed(0.01)
+                                    .range(0.0..=100.0),
+                            )
+                            .changed()
+                        {
+                            meta.max_power_w = (p_w > 0.0).then_some(p_w);
+                            changed = true;
+                        }
+                        ui.end_row();
+                    }
+
+                    // Family-specific Interconnect metadata
+                    if fp.family == InstrumentFamily::Interconnect {
+                        let ic = fp.interconnect.get_or_insert_with(
+                            pandora_instruments::ial::InterconnectMetadata::default,
+                        );
+                        ui.label("Wire Type:");
+                        if ui
+                            .add(egui::TextEdit::singleline(&mut ic.wire_type).desired_width(170.0))
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.end_row();
+
+                        ui.label("Length (m):");
+                        let mut len_m = ic.length_m.unwrap_or(0.0);
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut len_m)
+                                    .speed(0.1)
+                                    .range(0.0..=100.0),
+                            )
+                            .changed()
+                        {
+                            ic.length_m = (len_m > 0.0).then_some(len_m);
+                            changed = true;
+                        }
+                        ui.end_row();
+
+                        ui.label("Connector:");
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut ic.connector_type)
+                                    .desired_width(170.0),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.end_row();
+
+                        ui.label("Thermal EMF (µV):");
+                        let mut emf = ic.thermal_emf_uv.unwrap_or(0.0);
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut emf)
+                                    .speed(0.05)
+                                    .range(0.0..=1000.0),
+                            )
+                            .changed()
+                        {
+                            ic.thermal_emf_uv = (emf > 0.0).then_some(emf);
+                            changed = true;
+                        }
+                        ui.end_row();
+
+                        ui.label("Lead Resistance (Ω):");
+                        let mut lr = ic.lead_resistance_ohm.unwrap_or(0.0);
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut lr)
+                                    .speed(0.01)
+                                    .range(0.0..=1000.0),
+                            )
+                            .changed()
+                        {
+                            ic.lead_resistance_ohm = (lr > 0.0).then_some(lr);
+                            changed = true;
+                        }
+                        ui.end_row();
+                    }
+                });
+        }
+
+        if changed {
+            app.sync_ial_context_to_config();
+        }
+        changed
+    }
+
     fn show_inspector(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         Frame::NONE
             .fill(pal.card_bg)
@@ -4093,72 +4553,18 @@ impl BlockDiagramPanel {
                     .id_salt("block_diagram_inspector_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        // A. Selected Instrument Details
+                        // A. Selected Instrument Details (Shared IAL Parameter Editor)
                         ui.label(RichText::new("Instrument Inspector").strong().size(13.5));
                         ui.add_space(4.0);
                         if let Some(sel_fp) = app.block_diagram.selected_footprint.clone() {
-                            if let Some(fp) = app.block_diagram.inventory.get(&sel_fp).cloned() {
-                                ui.label(
-                                    RichText::new(format!("{} ({})", fp.display_tag, fp.footprint_id))
-                                        .strong()
-                                        .size(12.5),
+                            if app.block_diagram.inventory.get(&sel_fp).is_some() {
+                                Self::show_ial_footprint_editor(
+                                    app,
+                                    ui,
+                                    pal,
+                                    &sel_fp,
+                                    "bd_insp",
                                 );
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Family: {}  •  Driver: {}",
-                                        fp.family.label(),
-                                        fp.driver_id
-                                    ))
-                                    .size(11.5)
-                                    .color(pal.text_secondary),
-                                );
-                                if !fp.serial_number.trim().is_empty() {
-                                    ui.label(
-                                        RichText::new(format!("Serial: {}", fp.serial_number))
-                                            .monospace()
-                                            .size(11.5),
-                                    );
-                                }
-                                if fp.family == InstrumentFamily::Interconnect {
-                                    ui.add_space(4.0);
-                                    let mut chosen_drv = fp.driver_id.clone();
-                                    let ic_drivers: Vec<(String, String)> = app
-                                        .driver_registry
-                                        .by_family(InstrumentFamily::Interconnect)
-                                        .into_iter()
-                                        .map(|d| {
-                                            (
-                                                d.metadata().driver_id.clone(),
-                                                d.metadata().model.clone(),
-                                            )
-                                        })
-                                        .collect();
-                                    let cur_lbl = ic_drivers
-                                        .iter()
-                                        .find(|(id, _)| id == &chosen_drv)
-                                        .map(|(_, m)| m.as_str())
-                                        .unwrap_or(&fp.model);
-                                    egui::ComboBox::from_id_salt("insp_interconnect_type")
-                                        .selected_text(cur_lbl)
-                                        .width(ui.available_width())
-                                        .show_ui(ui, |ui| {
-                                            for (id, model) in &ic_drivers {
-                                                ui.selectable_value(
-                                                    &mut chosen_drv,
-                                                    id.clone(),
-                                                    model,
-                                                );
-                                            }
-                                        });
-                                    if chosen_drv != fp.driver_id {
-                                        app.block_diagram.set_interconnect_driver(
-                                            &sel_fp,
-                                            &chosen_drv,
-                                            &app.driver_registry,
-                                        );
-                                        app.propagate_diagram_to_bench_and_params();
-                                    }
-                                }
                                 ui.add_space(4.0);
                                 if ui.button("Remove Block").clicked() {
                                     app.block_diagram.remove_footprint(&sel_fp);
@@ -4989,5 +5395,65 @@ mod tests {
                 e.label
             );
         }
+    }
+
+    #[test]
+    fn ial_block_param_lines_format_fixed_standard_and_interconnect() {
+        let fs_fp = InstrumentFootprint {
+            footprint_id: FootprintId::new("FP_STD_742A_10K").unwrap(),
+            display_tag: "Fluke 742A-10k".into(),
+            serial_number: "000123".into(),
+            manufacturer: "Fluke".into(),
+            model: "742A-10k".into(),
+            family: InstrumentFamily::FixedPointStandard,
+            driver_id: "manual_fixed_resistor".into(),
+            user_notes: String::new(),
+            pdf_report_path: None,
+            pdf_report_sha256: None,
+            cal_report_id: None,
+            interconnect: None,
+            fixed_point_standard: Some(pandora_instruments::ial::FixedPointStandardMetadata {
+                function: "OHM".into(),
+                nominal_value_si: 10_000.0,
+                calibrated_value_si: 10_000.012,
+                uncertainty_ppm: 0.85,
+                tc_alpha_ppm_per_c: 0.05,
+                tc_beta_ppm_per_c2: 0.0,
+                ref_temp_c: 23.0,
+                calibration_date: "2026-06-15".into(),
+                max_power_w: Some(0.1),
+            }),
+        };
+        let lines = format_ial_block_param_lines(&fs_fp);
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines[0].contains("OHM") && lines[0].contains("Ω") && lines[0].contains("0.85 ppm")
+        );
+        assert!(lines[1].contains("Tref=23.0°C") && lines[1].contains("2026-06-15"));
+
+        let ic_fp = InstrumentFootprint {
+            footprint_id: FootprintId::new("FP_IC_PTFE").unwrap(),
+            display_tag: "PTFE 5W".into(),
+            serial_number: String::new(),
+            manufacturer: String::new(),
+            model: "PTFE 5W".into(),
+            family: InstrumentFamily::Interconnect,
+            driver_id: "ptfe_combined_5w".into(),
+            user_notes: String::new(),
+            pdf_report_path: None,
+            pdf_report_sha256: None,
+            cal_report_id: None,
+            interconnect: Some(pandora_instruments::ial::InterconnectMetadata {
+                wire_type: "PTFE".into(),
+                length_m: Some(1.2),
+                connector_type: "Tellurium Cu".into(),
+                thermal_emf_uv: Some(0.2),
+                lead_resistance_ohm: Some(0.15),
+            }),
+            fixed_point_standard: None,
+        };
+        let ic_lines = format_ial_block_param_lines(&ic_fp);
+        assert_eq!(ic_lines.len(), 1);
+        assert!(ic_lines[0].contains("PTFE") && ic_lines[0].contains("1.20 m"));
     }
 }

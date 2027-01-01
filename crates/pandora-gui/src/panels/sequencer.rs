@@ -212,6 +212,56 @@ impl ProtocolTableGroup {
         g
     }
 
+    fn is_supported_by_bench(self, app: &Cal5700App) -> bool {
+        let fam = app.config.calibrator_family;
+        match self {
+            Self::All => true,
+            Self::Dcv => !fam.is_resistance_only() && !fam.is_ac_only(),
+            Self::Acv => !fam.is_resistance_only() && !fam.is_dcv_only(),
+            Self::Acv5790 => {
+                app.meter_5790a_enabled && !fam.is_resistance_only() && !fam.is_dcv_only()
+            }
+            Self::Ohm | Self::Ohm2w => !fam.is_dcv_only() && !fam.is_ac_only(),
+            Self::OhmDcc => app.config.mil6010b_enabled && !fam.is_dcv_only() && !fam.is_ac_only(),
+            Self::Dci => !fam.is_resistance_only() && !fam.is_dcv_only() && !fam.is_ac_only(),
+            Self::Aci => !fam.is_resistance_only() && !fam.is_dcv_only(),
+            Self::Aci5790 => {
+                app.meter_5790a_enabled && !fam.is_resistance_only() && !fam.is_dcv_only()
+            }
+        }
+    }
+
+    fn for_point(pt: &EditableTestPoint) -> Self {
+        if pt.is_gate_row() {
+            return Self::All;
+        }
+        let f = pt.function.trim().to_ascii_uppercase();
+        if f == "OHM-DCC" || pt.detector_override == PointDetectorChoice::Mil6010bDcc {
+            return Self::OhmDcc;
+        }
+        match f.as_str() {
+            "DCV" => Self::Dcv,
+            "ACV" => {
+                if pt.detector_override == PointDetectorChoice::Fluke5790A {
+                    Self::Acv5790
+                } else {
+                    Self::Acv
+                }
+            }
+            "OHM2W" => Self::Ohm2w,
+            "OHM" => Self::Ohm,
+            "DCI" => Self::Dci,
+            "ACI" => {
+                if pt.detector_override == PointDetectorChoice::Fluke5790A {
+                    Self::Aci5790
+                } else {
+                    Self::Aci
+                }
+            }
+            _ => Self::All,
+        }
+    }
+
     fn is_suite_enabled(self, app: &Cal5700App) -> bool {
         match self {
             Self::All => true,
@@ -2064,7 +2114,7 @@ impl SequencerPanel {
                                     }
                                 });
                             ui.add_space(10.0);
-                            ui.label(RichText::new("DUT Multimeter:").strong().size(12.0));
+                            ui.label(RichText::new("DUT DMM:").strong().size(12.0));
                             egui::ComboBox::from_id_salt("disciplined_dut_dmm_cb")
                                 .width(190.0)
                                 .selected_text(app.config.disciplined_dut_dmm.label())
@@ -2074,6 +2124,20 @@ impl SequencerPanel {
                                             &mut app.config.disciplined_dut_dmm,
                                             dmm,
                                             dmm.label(),
+                                        );
+                                    }
+                                });
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("Roles:").strong().size(12.0));
+                            egui::ComboBox::from_id_salt("disciplined_role_assignment_cb")
+                                .width(245.0)
+                                .selected_text(app.config.disciplined_role_assignment.label())
+                                .show_ui(ui, |ui| {
+                                    for role in pandora_core::DisciplinedRoleAssignment::ALL {
+                                        ui.selectable_value(
+                                            &mut app.config.disciplined_role_assignment,
+                                            role,
+                                            role.label(),
                                         );
                                     }
                                 });
@@ -4161,16 +4225,28 @@ impl SequencerPanel {
             .data(|d| d.get_temp(group_id))
             .unwrap_or(ProtocolTableGroup::All);
 
-        // Per-function table selector bar — Function Suites act as enable/disable switches for each table
+        if !active_group.is_supported_by_bench(app) {
+            active_group = ProtocolTableGroup::All;
+        }
+
+        // Per-function table selector bar — hide functions unsupported by active instruments;
+        // Function Suites act as enable/disable switches for each supported table.
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Function Tables:").strong().size(13.0));
             for grp in ProtocolTableGroup::ALL_TABS {
+                if !grp.is_supported_by_bench(app) {
+                    continue;
+                }
                 let mut total = 0usize;
                 let mut enabled_cnt = 0usize;
                 for idx in 0..app.config.custom_points.len() {
+                    let pt = &app.config.custom_points[idx];
+                    if !ProtocolTableGroup::for_point(pt).is_supported_by_bench(app) {
+                        continue;
+                    }
                     if grp.matches_point_at(&app.config.custom_points, idx) {
                         total += 1;
-                        if app.config.custom_points[idx].enabled {
+                        if pt.enabled {
                             enabled_cnt += 1;
                         }
                     }
@@ -4214,6 +4290,14 @@ impl SequencerPanel {
                     .changed()
                 {
                     active_group.set_suite_enabled(app, suite_on);
+                }
+                if !suite_on {
+                    draw_pill(
+                        ui,
+                        "SUITE DISABLED • rows grayed out",
+                        pal.text_muted,
+                        pal.card_alt_bg,
+                    );
                 }
             }
             let fixed_std_count = app
@@ -4372,7 +4456,22 @@ impl SequencerPanel {
         };
 
         let visible_global_indices: Vec<usize> = (0..app.config.custom_points.len())
-            .filter(|&idx| active_group.matches_point_at(&app.config.custom_points, idx))
+            .filter(|&idx| {
+                let pt = &app.config.custom_points[idx];
+                ProtocolTableGroup::for_point(pt).is_supported_by_bench(app)
+                    && active_group.matches_point_at(&app.config.custom_points, idx)
+            })
+            .collect();
+        let row_suite_enabled_flags: Vec<bool> = visible_global_indices
+            .iter()
+            .map(|&gi| {
+                let pt = &app.config.custom_points[gi];
+                if pt.is_gate_row() {
+                    active_group.is_suite_enabled(app)
+                } else {
+                    ProtocolTableGroup::for_point(pt).is_suite_enabled(app)
+                }
+            })
             .collect();
 
         if visible_global_indices.is_empty() {
@@ -4620,6 +4719,8 @@ impl SequencerPanel {
                         body.heterogeneous_rows(row_heights.into_iter(), |mut row| {
                             let local_r = row.index();
                             let gi = visible_global_indices[local_r];
+                            let row_suite_enabled =
+                                row_suite_enabled_flags.get(local_r).copied().unwrap_or(true);
                             let is_sel = grid.selected_row(local_r);
                             if is_sel {
                                 last_sel_row = Some(gi);
@@ -4737,9 +4838,18 @@ impl SequencerPanel {
                                     continue;
                                 }
 
-                                let resp = grid.column(&mut row, false, |ui| match col {
+                                let resp = grid.column(&mut row, false, |ui| {
+                                    if !row_suite_enabled {
+                                        ui.multiply_opacity(0.45);
+                                    }
+                                    match col {
                                     ProtocolCol::On => {
-                                        ui.checkbox(&mut pt.enabled, "");
+                                        let cb = ui.checkbox(&mut pt.enabled, "");
+                                        if !row_suite_enabled {
+                                            cb.on_hover_text(
+                                                "Suite disabled in Calibration Parameters -> Function Suites (enable suite to run this point).",
+                                            );
+                                        }
                                     }
                                     ProtocolCol::Func => {
                                         crate::theme::combo_box(("cust_pt_fn", gi))
@@ -5321,6 +5431,7 @@ impl SequencerPanel {
                                                 remove_global_idx = Some(gi);
                                             }
                                         });
+                                    }
                                     }
                                 });
                                 row_bounds = row_bounds.union(resp.rect);
@@ -6729,6 +6840,27 @@ impl SequencerPanel {
                                     },
                                 );
                             }
+                            ui.add_space(10.0);
+                            if ui
+                                .button(
+                                    RichText::new("Preview 5450A Dry-Run Protocol")
+                                        .color(pal.accent_fg())
+                                        .strong(),
+                                )
+                                .on_hover_text(
+                                    "Generate a zero-bus-I/O Dry-Run preview of the Fluke 5450A 2W Enhancement, SPCAL EAROM, and PERSONALITY command sequence below.",
+                                )
+                                .clicked()
+                            {
+                                app.sync_config_from_forms();
+                                let mut dry_cfg = app.config.clone();
+                                if dry_cfg.operation_mode == OperationMode::ArtifactAdjustment3458A
+                                {
+                                    dry_cfg.operation_mode = OperationMode::FullRangeAdjustment57xx;
+                                }
+                                app.simulated_adjustment_steps =
+                                    simulate_adjustment_plan(&dry_cfg);
+                            }
                         });
 
                         if let Some((ok, ref msg)) = app.fluke5450a_last_action_msg {
@@ -6743,63 +6875,108 @@ impl SequencerPanel {
                     ui.add_space(10.0);
                 }
 
-                // 2. Adjustment Procedure Selector (3 NVM-Writing Modes)
-                card_frame(pal).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(if app.config.adjustments_unlocked {
-                            "ADJUSTMENT PROCEDURE • writes non-volatile memory"
-                        } else {
-                            "ADJUSTMENT PROCEDURE • preview (unlock password above to arm execution)"
+                // Inform operator if passive Fixed Point Standards are in the setup (calibration only, no NVM adjustment)
+                let has_fixed_stds = app
+                    .block_diagram
+                    .bench_setup
+                    .instances
+                    .iter()
+                    .filter(|i| i.enabled)
+                    .any(|i| {
+                        app.block_diagram.inventory.get(&i.footprint_id).is_some_and(|f| {
+                            f.family == pandora_instruments::ial::InstrumentFamily::FixedPointStandard
                         })
-                        .size(13.0)
-                        .strong()
-                        .color(pal.weak),
-                    );
-                    ui.add_space(4.0);
-                    ui.columns(3, |cols| {
-                        for (idx, mode) in [
-                            OperationMode::ArtifactAdjustment57xx,
-                            OperationMode::FullRangeAdjustment57xx,
-                            OperationMode::ArtifactAdjustment3458A,
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            let selected = app.config.operation_mode == mode;
-                            if Self::show_mode_card(
-                                &mut cols[idx],
-                                pal,
-                                selected,
-                                mode,
-                                is_datron,
-                                app.config.primary_dmm,
-                            )
-                            {
-                                app.apply_operation_mode(mode);
-                                if !app.simulated_adjustment_steps.is_empty() {
-                                    app.sync_config_from_forms();
-                                    app.simulated_adjustment_steps =
-                                        simulate_adjustment_plan(&app.config);
+                    });
+                if has_fixed_stds {
+                    Frame::NONE
+                        .fill(pal.card_alt_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(
+                                    "Note: Fixed Point Standards (e.g. Fluke 732B / 742A) are passive artifacts — verification & calibration are supported, while electronic NVM adjustment is not applicable.",
+                                )
+                                .size(12.0)
+                                .color(pal.text_secondary),
+                            );
+                        });
+                    ui.add_space(8.0);
+                }
+
+                // 2. Adjustment Procedure Selector — dynamically gated to ONLY active enabled instruments
+                let mut available_adj_modes: Vec<OperationMode> = Vec::new();
+                let cal_fam = app.config.calibrator_family;
+                if matches!(
+                    cal_fam,
+                    pandora_core::CalibratorFamily::Fluke5700A
+                        | pandora_core::CalibratorFamily::Fluke5700Aep
+                        | pandora_core::CalibratorFamily::Fluke5720A
+                        | pandora_core::CalibratorFamily::Fluke5730A
+                ) {
+                    available_adj_modes.push(OperationMode::ArtifactAdjustment57xx);
+                    available_adj_modes.push(OperationMode::FullRangeAdjustment57xx);
+                } else if cal_fam.is_datron()
+                    || cal_fam == pandora_core::CalibratorFamily::Fluke5440B
+                {
+                    available_adj_modes.push(OperationMode::FullRangeAdjustment57xx);
+                }
+                if app.config.meter_3458a_enabled {
+                    available_adj_modes.push(OperationMode::ArtifactAdjustment3458A);
+                }
+
+                if !available_adj_modes.is_empty() {
+                    card_frame(pal).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(if app.config.adjustments_unlocked {
+                                "ADJUSTMENT PROCEDURE • writes non-volatile memory"
+                            } else {
+                                "ADJUSTMENT PROCEDURE • preview (unlock password above to arm execution)"
+                            })
+                            .size(13.0)
+                            .strong()
+                            .color(pal.weak),
+                        );
+                        ui.add_space(4.0);
+                        ui.columns(available_adj_modes.len(), |cols| {
+                            for (idx, mode) in available_adj_modes.iter().copied().enumerate() {
+                                let selected = app.config.operation_mode == mode;
+                                if Self::show_mode_card(
+                                    &mut cols[idx],
+                                    pal,
+                                    selected,
+                                    mode,
+                                    is_datron,
+                                    app.config.primary_dmm,
+                                ) {
+                                    app.apply_operation_mode(mode);
+                                    if !app.simulated_adjustment_steps.is_empty() {
+                                        app.sync_config_from_forms();
+                                        app.simulated_adjustment_steps =
+                                            simulate_adjustment_plan(&app.config);
+                                    }
                                 }
                             }
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(Self::mode_summary_for(
-                            app.config.operation_mode,
-                            is_datron,
-                            app.config.primary_dmm,
-                        ))
+                        });
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(Self::mode_summary_for(
+                                app.config.operation_mode,
+                                is_datron,
+                                app.config.primary_dmm,
+                            ))
                             .size(12.5)
                             .color(pal.text_secondary),
-                    );
-                    ui.add_space(8.0);
-                    Self::show_write_readiness(app, ui, pal, is_datron);
-                });
+                        );
+                        ui.add_space(8.0);
+                        Self::show_write_readiness(app, ui, pal, is_datron);
+                    });
 
-                ui.add_space(10.0);
+                    ui.add_space(10.0);
+                }
 
                 // 3. Adjustment Run Control Bar (Start enabled ONLY when unlocked!)
                 Self::show_run_control_card(app, ui, pal, is_datron, true, false);
@@ -8120,7 +8297,17 @@ impl SequencerPanel {
                     ));
                     let _ = std::fs::create_dir_all(&out_dir);
                     let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
-                    let fam_slug = if is_datron { "datron" } else { "57xx" };
+                    let fam_slug = if app.config.operation_mode
+                        == OperationMode::ArtifactAdjustment3458A
+                    {
+                        app.config
+                            .primary_dmm
+                            .short_label()
+                            .to_ascii_lowercase()
+                            .replace(' ', "_")
+                    } else {
+                        app.config.calibrator_family.filename_slug().to_string()
+                    };
                     let out_path = out_dir.join(format!("adjustment_dry_run_{fam_slug}_{stamp}.txt"));
                     let listing = Self::format_dry_run_listing_text(
                         &app.config,
