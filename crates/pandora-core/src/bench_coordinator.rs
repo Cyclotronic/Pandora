@@ -751,4 +751,73 @@ mod tests {
         let err = BenchCoordinator::from_config(&cfg).unwrap_err();
         assert!(err.contains("FP_MISSING"));
     }
+
+    #[test]
+    fn all_calibrator_families_are_registered_in_builtin_ial_registry() {
+        let reg = DriverRegistry::with_builtin_drivers();
+        for family in [
+            CalibratorFamily::Fluke5700A,
+            CalibratorFamily::Fluke5700Aep,
+            CalibratorFamily::Fluke5720A,
+            CalibratorFamily::Fluke5730A,
+            CalibratorFamily::Datron4708,
+            CalibratorFamily::Datron4808,
+            CalibratorFamily::Fluke5440B,
+            CalibratorFamily::Fluke5450A,
+        ] {
+            let driver_id = calibrator_family_driver_id(family);
+            assert!(
+                reg.get(driver_id).is_some(),
+                "CalibratorFamily::{family:?} maps to unregistered IAL driver `{driver_id}`"
+            );
+        }
+    }
+
+    #[test]
+    fn fluke_5440b_bench_setup_validates_and_evaluates_live_dcv_specs() {
+        let mut inv = FootprintInventory::default();
+        inv.upsert(make_fp(
+            "FP_CAL_5440B_A",
+            "fluke_5440b",
+            InstrumentFamily::Calibrator,
+            "Fluke",
+            "5440A/B",
+            "5440B-Main",
+        ));
+        inv.upsert(make_fp(
+            "FP_DMM_3458A_A",
+            "hp_3458a",
+            InstrumentFamily::Multimeter,
+            "HP/Agilent/Keysight",
+            "3458A",
+            "3458A-Ref",
+        ));
+        let setup = BenchSetup {
+            name: "Fluke 5440B DCV Bench".into(),
+            description: String::new(),
+            instances: vec![
+                make_inst("FP_CAL_5440B_A", InstrumentType::Dut),
+                make_inst("FP_DMM_3458A_A", InstrumentType::MeasurementReference),
+            ],
+        };
+        let mut profile = EvaluationProfile::new("Fluke 5440B Eval");
+        profile.set_footprint_profile(FootprintSpecProfile::published(
+            FootprintId::new("FP_CAL_5440B_A").unwrap(),
+            "fluke_5440b",
+            CalInterval::Days90,
+        ));
+        let cfg = RunConfiguration {
+            calibrator_family: CalibratorFamily::Fluke5440B,
+            bench_setup: Some(setup),
+            footprint_inventory: Some(inv),
+            evaluation_profile: Some(profile),
+            ..Default::default()
+        };
+        let coord = BenchCoordinator::from_config(&cfg)
+            .expect("Fluke 5440B + HP 3458A setup must validate cleanly");
+        let mut pt = sample_point(10.0, Some(ReadbackSource::Hp3458A));
+        coord.stamp_point(&mut pt, &cfg);
+        assert!(pt.spec_ppm > 3.0 && pt.spec_ppm < 5.0);
+        assert!(pt.spec_source.contains("Fluke 5440A/B"));
+    }
 }

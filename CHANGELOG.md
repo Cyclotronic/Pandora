@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.25] - 2026-12-31
+
+### Fixed
+- **Fluke 5440A/B Campaign Startup Error — Missing IAL Driver Registration (`pandora-instruments`, `pandora-core`)**:
+  - Registered `fluke_5440b` in the built-in Instrument Abstraction Layer (`DriverRegistry`) with DCV capability, dedicated normal + divided output terminals, and 24-hour / 90-day / 180-day / 1-year specification intervals, resolving the campaign startup abort (`Footprint FP_CAL_5440B_A references unregistered IAL driver fluke_5440b`).
+  - Wired `fluke_5440b` into live post-capture specification evaluation (`live_eval`) and label-based driver inference (`5440` / `5450`) so Fluke 5440A/B DCV results recalculate cleanly against published Table 1-3 tolerances.
+  - Added regression tests verifying every `CalibratorFamily` variant is registered in the built-in IAL driver catalog and that a Fluke 5440A/B + HP 3458A bench setup validates and evaluates live DCV specifications end-to-end.
+
 ## [0.8.24] - 2026-12-31
 
 ### Added

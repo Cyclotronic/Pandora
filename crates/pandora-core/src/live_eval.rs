@@ -414,6 +414,10 @@ pub fn infer_driver_id_from_label(label: &str) -> Option<&'static str> {
         Some("fluke_5700aep")
     } else if up.contains("5700") {
         Some("fluke_5700a")
+    } else if up.contains("5440") {
+        Some("fluke_5440b")
+    } else if up.contains("5450") {
+        Some("fluke_5450a")
     } else if up.contains("3458") {
         Some("hp_3458a")
     } else if up.contains("5790") {
@@ -547,6 +551,44 @@ fn lookup_published_driver_spec_ppm(
                     profile.spec_confidence.label()
                 ),
             ))
+        }
+        "fluke_5440b" => {
+            if fc != "DCV" {
+                return None;
+            }
+            let win = match interval {
+                CalInterval::Hours24 => pandora_instruments::Fluke5440bCalWindow::Hours24,
+                CalInterval::Days90 => pandora_instruments::Fluke5440bCalWindow::Days90,
+                CalInterval::Days180 => pandora_instruments::Fluke5440bCalWindow::Days180,
+                CalInterval::Year1 | CalInterval::Years2 => {
+                    pandora_instruments::Fluke5440bCalWindow::Year1
+                }
+            };
+            let include_nat =
+                profile.include_factory_cal_uncert && profile.source_cal_std_uncert_ppm.is_none();
+            let mut ppm = if nominal_si.abs() > 1e-12 {
+                pandora_instruments::fluke5440b_uncertainty_ppm(
+                    nominal_si,
+                    win,
+                    false,
+                    include_nat,
+                )?
+            } else {
+                let denom = range_si.filter(|r| r.is_finite() && *r > 1e-12)?;
+                let abs_v = pandora_instruments::fluke5440b_uncertainty_abs_volts(
+                    0.0,
+                    win,
+                    false,
+                    include_nat,
+                )?;
+                (abs_v / denom) * 1.0e6
+            };
+            if let Some(cal_std) = profile.source_cal_std_uncert_ppm {
+                if cal_std > 0.0 && cal_std.is_finite() {
+                    ppm = (ppm * ppm + cal_std * cal_std).sqrt();
+                }
+            }
+            Some((ppm, format!("Fluke 5440A/B ({})", interval.as_str())))
         }
         "datron_4708" | "datron_4808" => {
             let model = if drv == "datron_4708" {

@@ -694,6 +694,20 @@ fn datron_calibrator_terminals() -> Vec<TerminalSpec> {
     ]
 }
 
+fn fluke_5440b_terminals() -> Vec<TerminalSpec> {
+    vec![
+        TerminalSpec::new("HI", "OUTPUT HI", Some(1100)),
+        TerminalSpec::new("LO", "OUTPUT LO", Some(1100)),
+        TerminalSpec::new("SENSE_HI", "SENSE HI", Some(250)),
+        TerminalSpec::new("SENSE_LO", "SENSE LO", Some(250)),
+        TerminalSpec::new("GUARD", "GUARD", Some(250)),
+        TerminalSpec::new("DIV_HI", "DIVIDED HI", Some(3)),
+        TerminalSpec::new("DIV_LO", "DIVIDED LO", Some(3)),
+        TerminalSpec::new("IEEE-488", "IEEE-488", None),
+        TerminalSpec::new("EARTH", "EARTH", None),
+    ]
+}
+
 fn standard_dmm_terminals(max_v: u32, multi_input: bool, has_20a: bool) -> Vec<TerminalSpec> {
     let mut terms = vec![
         TerminalSpec::new("HI", "INPUT HI", Some(max_v)),
@@ -885,6 +899,23 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             ],
             protection_envelope: InputProtectionEnvelope::default(),
             default_gpib_pad: Some(16),
+        },
+        InstrumentDriverMeta {
+            driver_id: "fluke_5440b".into(),
+            manufacturer: "Fluke".into(),
+            model: "5440A/B".into(),
+            family: InstrumentFamily::Calibrator,
+            control_mode: ControlMode::Remote,
+            supported_functions: vec![DcVolts],
+            terminals: fluke_5440b_terminals(),
+            spec_intervals: vec![
+                DriverSpecInterval::new("24h", "24 Hours"),
+                DriverSpecInterval::new("90d", "90 Days"),
+                DriverSpecInterval::new("180d", "180 Days"),
+                DriverSpecInterval::new("1y", "1 Year"),
+            ],
+            protection_envelope: InputProtectionEnvelope::default(),
+            default_gpib_pad: Some(3),
         },
         InstrumentDriverMeta {
             driver_id: "fluke_5450a".into(),
@@ -1826,6 +1857,8 @@ mod tests {
         assert!(reg.get("datron_1281").is_some());
         assert!(reg.get("hp_3458a").is_some());
         assert!(reg.get("fluke_5720a").is_some());
+        assert!(reg.get("fluke_5440b").is_some());
+        assert!(reg.get("fluke_5450a").is_some());
         assert!(reg.get("fluke_732b").is_some());
         assert!(reg.get("generic_interconnect").is_some());
         assert!(reg.get("interconnect_generic").is_some());
