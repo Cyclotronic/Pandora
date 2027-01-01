@@ -184,9 +184,19 @@ fn two_wire_enhancement_refuses_cal_enabled_switch() {
 }
 
 #[test]
+fn build_entry_cmd_never_emits_negative_exponent() {
+    assert_eq!(build_entry_cmd(0.0).unwrap(), "ENTRY 0;");
+    assert_eq!(build_entry_cmd(0.00005).unwrap(), "ENTRY 0.00005000;");
+    assert!(!build_entry_cmd(0.00005).unwrap().contains('-'));
+    assert_eq!(build_entry_cmd(10_000.05).unwrap(), "ENTRY 10000.05000000;");
+    assert!(build_entry_cmd(100.0e6).unwrap().starts_with("ENTRY 1."));
+    assert!(!build_entry_cmd(100.0e6).unwrap().contains('-'));
+}
+
+#[test]
 fn two_wire_enhancement_runs_exact_sequence_when_disabled() {
     let stat_dis = sample_stat(Fluke5450aCalSwitchState::Disabled, true, false);
-    let mut sess = Mock5450aSession::new(vec![&stat_dis, &stat_dis, " 2.500000E-02"]);
+    let mut sess = Mock5450aSession::new(vec![&stat_dis, &stat_dis, &stat_dis, " 2.500000E-02"]);
     let res = {
         let mut drv = Fluke5450aDriver::new(&mut sess);
         drv.run_two_wire_enhancement(0.025).expect("2W enhancement")
@@ -194,15 +204,18 @@ fn two_wire_enhancement_runs_exact_sequence_when_disabled() {
     assert_eq!(res.verified_short_ohms, Some(0.025));
     assert!(sess.writes.contains(&"SHORT;".to_string()));
     assert!(sess.writes.contains(&"2 WIRE COMP ON;".to_string()));
+    assert!(sess.writes.iter().any(|w| w.starts_with("ENTRY 0.025")));
+    // Per OEM Table 2-7 & §2-20 step 7: ENTRY <num>; already enters ERROR mode, followed by
+    // one ENTRY MODE; + ENTER; pair to commit the volatile 2W offset.
     assert_eq!(
         sess.writes.iter().filter(|w| *w == "ENTRY MODE;").count(),
-        2
+        1
     );
-    assert_eq!(sess.writes.iter().filter(|w| *w == "ENTER;").count(), 2);
+    assert_eq!(sess.writes.iter().filter(|w| *w == "ENTER;").count(), 1);
 }
 
 #[test]
-fn spcal_refuses_disabled_switch_and_succeeds_when_spcal_enabled() {
+fn spcal_refuses_disabled_and_normal_cal_and_4w_short() {
     let stat_dis = sample_stat(Fluke5450aCalSwitchState::Disabled, false, false);
     let mut sess_dis = Mock5450aSession::new(vec![&stat_dis]);
     let mut drv_dis = Fluke5450aDriver::new(&mut sess_dis);
@@ -211,7 +224,24 @@ fn spcal_refuses_disabled_switch_and_succeeds_when_spcal_enabled() {
         Err(Fluke5450aError::CalSwitchStateMismatch { .. })
     ));
 
+    // Standard NORMAL CAL (`CAL  `) reconfigures internal resistors as ratio dividers; reject for SPCAL.
+    let stat_cal = sample_stat(Fluke5450aCalSwitchState::Cal, false, false);
+    let mut sess_cal = Mock5450aSession::new(vec![&stat_cal]);
+    let mut drv_cal = Fluke5450aDriver::new(&mut sess_cal);
+    assert!(matches!(
+        drv_cal.spcal_adjust_point(10_000.0, 10_000.05, false),
+        Err(Fluke5450aError::CalSwitchStateMismatch { .. })
+    ));
+
+    // 4-wire SHORT is not calibrated per §4-27; must require 2-wire comp for SHORT SPCAL.
     let stat_spcal = sample_stat(Fluke5450aCalSwitchState::SpCal, false, false);
+    let mut sess_short = Mock5450aSession::new(vec![&stat_spcal]);
+    let mut drv_short = Fluke5450aDriver::new(&mut sess_short);
+    assert!(matches!(
+        drv_short.spcal_adjust_point(0.0, 0.025, false),
+        Err(Fluke5450aError::InvalidParameter(_))
+    ));
+
     let mut sess_ok = Mock5450aSession::new(vec![
         &stat_spcal,
         " 9.999950E+03",
@@ -219,12 +249,36 @@ fn spcal_refuses_disabled_switch_and_succeeds_when_spcal_enabled() {
         &stat_spcal,
         " 1.000005E+04",
     ]);
-    let mut drv_ok = Fluke5450aDriver::new(&mut sess_ok);
-    let res = drv_ok
-        .spcal_adjust_point(10_000.0, 10_000.05, false)
-        .expect("SPCAL adjust");
+    let res = {
+        let mut drv_ok = Fluke5450aDriver::new(&mut sess_ok);
+        drv_ok
+            .spcal_adjust_point(10_000.0, 10_000.05, false)
+            .expect("SPCAL adjust")
+    };
     assert_eq!(res.previous_ohms, Some(9999.95));
     assert_eq!(res.verified_ohms, Some(10_000.05));
+    // Extended `ENTRY <num>;` writes EAROM directly without redundant ENTRY MODE;/ENTER;.
+    assert!(!sess_ok.writes.contains(&"ENTRY MODE;".to_string()));
+    assert!(!sess_ok.writes.contains(&"ENTER;".to_string()));
+}
+
+#[test]
+fn set_personality_requires_cal_enable_switch() {
+    let stat_dis = sample_stat(Fluke5450aCalSwitchState::Disabled, false, false);
+    let mut sess_dis = Mock5450aSession::new(vec![&stat_dis]);
+    let mut drv_dis = Fluke5450aDriver::new(&mut sess_dis);
+    assert!(matches!(
+        drv_dis.set_personality("LAB5450A"),
+        Err(Fluke5450aError::CalSwitchStateMismatch { .. })
+    ));
+
+    let stat_cal = sample_stat(Fluke5450aCalSwitchState::Cal, false, false);
+    let mut sess_ok = Mock5450aSession::new(vec![&stat_cal, &stat_cal]);
+    {
+        let mut drv_ok = Fluke5450aDriver::new(&mut sess_ok);
+        drv_ok.set_personality("LAB 1").expect("set personality");
+    }
+    assert!(sess_ok.writes.contains(&"PERSONALITY LAB%1;".to_string()));
 }
 
 #[test]
@@ -278,9 +332,11 @@ fn sim_bench_end_to_end_resistance_2w_enhance_and_spcal() {
             .run_two_wire_enhancement(0.0315)
             .expect("volatile 2W enhance");
         assert!((enh.verified_short_ohms.unwrap() - 0.0315).abs() < 1e-6);
+        // PERSONALITY must fail while rear-panel CALIBRATION switch is DISABLED
+        assert!(drv.set_personality("ASSET01").is_err());
     }
 
-    // 3. Non-volatile SPCAL EAROM adjustment when rear switch is SPCAL
+    // 3. Non-volatile SPCAL EAROM adjustment & PERSONALITY when rear switch is SPCAL
     bench.lock().fluke5450a.cal_switch = Sim5450ACalSwitch::SpCal;
     {
         let mut sess = SimSession::new(
@@ -297,5 +353,7 @@ fn sim_bench_end_to_end_resistance_2w_enhance_and_spcal() {
             .spcal_adjust_point(10_000.0, 10_000.123, false)
             .expect("SPCAL EAROM write");
         assert!((sp.verified_ohms.unwrap() - 10_000.123).abs() < 1e-3);
+        let st = drv.set_personality("ASSET01").expect("set personality");
+        assert_eq!(st.personality, "ASSET01");
     }
 }

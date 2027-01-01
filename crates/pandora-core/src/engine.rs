@@ -13132,7 +13132,7 @@ impl EngineWorker {
                     if use_mil6010b_this_pt {
                         "6010B DCC"
                     } else if two_wire {
-                        "2W Comp"
+                        "2W (Comp OFF)"
                     } else {
                         "4W"
                     }

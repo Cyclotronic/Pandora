@@ -2581,48 +2581,12 @@ impl Sim5450AState {
                 self.mode = "OUTPUT";
             }
             "ENTER" => {
-                if let Some(entered) = self.entry_buffer.take() {
-                    if self.cal_switch != Sim5450ACalSwitch::Disabled {
-                        // EAROM update in CAL / SPCAL mode
-                        let prev = self.terminal_output().unwrap_or(0.0);
-                        match self.output {
-                            Sim5450AOutput::Cardinal(idx) => {
-                                self.earom_cardinals_ohms[idx] = entered;
-                            }
-                            Sim5450AOutput::Short => {
-                                if self.two_wire_comp {
-                                    self.short_2w_offset_ohms = entered;
-                                } else {
-                                    self.short_4w_ohms = entered;
-                                }
-                            }
-                            Sim5450AOutput::Open => {
-                                self.error_flag = true;
-                            }
-                        }
-                        let diff_ppm = if prev.abs() > 1e-12 {
-                            ((entered - prev) / prev) * 1.0e6
-                        } else {
-                            0.0
-                        };
-                        self.mode = "ERROR";
-                        self.last_error_display = Some(format!("{diff_ppm:+.1}"));
-                    } else {
-                        // Disabled switch: compute error or arm 2-Wire Enhancement on SHORT + 2W
-                        if self.output == Sim5450AOutput::Short && self.two_wire_comp {
-                            self.pending_2w_enhance_ohms = Some(entered);
-                        }
-                        let ref_val = self.terminal_output().unwrap_or(1.0);
-                        let err_ppm = if ref_val.abs() > 1e-12 {
-                            ((entered - ref_val) / ref_val) * 1.0e6
-                        } else {
-                            0.0
-                        };
-                        self.mode = "ERROR";
-                        self.last_error_display = Some(format!("{err_ppm:+.1}"));
-                    }
-                } else if self.mode == "ENTRY"
-                    && self.cal_switch == Sim5450ACalSwitch::Disabled
+                if self.mode != "ENTRY" {
+                    // Per Fluke 5450A Table 2-6, ENTER; is active only in ENTRY mode.
+                    self.error_flag = true;
+                } else if let Some(entered) = self.entry_buffer.take() {
+                    self.apply_entered_value(entered);
+                } else if self.cal_switch == Sim5450ACalSwitch::Disabled
                     && self.output == Sim5450AOutput::Short
                     && self.two_wire_comp
                 {
@@ -2630,6 +2594,8 @@ impl Sim5450AState {
                         self.short_2w_offset_ohms = new_offset;
                         self.mode = "OUTPUT";
                         self.last_error_display = None;
+                    } else {
+                        self.error_flag = true;
                     }
                 } else {
                     self.error_flag = true;
@@ -2651,15 +2617,22 @@ impl Sim5450AState {
                     }
                     self.error_flag = true;
                 } else if let Some(rest) = collapsed.strip_prefix("ENTRY ") {
+                    // Per Fluke 5450A Table 2-7, extended `ENTRY <number>;` immediately enters
+                    // `<number>`, computes error (or writes EAROM in SPCAL/CAL), and leaves the
+                    // instrument in ERROR mode.
                     if let Ok(v) = rest.trim().parse::<f64>() {
                         if v.is_finite() && v >= 0.0 {
-                            self.entry_buffer = Some(v);
-                            self.mode = "ENTRY";
+                            self.apply_entered_value(v);
                             return;
                         }
                     }
                     self.error_flag = true;
                 } else if let Some(rest) = collapsed.strip_prefix("PERSONALITY ") {
+                    // Per Fluke 5450A Table 2-7 & §4-36, CALIBRATION switch must be ENABLED.
+                    if self.cal_switch == Sim5450ACalSwitch::Disabled {
+                        self.error_flag = true;
+                        return;
+                    }
                     let s = rest.trim().replace('%', " ");
                     if !s.is_empty() && s.len() <= 8 {
                         self.personality = s;
@@ -2670,6 +2643,52 @@ impl Sim5450AState {
                     self.error_flag = true;
                 }
             }
+        }
+    }
+
+    fn apply_entered_value(&mut self, entered: f64) {
+        if self.output == Sim5450AOutput::Open {
+            self.error_flag = true;
+            return;
+        }
+        if self.cal_switch != Sim5450ACalSwitch::Disabled {
+            let prev = self.terminal_output().unwrap_or(0.0);
+            match self.output {
+                Sim5450AOutput::Cardinal(idx) => {
+                    self.earom_cardinals_ohms[idx] = entered;
+                }
+                Sim5450AOutput::Short => {
+                    if self.two_wire_comp {
+                        self.short_2w_offset_ohms = entered;
+                    } else {
+                        self.error_flag = true;
+                        return;
+                    }
+                }
+                Sim5450AOutput::Open => {
+                    self.error_flag = true;
+                    return;
+                }
+            }
+            let diff_ppm = if prev.abs() > 1e-12 {
+                ((entered - prev) / prev) * 1.0e6
+            } else {
+                0.0
+            };
+            self.mode = "ERROR";
+            self.last_error_display = Some(format!("{diff_ppm:+.1}"));
+        } else {
+            if self.output == Sim5450AOutput::Short && self.two_wire_comp {
+                self.pending_2w_enhance_ohms = Some(entered);
+            }
+            let ref_val = self.terminal_output().unwrap_or(1.0);
+            let err_ppm = if ref_val.abs() > 1e-12 {
+                ((entered - ref_val) / ref_val) * 1.0e6
+            } else {
+                0.0
+            };
+            self.mode = "ERROR";
+            self.last_error_display = Some(format!("{err_ppm:+.1}"));
         }
     }
 }

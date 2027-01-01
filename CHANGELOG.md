@@ -4,6 +4,21 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.31] - 2027-01-01
+
+### Changed
+- **Fluke 5450A OEM-Validated Live Adjustments (`pandora-instruments`, `pandora-transport`, `pandora-core`)**:
+  - Completed line-by-line IEEE-488 command and safety audit against the Fluke 5450A Instruction Manual (P/N 713800, §§2-9, 2-20, 2-28 Tables 2-6 & 2-7, 4-27, 4-36, and 4-37) and promoted `CalibratorFamily::Fluke5450A` to `CalibrationValidationStatus::OemValidated`, unlocking live hardware execution of volatile 2-Wire Enhancement, non-volatile `SPCAL` EAROM adjustment, and `PERSONALITY` writes behind `WriteGateMode::CalibrationUnlocked` and rear-panel `STAT;` switch verification.
+  - Updated `Fluke5450aDriver::run_two_wire_enhancement` and `Fluke5450aDriver::spcal_adjust_point` to use the extended `ENTRY <number>;` command directly (which enters the value and transitions to `ERROR` mode per Table 2-7) without sending a redundant `ENTRY MODE;` prefix or an out-of-mode `ENTER;` suffix, followed by a single `ENTRY MODE;` → `ENTER;` commit for volatile 2-Wire Enhancement (§2-20 step 7).
+  - Hardened `Fluke5450aDriver::spcal_adjust_point` to require rear-panel `STAT;` state `SPCAL` specifically (rejecting `NORMAL` `CAL` ratio-divider mode) and to reject 4-wire `SHORT` adjustment (per §4-27, only the 2-wire short offset is calibrated).
+  - Hardened `Fluke5450aDriver::set_personality` to verify that the rear-panel `CALIBRATION` switch is enabled (`CAL` or `SPCAL`) before sending `PERSONALITY <text>;` (per Table 2-7 and §4-36).
+  - Updated `build_entry_cmd` to emit fixed-decimal ohms for all values below `10 MΩ` so small resistance offsets never emit negative scientific exponents (`E-`).
+  - Updated `Sim5450AState` in `pandora-transport` to mirror the audited hardware state machine (`ENTRY <number>;` immediate transition to `ERROR`, `ENTER;` rejected outside `ENTRY` mode, and `PERSONALITY` rejected while calibration switch is disabled).
+
+### Fixed
+- **Fluke 5450A Default Verification 2-Wire Compensation Clarity (`pandora-core`)**:
+  - Confirmed default Fluke 5450A verification campaigns keep hardware `2 WIRE COMP OFF;` and updated phase status text so 2-wire verification points no longer display `"2W Comp"` when hardware 2-wire compensation is disabled.
+
 ## [0.8.30] - 2027-01-01
 
 ### Added

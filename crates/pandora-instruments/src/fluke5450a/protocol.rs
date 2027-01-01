@@ -260,16 +260,17 @@ pub fn build_output_cmd(ohms: f64) -> Result<String, Fluke5450aError> {
 }
 
 /// Formats `ENTRY <number>;` for UUT error calculation, 2-Wire Enhancement, or SPCAL EAROM entry.
+/// Per Fluke 5450A Instruction Manual Table 2-7, `(number)` is expressed in ohms and consists
+/// strictly of `0-9`, `.`, `+`, or `E` (no negative exponents).
 pub fn build_entry_cmd(ohms: f64) -> Result<String, Fluke5450aError> {
     if !ohms.is_finite() || ohms < 0.0 || ohms > 1.0e12 {
         return Err(Fluke5450aError::InvalidParameter(format!(
             "ENTRY value out of valid range: {ohms}"
         )));
     }
-    // Use plain decimal or scientific format with digits, decimal point, and E exponent.
     if ohms == 0.0 {
         Ok("ENTRY 0;".to_string())
-    } else if (0.0001..1.0e7).contains(&ohms) {
+    } else if ohms < 1.0e7 {
         Ok(format!("ENTRY {ohms:.8};"))
     } else {
         Ok(format!("ENTRY {ohms:.7E};"))

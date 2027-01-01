@@ -219,11 +219,10 @@ impl CalibratorFamily {
             | Self::Fluke5700Aep
             | Self::Fluke5720A
             | Self::Fluke5730A
+            | Self::Fluke5450A
             | Self::Datron4808
             | Self::Datron4708 => CalibrationValidationStatus::OemValidated,
-            Self::Fluke5440B | Self::Fluke5450A | Self::Datron4200A => {
-                CalibrationValidationStatus::DryRunOnly
-            }
+            Self::Fluke5440B | Self::Datron4200A => CalibrationValidationStatus::DryRunOnly,
         }
     }
 
@@ -12095,7 +12094,9 @@ mod tests {
             }
         }
         assert!(CalibratorFamily::Fluke5720A.oem_calibration_validated());
-        assert!(!CalibratorFamily::Fluke5450A.oem_calibration_validated());
+        assert!(CalibratorFamily::Fluke5450A.oem_calibration_validated());
+        assert!(!CalibratorFamily::Fluke5440B.oem_calibration_validated());
+        assert!(!CalibratorFamily::Datron4200A.oem_calibration_validated());
 
         // Datron 1281 direct current ceiling must protect rear-panel F1.6A H fuse F2
         assert_eq!(

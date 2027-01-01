@@ -149,8 +149,10 @@ impl<S: GpibSession + ?Sized> Fluke5450aDriver<'_, S> {
     /// Safety: Verifies that the rear-panel CALIBRATION switch is `DISABLED` so that
     /// `ENTRY` / `ENTER` updates only the volatile 2-wire offset and never overwrites EAROM.
     ///
-    /// Sequence: `SHORT;` -> `2 WIRE COMP ON;` -> `ENTRY MODE;` -> `ENTRY <dmm_short_ohms>;`
-    /// -> `ENTER;` -> `ENTRY MODE;` -> `ENTER;`.
+    /// OEM sequence (Fluke 5450A Instruction Manual §2-20 & Table 2-7):
+    /// `SHORT;` -> `2 WIRE COMP ON;` -> `ENTRY <dmm_short_ohms>;` (enters reading and leaves
+    /// instrument in `ERROR` mode displaying offset delta) -> `ENTRY MODE;` -> `ENTER;`
+    /// (commits the entered offset as the new volatile 2-wire compensation value).
     pub fn run_two_wire_enhancement(
         &mut self,
         dmm_short_reading_ohms: f64,
@@ -175,18 +177,24 @@ impl<S: GpibSession + ?Sized> Fluke5450aDriver<'_, S> {
         self.session.write("SHORT;", self.timeout)?;
         self.output_engaged = true;
         self.session.write("2 WIRE COMP ON;", self.timeout)?;
-        self.session.write("ENTRY MODE;", self.timeout)?;
+        // Extended IEEE-488 command `ENTRY <number>;` enters the value and transitions to ERROR mode.
         let entry_cmd = build_entry_cmd(dmm_short_reading_ohms)?;
         self.session.write(&entry_cmd, self.timeout)?;
-        self.session.write("ENTER;", self.timeout)?;
-        // Second ENTRY MODE -> ENTER commits the volatile 2-wire lead offset.
+        let mid_status = self.query_status()?;
+        if mid_status.error_flag {
+            return Err(Fluke5450aError::InstrumentErrorFlag {
+                context: format!("2-Wire Enhancement {entry_cmd}"),
+                status: mid_status,
+            });
+        }
+        // §2-20 step 7: ENTRY MODE -> ENTER stores the entered offset as the volatile 2W offset.
         self.session.write("ENTRY MODE;", self.timeout)?;
         self.session.write("ENTER;", self.timeout)?;
 
         let post_status = self.query_status()?;
         if post_status.error_flag {
             return Err(Fluke5450aError::InstrumentErrorFlag {
-                context: "2-Wire Enhancement".into(),
+                context: "2-Wire Enhancement commit".into(),
                 status: post_status,
             });
         }
@@ -200,9 +208,14 @@ impl<S: GpibSession + ?Sized> Fluke5450aDriver<'_, S> {
 
     /// Programs a single non-volatile EAROM resistance constant using SPCAL mode.
     ///
-    /// Safety: Verifies that `STAT;` reports `SPCAL` (or `CAL`) enabled on the rear-panel
-    /// calibration switch before sending `ENTRY MODE;` / `ENTRY <actual_ohms>;` / `ENTER;`.
-    /// Passing `nominal_ohms == 0.0` adjusts the 2-wire `SHORT` offset (`two_wire` must be `true`).
+    /// Safety (Fluke 5450A Instruction Manual §§2-9, 4-27, 4-37 & Table 2-7):
+    /// - Verifies that `STAT;` reports `SPCAL` specifically (rear-panel `NORMAL/SP CAL` = `SP CAL`
+    ///   and `CALIBRATION` = `ENABLE`). Standard `CAL` (`NORMAL`) mode reconfigures internal
+    ///   resistors into ratio dividers (`CAL1`/`CAL2`) and is rejected here.
+    /// - Passing `nominal_ohms == 0.0` adjusts the 2-wire `SHORT` offset and requires
+    ///   `two_wire == true` (the 4-wire short is not calibrated per §4-27).
+    /// - Uses the extended `ENTRY <actual_ohms>;` command, which writes the constant into EAROM
+    ///   and transitions directly to `ERROR` mode displaying the shift from the prior constant.
     pub fn spcal_adjust_point(
         &mut self,
         nominal_ohms: f64,
@@ -216,14 +229,19 @@ impl<S: GpibSession + ?Sized> Fluke5450aDriver<'_, S> {
         }
 
         let pre_status = self.query_status()?;
-        if !pre_status.cal_switch.is_earom_writable() {
+        if pre_status.cal_switch != Fluke5450aCalSwitchState::SpCal {
             return Err(Fluke5450aError::CalSwitchStateMismatch {
-                expected: "SPCAL or CAL (rear-panel CALIBRATION switch must be ENABLED)",
+                expected: "SPCAL (rear-panel NORMAL/SP CAL = SP CAL and CALIBRATION = ENABLE)",
                 actual: pre_status.cal_switch,
             });
         }
 
         let is_short = nominal_ohms.abs() < 1e-6;
+        if is_short && !two_wire {
+            return Err(Fluke5450aError::InvalidParameter(
+                "Fluke 5450A 4-wire SHORT is not calibrated; enable 2-Wire Comp to adjust the 2-wire SHORT offset".into(),
+            ));
+        }
         let target_nominal = if is_short {
             0.0
         } else {
@@ -256,16 +274,16 @@ impl<S: GpibSession + ?Sized> Fluke5450aDriver<'_, S> {
         self.output_engaged = true;
         let previous_ohms = self.query_value()?;
 
-        self.session.write("ENTRY MODE;", self.timeout)?;
+        // Extended IEEE-488 command `ENTRY <actual_ohms>;` writes EAROM in SPCAL mode and
+        // leaves the instrument in ERROR mode displaying the shift from the prior value.
         let entry_cmd = build_entry_cmd(actual_ohms)?;
         self.session.write(&entry_cmd, self.timeout)?;
-        self.session.write("ENTER;", self.timeout)?;
 
         // Read back the displayed shift in ERROR mode before returning to OUTPUT mode.
         let err_status = self.query_status()?;
         if err_status.error_flag {
             return Err(Fluke5450aError::InstrumentErrorFlag {
-                context: format!("SPCAL ENTER ({target_nominal} Ω)"),
+                context: format!("SPCAL ENTRY ({target_nominal} Ω)"),
                 status: err_status,
             });
         }
@@ -293,8 +311,20 @@ impl<S: GpibSession + ?Sized> Fluke5450aDriver<'_, S> {
     }
 
     /// Programs the 8-character power-up/status personality string (`PERSONALITY <text>;`).
+    ///
+    /// Safety (Fluke 5450A Instruction Manual Table 2-7 & §4-36):
+    /// Verifies that the rear-panel CALIBRATION switch is ENABLED (`CAL` or `SPCAL`) before
+    /// sending `PERSONALITY <text>;`.
     pub fn set_personality(&mut self, text: &str) -> Result<Fluke5450aStatus, Fluke5450aError> {
         let cmd = build_personality_cmd(text)?;
+        let pre_status = self.query_status()?;
+        if !pre_status.cal_switch.is_earom_writable() {
+            return Err(Fluke5450aError::CalSwitchStateMismatch {
+                expected:
+                    "CAL or SPCAL (rear-panel CALIBRATION switch must be ENABLED for PERSONALITY)",
+                actual: pre_status.cal_switch,
+            });
+        }
         self.session.write(&cmd, self.timeout)?;
         let status = self.query_status()?;
         if status.error_flag {
