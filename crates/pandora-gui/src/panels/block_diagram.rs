@@ -2720,6 +2720,13 @@ impl BlockDiagramPanel {
                 let avail = ui.available_size();
                 let (rect, response) =
                     ui.allocate_exact_size(avail.max(Vec2::new(320.0, 320.0)), Sense::click_and_drag());
+                if response.hovered() {
+                    let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+                    if scroll_y.abs() > 0.1 {
+                        let factor = (1.0 + scroll_y * 0.0025).clamp(0.85, 1.18);
+                        app.block_diagram.zoom = (app.block_diagram.zoom * factor).clamp(0.45, 2.4);
+                    }
+                }
                 let painter = ui.painter_at(rect);
                 let zoom = app.block_diagram.zoom;
                 let origin = rect.min;
@@ -3523,8 +3530,6 @@ impl BlockDiagramPanel {
                     let lbl = edge.label.clone().unwrap_or_else(|| {
                         if is_guard {
                             "GUARD (1-end float)".to_string()
-                        } else if let Some(ref via) = edge.via_interconnect {
-                            format!("{} ({via})", edge.signal_role.pps_code())
                         } else {
                             edge.signal_role.pps_code().to_string()
                         }

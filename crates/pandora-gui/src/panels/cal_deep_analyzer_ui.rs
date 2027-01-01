@@ -50,6 +50,9 @@ pub struct CalDeepAnalyzerPanel {
     pub status_banner: Option<(bool, String, Option<PathBuf>)>,
     pub export_modal: Option<(String, PathBuf)>,
     pub initial_scan_done: bool,
+    /// Tracks active IAL bench personality (`<model>::<serial>`) so switching instruments
+    /// automatically scopes Deep-Cal datasets to the active instrument personality.
+    pub active_personality_key: String,
 }
 
 impl Default for CalDeepAnalyzerPanel {
@@ -73,16 +76,57 @@ impl Default for CalDeepAnalyzerPanel {
             status_banner: None,
             export_modal: None,
             initial_scan_done: false,
+            active_personality_key: String::new(),
         }
     }
 }
 
+fn personality_model_matches(store_model: &str, active_model: &str) -> bool {
+    let norm = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_ascii_uppercase()
+    };
+    let sm = norm(store_model);
+    let am = norm(active_model);
+    if am.is_empty() || sm.is_empty() {
+        return true;
+    }
+    if sm == am || sm.contains(&am) || am.contains(&sm) {
+        return true;
+    }
+    // Compare model number tokens (e.g. "5450A", "5720A", "4808", "5440B")
+    let digits = |s: &str| -> String { s.chars().filter(|c| c.is_ascii_digit()).collect() };
+    let sd = digits(&sm);
+    let ad = digits(&am);
+    !ad.is_empty() && sd == ad
+}
+
 impl CalDeepAnalyzerPanel {
-    /// Refreshes the list of isolated per-S/N calibrator stores under `<output_dir>/calibrators/`.
-    pub fn refresh_stores(&mut self, output_dir: &Path) {
-        self.discovered_stores = list_isolated_calibrator_stores(output_dir);
+    /// Refreshes the list of isolated per-S/N calibrator stores under `<output_dir>/calibrators/`,
+    /// scoped strictly to the active IAL bench personality (`active_model`).
+    pub fn refresh_stores_for_personality(
+        &mut self,
+        output_dir: &Path,
+        active_model: &str,
+        active_serial: &str,
+    ) {
+        let all = list_isolated_calibrator_stores(output_dir);
+        self.discovered_stores = all
+            .into_iter()
+            .filter(|s| personality_model_matches(&s.model, active_model))
+            .collect();
         self.initial_scan_done = true;
-        if self.selected_store_idx >= self.discovered_stores.len() {
+        self.active_personality_key = format!("{active_model}::{active_serial}");
+        // Prefer exact serial match for the active personality if present.
+        if let Some(exact_idx) = self
+            .discovered_stores
+            .iter()
+            .position(|s| !active_serial.is_empty() && s.serial.eq_ignore_ascii_case(active_serial))
+        {
+            self.selected_store_idx = exact_idx;
+        } else if self.selected_store_idx >= self.discovered_stores.len() {
             self.selected_store_idx = 0;
         }
         if self.ab_store_idx_a >= self.discovered_stores.len() {
@@ -91,7 +135,30 @@ impl CalDeepAnalyzerPanel {
         if self.ab_store_idx_b >= self.discovered_stores.len() {
             self.ab_store_idx_b = self.discovered_stores.len().saturating_sub(1);
         }
-        self.reload_active_store();
+        if self.discovered_stores.is_empty() {
+            self.active_rows.clear();
+            self.cached_report = None;
+            self.cached_ab = None;
+        } else {
+            self.reload_active_store();
+        }
+    }
+
+    /// Refreshes the list of isolated per-S/N calibrator stores under `<output_dir>/calibrators/`.
+    pub fn refresh_stores(&mut self, output_dir: &Path) {
+        let active_model = self
+            .active_personality_key
+            .split("::")
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let active_serial = self
+            .active_personality_key
+            .split("::")
+            .nth(1)
+            .unwrap_or("")
+            .to_string();
+        self.refresh_stores_for_personality(output_dir, &active_model, &active_serial);
     }
 
     pub fn reload_active_store(&mut self) {
@@ -255,12 +322,13 @@ impl CalDeepAnalyzerPanel {
         let is_datron = active_model.to_ascii_uppercase().contains("DATRON")
             || active_model.contains("4708")
             || active_model.contains("4808");
-        if !self.initial_scan_done {
+        let personality_key = format!("{active_model}::{active_serial}");
+        if !self.initial_scan_done || self.active_personality_key != personality_key {
             if is_datron {
                 let _ =
                     pandora_core::import_datron_cal_backups_to_sn_store(output_dir, active_serial);
             }
-            self.refresh_stores(output_dir);
+            self.refresh_stores_for_personality(output_dir, active_model, active_serial);
             if self.active_rows.is_empty() && !live_calcheck_rows.is_empty() {
                 self.load_rows_for_analysis(
                     active_model,
@@ -284,7 +352,20 @@ impl CalDeepAnalyzerPanel {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
                         draw_pill(ui, "DEEP CAL ANALYZER", Color32::WHITE, pal.accent);
-                        draw_pill(ui, "PER-S/N ISOLATED", Color32::WHITE, pal.good);
+                        draw_pill(
+                            ui,
+                            &format!(
+                                "PERSONALITY: {}{}",
+                                active_model,
+                                if active_serial.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" ({active_serial})")
+                                }
+                            ),
+                            Color32::WHITE,
+                            pal.good,
+                        );
                         ui.label(
                             RichText::new(
                                 "Historical Constant & Shift Trends • Drift & Thermal Analytics • A/B Comparison Studio",

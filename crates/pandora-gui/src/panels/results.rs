@@ -601,17 +601,6 @@ impl ResultsPanel {
                 }
 
                 if ui
-                    .selectable_label(app.monochrome_verdicts, "Color-Neutral Verdicts")
-                    .on_hover_text(
-                        "Render Verdict badges in high-contrast monochrome with explicit symbols (✓ / ≈ / ? / ! / ✕) instead of colored fills",
-                    )
-                    .clicked()
-                {
-                    app.monochrome_verdicts = !app.monochrome_verdicts;
-                    app.persist_local_state();
-                }
-
-                if ui
                     .selectable_label(app.show_verdict_legend, "? Verdict Legend")
                     .on_hover_text(
                         "Show or hide definitions for PASS, PASS*, INDET, FAIL*, FAIL, and N/T conformance verdicts",
@@ -1162,19 +1151,21 @@ impl ResultsPanel {
             } else {
                 "results_matrix_tbl"
             };
+            let full_results_h = (filtered_indices.len() as f32 * 26.0 + 64.0).max(200.0);
             let scroll_out = crate::theme::show_bidirectional_table(
                 ui,
                 "results_matrix_hscroll",
                 46.0,
                 50.0,
-                None,
+                Some(full_results_h),
                 |ui, tbl_max_h| {
                     let mut table = TableBuilder::new(ui)
                         .id_salt(tbl_salt)
                         .striped(true)
                         .resizable(true)
+                        .vscroll(false)
                         .min_scrolled_height(50.0)
-                        .max_scroll_height(tbl_max_h)
+                        .max_scroll_height(tbl_max_h.max(full_results_h))
                         .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
 
                     for &orig_c in &visible_cols {

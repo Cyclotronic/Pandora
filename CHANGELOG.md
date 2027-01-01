@@ -4,6 +4,48 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.40] - 2027-01-01
+
+### Added
+- **Fluke 5450A Wiring Gates & Diagnostics**:
+  - Added operator wiring confirmation gates (`OperatorGate::WiringChange`) to Fluke 5450A verification campaigns at campaign start and across 4-wire, 2-wire, High-Z External Guard (`≥ 10 MΩ`), and MIL 6010B DCC Bridge transitions, automatically placing the 5450A in `OPEN;` standby before every gate.
+  - Added dedicated Fluke 5450A and Fluke 5440A/B Diagnostics & Self-Test cards in **Service & Backups** (with `STAT;` status check and read-only EAROM `PERSONALITY` readout for the 5450A).
+- **Per-Mode Parameter Profile Persistence**:
+  - Switching between calibration modes (e.g. Basic Calibration, Quick Check, Extended Calibration, Disciplined Calibration) now preserves and restores each mode's NPLC, samples per point, discard count, soak delay, and settling settings independently.
+- **3-Position Sample Chart X-Axis Selector & Block Diagram Wheel Zoom**:
+  - Replaced the Sample Chart X-axis checkbox/toggle with a 3-position selector (`Samples | Elapsed | Timestamp`) that works for both live streaming bursts and selected completed points.
+  - Added smooth mouse-wheel zoom when hovering over the **Block Diagram** canvas.
+
+### Changed
+- **Strict IAL Bench Personality Gating**:
+  - Gated Adjustments Section 4 (*Certified External Standards & Security Passcodes*) strictly to Fluke 57xx calibrators and gated Reference DMM adjustment setup to enabled reference meters.
+  - Fixed **Service & Backups** Datron diagnostics card gating (`is_datron()` instead of `!is_fluke()`) so Fluke 5450A and 5440A/B never display Datron 4708/4808 controls.
+  - Scoped **Deep-Cal Analyzer** S/N datasets automatically to the active IAL bench personality (instrument model and serial number).
+- **Uncertainty Editor Consistency**:
+  - Removed the non-functional `Custom Fixed (ppm)` spec selection option and upgraded per-point **Reference Override** to accept relative `ppm`, `%`, and absolute SI / engineering entries (`µV`, `mΩ`, `1e-6 V`, etc.) consistently alongside **Source Override**.
+- **UI Deduplication & Unified Page Scrolling**:
+  - Removed duplicate Start/Pause/Stop&Standby run controls from **Calibration Parameters** and **Test Points Editor** (retaining the single left-rail controls), removed duplicate Stage selectors from **Test Points Editor** and the Plots toolbar, and removed redundant mode sub-descriptions under verification mode cards.
+  - Relocated **Color-Neutral Verdicts** from the Results table toolbar into the global **Options** drawer.
+  - Expanded Test Points Editor and Results tables to content height so each page scrolls cleanly with a single outer vertical scrollbar.
+- **Block Diagram & draw.io Export Polish**:
+  - Upgraded `export_drawio_xml` to emit orthogonal routing (`edgeStyle=orthogonalEdgeStyle`), normalized terminal anchor coordinates (`exitX`/`exitY`/`entryX`/`entryY`), clean lane-separated orthogonal waypoints, and neutral grey styling for Auxiliary/Interconnect blocks.
+  - Omitted redundant interconnect footprint IDs from individual wire labels in the Block Diagram canvas.
+- **Square-Bracket Unit Labels**:
+  - Standardized remaining sample chart axis and legend labels (`Error [ppm]`, `Measured Value [unit]`, `Measured Zero [unit]`, `Mean [ppm]`, `±Total Uncert [unit]`) to square brackets.
+
+### Fixed
+- **Graceful Network-Loss Pause & Resume on Socket Timeouts**:
+  - Fixed mid-measurement LAN/gateway disconnects that surfaced as socket read timeouts (`read_to_eoi`) or follow-up `os error 10065` cleanup errors aborting the run instead of opening the **Network Connection Lost** recovery modal.
+  - Persisted the completed point cursor across `ReconnectAndResume` so resumed Fluke 5450A and 5440A/B runs continue from the interrupted point rather than restarting from point 1, and fixed reconnect identity polling for Fluke 5450A (`STAT;`) and 5440A/B (`IDENT;`).
+- **Hardware Wiring Gate Auto-Confirm Bug**:
+  - Fixed `is_both_sim || config.auto_confirm_gates_in_sim` boolean logic in Fluke 5440A/B Verification and Linearity sweeps (now `&&`) so wiring gates always halt properly on real hardware.
+- **As-Returned Stage Isolation**:
+  - Fixed standalone **As-Returned** captures duplicating readings into **As-Found** (`pre_stats`); As-Found now remains empty until explicitly captured.
+- **Live Sample Chart Auto-Scale, Reset Zoom, and `±Spec` Lines**:
+  - Fixed live sample bounds calculation, Reset Zoom, and horizontal dashed `±UUT Spec` tolerance lines ignoring `live_post_samples` during **As-Returned** runs (previously defaulting to `±2 ppm`).
+- **Lab Sensor Auto-Connect**:
+  - Configured hardware lab sensors now automatically trigger a non-blocking poll on application startup and whenever **Connect & Verify** is clicked in **Bench Connection**, without requiring a manual click on *Test Lab Sensor*.
+
 ## [0.8.39] - 2027-01-01
 
 ### Added

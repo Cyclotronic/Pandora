@@ -2392,6 +2392,8 @@ impl ConnectionPanel {
                         {
                             app.sync_config_from_forms();
                             app.persist_local_state();
+                            app.lab_config_ui
+                                .trigger_sensor_probe(&app.config.lab_config);
                             let _ = app.channels.cmd_tx.send(EngineCommand::ConnectAndPoll {
                                 config: app.config.clone(),
                             });

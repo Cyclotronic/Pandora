@@ -1023,6 +1023,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         active_epoch: 0,
         last_fault_standby_confirmed: true,
         failed_link_target: None,
+        resume_completed_points: 0,
         leased_campaign_meter: leased_campaign_meter.clone(),
         active_calibrator_ep,
         active_wiring: None,
@@ -1137,6 +1138,8 @@ struct EngineWorker {
     /// Instrument whose link failed during the current campaign (`InstrumentStateUnknown` target),
     /// recorded where the failing call returned so the campaign error is attributed correctly.
     failed_link_target: Option<&'static str>,
+    /// Number of campaign points already completed before a network-loss reconnect & resume.
+    resume_completed_points: usize,
     leased_campaign_meter: Arc<std::sync::Mutex<Option<EndpointConfig>>>,
     active_calibrator_ep: Arc<std::sync::Mutex<Option<(EndpointConfig, CalibratorFamily)>>>,
     active_wiring: Option<WiringGroup>,
@@ -3285,11 +3288,14 @@ impl EngineWorker {
                     }
                 }
                 self.failed_link_target = None;
+                self.resume_completed_points = 0;
                 let mut res;
                 loop {
                     res = self.run_campaign(config.clone(), phases.clone());
                     if let Err(CampaignAbort::Error(ref e)) = res {
-                        if pandora_transport::is_network_os_error_message(e) {
+                        if pandora_transport::is_network_os_error_message(e)
+                            || self.is_network_timeout_or_gateway_unreachable(&config, e)
+                        {
                             match self.handle_active_network_loss(&config, "Active measurement", e)
                             {
                                 crate::protocol::NetworkRecoveryAction::ReconnectAndResume => {
@@ -3309,6 +3315,7 @@ impl EngineWorker {
                     }
                     break;
                 }
+                self.resume_completed_points = 0;
                 if let Ok(mut lease) = self.leased_campaign_meter.lock() {
                     *lease = None;
                 }
@@ -12265,10 +12272,22 @@ impl EngineWorker {
         };
 
         let total = dcv_pts.len();
-        let mut completed = 0usize;
+        let mut completed = self.resume_completed_points.min(total);
         let mut active_divider: Option<bool> = None;
-        let auto_confirm_gate = is_both_sim || config.auto_confirm_gates_in_sim;
+        let auto_confirm_gate = is_both_sim && config.auto_confirm_gates_in_sim;
         for (idx, pt) in dcv_pts.iter().enumerate() {
+            if idx < self.resume_completed_points {
+                if idx == 0 {
+                    self.log(
+                        LogLevel::Info,
+                        format!(
+                            "Resuming Fluke 5440A/B campaign after network recovery at point {}/{total}.",
+                            self.resume_completed_points + 1
+                        ),
+                    );
+                }
+                continue;
+            }
             if self.is_aborted_flag_or_epoch() {
                 let _ = f5440.standby();
                 dmm.release_to_free_run();
@@ -12527,6 +12546,7 @@ impl EngineWorker {
                 disciplined_audit: None,
                 zero_null_offset,
             });
+            self.resume_completed_points = idx + 1;
         }
 
         let _ = f5440.standby();
@@ -13141,14 +13161,36 @@ impl EngineWorker {
             }
         };
 
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum F5450WiringMode {
+            FourWire,
+            TwoWire,
+            HighZGuard,
+            Mil6010bDcc,
+        }
+
         let total = ohm_pts.len();
-        let mut completed = 0usize;
+        let mut completed = self.resume_completed_points.min(total);
+        let mut active_wiring: Option<F5450WiringMode> = None;
+        let auto_confirm_gate = is_both_sim && config.auto_confirm_gates_in_sim;
         let active_sample_stage = if config.capture_stage == CaptureStageMode::AsReturned {
             SampleStage::Post
         } else {
             SampleStage::Pre
         };
         for (idx, pt) in ohm_pts.iter().enumerate() {
+            if idx < self.resume_completed_points {
+                if idx == 0 {
+                    self.log(
+                        LogLevel::Info,
+                        format!(
+                            "Resuming Fluke 5450A campaign after network recovery at point {}/{total}.",
+                            self.resume_completed_points + 1
+                        ),
+                    );
+                }
+                continue;
+            }
             if let Err(ab) = self.check_abort_no_stby() {
                 let _ = f5450.select_open();
                 release_5450_dmm(&mut dmm);
@@ -13171,6 +13213,77 @@ impl EngineWorker {
             let two_wire_comp_hw = false;
             let ext_guard = pt.value >= 10.0e6;
             let is_short = pt.value.abs() < 1e-6;
+
+            let want_wiring = if use_mil6010b_this_pt {
+                F5450WiringMode::Mil6010bDcc
+            } else if two_wire {
+                F5450WiringMode::TwoWire
+            } else if ext_guard {
+                F5450WiringMode::HighZGuard
+            } else {
+                F5450WiringMode::FourWire
+            };
+            if active_wiring != Some(want_wiring) {
+                let open_ok = f5450.select_open().is_ok();
+                if let Ok(live) = f5450.poll_live_state() {
+                    let _ = self.ev_tx.send(EngineEvent::CalibratorState(
+                        Self::synthesize_fluke5450a_live_state(&live),
+                    ));
+                    let _ = self.ev_tx.send(EngineEvent::Fluke5450aState(live));
+                }
+                let (grp, title, instructions) = match want_wiring {
+                    F5450WiringMode::FourWire => (
+                        WiringGroup::DmmResistance4WLeads,
+                        "Fluke 5450A: Connect 4-Wire Resistance Leads".to_string(),
+                        "1. Confirm the Fluke 5450A output is OPEN (standby).\n\
+                         2. Connect 4-wire low-thermal leads from Fluke 5450A OUTPUT HI/LO and SENSE HI/LO to the Reference DMM INPUT HI/LO and SENSE HI/LO terminals.\n\
+                         3. Verify External Guard is disconnected for ≤ 1.9 MΩ ranges, then click Proceed."
+                            .to_string(),
+                    ),
+                    F5450WiringMode::TwoWire => (
+                        WiringGroup::DmmHighResistance2WGuarded,
+                        "Fluke 5450A: Connect 2-Wire Resistance Leads".to_string(),
+                        "1. Confirm the Fluke 5450A output is OPEN (standby).\n\
+                         2. Connect 2-wire leads from Fluke 5450A OUTPUT HI/LO to Reference DMM INPUT HI/LO (disconnect SENSE leads).\n\
+                         3. Click Proceed to measure 2-wire resistance points."
+                            .to_string(),
+                    ),
+                    F5450WiringMode::HighZGuard => (
+                        WiringGroup::DmmHighResistance2WGuarded,
+                        "Fluke 5450A: Connect High-Z Guarded Leads (≥ 10 MΩ)".to_string(),
+                        "1. Confirm the Fluke 5450A output is OPEN (standby).\n\
+                         2. Connect shielded HI/LO leads and connect Fluke 5450A EXT GUARD to the Reference DMM GUARD / shield terminal for high-resistance measurements (≥ 10 MΩ).\n\
+                         3. Click Proceed to engage External Guard and continue."
+                            .to_string(),
+                    ),
+                    F5450WiringMode::Mil6010bDcc => (
+                        WiringGroup::DmmResistance4WLeads,
+                        "Fluke 5450A: Connect MIL 6010B DCC Bridge (Rx)".to_string(),
+                        "1. Confirm the Fluke 5450A output is OPEN (standby).\n\
+                         2. Connect Fluke 5450A 4-terminal outputs to the MIL 6010B Rx terminals and verify the standard resistor Rs is connected.\n\
+                         3. Click Proceed to run MIL 6010B DCC ratio measurements."
+                            .to_string(),
+                    ),
+                };
+                match self.await_meter_only_gate(
+                    OperatorGate::WiringChange {
+                        group: grp,
+                        title,
+                        instructions,
+                    },
+                    auto_confirm_gate,
+                    self.gate_context(GateCalibrator::Fluke57xx, open_ok),
+                )? {
+                    GateDecision::AbortToStandby => {
+                        let _ = f5450.select_open();
+                        release_5450_dmm(&mut dmm);
+                        return Err(CampaignAbort::GateAborted);
+                    }
+                    GateDecision::SkipStep => continue,
+                    _ => {}
+                }
+                active_wiring = Some(want_wiring);
+            }
 
             let _ = f5450.set_two_wire_comp(two_wire_comp_hw);
             let _ = f5450.set_ext_guard(ext_guard);
@@ -13431,6 +13544,7 @@ impl EngineWorker {
                     disciplined_audit: None,
                     zero_null_offset: None,
                 });
+                self.resume_completed_points = idx + 1;
                 continue;
             }
 
@@ -13704,6 +13818,7 @@ impl EngineWorker {
             ctx.reference_range_si = Some(dmm_range);
             pt_res.capture_context = Some(ctx);
             self.emit_point(pt_res);
+            self.resume_completed_points = idx + 1;
         }
 
         let _ = f5450.select_open();
@@ -15524,7 +15639,7 @@ impl EngineWorker {
                         Self::synthesize_fluke5440b_live_state(&live),
                     ));
                 }
-                let auto_confirm = is_both_sim || config.auto_confirm_gates_in_sim;
+                let auto_confirm = is_both_sim && config.auto_confirm_gates_in_sim;
                 let decision = self
                     .await_meter_only_gate(
                         OperatorGate::WiringChange {
@@ -21759,6 +21874,55 @@ impl EngineWorker {
         }
     }
 
+    /// Returns `true` when a campaign error is a socket/GPIB read timeout caused by an
+    /// unreachable LAN/GPIB gateway (or when follow-up cleanup commands recorded a Winsock/POSIX
+    /// network OS error such as `os error 10065` in the bus monitor).
+    fn is_network_timeout_or_gateway_unreachable(
+        &self,
+        config: &RunConfiguration,
+        err_msg: &str,
+    ) -> bool {
+        let recent = self.hub.monitor.all_events_chronological();
+        if recent
+            .iter()
+            .rev()
+            .take(12)
+            .any(|ev| pandora_transport::is_network_os_error_message(&ev.payload))
+        {
+            return true;
+        }
+        if !pandora_transport::is_timeout_error_message(err_msg) {
+            return false;
+        }
+        let mut probe_targets = Vec::new();
+        if let Some(t) = config.calibrator_endpoint.tcp_probe_target() {
+            probe_targets.push(t);
+        }
+        if config.meter_3458a_enabled {
+            if let Some(t) = config.meter_endpoint.tcp_probe_target() {
+                if !probe_targets.contains(&t) {
+                    probe_targets.push(t);
+                }
+            }
+        }
+        if probe_targets.is_empty() {
+            return false;
+        }
+        use std::net::{TcpStream, ToSocketAddrs};
+        for (host, port) in probe_targets {
+            let addr_str = format!("{host}:{port}");
+            let reachable = match addr_str.to_socket_addrs() {
+                Ok(mut addrs) => addrs
+                    .any(|sa| TcpStream::connect_timeout(&sa, Duration::from_millis(1500)).is_ok()),
+                Err(_) => false,
+            };
+            if !reachable {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Blocks an active measurement sequence when a network OS error occurs until the operator
     /// chooses `ReconnectAndResume`, `ResetEverything`, or `AbortOperations` in the global modal.
     fn handle_active_network_loss(
@@ -21882,6 +22046,10 @@ impl EngineWorker {
                 .map_err(|e| format!("Calibrator reconnect failed: {e}"))?;
             let id_cmd = if config.calibrator_family.is_datron() {
                 "V0="
+            } else if config.calibrator_family == CalibratorFamily::Fluke5450A {
+                "STAT;"
+            } else if config.calibrator_family == CalibratorFamily::Fluke5440B {
+                "IDENT;"
             } else {
                 "*IDN?"
             };
@@ -27572,6 +27740,7 @@ mod tests {
             active_epoch: 0,
             last_fault_standby_confirmed: true,
             failed_link_target: None,
+            resume_completed_points: 0,
             leased_campaign_meter: Arc::new(std::sync::Mutex::new(None)),
             active_calibrator_ep: Arc::new(std::sync::Mutex::new(None)),
             active_wiring: None,

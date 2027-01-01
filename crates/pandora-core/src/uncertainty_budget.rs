@@ -220,6 +220,10 @@ pub struct UncertaintyBudgetConfig {
     /// Per-point reference instrument uncertainty overrides (ppm), keyed by [`point_uncertainty_key`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_point_ref_overrides: BTreeMap<String, f64>,
+    /// Per-point reference instrument absolute SI uncertainty overrides (in base unit V, A, Ω),
+    /// keyed by [`point_uncertainty_key`]. Works on both zero points and non-zero points.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_point_ref_abs_overrides: BTreeMap<String, f64>,
     /// Per-point additional uncertainty contributor (ppm, RSS-combined), keyed by [`point_uncertainty_key`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_point_extra_overrides: BTreeMap<String, f64>,

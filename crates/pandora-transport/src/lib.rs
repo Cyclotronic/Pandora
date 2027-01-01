@@ -189,6 +189,18 @@ impl EndpointConfig {
         }
     }
 
+    /// Returns the TCP `(host, port)` of a LAN-backed endpoint suitable for a fast
+    /// reachability probe when an in-flight read times out.
+    pub fn tcp_probe_target(&self) -> Option<(String, u16)> {
+        match self {
+            Self::PrologixEthernet { host, port, .. } => Some((host.clone(), *port)),
+            Self::Vxi11Lan { host, .. } => Some((host.clone(), 111)),
+            Self::LxiRaw { host, port, .. } => Some((host.clone(), *port)),
+            Self::LxiVxi11 { host, .. } => Some((host.clone(), 111)),
+            _ => None,
+        }
+    }
+
     /// Returns `true` if this endpoint communicates over a TCP/IP network link.
     pub fn is_network_endpoint(&self) -> bool {
         match self {
@@ -804,6 +816,15 @@ pub fn is_network_os_error_message(msg: &str) -> bool {
         "epipe",
     ];
     NEEDLES.iter().any(|n| lower.contains(n))
+}
+
+/// Returns `true` when an error message describes a socket or GPIB read timeout.
+pub fn is_timeout_error_message(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("socket timeout")
+        || lower.contains("read_to_eoi")
+        || lower.contains("timed out")
+        || lower.contains("timeout after")
 }
 
 impl TransportError {

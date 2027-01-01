@@ -9179,7 +9179,37 @@ pub fn merge_point_result_for_stage(
     mut incoming: RangePointResult,
     stage: CaptureStageMode,
 ) {
+    let inc_target = incoming.nominal_setpoint.unwrap_or(incoming.nominal);
+    let tol = (inc_target.abs() * 1e-6).max(1e-12);
+
     if stage == CaptureStageMode::AsFound {
+        // If a standalone As-Returned row already exists with no As-Found readings yet,
+        // fill in its As-Found stage instead of duplicating the row.
+        if let Some(idx) = existing.iter().position(|r| {
+            r.pre_stats.readings.is_empty()
+                && r.post_stats.is_some()
+                && r.skipped_reason.is_none()
+                && r.function
+                    .trim()
+                    .eq_ignore_ascii_case(incoming.function.trim())
+                && r.range_token
+                    .trim()
+                    .eq_ignore_ascii_case(incoming.range_token.trim())
+                && (r.nominal_setpoint.unwrap_or(r.nominal) - inc_target).abs() <= tol
+                && (r.freq_hz - incoming.freq_hz).abs() <= 1e-3
+        }) {
+            let row = &mut existing[idx];
+            row.pre_stats = incoming.pre_stats;
+            row.pre_grade = incoming.pre_grade;
+            row.pct_of_spec_pre = incoming.pct_of_spec_pre;
+            row.run_id = incoming.run_id;
+            row.attempt = incoming.attempt;
+            row.completed_at = incoming.completed_at;
+            if incoming.tur.is_some() {
+                row.tur = incoming.tur;
+            }
+            return;
+        }
         existing.push(incoming);
         return;
     }
@@ -9192,8 +9222,6 @@ pub fn merge_point_result_for_stage(
     let pct_post = incoming
         .pct_of_spec_post
         .unwrap_or(incoming.pct_of_spec_pre);
-    let inc_target = incoming.nominal_setpoint.unwrap_or(incoming.nominal);
-    let tol = (inc_target.abs() * 1e-6).max(1e-12);
 
     // Prefer matching an As-Found row whose `post_stats` is still empty; otherwise update the matching row.
     let match_idx = existing
@@ -9247,6 +9275,11 @@ pub fn merge_point_result_for_stage(
             row.tur = incoming.tur;
         }
     } else {
+        // Standalone As-Returned capture: leave As-Found (`pre_stats`) empty so As-Found view
+        // never displays As-Returned data.
+        incoming.pre_stats =
+            SampleBurstStats::compute_with_discard(incoming.nominal, Vec::new(), 0, None);
+        incoming.pct_of_spec_pre = 0.0;
         incoming.post_stats = Some(post_stats);
         incoming.post_grade = Some(post_grade);
         incoming.pct_of_spec_post = Some(pct_post);

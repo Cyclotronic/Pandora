@@ -38,6 +38,7 @@ pub struct LabConfigUiState {
     pub manual_rh_text: String,
     pub manual_pressure_text: String,
     buffers_synced: bool,
+    startup_sensor_probed: bool,
 }
 
 impl Default for LabConfigUiState {
@@ -52,11 +53,54 @@ impl Default for LabConfigUiState {
             manual_rh_text: String::new(),
             manual_pressure_text: String::new(),
             buffers_synced: false,
+            startup_sensor_probed: false,
         }
     }
 }
 
 impl LabConfigUiState {
+    /// Triggers a non-blocking background poll of configured hardware lab sensors (if enabled
+    /// and not already in flight). Called automatically on startup and on "Connect to Instruments".
+    pub fn trigger_sensor_probe(&self, cfg: &LabConfiguration) {
+        if matches!(
+            cfg.sensors.topology,
+            SensorTopology::Disabled | SensorTopology::ManualOnly
+        ) {
+            return;
+        }
+        let state_arc = self.sensor_probe.clone();
+        {
+            let mut g = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+            if g.in_flight {
+                return;
+            }
+            g.in_flight = true;
+        }
+        let cfg_clone = cfg.sensors.clone();
+        std::thread::spawn(move || {
+            let res = query_lab_sensors(&cfg_clone, false);
+            let mut g = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+            g.in_flight = false;
+            match res {
+                Ok(r) => {
+                    g.latest = Some(r);
+                    g.last_error = None;
+                }
+                Err(e) => {
+                    g.last_error = Some(e);
+                }
+            }
+        });
+    }
+
+    /// Runs a one-time non-blocking sensor poll on app startup when hardware lab sensors are configured.
+    pub fn tick_startup_sensor_probe(&mut self, cfg: &LabConfiguration) {
+        if !self.startup_sensor_probed {
+            self.startup_sensor_probed = true;
+            self.trigger_sensor_probe(cfg);
+        }
+    }
+
     /// Synchronizes text-edit buffers from a loaded `LabConfiguration`.
     pub fn sync_buffers_from_config(&mut self, cfg: &LabConfiguration) {
         self.lat_text = cfg

@@ -505,6 +505,17 @@ impl OptionsDrawerPanel {
                 }
             });
 
+            ui.add_space(4.0);
+            if ui
+                .checkbox(&mut app.monochrome_verdicts, "Color-Neutral Verdicts")
+                .on_hover_text(
+                    "Render Verdict badges in high-contrast monochrome with explicit symbols (✓ / ≈ / ? / ! / ✕) instead of colored fills",
+                )
+                .changed()
+            {
+                app.persist_local_state();
+            }
+
             if app.flavor == AppFlavor::Study3458a {
                 ui.add_space(6.0);
                 ui.separator();

@@ -12,11 +12,15 @@ pub fn stage_label(as_returned: bool) -> &'static str {
     }
 }
 
-/// The burst recorded for `stage`, or `None` when this point has no As-Returned readings.
-/// As-Found always exists (a skipped point carries an empty burst and a SKIP verdict).
+/// The burst recorded for `stage`, or `None` when this point has no readings for that stage.
 pub fn stage_stats(r: &RangePointResult, as_returned: bool) -> Option<&SampleBurstStats> {
     if as_returned {
         r.post_stats.as_ref().filter(|s| !s.readings.is_empty())
+    } else if r.pre_stats.readings.is_empty()
+        && r.skipped_reason.is_none()
+        && r.post_stats.is_some()
+    {
+        None
     } else {
         Some(&r.pre_stats)
     }
@@ -40,5 +44,23 @@ mod tests {
         let verified_only = &app.completed_results[4];
         assert!(stage_stats(verified_only, false).is_some());
         assert!(stage_stats(verified_only, true).is_none());
+    }
+
+    #[test]
+    fn standalone_as_returned_leaves_as_found_empty() {
+        let mut app =
+            Cal5700App::new_for_flavor(crate::AppFlavor::Cal57xx, EngineChannels::dummy().0, true);
+        app.seed_demo_data();
+        let mut row = app.completed_results[4].clone();
+        row.post_stats = None;
+        let mut merged = Vec::new();
+        pandora_core::protocol::merge_point_result_for_stage(
+            &mut merged,
+            row,
+            pandora_core::CaptureStageMode::AsReturned,
+        );
+        assert_eq!(merged.len(), 1);
+        assert!(stage_stats(&merged[0], false).is_none());
+        assert!(stage_stats(&merged[0], true).is_some());
     }
 }

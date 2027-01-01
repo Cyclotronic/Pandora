@@ -907,24 +907,18 @@ impl SequencerPanel {
             .inner_margin(Margin::symmetric(10, 9))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.set_min_height(68.0);
+                ui.set_min_height(44.0);
                 if is_verify_mode {
                     ui.vertical(|ui| {
                         ui.label(
                             RichText::new(Self::mode_title_for(mode, is_datron, dmm))
-                                .size(17.5)
+                                .size(16.5)
                                 .strong()
                                 .color(if selected {
                                     pal.accent_fg()
                                 } else {
                                     pal.text_primary
                                 }),
-                        );
-                        ui.add_space(3.0);
-                        ui.label(
-                            RichText::new(Self::mode_summary_for(mode, is_datron, dmm))
-                                .size(11.6)
-                                .color(pal.text_secondary),
                         );
                     });
                 } else {
@@ -2071,8 +2065,11 @@ impl SequencerPanel {
                 );
                 ui.add_space(10.0);
 
-                // 1. Calibration Run Control Bar (above Calibration Mode selector)
-                Self::show_run_control_card(app, ui, pal, is_datron, false, false);
+                // 1. Capture Stage Selector (Start / Pause / Stop & Standby live in the left rail)
+                card_frame(pal).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    Self::show_capture_stage_switch(app, ui, pal);
+                });
 
                 ui.add_space(10.0);
 
@@ -5686,7 +5683,7 @@ impl SequencerPanel {
                 }
 
                 // Compact Run Control Bar so user can Start / Pause / Stop directly from Section 3 (#2)
-                Self::show_run_control_card(app, ui, pal, is_datron, false, true);
+                // Start / Pause / Stop & Standby live in the left rail; Capture Stage lives in Calibration Parameters.
                 ui.add_space(10.0);
 
                 card_frame(pal).show(ui, |ui| {
@@ -6283,8 +6280,9 @@ impl SequencerPanel {
                                     ))
                                     .striped(true)
                                     .resizable(true)
+                                    .vscroll(false)
                                     .min_scrolled_height(80.0)
-                                    .max_scroll_height(tbl_h)
+                                    .max_scroll_height(tbl_h.max(4000.0))
                                     .column(Column::initial(42.0))
                                     .column(Column::initial(72.0))
                                     .column(Column::initial(110.0))
@@ -6996,11 +6994,19 @@ impl SequencerPanel {
 
                 ui.add_space(12.0);
 
-                // 4. Certified Artifact Values, 5730A Passcode & Mode-Specific Adjustment Parameters
+                // 4. Certified Artifact Values, 5730A Passcode & Active Reference DMM Adjustment Parameters
+                let show_57xx_artifacts = app.config.calibrator_family.is_fluke();
+                let show_ref_dmm_adj = app.config.meter_3458a_enabled;
+                if show_57xx_artifacts || show_ref_dmm_adj {
                 ui.add_enabled_ui(app.config.adjustments_unlocked, |ui| {
-                    let cols_n = if ui.available_width() >= 1350.0 { 2 } else { 1 };
+                    let cols_n = if show_57xx_artifacts && show_ref_dmm_adj && ui.available_width() >= 1350.0 {
+                        2
+                    } else {
+                        1
+                    };
                     ui.columns(cols_n, |cols| {
-                        // Left Card: Certified 57xx Artifacts & 5730A Security Passcode
+                        // Left Card: Certified 57xx Artifacts & 5730A Security Passcode (Fluke 57xx only)
+                        if show_57xx_artifacts {
                         card_frame(pal).show(&mut cols[0], |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
@@ -7118,8 +7124,10 @@ impl SequencerPanel {
                                 );
                             }
                         });
+                        }
 
                         // Right Card: Active Reference DMM Adjustment Setup
+                        if show_ref_dmm_adj {
                         card_frame(pal).show(&mut cols[cols_n - 1], |ui| {
                             ui.set_width(ui.available_width());
                             match app.config.primary_dmm {
@@ -8205,8 +8213,10 @@ impl SequencerPanel {
                                 }
                             }
                         });
+                        }
                     });
                 });
+                }
 
                 ui.add_space(14.0);
                 Self::show_simulated_adjustment_preview_card(app, ui, pal, is_datron);
@@ -9152,45 +9162,10 @@ impl SequencerPanel {
                                         any_spec_changed = true;
                                     }
                                 }
-                                let custom_default = match prof.selection {
-                                    pandora_core::FootprintSpecSelection::CustomFixedPpm(v) => v,
-                                    _ => 10.0,
-                                };
-                                let is_custom = matches!(
-                                    prof.selection,
-                                    pandora_core::FootprintSpecSelection::CustomFixedPpm(_)
-                                );
-                                if ui
-                                    .selectable_label(is_custom, "Custom Fixed (ppm)")
-                                    .clicked()
-                                    && !is_custom
-                                {
-                                    prof.selection =
-                                        pandora_core::FootprintSpecSelection::CustomFixedPpm(
-                                            custom_default,
-                                        );
-                                    any_spec_changed = true;
-                                }
                             });
 
                         ui.horizontal(|ui| {
-                            if let pandora_core::FootprintSpecSelection::CustomFixedPpm(
-                                ref mut ppm,
-                            ) = prof.selection
-                            {
-                                if ui
-                                    .add(
-                                        egui::DragValue::new(ppm)
-                                            .speed(0.1)
-                                            .range(0.01..=100_000.0)
-                                            .fixed_decimals(2)
-                                            .suffix(" ppm"),
-                                    )
-                                    .changed()
-                                {
-                                    any_spec_changed = true;
-                                }
-                            } else if driver_id == "hp_3458a" {
+                            if driver_id == "hp_3458a" {
                                 let mut tier =
                                     prof.meter_3458a_tier.unwrap_or(app.config.meter_ref_tier);
                                 egui::ComboBox::from_id_salt(("uncert_ed_3458_tier", fp_id.as_str()))
@@ -9308,7 +9283,15 @@ impl SequencerPanel {
                         .clear();
                     app.config
                         .uncertainty_budget
+                        .per_point_source_abs_overrides
+                        .clear();
+                    app.config
+                        .uncertainty_budget
                         .per_point_ref_overrides
+                        .clear();
+                    app.config
+                        .uncertainty_budget
+                        .per_point_ref_abs_overrides
                         .clear();
                     app.config
                         .uncertainty_budget
@@ -9492,32 +9475,87 @@ impl SequencerPanel {
 
                                 ui.label(rel_fmt_ref(row.ref_printed_ppm));
 
-                                // Editable per-point Reference Override
-                                let mut ref_ov = app
+                                // Editable per-point Reference Override (supports ppm, %, or absolute SI / exponent)
+                                let ref_buf_id =
+                                    ui.make_persistent_id(("ref_ov_txt", &row.point_key));
+                                let ref_current_display = if let Some(&abs_v) = app
+                                    .config
+                                    .uncertainty_budget
+                                    .per_point_ref_abs_overrides
+                                    .get(&row.point_key)
+                                {
+                                    format_engineering_si(abs_v, &row.unit)
+                                } else if let Some(&ppm_v) = app
                                     .config
                                     .uncertainty_budget
                                     .per_point_ref_overrides
                                     .get(&row.point_key)
-                                    .copied()
-                                    .unwrap_or(0.0);
-                                let resp_r = ui.add(
-                                    egui::DragValue::new(&mut ref_ov)
-                                        .range(0.0..=100_000.0)
-                                        .speed(0.1),
-                                );
+                                {
+                                    format!("{ppm_v:.3} ppm")
+                                } else {
+                                    String::new()
+                                };
+                                let mut ref_edit_buf: String = ui
+                                    .ctx()
+                                    .data_mut(|d| d.get_temp::<String>(ref_buf_id))
+                                    .unwrap_or(ref_current_display);
+                                let resp_r = ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut ref_edit_buf)
+                                            .desired_width(88.0)
+                                            .hint_text(if is_zero {
+                                                "e.g. 2 uV"
+                                            } else {
+                                                "ppm / % / SI"
+                                            }),
+                                    )
+                                    .on_hover_text(
+                                        "Override reference uncertainty using relative ppm (e.g. 4.5 ppm), percent (0.005%), or absolute SI / exponent (e.g. 2 uV, 1 mOhm, 1e-6 V). Clear to restore published spec.",
+                                    );
                                 if resp_r.changed() {
-                                    if ref_ov > 0.0 {
-                                        app.config
-                                            .uncertainty_budget
-                                            .per_point_ref_overrides
-                                            .insert(row.point_key.clone(), ref_ov);
-                                    } else {
+                                    let trimmed = ref_edit_buf.trim();
+                                    if trimmed.is_empty() {
                                         app.config
                                             .uncertainty_budget
                                             .per_point_ref_overrides
                                             .remove(&row.point_key);
+                                        app.config
+                                            .uncertainty_budget
+                                            .per_point_ref_abs_overrides
+                                            .remove(&row.point_key);
+                                        any_override_changed = true;
+                                    } else if let Some(parsed) =
+                                        pandora_core::uncertainty_budget::parse_uncertainty_override_input(
+                                            trimmed, is_zero,
+                                        )
+                                    {
+                                        match parsed {
+                                            pandora_core::uncertainty_budget::UncertaintyOverrideValue::RelativePpm(p) => {
+                                                app.config
+                                                    .uncertainty_budget
+                                                    .per_point_ref_abs_overrides
+                                                    .remove(&row.point_key);
+                                                app.config
+                                                    .uncertainty_budget
+                                                    .per_point_ref_overrides
+                                                    .insert(row.point_key.clone(), p);
+                                            }
+                                            pandora_core::uncertainty_budget::UncertaintyOverrideValue::AbsoluteSi(a) => {
+                                                app.config
+                                                    .uncertainty_budget
+                                                    .per_point_ref_overrides
+                                                    .remove(&row.point_key);
+                                                app.config
+                                                    .uncertainty_budget
+                                                    .per_point_ref_abs_overrides
+                                                    .insert(row.point_key.clone(), a);
+                                            }
+                                        }
+                                        any_override_changed = true;
                                     }
-                                    any_override_changed = true;
+                                    ui.ctx().data_mut(|d| d.insert_temp(ref_buf_id, ref_edit_buf));
+                                } else if !resp_r.has_focus() {
+                                    ui.ctx().data_mut(|d| d.remove::<String>(ref_buf_id));
                                 }
 
                                 // Editable per-point Extra Contributor Override

@@ -922,6 +922,7 @@ pub fn export_drawio_xml(
 
     // Emit one draw.io <object> block per active instrument, interconnect, or interface instance.
     let mut cell_id_by_fp: BTreeMap<FootprintId, String> = BTreeMap::new();
+    let mut rect_by_fp: BTreeMap<FootprintId, (f64, f64, f64, f64)> = BTreeMap::new();
     let mut next_id = 2usize;
 
     for (idx, inst) in bench.active_instances().iter().enumerate() {
@@ -958,6 +959,15 @@ pub fn export_drawio_xml(
             let row = (idx / 3) as f64;
             (80.0 + col * 320.0, 80.0 + row * 180.0, 220.0, 96.0, 0)
         };
+        rect_by_fp.insert(inst.footprint_id.clone(), (x, y, w, h));
+
+        let cell_style = if matches!(inst.instrument_type, InstrumentType::Auxiliary)
+            || family_code == "interconnect"
+        {
+            "rounded=1;whiteSpace=wrap;html=1;fillColor=#e2e8f0;strokeColor=#64748b;fontColor=#1e293b;fontStyle=1;"
+        } else {
+            block_style_for_type(inst.instrument_type)
+        };
 
         let _ = writeln!(
             out,
@@ -970,8 +980,7 @@ pub fn export_drawio_xml(
         );
         let _ = writeln!(
             out,
-            "          <mxCell style=\"{}\" vertex=\"1\" parent=\"1\">",
-            block_style_for_type(inst.instrument_type)
+            "          <mxCell style=\"{cell_style}\" vertex=\"1\" parent=\"1\">"
         );
         let _ = writeln!(
             out,
@@ -981,8 +990,33 @@ pub fn export_drawio_xml(
         let _ = writeln!(out, "        </object>");
     }
 
-    // Emit one draw.io <object> edge per point-to-point netlist wire.
+    // Collect ordered distinct terminal names per block so each wire exits/enters a
+    // distinct normalized pin coordinate (matching Pandora's terminal post layout).
+    let mut terms_by_fp: BTreeMap<FootprintId, Vec<String>> = BTreeMap::new();
     for edge in &netlist.edges {
+        let from_list = terms_by_fp
+            .entry(edge.from.footprint_id.clone())
+            .or_default();
+        if !from_list.iter().any(|t| t == &edge.from.terminal) {
+            from_list.push(edge.from.terminal.clone());
+        }
+        let to_list = terms_by_fp.entry(edge.to.footprint_id.clone()).or_default();
+        if !to_list.iter().any(|t| t == &edge.to.terminal) {
+            to_list.push(edge.to.terminal.clone());
+        }
+    }
+    let pin_y_frac = |fp: &FootprintId, term: &str| -> f64 {
+        if let Some(list) = terms_by_fp.get(fp) {
+            let n = list.len().max(1);
+            let idx = list.iter().position(|t| t == term).unwrap_or(0);
+            ((idx as f64) + 1.0) / ((n as f64) + 1.0)
+        } else {
+            0.5
+        }
+    };
+
+    // Emit one draw.io <object> edge per point-to-point netlist wire.
+    for (edge_idx, edge) in netlist.edges.iter().enumerate() {
         let Some(src_cell) = cell_id_by_fp.get(&edge.from.footprint_id) else {
             continue;
         };
@@ -992,16 +1026,31 @@ pub fn export_drawio_xml(
         let edge_cell_id = format!("wire_{next_id}");
         next_id += 1;
 
-        let default_label = match &edge.via_interconnect {
-            Some(via) => format!("{} -> {} ({via})", edge.from.terminal, edge.to.terminal),
-            None => format!("{} -> {}", edge.from.terminal, edge.to.terminal),
-        };
+        let default_label = format!("{} -> {}", edge.from.terminal, edge.to.terminal);
         let label = edge.label.as_deref().unwrap_or(&default_label);
         let via_str = edge
             .via_interconnect
             .as_ref()
             .map(FootprintId::as_str)
             .unwrap_or("");
+
+        let (sx, sy, sw, sh) = rect_by_fp
+            .get(&edge.from.footprint_id)
+            .copied()
+            .unwrap_or((80.0, 80.0, 220.0, 96.0));
+        let (dx, dy, dw, dh) = rect_by_fp
+            .get(&edge.to.footprint_id)
+            .copied()
+            .unwrap_or((400.0, 80.0, 220.0, 96.0));
+        let src_cx = sx + sw * 0.5;
+        let dst_cx = dx + dw * 0.5;
+        let (exit_x, entry_x) = if src_cx <= dst_cx {
+            (1.0_f64, 0.0_f64)
+        } else {
+            (0.0_f64, 1.0_f64)
+        };
+        let exit_y = pin_y_frac(&edge.from.footprint_id, &edge.from.terminal);
+        let entry_y = pin_y_frac(&edge.to.footprint_id, &edge.to.terminal);
 
         let _ = writeln!(
             out,
@@ -1017,11 +1066,29 @@ pub fn export_drawio_xml(
         );
         let _ = writeln!(
             out,
-            "          <mxCell style=\"rounded=1;html=1;strokeWidth={};strokeColor={};\" edge=\"1\" parent=\"1\" source=\"{src_cell}\" target=\"{dst_cell}\">",
+            "          <mxCell style=\"edgeStyle=orthogonalEdgeStyle;jettySize=auto;orthogonalLoop=1;rounded=1;html=1;exitX={exit_x:.3};exitY={exit_y:.3};exitDx=0;exitDy=0;entryX={entry_x:.3};entryY={entry_y:.3};entryDx=0;entryDy=0;strokeWidth={};strokeColor={};\" edge=\"1\" parent=\"1\" source=\"{src_cell}\" target=\"{dst_cell}\">",
             if edge.signal_role == SignalRole::InterfaceBus { 1 } else { 2 },
             edge.signal_role.stroke_color()
         );
-        if edge.waypoints.is_empty() {
+        let auto_waypoints: Vec<[f64; 2]> = if edge.waypoints.is_empty() {
+            let p0_x = sx + sw * exit_x;
+            let p0_y = sy + sh * exit_y;
+            let p1_x = dx + dw * entry_x;
+            let p1_y = dy + dh * entry_y;
+            let lane_offset = ((edge_idx % 5) as f64 - 2.0) * 14.0;
+            let mid_x = (p0_x + p1_x) * 0.5 + lane_offset;
+            if (p0_y - p1_y).abs() < 2.0 {
+                Vec::new()
+            } else {
+                vec![[mid_x, p0_y], [mid_x, p1_y]]
+            }
+        } else {
+            edge.waypoints
+                .iter()
+                .map(|&[x, y]| [x as f64, y as f64])
+                .collect()
+        };
+        if auto_waypoints.is_empty() {
             let _ = writeln!(
                 out,
                 "            <mxGeometry relative=\"1\" as=\"geometry\" />"
@@ -1032,8 +1099,11 @@ pub fn export_drawio_xml(
                 "            <mxGeometry relative=\"1\" as=\"geometry\">"
             );
             let _ = writeln!(out, "              <Array as=\"points\">");
-            for [wx, wy] in &edge.waypoints {
-                let _ = writeln!(out, "                <mxPoint x=\"{wx}\" y=\"{wy}\" />");
+            for [wx, wy] in &auto_waypoints {
+                let _ = writeln!(
+                    out,
+                    "                <mxPoint x=\"{wx:.1}\" y=\"{wy:.1}\" />"
+                );
             }
             let _ = writeln!(out, "              </Array>");
             let _ = writeln!(out, "            </mxGeometry>");

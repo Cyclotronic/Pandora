@@ -641,8 +641,8 @@ impl ServiceFunctionsPanel {
             self.status_banner = None;
         }
 
-        // Dedicated Datron 4708 / 4808 Diagnostics & Self-Test Card when `!is_fluke`
-        if !config.calibrator_family.is_fluke() {
+        // Dedicated Datron 4708 / 4808 Diagnostics & Self-Test Card (Datron calibrators only)
+        if config.calibrator_family.is_datron() {
             card_frame(pal).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
@@ -754,6 +754,118 @@ impl ServiceFunctionsPanel {
                             )
                             .size(12.2)
                             .color(pal.good),
+                        );
+                    } else {
+                        for (code, msg) in findings {
+                            let col = if *code == 0 { pal.good } else { pal.hv_danger };
+                            ui.label(
+                                RichText::new(format!("• [#{code}] {msg}"))
+                                    .monospace()
+                                    .size(12.0)
+                                    .color(col),
+                            );
+                        }
+                    }
+                }
+            });
+            return;
+        }
+
+        // Dedicated Fluke 5450A / 5440A/B Diagnostics & Self-Test Card (never show 57xx CAL_CHK or Datron controls)
+        if matches!(
+            config.calibrator_family,
+            pandora_core::CalibratorFamily::Fluke5450A | pandora_core::CalibratorFamily::Fluke5440B
+        ) {
+            let is_5450 = config.calibrator_family == pandora_core::CalibratorFamily::Fluke5450A;
+            card_frame(pal).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(if is_5450 {
+                            "Fluke 5450A Resistance Calibrator Diagnostics & Self-Test"
+                        } else {
+                            "Fluke 5440A/B Direct Volts Calibrator Diagnostics & Self-Test"
+                        })
+                        .size(16.5)
+                        .strong(),
+                    );
+                    draw_pill(
+                        ui,
+                        config.calibrator_family.short_label(),
+                        pal.accent_fg(),
+                        pal.accent_soft_bg,
+                    );
+                    if let Some((code, ref items)) = self.last_self_test {
+                        let ok = code == 0 && items.iter().all(|(c, _)| *c == 0);
+                        draw_pill(
+                            ui,
+                            &format!(
+                                "Last Self-Test: {} (status {code})",
+                                if ok { "PASS" } else { "FAULT" }
+                            ),
+                            Color32::WHITE,
+                            if ok { pal.good } else { pal.hv_danger },
+                        );
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(if is_5450 {
+                        "Run safe non-destructive Fluke 5450A status & EAROM diagnostics (OPEN; standby, STAT; live status word, and PERSONALITY readout). No EAROM calibration constants are modified."
+                    } else {
+                        "Run safe non-destructive Fluke 5440A/B standby & self-test diagnostics (STBY, IDENT;, and status/error queue poll). No calibration constants are modified."
+                    })
+                    .size(12.2)
+                    .color(pal.text_secondary),
+                );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    let diag_btn = egui::Button::new(
+                        RichText::new(if is_5450 {
+                            "Run Fluke 5450A Self-Test & Status Check"
+                        } else {
+                            "Run Fluke 5440A/B Self-Test & Status Check"
+                        })
+                        .size(13.8)
+                        .strong()
+                        .color(Color32::WHITE),
+                    )
+                    .fill(pal.good)
+                    .min_size(egui::vec2(290.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
+                    if ui.add_enabled(!is_busy, diag_btn).clicked() {
+                        let _ = channels.cmd_tx.send(EngineCommand::RunSelfTest {
+                            config: config.clone(),
+                        });
+                    }
+                    if is_5450 {
+                        let pers_btn = egui::Button::new(
+                            RichText::new("Poll Live 5450A Status (STAT;)")
+                                .size(13.4)
+                                .strong(),
+                        )
+                        .min_size(egui::vec2(250.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
+                        if ui.add_enabled(!is_busy, pers_btn).clicked() {
+                            let _ = channels.cmd_tx.send(EngineCommand::ConnectAndPoll {
+                                config: config.clone(),
+                            });
+                        }
+                    }
+                });
+
+                if let Some((status_code, ref findings)) = self.last_self_test {
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!("Diagnostic Findings (Status Code: {status_code})"))
+                            .size(13.2)
+                            .strong(),
+                    );
+                    if findings.is_empty() {
+                        ui.label(
+                            RichText::new("Status poll clean — no faults reported.")
+                                .size(12.2)
+                                .color(pal.good),
                         );
                     } else {
                         for (code, msg) in findings {

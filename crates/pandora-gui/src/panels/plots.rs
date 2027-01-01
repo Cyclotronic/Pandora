@@ -268,28 +268,6 @@ impl PlotsPanel {
             }
 
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Stage:").strong());
-                let af_resp = ui.selectable_value(&mut app.results_stage_as_returned, false, "As-Found");
-                crate::theme::novice_datatip(
-                    &af_resp,
-                    app.novice_mode,
-                    "As-Found Stage",
-                    "View and record calibration measurements taken before any adjustment is performed on the instrument.",
-                );
-                if af_resp.clicked() {
-                    app.sync_capture_stage_from_view(false);
-                }
-                let ar_resp = ui.selectable_value(&mut app.results_stage_as_returned, true, "As-Returned");
-                crate::theme::novice_datatip(
-                    &ar_resp,
-                    app.novice_mode,
-                    "As-Returned Stage",
-                    "View and record calibration measurements taken after adjustment or verification re-runs.",
-                );
-                if ar_resp.clicked() {
-                    app.sync_capture_stage_from_view(true);
-                }
-                ui.separator();
                 let ov_resp = ui.selectable_value(&mut app.plot_tab, Self::OVERVIEW, "Error vs Spec");
                 crate::theme::novice_datatip(
                     &ov_resp,
@@ -436,11 +414,28 @@ impl PlotsPanel {
                     } else {
                         ui.checkbox(&mut app.plot_y_ppm, "ppm");
                     }
-                    ui.checkbox(&mut app.plot_x_elapsed, "Time");
-                    if app.plot_x_elapsed {
-                        crate::panels::options_drawer::OptionsDrawerPanel::show_time_axis_segmented(
-                            app, ui, pal,
-                        );
+                    ui.label(RichText::new("X:").small().color(pal.text_secondary));
+                    let is_samples = !app.plot_x_elapsed;
+                    let is_elapsed = app.plot_x_elapsed
+                        && app.graph_time_axis_mode
+                            == pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch;
+                    let is_timestamp = app.plot_x_elapsed
+                        && app.graph_time_axis_mode
+                            == pandora_core::GraphTimeAxisMode::Timestamp;
+                    if ui.selectable_label(is_samples, "Samples").clicked() && !is_samples {
+                        app.plot_x_elapsed = false;
+                        app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
+                    }
+                    if ui.selectable_label(is_elapsed, "Elapsed").clicked() && !is_elapsed {
+                        app.plot_x_elapsed = true;
+                        app.graph_time_axis_mode =
+                            pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch;
+                        app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
+                    }
+                    if ui.selectable_label(is_timestamp, "Timestamp").clicked() && !is_timestamp {
+                        app.plot_x_elapsed = true;
+                        app.graph_time_axis_mode = pandora_core::GraphTimeAxisMode::Timestamp;
+                        app.cal72_plot_bounds_nonce = app.cal72_plot_bounds_nonce.wrapping_add(1);
                     }
                     if ui
                         .checkbox(&mut show_uncert_bars, "±Total Uncert")
@@ -1354,17 +1349,37 @@ impl PlotsPanel {
                 .unwrap_or((1.0, 3.5e-6, 1.0, "V".to_string(), 6));
 
         let time_mode = app.graph_time_axis_mode;
-        let use_time_x = app.plot_x_elapsed && app.selected_result_idx.is_none();
-        let burst_origin_unix = app
-            .live_burst_origin_utc
-            .map(pandora_core::datetime_to_unix_secs)
-            .unwrap_or_else(|| pandora_core::datetime_to_unix_secs(chrono::Utc::now()));
-        let live_x_span = app
-            .live_pre_samples
-            .last()
-            .or_else(|| app.live_post_samples.last())
-            .map(|s| s.elapsed_secs.max(5.0))
-            .unwrap_or(10.0);
+        let use_time_x = app.plot_x_elapsed;
+        let selected_dt_secs = (app.config.nplc / 60.0).max(0.25);
+        let burst_origin_unix = if let Some(r) = app
+            .selected_result_idx
+            .and_then(|i| app.completed_results.get(i))
+        {
+            let shown_n = stage_stats(r, as_returned)
+                .map(|s| s.readings.len())
+                .unwrap_or(1);
+            let span = (shown_n.saturating_sub(1) as f64) * selected_dt_secs;
+            pandora_core::datetime_to_unix_secs(r.completed_at) - span
+        } else {
+            app.live_burst_origin_utc
+                .map(pandora_core::datetime_to_unix_secs)
+                .unwrap_or_else(|| pandora_core::datetime_to_unix_secs(chrono::Utc::now()))
+        };
+        let live_x_span = if let Some(r) = app
+            .selected_result_idx
+            .and_then(|i| app.completed_results.get(i))
+        {
+            let shown_n = stage_stats(r, as_returned)
+                .map(|s| s.readings.len())
+                .unwrap_or(2);
+            ((shown_n.saturating_sub(1) as f64) * selected_dt_secs).max(5.0)
+        } else {
+            app.live_pre_samples
+                .last()
+                .or_else(|| app.live_post_samples.last())
+                .map(|s| s.elapsed_secs.max(5.0))
+                .unwrap_or(10.0)
+        };
         let x_lbl = if use_time_x {
             pandora_core::format_time_axis_label(time_mode, live_x_span, None)
         } else {
@@ -1403,11 +1418,11 @@ impl PlotsPanel {
             "unit".to_string()
         };
         let y_lbl = if is_strip_zero {
-            format!("Measured Zero ({y_unit_lbl})")
+            format!("Measured Zero [{y_unit_lbl}]")
         } else if use_ppm {
-            "Error (ppm)".to_string()
+            "Error [ppm]".to_string()
         } else {
-            format!("Measured Value ({y_unit_lbl})")
+            format!("Measured Value [{y_unit_lbl}]")
         };
 
         let show_uncert_bars = ui.ctx().data(|d| {
@@ -1432,7 +1447,12 @@ impl PlotsPanel {
                 app.selected_result_idx
                     .and_then(|i| app.completed_results.get(i))
                     .map(|r| r.spec_ppm)
-                    .or_else(|| app.live_pre_samples.first().map(|s| s.spec_ppm))
+                    .or_else(|| {
+                        app.live_pre_samples
+                            .first()
+                            .or_else(|| app.live_post_samples.first())
+                            .map(|s| s.spec_ppm)
+                    })
                     .filter(|&sp| sp > 0.0)
             } else {
                 None
@@ -1513,7 +1533,13 @@ impl PlotsPanel {
                             } else {
                                 shown.readings.clone()
                             };
-                            x_max = (vals.len().max(2) as f64) + 1.0;
+                            x_max = if use_time_x {
+                                ((vals.len().saturating_sub(1) as f64) * selected_dt_secs)
+                                    .max(selected_dt_secs)
+                                    * 1.05
+                            } else {
+                                (vals.len().max(2) as f64) + 1.0
+                            };
                             let tot_bar = if show_uncert_bars {
                                 let u_ppm = r.total_uncertainty_ppm(shown).abs();
                                 if is_strip_zero {
@@ -1544,8 +1570,13 @@ impl PlotsPanel {
                                 y_max = y_max.max(r.spec_ppm * 1.1);
                             }
                         }
-                    } else if !app.live_pre_samples.is_empty() {
-                        if let Some(last) = app.live_pre_samples.last() {
+                    } else if !app.live_pre_samples.is_empty() || !app.live_post_samples.is_empty()
+                    {
+                        if let Some(last) = app
+                            .live_pre_samples
+                            .last()
+                            .or_else(|| app.live_post_samples.last())
+                        {
                             let expected_n = last
                                 .target_samples
                                 .max(last.sample_index + 1)
@@ -1672,27 +1703,40 @@ impl PlotsPanel {
                     );
                     if let Some(sel_idx) = app.selected_result_idx {
                         if let Some(r) = app.completed_results.get(sel_idx) {
+                            let sample_x = |i: usize| -> f64 {
+                                if use_time_x {
+                                    let el = (i as f64) * selected_dt_secs;
+                                    match time_mode {
+                                        pandora_core::GraphTimeAxisMode::Timestamp => {
+                                            burst_origin_unix + el
+                                        }
+                                        pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch => el,
+                                    }
+                                } else {
+                                    i as f64 + 1.0
+                                }
+                            };
                             if !as_returned || overlay {
                                 let pre_series: Vec<[f64; 2]> = if is_strip_zero {
                                     r.pre_stats
                                         .readings
                                         .iter()
                                         .enumerate()
-                                        .map(|(i, &y)| [i as f64 + 1.0, y / z_scale])
+                                        .map(|(i, &y)| [sample_x(i), y / z_scale])
                                         .collect()
                                 } else if use_ppm {
                                     r.pre_stats
                                         .errors_ppm
                                         .iter()
                                         .enumerate()
-                                        .map(|(i, &y)| [i as f64 + 1.0, y])
+                                        .map(|(i, &y)| [sample_x(i), y])
                                         .collect()
                                 } else {
                                     r.pre_stats
                                         .readings
                                         .iter()
                                         .enumerate()
-                                        .map(|(i, &y)| [i as f64 + 1.0, y])
+                                        .map(|(i, &y)| [sample_x(i), y])
                                         .collect()
                                 };
                                 let pre_bar = if show_uncert_bars {
@@ -1716,7 +1760,7 @@ impl PlotsPanel {
                                         pre_bar,
                                         0.14,
                                         pal.pass.gamma_multiply(0.55),
-                                        Some(&format!("±Total Uncert ({y_unit_lbl})")),
+                                        Some(&format!("±Total Uncert [{y_unit_lbl}]")),
                                     );
                                 }
                                 plot_ui.line(
@@ -1773,19 +1817,19 @@ impl PlotsPanel {
                                     ps.readings
                                         .iter()
                                         .enumerate()
-                                        .map(|(i, &y)| [i as f64 + 1.0, y / z_scale])
+                                        .map(|(i, &y)| [sample_x(i), y / z_scale])
                                         .collect()
                                 } else if use_ppm {
                                     ps.errors_ppm
                                         .iter()
                                         .enumerate()
-                                        .map(|(i, &y)| [i as f64 + 1.0, y])
+                                        .map(|(i, &y)| [sample_x(i), y])
                                         .collect()
                                 } else {
                                     ps.readings
                                         .iter()
                                         .enumerate()
-                                        .map(|(i, &y)| [i as f64 + 1.0, y])
+                                        .map(|(i, &y)| [sample_x(i), y])
                                         .collect()
                                 };
                                 let post_bar = if show_uncert_bars {
@@ -1834,7 +1878,7 @@ impl PlotsPanel {
                                 let spec_z = (spec_abs_si / z_scale).max(1e-9);
                                 plot_ui.hline(
                                     HLine::new(mean_z)
-                                        .name(format!("Mean ({z_unit})"))
+                                        .name(format!("Mean [{z_unit}]"))
                                         .color(pal.good),
                                 );
                                 if app.show_sigma_band
@@ -1850,7 +1894,7 @@ impl PlotsPanel {
                                     ];
                                     plot_ui.polygon(
                                         Polygon::new(PlotPoints::from(poly))
-                                            .name(format!("±1σ Band ({z_unit})"))
+                                            .name(format!("±1σ Band [{z_unit}]"))
                                             .fill_color(pal.weak.gamma_multiply(0.14))
                                             .stroke(egui::Stroke::new(
                                                 0.9_f32,
@@ -1875,7 +1919,7 @@ impl PlotsPanel {
                             } else if use_ppm {
                                 plot_ui.hline(
                                     HLine::new(active.mean_ppm)
-                                        .name("Mean (ppm)")
+                                        .name("Mean [ppm]")
                                         .color(pal.good),
                                 );
                                 if app.show_sigma_band
@@ -1986,7 +2030,7 @@ impl PlotsPanel {
                                         live_bar,
                                         cap_w,
                                         pal.pass.gamma_multiply(0.55),
-                                        Some(&format!("±Total Uncert ({y_unit_lbl})")),
+                                        Some(&format!("±Total Uncert [{y_unit_lbl}]")),
                                     );
                                 }
                             }
@@ -2134,6 +2178,47 @@ impl PlotsPanel {
                                 .width(2.2_f32)
                                 .color(pal.good),
                         );
+                        if app.live_pre_samples.is_empty() {
+                            cursor_readout = update_and_draw_ab_delta_cursors(
+                                plot_ui,
+                                pal,
+                                "cal5700_strip_chart",
+                                &y_unit_lbl,
+                                if app.plot_x_elapsed { "s" } else { "rdg" },
+                                &post_pts,
+                            );
+                            if app.show_spec_lines && is_strip_zero {
+                                let sp_z = (spec_abs_si / z_scale).max(1e-9);
+                                plot_ui.hline(
+                                    HLine::new(sp_z)
+                                        .style(LineStyle::Dashed { length: 8.0 })
+                                        .color(pal.bad)
+                                        .name(format!("+Spec (+{sp_z:.z_dec$} {z_unit})")),
+                                );
+                                plot_ui.hline(
+                                    HLine::new(-sp_z)
+                                        .style(LineStyle::Dashed { length: 8.0 })
+                                        .color(pal.bad)
+                                        .name(format!("-Spec (-{sp_z:.z_dec$} {z_unit})")),
+                                );
+                            } else if app.show_spec_lines && use_ppm {
+                                let sp = app.live_post_samples[0].spec_ppm;
+                                if sp > 0.0 {
+                                    plot_ui.hline(
+                                        HLine::new(sp)
+                                            .style(LineStyle::Dashed { length: 8.0 })
+                                            .color(pal.bad)
+                                            .name("+Spec Limit"),
+                                    );
+                                    plot_ui.hline(
+                                        HLine::new(-sp)
+                                            .style(LineStyle::Dashed { length: 8.0 })
+                                            .color(pal.bad)
+                                            .name("-Spec Limit"),
+                                    );
+                                }
+                            }
+                        }
                         plot_ui.points(Points::new(post_pts).radius(4.4_f32).color(pal.good));
                     }
                 });

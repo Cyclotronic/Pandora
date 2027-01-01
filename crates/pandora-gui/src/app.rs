@@ -568,6 +568,37 @@ pub enum DatasetDialogKind {
     ImportRaw,
 }
 
+/// Remembered per-calibration-mode metrology parameters so switching between modes
+/// (e.g. Basic <-> Quick Check) preserves each mode's operator settings like a profile.
+#[derive(Debug, Clone)]
+pub struct ModeParamProfile {
+    pub nplc: f64,
+    pub readings_per_point: usize,
+    pub discard_first_readings: usize,
+    pub global_soak_delay_secs: Option<f64>,
+    pub samples_to_settle: pandora_core::SamplesToSettleConfig,
+}
+
+impl ModeParamProfile {
+    pub fn from_config(cfg: &RunConfiguration) -> Self {
+        Self {
+            nplc: cfg.nplc,
+            readings_per_point: cfg.readings_per_point,
+            discard_first_readings: cfg.discard_first_readings,
+            global_soak_delay_secs: cfg.global_soak_delay_secs,
+            samples_to_settle: cfg.samples_to_settle,
+        }
+    }
+
+    pub fn apply_to_config(&self, cfg: &mut RunConfiguration) {
+        cfg.nplc = self.nplc;
+        cfg.readings_per_point = self.readings_per_point;
+        cfg.discard_first_readings = self.discard_first_readings;
+        cfg.global_soak_delay_secs = self.global_soak_delay_secs;
+        cfg.samples_to_settle = self.samples_to_settle;
+    }
+}
+
 pub struct Cal5700App {
     pub flavor: AppFlavor,
     pub channels: EngineChannels,
@@ -630,6 +661,7 @@ pub struct Cal5700App {
     pub shunt_ohms_val: f64,
     pub output_dir_text: String,
     pub last_verify_mode: OperationMode,
+    pub mode_profiles: std::collections::BTreeMap<u8, ModeParamProfile>,
     pub selected_adjustment_mode: OperationMode,
     pub adj_password_input: String,
     pub adj_password_error: Option<String>,
@@ -1550,6 +1582,7 @@ impl Cal5700App {
             shunt_ohms_val: crate::limits::SHUNT_OHMS_DEFAULT,
             output_dir_text: "reports".to_string(),
             last_verify_mode: OperationMode::BasicCalibration,
+            mode_profiles: std::collections::BTreeMap::new(),
             selected_adjustment_mode: OperationMode::ArtifactAdjustment57xx,
             adj_password_input: String::new(),
             adj_password_error: None,
@@ -3753,6 +3786,11 @@ impl Cal5700App {
     }
 
     pub fn apply_operation_mode(&mut self, mode: OperationMode) {
+        let prev_mode = self.config.operation_mode;
+        if prev_mode != mode {
+            self.mode_profiles
+                .insert(prev_mode as u8, ModeParamProfile::from_config(&self.config));
+        }
         self.config.operation_mode = mode;
         if mode.writes_nvm() {
             self.selected_adjustment_mode = mode;
@@ -3774,20 +3812,24 @@ impl Cal5700App {
                 self.phase_verification = true;
                 self.phase_meter_3458a_artifact = false;
                 self.config.perform_adjustment = false;
-                match mode {
-                    OperationMode::QuickCheck => {
-                        crate::panels::sequencer::apply_instrument_settings_preset(
-                            &mut self.config,
-                            crate::panels::sequencer::InstrumentSettingsPreset::QuickFunctionTest,
-                        );
+                if let Some(saved) = self.mode_profiles.get(&(mode as u8)).cloned() {
+                    saved.apply_to_config(&mut self.config);
+                } else {
+                    match mode {
+                        OperationMode::QuickCheck => {
+                            crate::panels::sequencer::apply_instrument_settings_preset(
+                                &mut self.config,
+                                crate::panels::sequencer::InstrumentSettingsPreset::QuickFunctionTest,
+                            );
+                        }
+                        OperationMode::BasicCalibration => {
+                            crate::panels::sequencer::apply_instrument_settings_preset(
+                                &mut self.config,
+                                crate::panels::sequencer::InstrumentSettingsPreset::OptimalMetrology,
+                            );
+                        }
+                        _ => {}
                     }
-                    OperationMode::BasicCalibration => {
-                        crate::panels::sequencer::apply_instrument_settings_preset(
-                            &mut self.config,
-                            crate::panels::sequencer::InstrumentSettingsPreset::OptimalMetrology,
-                        );
-                    }
-                    _ => {}
                 }
             }
             OperationMode::ArtifactAdjustment57xx => {
@@ -7319,6 +7361,8 @@ impl Cal5700App {
         OptionsDrawerPanel::show(self, ctx, &pal);
 
         // 3c. Unified Lab Configuration Window (pandora-environmentals) + opt-in background weather
+        self.lab_config_ui
+            .tick_startup_sensor_probe(&self.config.lab_config);
         self.lab_config_ui
             .tick_background_weather(&self.config.lab_config);
         self.config.latest_weather = self.lab_config_ui.fresh_weather(&self.config.lab_config);

@@ -861,9 +861,22 @@ pub fn evaluate_point_uncertainty(
             (lbl, ppm)
         };
 
+    let ref_override_abs_si = budget
+        .per_point_ref_abs_overrides
+        .get(&key)
+        .copied()
+        .filter(|v| v.is_finite() && *v > 0.0);
     let ref_override_ppm = budget.per_point_ref_overrides.get(&key).copied();
 
-    let base_ref_ppm = ref_override_ppm.or(ref_printed_ppm);
+    let base_ref_ppm = if let Some(abs_ov) = ref_override_abs_si {
+        if pt.value.abs() > 1e-15 {
+            Some((abs_ov / pt.value.abs()) * 1.0e6)
+        } else {
+            ref_override_ppm.or(ref_printed_ppm)
+        }
+    } else {
+        ref_override_ppm.or(ref_printed_ppm)
+    };
 
     // 3. Additional Uncertainty Contributors (RSS combined with reference instrument)
     let mut extra_contributors: Vec<(String, f64)> = Vec::new();
@@ -924,7 +937,9 @@ pub fn evaluate_point_uncertainty(
             .or(source_floor_si)
             .filter(|v| v.is_finite() && *v > 0.0)
     };
-    let ref_tolerance_abs_si = if pt.value.abs() <= 1e-15 {
+    let ref_tolerance_abs_si = if let Some(abs_ov) = ref_override_abs_si {
+        Some(abs_ov)
+    } else if pt.value.abs() <= 1e-15 {
         let zero_range = pt
             .dmm_range_override
             .filter(|r| r.is_finite() && *r > 0.0)
