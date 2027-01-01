@@ -943,8 +943,8 @@ fn builtin_driver_catalog() -> Vec<InstrumentDriverMeta> {
             supported_functions: vec![Resistance4W, Resistance2W],
             terminals: standard_calibrator_terminals(false),
             spec_intervals: vec![
+                DriverSpecInterval::new("24h", "24 Hours"),
                 DriverSpecInterval::new("90d", "90 Days"),
-                DriverSpecInterval::new("6m", "6 Months"),
                 DriverSpecInterval::new("1y", "1 Year"),
             ],
             protection_envelope: InputProtectionEnvelope::default(),

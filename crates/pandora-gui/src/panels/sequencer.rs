@@ -5557,79 +5557,97 @@ impl SequencerPanel {
             None
         };
 
+        let unc_mode_id = egui::Id::new("tp_uncertainty_editor_mode");
+        let mut show_uncertainty_editor: bool = ui
+            .ctx()
+            .data_mut(|d| d.get_temp(unc_mode_id).unwrap_or(false));
+
+        let render_tp_header = |ui: &mut egui::Ui,
+                                show_uncertainty_editor: &mut bool,
+                                app: &Cal5700App| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Test Points Editor")
+                        .size(28.0)
+                        .strong()
+                        .color(pal.table_chart_title),
+                );
+                let (en_cnt, tot_cnt) = if let Some(ref pv) = builtin_preview {
+                    (pv.iter().filter(|p| p.enabled).count(), pv.len())
+                } else {
+                    (
+                        app.config
+                            .custom_points
+                            .iter()
+                            .filter(|p| p.enabled)
+                            .count(),
+                        app.config.custom_points.len(),
+                    )
+                };
+                draw_pill(
+                    ui,
+                    &format!(
+                        "{en_cnt} / {tot_cnt} pts • {}",
+                        app.config.point_profile.label_for_family(is_datron)
+                    ),
+                    pal.accent_fg(),
+                    pal.accent_soft_bg,
+                );
+            });
+            ui.label(
+                RichText::new(
+                    "Select a factory test point profile or customize individual setpoints, detectors, NPLC integration, soak delays, and sample counts.",
+                )
+                .color(pal.text_secondary),
+            );
+            ui.add_space(8.0);
+
+            // Sub-page toggle: Points Table vs Test Points Uncertainty Editor
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .selectable_label(
+                        !*show_uncertainty_editor,
+                        RichText::new("Points Table").strong(),
+                    )
+                    .clicked()
+                {
+                    *show_uncertainty_editor = false;
+                }
+                if ui
+                    .selectable_label(
+                        *show_uncertainty_editor,
+                        RichText::new("Test Points Uncertainty Editor").strong(),
+                    )
+                    .on_hover_text(
+                        "Configure source calibrator & reference instrument uncertainties (meters, shunts, dividers, custom contributors) and export the detailed Uncertainty Calculation PDF report.",
+                    )
+                    .clicked()
+                {
+                    *show_uncertainty_editor = true;
+                }
+            });
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(unc_mode_id, *show_uncertainty_editor));
+            ui.add_space(6.0);
+        };
+
+        if show_uncertainty_editor {
+            render_tp_header(ui, &mut show_uncertainty_editor, app);
+            if show_uncertainty_editor {
+                let active_points: Vec<EditableTestPoint> = builtin_preview
+                    .clone()
+                    .unwrap_or_else(|| app.config.custom_points.clone());
+                Self::show_uncertainty_editor_panel(app, ui, pal, is_datron, &active_points);
+                return;
+            }
+        }
+
         egui::ScrollArea::vertical()
             .id_salt("test_point_protocol_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("Test Points Editor")
-                            .size(28.0)
-                            .strong()
-                            .color(pal.table_chart_title),
-                    );
-                    let (en_cnt, tot_cnt) = if let Some(ref pv) = builtin_preview {
-                        (pv.iter().filter(|p| p.enabled).count(), pv.len())
-                    } else {
-                        (
-                            app.config.custom_points.iter().filter(|p| p.enabled).count(),
-                            app.config.custom_points.len(),
-                        )
-                    };
-                    draw_pill(
-                        ui,
-                        &format!(
-                            "{en_cnt} / {tot_cnt} pts • {}",
-                            app.config.point_profile.label_for_family(is_datron)
-                        ),
-                        pal.accent_fg(),
-                        pal.accent_soft_bg,
-                    );
-                });
-                ui.label(
-                    RichText::new(
-                        "Select a factory test point profile or customize individual setpoints, detectors, NPLC integration, soak delays, and sample counts.",
-                    )
-                    .color(pal.text_secondary),
-                );
-                ui.add_space(8.0);
-
-                // Sub-page toggle: Points Table vs Test Points Uncertainty Editor
-                let unc_mode_id = egui::Id::new("tp_uncertainty_editor_mode");
-                let mut show_uncertainty_editor: bool =
-                    ui.ctx().data_mut(|d| d.get_temp(unc_mode_id).unwrap_or(false));
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .selectable_label(
-                            !show_uncertainty_editor,
-                            RichText::new("Points Table").strong(),
-                        )
-                        .clicked()
-                    {
-                        show_uncertainty_editor = false;
-                    }
-                    if ui
-                        .selectable_label(
-                            show_uncertainty_editor,
-                            RichText::new("Test Points Uncertainty Editor").strong(),
-                        )
-                        .on_hover_text(
-                            "Configure source calibrator & reference instrument uncertainties (meters, shunts, dividers, custom contributors) and export the detailed Uncertainty Calculation PDF report.",
-                        )
-                        .clicked()
-                    {
-                        show_uncertainty_editor = true;
-                    }
-                });
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(unc_mode_id, show_uncertainty_editor));
-                ui.add_space(6.0);
-
+                render_tp_header(ui, &mut show_uncertainty_editor, app);
                 if show_uncertainty_editor {
-                    let active_points: Vec<EditableTestPoint> = builtin_preview
-                        .clone()
-                        .unwrap_or_else(|| app.config.custom_points.clone());
-                    Self::show_uncertainty_editor_panel(app, ui, pal, is_datron, &active_points);
                     return;
                 }
 
@@ -8782,6 +8800,10 @@ impl SequencerPanel {
             write_uncertainty_budget_pdf_report, ReferenceInstrumentKind,
         };
 
+        // Keep BenchSetup, FootprintInventory, and EvaluationProfile synchronized with active bench.
+        app.sync_block_diagram(false);
+        app.sync_evaluation_profile_from_bench();
+
         // Keep reference instrument synced with active Bench Connection; no global contributors.
         app.config.uncertainty_budget.reference_instrument =
             ReferenceInstrumentKind::from_primary_dmm(app.config.primary_dmm);
@@ -8791,7 +8813,78 @@ impl SequencerPanel {
         app.config.uncertainty_budget.divider_uncert_ppm = None;
         app.config.uncertainty_budget.extra_contributors.clear();
 
+        let active_points_filtered: Vec<EditableTestPoint> = active_points
+            .iter()
+            .filter(|p| {
+                if !p.enabled || p.is_gate_row() {
+                    return false;
+                }
+                if app.config.enabled_functions.is_empty() {
+                    return true;
+                }
+                let fc = p.function.trim().to_ascii_uppercase();
+                let eff_fn = if fc == "OHM-DCC"
+                    || p.detector_override == pandora_core::PointDetectorChoice::Mil6010bDcc
+                {
+                    "OHM-DCC"
+                } else if matches!(fc.as_str(), "OHM2W" | "RES2W")
+                    || (matches!(fc.as_str(), "OHM" | "OHM4W" | "RES")
+                        && p.sense_mode == pandora_core::SenseModeChoice::TwoWire)
+                {
+                    "OHM2W"
+                } else if matches!(fc.as_str(), "OHM4W" | "RES") {
+                    "OHM"
+                } else {
+                    fc.as_str()
+                };
+                app.config.enabled_functions.iter().any(|ef| {
+                    ef.eq_ignore_ascii_case(eff_fn)
+                        || (eff_fn == "OHM" && ef.eq_ignore_ascii_case("OHM4W"))
+                })
+            })
+            .cloned()
+            .collect();
+        let active_points = active_points_filtered.as_slice();
+
+        let _ = is_datron;
         let mut any_spec_changed = false;
+
+        // Single source of truth: strictly one row per active non-Auxiliary / non-Interconnect /
+        // non-Interface FootprintId in BenchSetup (eliminates legacy hardcoded rows and duplicates).
+        let active_ial_rows: Vec<(
+            pandora_instruments::ial::FootprintId,
+            pandora_instruments::ial::InstrumentType,
+            String,
+            String,
+        )> = app
+            .block_diagram
+            .bench_setup
+            .active_instances()
+            .into_iter()
+            .filter(|inst| {
+                inst.instrument_type != pandora_instruments::ial::InstrumentType::Auxiliary
+            })
+            .filter_map(|inst| {
+                let fp = app.block_diagram.inventory.get(&inst.footprint_id)?;
+                if matches!(
+                    fp.family,
+                    pandora_instruments::ial::InstrumentFamily::Interconnect
+                        | pandora_instruments::ial::InstrumentFamily::Interface
+                ) {
+                    return None;
+                }
+                let label = pandora_instruments::ial::BenchSetup::spec_selector_label(
+                    inst,
+                    &app.block_diagram.inventory,
+                );
+                Some((
+                    inst.footprint_id.clone(),
+                    inst.instrument_type,
+                    fp.driver_id.clone(),
+                    label,
+                ))
+            })
+            .collect();
 
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -8850,22 +8943,6 @@ impl SequencerPanel {
             });
 
             ui.add_space(6.0);
-            let intervals = [
-                (CalInterval::Hours24, "24h (Rel. to Stds)"),
-                (CalInterval::Days90, "90d (Abs.)"),
-                (CalInterval::Days180, "180d (Abs.)"),
-                (CalInterval::Year1, "1y (Abs.)"),
-                (CalInterval::Years2, "2y (Abs.)"),
-            ];
-
-            let interval_label = |iv: CalInterval| -> &'static str {
-                intervals
-                    .iter()
-                    .find(|(k, _)| *k == iv)
-                    .map(|(_, l)| *l)
-                    .unwrap_or("1y (Abs.)")
-            };
-
             egui::Grid::new("per_instrument_spec_grade_grid")
                 .striped(true)
                 .num_columns(4)
@@ -8877,306 +8954,223 @@ impl SequencerPanel {
                     ui.label(RichText::new("Specification Grade / Options").strong().size(12.0));
                     ui.end_row();
 
-                    // 1. Source / Calibrator row
-                    {
-                        draw_pill(ui, "Source / Calibrator", pal.accent_fg(), pal.accent_soft_bg);
-                        ui.label(RichText::new(app.config.calibrator_family.label()).strong());
-                        egui::ComboBox::from_id_salt("uncert_ed_cal_interval")
-                            .width(150.0)
-                            .selected_text(interval_label(app.config.cal_spec_interval))
-                            .show_ui(ui, |ui| {
-                                for (intv, lbl) in intervals {
-                                    if ui
-                                        .selectable_value(
-                                            &mut app.config.cal_spec_interval,
-                                            intv,
-                                            lbl,
-                                        )
-                                        .changed()
-                                    {
-                                        any_spec_changed = true;
-                                    }
-                                }
-                            });
-                        ui.horizontal(|ui| {
-                            egui::ComboBox::from_id_salt("uncert_ed_cal_conf")
-                                .width(130.0)
-                                .selected_text(app.config.uncertainty_budget.spec_confidence.label())
-                                .show_ui(ui, |ui| {
-                                    for conf in SpecConfidence::ALL {
-                                        if ui
-                                            .selectable_value(
-                                                &mut app.config.uncertainty_budget.spec_confidence,
-                                                conf,
-                                                conf.label(),
-                                            )
-                                            .changed()
-                                        {
-                                            any_spec_changed = true;
-                                        }
-                                    }
-                                });
-                            if is_datron
-                                && ui
-                                    .checkbox(
-                                        &mut app
-                                            .config
-                                            .uncertainty_budget
-                                            .include_datron_factory_cal_uncert,
-                                        "Include Sec. 6 Cal Uncert (RSS)",
-                                    )
-                                    .changed()
-                            {
-                                any_spec_changed = true;
-                            }
-                        });
-                        ui.end_row();
-                    }
-
-                    // 2. Reference Meter row (if enabled)
-                    if app.config.meter_3458a_enabled {
-                        draw_pill(ui, "Reference Meter", pal.good, pal.card_alt_bg);
-                        ui.label(RichText::new(app.config.primary_dmm.label()).strong());
-                        egui::ComboBox::from_id_salt("uncert_ed_ref_interval")
-                            .width(150.0)
-                            .selected_text(interval_label(app.config.ref_spec_interval))
-                            .show_ui(ui, |ui| {
-                                for (intv, lbl) in intervals {
-                                    if ui
-                                        .selectable_value(
-                                            &mut app.config.ref_spec_interval,
-                                            intv,
-                                            lbl,
-                                        )
-                                        .changed()
-                                    {
-                                        any_spec_changed = true;
-                                    }
-                                }
-                            });
-                        if app.config.primary_dmm == pandora_core::PrimaryReferenceDmm::Hp3458A {
-                            egui::ComboBox::from_id_salt("uncert_ed_ref_tier")
-                                .width(130.0)
-                                .selected_text(app.config.meter_ref_tier.short_label())
-                                .show_ui(ui, |ui| {
-                                    for tier in [
-                                        pandora_core::manual_specs::Meter3458ARefTier::Standard,
-                                        pandora_core::manual_specs::Meter3458ARefTier::Opt002,
-                                        pandora_core::manual_specs::Meter3458ARefTier::Hfl,
-                                    ] {
-                                        if ui
-                                            .selectable_value(
-                                                &mut app.config.meter_ref_tier,
-                                                tier,
-                                                tier.short_label(),
-                                            )
-                                            .changed()
-                                        {
-                                            any_spec_changed = true;
-                                        }
-                                    }
-                                });
-                        } else {
-                            egui::ComboBox::from_id_salt("uncert_ed_ref_conf")
-                                .width(130.0)
-                                .selected_text(app.config.uncertainty_budget.spec_confidence.label())
-                                .show_ui(ui, |ui| {
-                                    for conf in SpecConfidence::ALL {
-                                        if ui
-                                            .selectable_value(
-                                                &mut app.config.uncertainty_budget.spec_confidence,
-                                                conf,
-                                                conf.label(),
-                                            )
-                                            .changed()
-                                        {
-                                            any_spec_changed = true;
-                                        }
-                                    }
-                                });
-                        }
-                        ui.end_row();
-                    }
-
-                    // 3. Optional Fluke 5790A/B AC Measurement Standard (if configured)
-                    if app.config.meter_5790a_endpoint.is_some()
-                        || app.config.use_5790a_for_acv
-                        || app.config.use_5790a_for_aci
-                    {
-                        draw_pill(ui, "AC Standard", pal.weak, pal.card_alt_bg);
-                        let m5790 = match app.config.fluke_5790_model {
-                            pandora_instruments::Fluke5790Model::Fluke5790A => "Fluke 5790A",
-                            pandora_instruments::Fluke5790Model::Fluke5790B => "Fluke 5790B",
-                        };
-                        ui.label(RichText::new(m5790).strong());
-                        egui::ComboBox::from_id_salt("uncert_ed_5790_interval")
-                            .width(150.0)
-                            .selected_text(interval_label(app.config.ref_spec_interval))
-                            .show_ui(ui, |ui| {
-                                for (intv, lbl) in intervals {
-                                    if ui
-                                        .selectable_value(
-                                            &mut app.config.ref_spec_interval,
-                                            intv,
-                                            lbl,
-                                        )
-                                        .changed()
-                                    {
-                                        any_spec_changed = true;
-                                    }
-                                }
-                            });
-                        ui.label(
-                            RichText::new("Active for ACV/ACI/WBV points")
-                                .size(11.5)
-                                .color(pal.text_secondary),
-                        );
-                        ui.end_row();
-                    }
-
-                    // 4. Additional IAL instances in the active bench setup
-                    //    (excluding Auxiliary instruments, Interconnects, and Interfaces)
-                    let fp_ids: Vec<(pandora_instruments::ial::FootprintId, String, String, String)> = app
-                        .block_diagram
-                        .bench_setup
-                        .instances
-                        .iter()
-                        .filter(|inst| {
-                            inst.enabled
-                                && inst.instrument_type
-                                    != pandora_instruments::ial::InstrumentType::Auxiliary
-                        })
-                        .filter_map(|inst| {
-                            let fp = app.block_diagram.inventory.get(&inst.footprint_id)?;
-                            if matches!(
-                                fp.family,
-                                pandora_instruments::ial::InstrumentFamily::Interconnect
-                                    | pandora_instruments::ial::InstrumentFamily::Interface
-                            ) {
-                                return None;
-                            }
-                            let d = fp.driver_id.to_ascii_lowercase();
-                            if d.contains("5700")
-                                || d.contains("5720")
-                                || d.contains("5730")
-                                || d.contains("4708")
-                                || d.contains("4808")
-                                || d.contains("3458")
-                                || d.contains("5790")
-                            {
-                                return None;
-                            }
-                            let label = pandora_instruments::ial::BenchSetup::spec_selector_label(
-                                inst,
-                                &app.block_diagram.inventory,
+                    for (fp_id, inst_type, driver_id, name_lbl) in &active_ial_rows {
+                        let supported =
+                            crate::panels::cal_specs::supported_intervals_for_driver(
+                                &app.driver_registry,
+                                driver_id,
                             );
-                            Some((
-                                inst.footprint_id.clone(),
-                                fp.driver_id.clone(),
-                                inst.instrument_type.label().to_string(),
-                                label,
-                            ))
-                        })
-                        .collect();
-                    for (fp_id, driver_id, role_lbl, name_lbl) in fp_ids {
+                        let default_iv = match inst_type {
+                            pandora_instruments::ial::InstrumentType::Dut => {
+                                app.config.cal_spec_interval
+                            }
+                            _ => app.config.ref_spec_interval,
+                        };
                         let prof = app
                             .evaluation_profile
                             .footprint_profiles
                             .entry(fp_id.clone())
                             .or_insert_with(|| {
+                                let iv = supported
+                                    .iter()
+                                    .find(|(k, _)| *k == default_iv)
+                                    .or_else(|| supported.first())
+                                    .map(|(k, _)| *k)
+                                    .unwrap_or(default_iv);
                                 let mut p = pandora_core::FootprintSpecProfile::published(
                                     fp_id.clone(),
                                     driver_id.clone(),
-                                    app.config.ref_spec_interval,
+                                    iv,
                                 );
                                 p.spec_confidence = app.config.uncertainty_budget.spec_confidence;
+                                p.include_factory_cal_uncert = app
+                                    .config
+                                    .uncertainty_budget
+                                    .include_datron_factory_cal_uncert;
+                                if driver_id == "hp_3458a" {
+                                    p.meter_3458a_tier = Some(app.config.meter_ref_tier);
+                                }
                                 p
                             });
-                        draw_pill(ui, &role_lbl, pal.text_primary, pal.card_alt_bg);
-                        ui.label(RichText::new(&name_lbl).strong());
-                        let mut cur_intv = match prof.selection {
-                            pandora_core::FootprintSpecSelection::PublishedInterval(iv) => iv,
-                            _ => CalInterval::Year1,
+
+                        let (role_fg, role_bg) = match inst_type {
+                            pandora_instruments::ial::InstrumentType::Dut => {
+                                (pal.accent_fg(), pal.accent_soft_bg)
+                            }
+                            pandora_instruments::ial::InstrumentType::MeasurementReference => {
+                                (pal.good, pal.card_alt_bg)
+                            }
+                            pandora_instruments::ial::InstrumentType::Standard => {
+                                (pal.weak, pal.card_alt_bg)
+                            }
+                            pandora_instruments::ial::InstrumentType::Auxiliary => {
+                                (pal.text_secondary, pal.card_alt_bg)
+                            }
+                        };
+                        draw_pill(ui, inst_type.label(), role_fg, role_bg);
+                        ui.label(RichText::new(name_lbl).strong());
+
+                        let cur_sel_label = match prof.selection {
+                            pandora_core::FootprintSpecSelection::PublishedInterval(iv) => {
+                                supported
+                                    .iter()
+                                    .find(|(k, _)| *k == iv)
+                                    .map(|(_, l)| l.clone())
+                                    .unwrap_or_else(|| iv.as_str().to_string())
+                            }
+                            pandora_core::FootprintSpecSelection::AsCalibratedReport => {
+                                "Cal Certificate".to_string()
+                            }
+                            pandora_core::FootprintSpecSelection::CustomFixedPpm(ppm) => {
+                                format!("Custom ({ppm:.2} ppm)")
+                            }
                         };
                         egui::ComboBox::from_id_salt(("uncert_ed_ial_iv", fp_id.as_str()))
-                            .width(150.0)
-                            .selected_text(interval_label(cur_intv))
+                            .width(155.0)
+                            .selected_text(cur_sel_label)
                             .show_ui(ui, |ui| {
-                                for (intv, lbl) in intervals {
-                                    if ui.selectable_value(&mut cur_intv, intv, lbl).changed() {
-                                        prof.selection =
-                                            pandora_core::FootprintSpecSelection::PublishedInterval(
-                                                cur_intv,
-                                            );
-                                        any_spec_changed = true;
-                                    }
-                                }
-                            });
-                        egui::ComboBox::from_id_salt(("uncert_ed_ial_conf", fp_id.as_str()))
-                            .width(130.0)
-                            .selected_text(prof.spec_confidence.label())
-                            .show_ui(ui, |ui| {
-                                for conf in SpecConfidence::ALL {
+                                for (intv, lbl) in &supported {
+                                    let target =
+                                        pandora_core::FootprintSpecSelection::PublishedInterval(
+                                            *intv,
+                                        );
                                     if ui
-                                        .selectable_value(&mut prof.spec_confidence, conf, conf.label())
+                                        .selectable_value(&mut prof.selection, target, lbl)
                                         .changed()
                                     {
                                         any_spec_changed = true;
                                     }
                                 }
+                                let custom_default = match prof.selection {
+                                    pandora_core::FootprintSpecSelection::CustomFixedPpm(v) => v,
+                                    _ => 10.0,
+                                };
+                                let is_custom = matches!(
+                                    prof.selection,
+                                    pandora_core::FootprintSpecSelection::CustomFixedPpm(_)
+                                );
+                                if ui
+                                    .selectable_label(is_custom, "Custom Fixed (ppm)")
+                                    .clicked()
+                                    && !is_custom
+                                {
+                                    prof.selection =
+                                        pandora_core::FootprintSpecSelection::CustomFixedPpm(
+                                            custom_default,
+                                        );
+                                    any_spec_changed = true;
+                                }
                             });
+
+                        ui.horizontal(|ui| {
+                            if let pandora_core::FootprintSpecSelection::CustomFixedPpm(
+                                ref mut ppm,
+                            ) = prof.selection
+                            {
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(ppm)
+                                            .speed(0.1)
+                                            .range(0.01..=100_000.0)
+                                            .fixed_decimals(2)
+                                            .suffix(" ppm"),
+                                    )
+                                    .changed()
+                                {
+                                    any_spec_changed = true;
+                                }
+                            } else if driver_id == "hp_3458a" {
+                                let mut tier =
+                                    prof.meter_3458a_tier.unwrap_or(app.config.meter_ref_tier);
+                                egui::ComboBox::from_id_salt(("uncert_ed_3458_tier", fp_id.as_str()))
+                                    .width(135.0)
+                                    .selected_text(tier.short_label())
+                                    .show_ui(ui, |ui| {
+                                        for t in [
+                                            pandora_core::manual_specs::Meter3458ARefTier::Standard,
+                                            pandora_core::manual_specs::Meter3458ARefTier::Opt002,
+                                            pandora_core::manual_specs::Meter3458ARefTier::Hfl,
+                                        ] {
+                                            if ui
+                                                .selectable_value(&mut tier, t, t.short_label())
+                                                .changed()
+                                            {
+                                                prof.meter_3458a_tier = Some(tier);
+                                                app.config.meter_ref_tier = tier;
+                                                app.config.meter_has_opt002 =
+                                                    tier != pandora_core::manual_specs::Meter3458ARefTier::Standard;
+                                                any_spec_changed = true;
+                                            }
+                                        }
+                                    });
+                            } else if matches!(
+                                driver_id.as_str(),
+                                "datron_4708" | "datron_4808"
+                            ) {
+                                if ui
+                                    .checkbox(
+                                        &mut prof.include_factory_cal_uncert,
+                                        "Include Sec. 6 Cal Uncert (RSS)",
+                                    )
+                                    .changed()
+                                {
+                                    app.config
+                                        .uncertainty_budget
+                                        .include_datron_factory_cal_uncert =
+                                        prof.include_factory_cal_uncert;
+                                    any_spec_changed = true;
+                                }
+                            } else if matches!(
+                                driver_id.as_str(),
+                                "fluke_5700a" | "fluke_5700aep" | "fluke_5720a" | "fluke_5730a"
+                            ) {
+                                egui::ComboBox::from_id_salt(("uncert_ed_ial_conf", fp_id.as_str()))
+                                    .width(130.0)
+                                    .selected_text(prof.spec_confidence.label())
+                                    .show_ui(ui, |ui| {
+                                        for conf in SpecConfidence::ALL {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut prof.spec_confidence,
+                                                    conf,
+                                                    conf.label(),
+                                                )
+                                                .changed()
+                                            {
+                                                app.config.uncertainty_budget.spec_confidence =
+                                                    prof.spec_confidence;
+                                                any_spec_changed = true;
+                                            }
+                                        }
+                                    });
+                            } else {
+                                ui.label(
+                                    RichText::new("Published OEM Spec")
+                                        .size(11.5)
+                                        .color(pal.text_secondary),
+                                );
+                            }
+                        });
+
+                        // Keep legacy RunConfiguration intervals synchronized for pre-run plan evaluation.
+                        if let pandora_core::FootprintSpecSelection::PublishedInterval(iv) =
+                            prof.selection
+                        {
+                            if *inst_type == pandora_instruments::ial::InstrumentType::Dut {
+                                app.config.cal_spec_interval = iv;
+                            } else if *inst_type
+                                == pandora_instruments::ial::InstrumentType::MeasurementReference
+                                && driver_id != "fluke_5790a"
+                                && driver_id != "mil_6010b"
+                            {
+                                app.config.ref_spec_interval = iv;
+                            }
+                        }
                         ui.end_row();
                     }
                 });
 
             if any_spec_changed {
-                // Propagate per-instrument interval & spec grade into EvaluationProfile and
-                // trigger live recalculation of ALL collected data points & limits across
-                // Main Results, Linearity, AC Flatness, and WBV!
-                for inst in &app.block_diagram.bench_setup.instances {
-                    if !inst.enabled {
-                        continue;
-                    }
-                    let Some(fp) = app.block_diagram.inventory.get(&inst.footprint_id) else {
-                        continue;
-                    };
-                    let prof = app
-                        .evaluation_profile
-                        .footprint_profiles
-                        .entry(inst.footprint_id.clone())
-                        .or_insert_with(|| {
-                            pandora_core::FootprintSpecProfile::published(
-                                inst.footprint_id.clone(),
-                                fp.driver_id.clone(),
-                                app.config.ref_spec_interval,
-                            )
-                        });
-                    match inst.instrument_type {
-                        pandora_instruments::ial::InstrumentType::Dut => {
-                            prof.selection =
-                                pandora_core::FootprintSpecSelection::PublishedInterval(
-                                    app.config.cal_spec_interval,
-                                );
-                            prof.spec_confidence = app.config.uncertainty_budget.spec_confidence;
-                            prof.include_factory_cal_uncert = app
-                                .config
-                                .uncertainty_budget
-                                .include_datron_factory_cal_uncert;
-                        }
-                        pandora_instruments::ial::InstrumentType::MeasurementReference
-                        | pandora_instruments::ial::InstrumentType::Standard => {
-                            prof.selection =
-                                pandora_core::FootprintSpecSelection::PublishedInterval(
-                                    app.config.ref_spec_interval,
-                                );
-                            prof.spec_confidence = app.config.uncertainty_budget.spec_confidence;
-                            if fp.driver_id == "hp_3458a" {
-                                prof.meter_3458a_tier = Some(app.config.meter_ref_tier);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
                 app.sync_ial_context_to_config();
                 app.recalculate_all_results();
             }
@@ -9214,8 +9208,11 @@ impl SequencerPanel {
             });
             ui.add_space(4.0);
 
-            egui::ScrollArea::horizontal()
-                .id_salt("tp_uncertainty_table_hscroll")
+            let table_h = ui.available_height().max(220.0);
+            egui::ScrollArea::both()
+                .id_salt("tp_uncertainty_table_scroll")
+                .auto_shrink([false, false])
+                .max_height(table_h)
                 .show(ui, |ui| {
                     egui::Grid::new("tp_uncertainty_budget_grid")
                         .striped(true)

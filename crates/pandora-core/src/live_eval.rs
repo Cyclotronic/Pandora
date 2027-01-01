@@ -592,6 +592,47 @@ fn lookup_published_driver_spec_ppm(
             }
             Some((ppm, format!("Fluke 5440A/B ({})", interval.as_str())))
         }
+        "fluke_5450a" => {
+            let is_two_wire = matches!(fc, "OHM2W" | "RES2W");
+            let is_four_wire = matches!(fc, "OHM" | "OHM4W" | "OHMF" | "RES4W" | "OHM-DCC");
+            if !is_two_wire && !is_four_wire {
+                return None;
+            }
+            let win = match interval {
+                CalInterval::Hours24 => pandora_instruments::Fluke5450aCalWindow::Hours24,
+                CalInterval::Days90 | CalInterval::Days180 => {
+                    pandora_instruments::Fluke5450aCalWindow::Days90
+                }
+                CalInterval::Year1 | CalInterval::Years2 => {
+                    pandora_instruments::Fluke5450aCalWindow::Year1
+                }
+            };
+            let enhanced_24h = matches!(interval, CalInterval::Hours24);
+            let mut ppm = if nominal_si.abs() < 1e-6 {
+                let short_spec = pandora_instruments::fluke5450a_spec_for_nominal(0.0)?;
+                let denom = range_si
+                    .filter(|r| r.is_finite() && *r > 1e-9)
+                    .unwrap_or(10.0);
+                (short_spec.short_abs_mohm * 1.0e-3 / denom) * 1.0e6
+            } else {
+                pandora_instruments::fluke5450a_uncertainty_ppm(
+                    nominal_si,
+                    win,
+                    is_two_wire,
+                    enhanced_24h,
+                )?
+            };
+            if let Some(cal_std) = profile.source_cal_std_uncert_ppm {
+                if cal_std > 0.0 && cal_std.is_finite() {
+                    ppm = (ppm * ppm + cal_std * cal_std).sqrt();
+                }
+            }
+            let mode_lbl = if is_two_wire { "2W Comp" } else { "4W" };
+            Some((
+                ppm,
+                format!("Fluke 5450A {mode_lbl} ({})", interval.as_str()),
+            ))
+        }
         "datron_4708" | "datron_4808" | "datron_4200a" => {
             let model = match drv {
                 "datron_4708" => DatronModel::Datron4708,
@@ -1787,5 +1828,150 @@ mod tests {
         let ref_no_shunt = pt.ref_uncert_ppm.expect("3458A alone");
         let expected_rss = (ref_no_shunt * ref_no_shunt + 100.0).sqrt();
         assert!((ref_with_shunt - expected_rss).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fluke_5450a_live_spec_recalculates_across_24h_90d_1y_and_recovers_from_custom() {
+        let fp_src = FootprintId::new("FP_CAL_5450A_A").unwrap();
+        let fp_ref = FootprintId::new("FP_DMM_3458_A").unwrap();
+        let ctx = CaptureHardwareContext {
+            source_footprint_id: Some(fp_src.clone()),
+            reference_footprint_id: Some(fp_ref.clone()),
+            source_driver_id: Some("fluke_5450a".to_string()),
+            reference_driver_id: Some("hp_3458a".to_string()),
+            source_range_si: Some(100.0),
+            reference_range_si: Some(100.0),
+            ..CaptureHardwareContext::default()
+        };
+        let mut pt_4w = make_range_point("OHM", "100OHM", 100.0, 0.0, 2.0, ctx.clone());
+        let mut pt_2w = make_range_point("OHM2W", "100OHM", 100.0, 0.0, 2.0, ctx);
+
+        let mut profile = EvaluationProfile::new("5450A Live Eval");
+        profile.set_footprint_profile(FootprintSpecProfile::published(
+            fp_ref.clone(),
+            "hp_3458a",
+            CalInterval::Year1,
+        ));
+
+        // 24h -> 90d -> 1y must produce strictly increasing OEM specs
+        profile.set_footprint_profile(FootprintSpecProfile::published(
+            fp_src.clone(),
+            "fluke_5450a",
+            CalInterval::Hours24,
+        ));
+        assert!(recalculate_range_point(&mut pt_4w, &profile).updated);
+        let spec_24h = pt_4w.spec_ppm;
+        assert!(recalculate_range_point(&mut pt_2w, &profile).updated);
+        assert!(
+            pt_2w.spec_ppm > spec_24h,
+            "2W spec at 100 Ω ({}) must exceed 4W spec ({spec_24h})",
+            pt_2w.spec_ppm
+        );
+
+        profile.set_footprint_profile(FootprintSpecProfile::published(
+            fp_src.clone(),
+            "fluke_5450a",
+            CalInterval::Days90,
+        ));
+        assert!(recalculate_range_point(&mut pt_4w, &profile).updated);
+        let spec_90d = pt_4w.spec_ppm;
+
+        profile.set_footprint_profile(FootprintSpecProfile::published(
+            fp_src.clone(),
+            "fluke_5450a",
+            CalInterval::Year1,
+        ));
+        assert!(recalculate_range_point(&mut pt_4w, &profile).updated);
+        let spec_1y = pt_4w.spec_ppm;
+
+        assert!(
+            spec_24h < spec_90d && spec_90d < spec_1y,
+            "5450A 100 Ω specs must satisfy 24h ({spec_24h}) < 90d ({spec_90d}) < 1y ({spec_1y})"
+        );
+
+        // Switching to CustomFixedPpm and back to PublishedInterval(Year1) must recover exact 1y spec
+        let mut custom =
+            FootprintSpecProfile::published(fp_src.clone(), "fluke_5450a", CalInterval::Year1);
+        custom.selection = FootprintSpecSelection::CustomFixedPpm(50.0);
+        profile.set_footprint_profile(custom);
+        assert!(recalculate_range_point(&mut pt_4w, &profile).updated);
+        assert!((pt_4w.spec_ppm - 50.0).abs() < 1e-9);
+
+        profile.set_footprint_profile(FootprintSpecProfile::published(
+            fp_src,
+            "fluke_5450a",
+            CalInterval::Year1,
+        ));
+        assert!(recalculate_range_point(&mut pt_4w, &profile).updated);
+        assert!(
+            (pt_4w.spec_ppm - spec_1y).abs() < 1e-9,
+            "Switching back from CustomFixedPpm to 1y must restore OEM 1y spec ({spec_1y}), got {}",
+            pt_4w.spec_ppm
+        );
+    }
+
+    #[test]
+    fn every_registered_ial_calibrator_and_dmm_resolves_in_live_eval() {
+        use pandora_instruments::ial::{
+            DriverFunction, DriverRegistry, InstrumentDriver, InstrumentFamily,
+        };
+        let reg = DriverRegistry::with_builtin_drivers();
+        let flags = CaptureModeFlags::default();
+
+        for drv in reg.all() {
+            let meta = drv.metadata();
+            if !matches!(
+                meta.family,
+                InstrumentFamily::Calibrator
+                    | InstrumentFamily::Multimeter
+                    | InstrumentFamily::Voltmeter
+            ) {
+                continue;
+            }
+            if meta.spec_intervals.is_empty()
+                || meta
+                    .supported_functions
+                    .contains(&DriverFunction::Temperature)
+            {
+                continue;
+            }
+            let fp = FootprintId::new("FP_TEST_AUTO").unwrap();
+            let profile = FootprintSpecProfile::published(fp, &meta.driver_id, CalInterval::Year1);
+
+            let (func, nom, freq, rng) = if meta.driver_id.contains("5790") {
+                ("ACV", 10.0, 1000.0, None)
+            } else if meta.supported_functions.contains(&DriverFunction::DcVolts) {
+                ("DCV", 10.0, 0.0, None)
+            } else if meta.supported_functions.contains(&DriverFunction::AcVolts) {
+                ("ACV", 10.0, 1000.0, None)
+            } else if meta
+                .supported_functions
+                .contains(&DriverFunction::Resistance4W)
+            {
+                ("OHM", 100.0, 0.0, None)
+            } else {
+                continue;
+            };
+
+            let res = lookup_driver_spec_ppm(
+                &meta.driver_id,
+                func,
+                nom,
+                freq,
+                rng,
+                &profile,
+                &flags,
+                None,
+            );
+            assert!(
+                res.is_some(),
+                "IAL driver `{}` ({} {}) failed to resolve in lookup_driver_spec_ppm for {} @ {}",
+                meta.driver_id,
+                meta.manufacturer,
+                meta.model,
+                func,
+                nom
+            );
+        }
     }
 }

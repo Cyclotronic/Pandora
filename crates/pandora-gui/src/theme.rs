@@ -614,17 +614,65 @@ impl UiFontFamily {
     }
 }
 
+/// Platform Unicode symbol fallback fonts appended to both Proportional and Monospace families
+/// so metrology and UI symbols (`✓`, `✕`, `≈`, `↳`, `⏚`, `±`, `Ω`, `µ`, `°`, `→`) never render
+/// as missing-glyph boxes (`▯`) on Windows, macOS, or Linux.
+fn append_unicode_symbol_fallbacks(defs: &mut egui::FontDefinitions) {
+    const FALLBACK_PATHS: &[(&str, &str)] = &[
+        ("pandora_sym_seguisym", r"C:\Windows\Fonts\seguisym.ttf"),
+        ("pandora_sym_segoeui", r"C:\Windows\Fonts\segoeui.ttf"),
+        ("pandora_sym_cambria", r"C:\Windows\Fonts\cambria.ttc"),
+        (
+            "pandora_sym_apple_symbols",
+            "/System/Library/Fonts/Apple Symbols.ttf",
+        ),
+        (
+            "pandora_sym_dejavu_1",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ),
+        (
+            "pandora_sym_dejavu_2",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        ),
+        (
+            "pandora_sym_noto_sym2",
+            "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+        ),
+    ];
+
+    for (key, path) in FALLBACK_PATHS {
+        if defs.font_data.contains_key(*key) {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(path) {
+            defs.font_data.insert(
+                (*key).to_string(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            if let Some(prop) = defs.families.get_mut(&FontFamily::Proportional) {
+                prop.push((*key).to_string());
+            }
+            if let Some(mono) = defs.families.get_mut(&FontFamily::Monospace) {
+                mono.push((*key).to_string());
+            }
+        }
+    }
+}
+
 /// Apply the user-selected UI font family to `ctx`.
 ///
-/// Always keeps egui's built-in fonts as fallbacks so metrology Unicode symbols render cleanly.
+/// Always keeps egui's built-in fonts and platform Unicode symbol fonts as fallbacks so
+/// metrology and UI symbols render cleanly on every platform.
 /// Returns `true` if the requested font (or built-in default) was applied, `false` if a system
 /// font file could not be found and egui fell back to built-in defaults.
 pub fn apply_ui_font(ctx: &egui::Context, family: UiFontFamily) -> bool {
     let mut defs = egui::FontDefinitions::default();
     if family == UiFontFamily::BuiltIn {
+        append_unicode_symbol_fallbacks(&mut defs);
         ctx.set_fonts(defs);
         return true;
     }
+    let mut applied = false;
     for path in family.candidate_paths() {
         if let Ok(bytes) = std::fs::read(path) {
             let key = format!("pandora_user_{family:?}");
@@ -635,17 +683,20 @@ pub fn apply_ui_font(ctx: &egui::Context, family: UiFontFamily) -> bool {
             if let Some(prop) = defs.families.get_mut(&FontFamily::Proportional) {
                 prop.insert(0, key.clone());
             }
-            if family == UiFontFamily::Monospace {
-                if let Some(mono) = defs.families.get_mut(&FontFamily::Monospace) {
+            if let Some(mono) = defs.families.get_mut(&FontFamily::Monospace) {
+                if family == UiFontFamily::Monospace {
                     mono.insert(0, key);
+                } else {
+                    mono.push(key);
                 }
             }
-            ctx.set_fonts(defs);
-            return true;
+            applied = true;
+            break;
         }
     }
+    append_unicode_symbol_fallbacks(&mut defs);
     ctx.set_fonts(defs);
-    false
+    applied
 }
 
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, zoom: f32) {

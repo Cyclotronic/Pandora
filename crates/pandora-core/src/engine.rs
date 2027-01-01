@@ -12288,23 +12288,6 @@ impl EngineWorker {
                 .unwrap_or(config.readings_per_point)
                 .max(1);
             let discard = pt.reject_override.unwrap_or(config.discard_first_readings);
-            let stop_flag = self.emergency_stop.clone();
-            let rds = dmm
-                .read_burst_streaming_with_live_state(
-                    nreads + discard,
-                    nplc,
-                    &self.ev_tx,
-                    || stop_flag.load(Ordering::SeqCst),
-                    |_, _, _| std::ops::ControlFlow::Continue(()),
-                )
-                .map_err(|e| {
-                    let _ = f5440.standby();
-                    dmm.release_to_free_run();
-                    CampaignAbort::Error(format!("DMM read failed at {} V: {e:?}", pt.value))
-                })?;
-            dmm.emit_live_state(&self.ev_tx);
-            let active_rng_lbl = dmm.active_range_label(CalFunction::DcVolts);
-
             let is_zero = pt.value.abs() < 1e-12;
             let spec_ppm = if is_zero {
                 let floor_v =
@@ -12315,6 +12298,58 @@ impl EngineWorker {
                 pandora_instruments::fluke5440b_uncertainty_ppm(pt.value, win, false, true)
                     .unwrap_or(10.0)
             };
+            let live_pt_label = format!("{} V DC", pt.value);
+            let active_sample_stage = if config.capture_stage == CaptureStageMode::AsReturned {
+                SampleStage::Post
+            } else {
+                SampleStage::Pre
+            };
+            let burst_started = Instant::now();
+            let ev_tx = self.ev_tx.clone();
+            let nom_v = pt.value;
+            let stop_flag = self.emergency_stop.clone();
+            let rds = dmm
+                .read_burst_streaming_with_live_state(
+                    nreads + discard,
+                    nplc,
+                    &self.ev_tx,
+                    || stop_flag.load(Ordering::SeqCst),
+                    |s_idx, reading, st| {
+                        let denom = if is_zero {
+                            dmm_range.max(1e-9)
+                        } else {
+                            nom_v.abs().max(1e-12)
+                        };
+                        let err_ppm = ((reading - nom_v) / denom) * 1.0e6;
+                        let _ = ev_tx.send(EngineEvent::LiveSample(LiveSampleEvent {
+                            point_label: live_pt_label.clone(),
+                            function: "DCV".to_string(),
+                            stage: active_sample_stage,
+                            sample_index: s_idx,
+                            target_samples: nreads + discard,
+                            elapsed_secs: burst_started.elapsed().as_secs_f64(),
+                            nominal: nom_v,
+                            raw_reading: reading,
+                            error_ppm: err_ppm,
+                            spec_ppm,
+                            tur: None,
+                            meter_temp_c: st.and_then(|s| s.internal_temp_c),
+                            env_temp_c: Some(config.ambient_temp_c),
+                            env_rh_pct: None,
+                            env_pressure_hpa: None,
+                            measured_freq_hz: None,
+                        }));
+                        std::ops::ControlFlow::Continue(())
+                    },
+                )
+                .map_err(|e| {
+                    let _ = f5440.standby();
+                    dmm.release_to_free_run();
+                    CampaignAbort::Error(format!("DMM read failed at {} V: {e:?}", pt.value))
+                })?;
+            dmm.emit_live_state(&self.ev_tx);
+            let active_rng_lbl = dmm.active_range_label(CalFunction::DcVolts);
+
             let zero_scale = if is_zero { Some(dmm_range) } else { None };
             let pre_stats = SampleBurstStats::compute_with_discard_and_scale(
                 pt.value, zero_scale, rds, discard, None,
@@ -12881,25 +12916,53 @@ impl EngineWorker {
 
         let mut ohm_pts = Vec::new();
         let mut skipped_non_ohm = 0usize;
+        let mut skipped_disabled_suite = 0usize;
         for pt in all_pts {
             if !pt.enabled || pt.is_gate_row() {
                 continue;
             }
             let fc = pt.function.trim().to_ascii_uppercase();
-            if matches!(
+            if !matches!(
                 fc.as_str(),
                 "OHM" | "OHM4W" | "OHM2W" | "OHM-DCC" | "RES" | "RES2W"
             ) {
-                ohm_pts.push(pt);
-            } else {
                 skipped_non_ohm += 1;
+                continue;
             }
+            let eff_fn =
+                if fc == "OHM-DCC" || pt.detector_override == PointDetectorChoice::Mil6010bDcc {
+                    "OHM-DCC"
+                } else if matches!(fc.as_str(), "OHM2W" | "RES2W")
+                    || pt.sense_mode == crate::SenseModeChoice::TwoWire
+                {
+                    "OHM2W"
+                } else {
+                    "OHM"
+                };
+            let suite_enabled = config.enabled_functions.is_empty()
+                || config.enabled_functions.iter().any(|ef| {
+                    ef.eq_ignore_ascii_case(eff_fn)
+                        || (eff_fn == "OHM" && ef.eq_ignore_ascii_case("OHM4W"))
+                });
+            if !suite_enabled {
+                skipped_disabled_suite += 1;
+                continue;
+            }
+            ohm_pts.push(pt);
         }
         if skipped_non_ohm > 0 {
             self.log(
                 LogLevel::Warn,
                 format!(
                     "Fluke 5450A is resistance-only: skipped {skipped_non_ohm} non-resistance test point(s)."
+                ),
+            );
+        }
+        if skipped_disabled_suite > 0 {
+            self.log(
+                LogLevel::Info,
+                format!(
+                    "Fluke 5450A: skipped {skipped_disabled_suite} test point(s) disabled in Test Suites."
                 ),
             );
         }
@@ -12987,12 +13050,12 @@ impl EngineWorker {
                 fc_up == "OHM-DCC" || pt.detector_override == PointDetectorChoice::Mil6010bDcc;
             let two_wire = !use_mil6010b_this_pt
                 && (matches!(fc_up.as_str(), "OHM2W" | "RES2W")
-                    || pt.sense_mode == crate::SenseModeChoice::TwoWire
-                    || pt.value >= 100.0e6);
+                    || pt.sense_mode == crate::SenseModeChoice::TwoWire);
+            let two_wire_comp_hw = two_wire && pt.value <= 190.0e3;
             let ext_guard = pt.value >= 10.0e6;
             let is_short = pt.value.abs() < 1e-6;
 
-            let _ = f5450.set_two_wire_comp(two_wire);
+            let _ = f5450.set_two_wire_comp(two_wire_comp_hw);
             let _ = f5450.set_ext_guard(ext_guard);
 
             // Program 5450A output and read back actual EAROM-characterized resistance via VALUE;.
@@ -13281,6 +13344,32 @@ impl EngineWorker {
                 .unwrap_or(config.readings_per_point)
                 .max(1);
             let discard = pt.reject_override.unwrap_or(config.discard_first_readings);
+            let enhanced_24h = matches!(
+                config.cal_spec_interval,
+                crate::manual_specs::CalInterval::Hours24
+            );
+            let spec_ppm = if is_short {
+                let short_mohm = pandora_instruments::fluke5450a_spec_for_nominal(0.0)
+                    .map(|s| s.short_abs_mohm)
+                    .unwrap_or(0.1);
+                (short_mohm * 1.0e-3 / dmm_range.max(1e-9)) * 1.0e6
+            } else {
+                pandora_instruments::fluke5450a_uncertainty_ppm(
+                    pt.value,
+                    win,
+                    two_wire,
+                    enhanced_24h,
+                )
+                .unwrap_or(200.0)
+            };
+            let live_fn = if two_wire { "OHM2W" } else { "OHM" }.to_string();
+            let live_pt_label = format!(
+                "{} ({})",
+                pt.range_token,
+                if two_wire { "2W" } else { "4W" }
+            );
+            let burst_started = Instant::now();
+            let ev_tx = self.ev_tx.clone();
             let stop_flag = self.emergency_stop.clone();
             let rds = dmm
                 .as_mut()
@@ -13290,7 +13379,33 @@ impl EngineWorker {
                     nplc,
                     &self.ev_tx,
                     || stop_flag.load(Ordering::SeqCst),
-                    |_, _, _| std::ops::ControlFlow::Continue(()),
+                    |s_idx, reading, st| {
+                        let denom = if is_short {
+                            dmm_range.max(1e-9)
+                        } else {
+                            r_ref.abs().max(1e-12)
+                        };
+                        let err_ppm = ((reading - r_ref) / denom) * 1.0e6;
+                        let _ = ev_tx.send(EngineEvent::LiveSample(LiveSampleEvent {
+                            point_label: live_pt_label.clone(),
+                            function: live_fn.clone(),
+                            stage: active_sample_stage,
+                            sample_index: s_idx,
+                            target_samples: nreads + discard,
+                            elapsed_secs: burst_started.elapsed().as_secs_f64(),
+                            nominal: r_ref,
+                            raw_reading: reading,
+                            error_ppm: err_ppm,
+                            spec_ppm,
+                            tur: None,
+                            meter_temp_c: st.and_then(|s| s.internal_temp_c),
+                            env_temp_c: Some(config.ambient_temp_c),
+                            env_rh_pct: None,
+                            env_pressure_hpa: None,
+                            measured_freq_hz: None,
+                        }));
+                        std::ops::ControlFlow::Continue(())
+                    },
                 )
                 .map_err(|e| {
                     let _ = f5450.select_open();
@@ -13305,12 +13420,6 @@ impl EngineWorker {
                 })
                 .unwrap_or_default();
 
-            let spec_ppm = if is_short {
-                10.0
-            } else {
-                pandora_instruments::fluke5450a_uncertainty_ppm(pt.value, win, two_wire, false)
-                    .unwrap_or(200.0)
-            };
             let zero_scale = if is_short { Some(dmm_range) } else { None };
             let pre_stats = SampleBurstStats::compute_with_discard_and_scale(
                 r_ref, zero_scale, rds, discard, None,
@@ -13320,17 +13429,13 @@ impl EngineWorker {
             let (env_t, env_h, env_p) = (Some(config.ambient_temp_c), None, None);
 
             completed += 1;
-            self.emit_point(RangePointResult {
+            let mut pt_res = RangePointResult {
                 index: completed,
                 completed_at: Utc::now(),
                 phase: CalibrationPhase::PerformanceVerification,
-                function: if two_wire { "OHM2W" } else { "OHM" }.to_string(),
+                function: live_fn,
                 range_token: pt.range_token.clone(),
-                point_label: format!(
-                    "{} ({})",
-                    pt.range_token,
-                    if two_wire { "2W" } else { "4W" }
-                ),
+                point_label: live_pt_label,
                 nominal_setpoint: Some(pt.value),
                 nominal: r_ref,
                 unit: "OHM".to_string(),
@@ -13348,7 +13453,7 @@ impl EngineWorker {
                 notes: format!(
                     "5450A VALUE; characterized R_ref = {:.8} Ω (2WComp={}, ExtGuard={})",
                     r_ref,
-                    if two_wire { "ON" } else { "OFF" },
+                    if two_wire_comp_hw { "ON" } else { "OFF" },
                     if ext_guard { "ON" } else { "OFF" }
                 ),
                 spec_source: format!(
@@ -13386,7 +13491,14 @@ impl EngineWorker {
                 capture_context: None,
                 disciplined_audit: None,
                 zero_null_offset: None,
-            });
+            };
+            let mut ctx = self
+                .bench_coordinator
+                .synthesize_capture_context(&pt_res, config);
+            ctx.source_range_si = Some(pt.value.abs());
+            ctx.reference_range_si = Some(dmm_range);
+            pt_res.capture_context = Some(ctx);
+            self.emit_point(pt_res);
         }
 
         let _ = f5450.select_open();

@@ -144,17 +144,6 @@ impl CalibrationSpecsPanel {
                     pal.text_primary,
                     pal.card_alt_bg,
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .button("Recalculate All")
-                        .on_hover_text(
-                            "Re-evaluate all captured Main Results, Plots, AC Flatness, Linearity, and WBV datapoints using the active Calibration Specifications (preserves per-point user overrides).",
-                        )
-                        .clicked()
-                    {
-                        changed = true;
-                    }
-                });
             });
             ui.label(
                 RichText::new(
@@ -472,30 +461,6 @@ impl CalibrationSpecsPanel {
 
             if changed {
                 app.recalculate_all_results();
-            }
-
-            if let Some(ref summary) = app.last_recalc_summary {
-                let total = summary.main_points_updated
-                    + summary.ac_flatness_points_updated
-                    + summary.linearity_points_updated;
-                if total > 0 || summary.preserved_user_overrides > 0 {
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        draw_pill(ui, "LIVE EVAL", Color32::WHITE, pal.accent);
-                        ui.label(
-                            RichText::new(format!(
-                                "Updated {} main, {} AC flatness/WBV, {} linearity points ({} user override{} preserved)",
-                                summary.main_points_updated,
-                                summary.ac_flatness_points_updated,
-                                summary.linearity_points_updated,
-                                summary.preserved_user_overrides,
-                                if summary.preserved_user_overrides == 1 { "" } else { "s" }
-                            ))
-                            .size(12.0)
-                            .color(pal.text_secondary),
-                        );
-                    });
-                }
             }
         });
     }
@@ -893,6 +858,11 @@ mod tests {
         assert!(
             specs_joined.contains("CALIBRATION SPECIFICATIONS"),
             "Expected 'CALIBRATION SPECIFICATIONS' section"
+        );
+        assert!(
+            !specs_joined.contains("Recalculate All")
+                && !specs_joined.contains("user overrides preserved"),
+            "Live Calibration Specifications panel must recalculate automatically without manual button or status banner"
         );
         assert!(
             !specs_joined.contains("3458A") && !specs_joined.contains("5720A"),

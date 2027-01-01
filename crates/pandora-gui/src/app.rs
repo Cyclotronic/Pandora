@@ -6128,59 +6128,27 @@ impl Cal5700App {
     }
 
     fn show_graph_and_results(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        const TABLE_MIN_H: f32 = 210.0;
         let avail = ui.available_height();
-        if avail < 420.0 {
-            egui::ScrollArea::vertical()
-                .id_salt("graph_results_stacked")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let width = ui.available_width();
-                    ui.allocate_ui(egui::vec2(width, 320.0), |ui| {
-                        PlotsPanel::show(self, ui, pal);
-                    });
-                    ui.add_space(8.0);
-                    ui.allocate_ui(egui::vec2(width, 320.0), |ui| {
-                        self.last_inner_split_bottom_rect = Some(ui.max_rect());
-                        ResultsPanel::show(self, ui, pal);
-                    });
-                });
-            return;
-        }
-
-        let plot_max = (avail - TABLE_MIN_H).max(200.0);
-        let default_top = if self.plot_tab == PlotsPanel::OVERVIEW && self.gum_view_mode == 0 {
-            if avail >= 620.0 {
-                360.0_f32
-            } else {
-                300.0_f32
-            }
+        let plot_h = if self.plot_tab == PlotsPanel::OVERVIEW && self.gum_view_mode == 0 {
+            (avail * 0.46).clamp(300.0, 460.0)
         } else {
-            (avail * 0.5).max(262.0)
+            (avail * 0.50).clamp(280.0, 480.0)
         };
-        egui::TopBottomPanel::top("graph_results_plot_split")
-            .resizable(true)
-            .default_height(default_top.min(plot_max))
-            .height_range(170.0..=plot_max)
-            .frame(Frame::NONE.inner_margin(Margin {
-                left: 0,
-                right: 0,
-                top: 0,
-                bottom: 6,
-            }))
-            .show_inside(ui, |ui| {
-                PlotsPanel::show(self, ui, pal);
-            });
-        egui::CentralPanel::default()
-            .frame(Frame::NONE.inner_margin(Margin {
-                left: 0,
-                right: 0,
-                top: 6,
-                bottom: 0,
-            }))
-            .show_inside(ui, |ui| {
-                self.last_inner_split_bottom_rect = Some(ui.max_rect());
-                ResultsPanel::show(self, ui, pal);
+        let table_h = (avail - plot_h - 16.0).max(360.0);
+
+        egui::ScrollArea::vertical()
+            .id_salt("results_plots_page_vscroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let width = ui.available_width();
+                ui.allocate_ui(egui::vec2(width, plot_h), |ui| {
+                    PlotsPanel::show(self, ui, pal);
+                });
+                ui.add_space(10.0);
+                ui.allocate_ui(egui::vec2(width, table_h), |ui| {
+                    self.last_inner_split_bottom_rect = Some(ui.max_rect());
+                    ResultsPanel::show(self, ui, pal);
+                });
             });
     }
 

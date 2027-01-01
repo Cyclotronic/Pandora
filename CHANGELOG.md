@@ -4,6 +4,29 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.27] - 2027-01-01
+
+### Fixed
+- **Fluke 5450A Live Specification Recalculation & Systemic IAL Coverage (`pandora-instruments`, `pandora-core`)**:
+  - Wired `fluke_5450a` into `lookup_published_driver_spec_ppm` using the published 24-hour, 90-day, and 1-year 4-wire and 2-wire additive specification tables (`FLUKE_5450A_SPECS`), resolving stuck `UUT Specification` values when switching between `Custom Fixed (ppm)` and published intervals (`24h` / `90d` / `1y`).
+  - Updated `fluke_5450a` IAL `spec_intervals` to expose the published `24h`, `90d`, and `1y` intervals (replacing the unmapped `6m` code) and added automated regression tests verifying `fluke_5450a` interval progression and asserting that every registered electrical calibrator and DMM in the built-in IAL catalog resolves in `lookup_driver_spec_ppm`.
+  - Populated exact `CaptureHardwareContext` (`source_range_si` and `reference_range_si`) on emitted Fluke 5450A verification points.
+- **Fluke 5450A 2-Wire Suite Filter & High-Resistance Compensation Guard (`pandora-core`)**:
+  - Enforced `enabled_functions` Test Suite filtering in `run_fluke5450a_campaign` so disabled `OHM2W` / `OHM` / `OHM-DCC` suites are skipped instead of running unconditionally.
+  - Removed the forced `two_wire = true` override at `>= 100 MΩ` and guarded `2 WIRE COMP ON;` strictly to `<= 190 kΩ`.
+- **Fluke 5450A & 5440A/B Live Readout & Sample Chart Streaming (`pandora-core`)**:
+  - Emitted `EngineEvent::LiveSample` for every streaming DMM reading in both `run_fluke5450a_campaign` and `run_fluke5440b_campaign`, fixing the right-pane `N/A • TRIGGER WAIT` status and empty Sample Chart during active runs.
+- **Windows Unicode Symbol Glyph Fallback (`pandora-gui`)**:
+  - Appended platform Unicode symbol fallback fonts (`seguisym.ttf`, `segoeui.ttf`, `cambria.ttc` on Windows; `Apple Symbols.ttf` on macOS; `DejaVuSans.ttf` / `NotoSansSymbols2-Regular.ttf` on Linux) to both `Proportional` and `Monospace` font families in `apply_ui_font` so UI and metrology symbols (`✓`, `✕`, `≈`, `↳`, `⏚`, `±`, `Ω`, `µ`) render cleanly without missing-glyph boxes.
+
+### Changed
+- **Single-Source-of-Truth IAL Uncertainty Editor & Independent Table Scrolling (`pandora-core`, `pandora-gui`)**:
+  - Replaced legacy hardcoded rows and the 7-model exclusion blacklist in **Test Points Uncertainty Editor** with a single IAL-driven loop over active bench footprints so non-57xx/3458A instruments (such as Fluke 5450A, Fluke 5440A/B, Datron 4200A, Datron 1281, and Keithley DMMs) never appear as duplicate rows or get overwritten on interval changes.
+  - Pinned the **Per-Instrument Specification Interval & Grade Configuration** card above an independent scrollable **Per-Point Recalculated Uncertainty Budget** table, and filtered disabled Test Suite functions out of the displayed Uncertainty Budget table.
+- **Live Calibration Specifications & Results Page Scrolling (`pandora-gui`)**:
+  - Removed the redundant manual **Recalculate All** button and `"Updated N main..."` status banner from **Calibration Specifications** (recalculation is always automatic and live).
+  - Added an overall vertical scrollbar to **Results & Plots** so the full page scrolls smoothly in addition to the results table.
+
 ## [0.8.26] - 2026-12-31
 
 ### Added
