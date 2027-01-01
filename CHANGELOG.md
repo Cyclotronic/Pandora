@@ -4,6 +4,12 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.38] - 2027-01-01
+
+### Fixed
+- **Deterministic Web Security PIN Digest Unit Test (`pandora-web`)**:
+  - Replaced the nondeterministic `!digest.contains("4829")` substring check in `web_security_salted_sha256_pin_hash_verify_and_clear` (which could fail intermittently whenever a random salted SHA-256 hex digest naturally contained the 4-hex-character substring `"4829"`) with deterministic checks verifying the 32-character hex salt, 64-character hex digest format, non-plaintext storage, and salted-vs-unsalted SHA-256 inequality.
+
 ## [0.8.37] - 2027-01-01
 
 ### Removed

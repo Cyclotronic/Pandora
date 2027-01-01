@@ -5112,8 +5112,20 @@ mod tests {
         sec.set_pin("4829");
         assert!(sec.has_pin());
         assert!(!sec.is_using_default_pin());
-        assert!(!sec.pin_salt_hex.is_empty());
-        assert!(!sec.pin_sha256_hex.as_deref().unwrap_or("").contains("4829"));
+        assert_eq!(sec.pin_salt_hex.len(), 32);
+        assert!(sec.pin_salt_hex.bytes().all(|b| b.is_ascii_hexdigit()));
+        let digest = sec
+            .pin_sha256_hex
+            .as_deref()
+            .expect("salted SHA-256 PIN digest should be stored");
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(digest, "4829");
+        let unsalted_digest: String = sha256(b"4829").iter().map(|b| format!("{b:02x}")).collect();
+        assert_ne!(
+            digest, unsalted_digest,
+            "stored PIN digest must be salted rather than raw SHA-256(pin)"
+        );
         assert!(sec.verify_pin("4829"));
         assert!(sec.verify_pin(" 4829 "));
         assert!(!sec.verify_pin("901"));
