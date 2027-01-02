@@ -227,7 +227,7 @@ impl VaultPanel {
                     .fill(pal.good)
                     .min_size(egui::vec2(ui.available_width(), crate::theme::UNIFORM_CONTROL_HEIGHT));
                     if ui
-                        .add_enabled(app.config.meter_3458a_enabled, cnf_btn)
+                        .add_enabled(app.config.has_reference_dmm(), cnf_btn)
                         .on_hover_text(
                             "Runs rapid confidence check (CNFTST?, ~1 min) with MAV polling and drains EXQ? + DDQ? error queues.",
                         )
@@ -266,7 +266,7 @@ impl VaultPanel {
                 .fill(if supports_cnftst { pal.accent } else { pal.good })
                 .min_size(egui::vec2(ui.available_width(), crate::theme::UNIFORM_CONTROL_HEIGHT));
                 if ui
-                    .add_enabled(app.config.meter_3458a_enabled, dmm_tst_btn)
+                    .add_enabled(app.config.has_reference_dmm(), dmm_tst_btn)
                     .on_hover_text(
                         "Runs the active Reference DMM's full built-in self-test (TEST on HP 3458A; MAV-polled *TST? + EXQ?/DDQ? on Datron 1281/1271/4950 & Fluke 8508A; *TST? on SCPI meters)",
                     )
@@ -347,7 +347,7 @@ impl VaultPanel {
                         )
                         .fill(pal.accent);
                         if ui
-                            .add_enabled(app.config.meter_3458a_enabled, sc_btn)
+                            .add_enabled(app.config.has_reference_dmm(), sc_btn)
                             .on_hover_text(
                                 "Runs ENBCAL SELF -> *CAL? -> EXITCAL -> SELFCORR ON (requires rear-panel CAL ENABLE = ENABLE; no full adjustment password required)",
                             )
@@ -367,7 +367,7 @@ impl VaultPanel {
                         }
                         if ui
                             .add_enabled(
-                                app.config.meter_3458a_enabled,
+                                app.config.has_reference_dmm(),
                                 egui::Button::new("SELFCORR ON"),
                             )
                             .clicked()
@@ -383,7 +383,7 @@ impl VaultPanel {
                         }
                         if ui
                             .add_enabled(
-                                app.config.meter_3458a_enabled,
+                                app.config.has_reference_dmm(),
                                 egui::Button::new("SELFCORR OFF"),
                             )
                             .clicked()

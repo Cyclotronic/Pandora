@@ -29,16 +29,16 @@ pub struct SavedBenchPreset {
     pub name: String,
     pub calibrator: EndpointFormState,
     pub meter: EndpointFormState,
-    #[serde(default = "default_true")]
-    pub meter_3458a_enabled: bool,
+    #[serde(default = "default_true", alias = "meter_3458a_enabled")]
+    pub reference_dmm_enabled: bool,
     #[serde(default = "default_meter_5790a_form")]
     pub meter_5790a: EndpointFormState,
-    #[serde(default)]
-    pub meter_5790a_enabled: bool,
+    #[serde(default, alias = "meter_5790a_enabled")]
+    pub ac_transfer_standard_enabled: bool,
     #[serde(default = "default_mil6010b_form")]
     pub mil6010b: EndpointFormState,
-    #[serde(default)]
-    pub mil6010b_enabled: bool,
+    #[serde(default, alias = "mil6010b_enabled")]
+    pub dcc_bridge_enabled: bool,
     #[serde(default)]
     pub mil6010b_config: pandora_instruments::Mil6010bConfig,
     #[serde(default = "default_mil6010b_target_samples")]
@@ -158,16 +158,16 @@ pub struct LastSessionSnapshot {
     pub cal72_recent_table_open: bool,
     pub calibrator: EndpointFormState,
     pub meter: EndpointFormState,
-    #[serde(default = "default_true")]
-    pub meter_3458a_enabled: bool,
+    #[serde(default = "default_true", alias = "meter_3458a_enabled")]
+    pub reference_dmm_enabled: bool,
     #[serde(default = "default_meter_5790a_form")]
     pub meter_5790a: EndpointFormState,
-    #[serde(default)]
-    pub meter_5790a_enabled: bool,
+    #[serde(default, alias = "meter_5790a_enabled")]
+    pub ac_transfer_standard_enabled: bool,
     #[serde(default = "default_mil6010b_form")]
     pub mil6010b: EndpointFormState,
-    #[serde(default)]
-    pub mil6010b_enabled: bool,
+    #[serde(default, alias = "mil6010b_enabled")]
+    pub dcc_bridge_enabled: bool,
     #[serde(default)]
     pub mil6010b_config: pandora_instruments::Mil6010bConfig,
     #[serde(default = "default_mil6010b_target_samples")]
@@ -588,11 +588,11 @@ impl UserProfilesStore {
                     name: format!("Host VISA (Factory PAD {pad_lbl})"),
                     calibrator: visa_cal,
                     meter: visa_meter,
-                    meter_3458a_enabled: true,
+                    reference_dmm_enabled: true,
                     meter_5790a: default_meter_5790a_form(),
-                    meter_5790a_enabled: false,
+                    ac_transfer_standard_enabled: false,
                     mil6010b: default_mil6010b_form(),
-                    mil6010b_enabled: false,
+                    dcc_bridge_enabled: false,
                     mil6010b_config: pandora_instruments::Mil6010bConfig::default(),
                     mil6010b_target_samples: default_mil6010b_target_samples(),
                     env_sensor: EnvSensorConfig::default(),
@@ -614,11 +614,11 @@ impl UserProfilesStore {
                     name: format!("Prologix TCP (Factory PAD {pad_lbl})"),
                     calibrator: plx_cal,
                     meter: plx_meter,
-                    meter_3458a_enabled: true,
+                    reference_dmm_enabled: true,
                     meter_5790a: default_meter_5790a_form(),
-                    meter_5790a_enabled: false,
+                    ac_transfer_standard_enabled: false,
                     mil6010b: default_mil6010b_form(),
-                    mil6010b_enabled: false,
+                    dcc_bridge_enabled: false,
                     mil6010b_config: pandora_instruments::Mil6010bConfig::default(),
                     mil6010b_target_samples: default_mil6010b_target_samples(),
                     env_sensor: EnvSensorConfig::default(),
@@ -1005,11 +1005,11 @@ mod tests {
             name: "Bench A".into(),
             calibrator: cal.clone(),
             meter: dmm.clone(),
-            meter_3458a_enabled: true,
+            reference_dmm_enabled: true,
             meter_5790a: default_meter_5790a_form(),
-            meter_5790a_enabled: true,
+            ac_transfer_standard_enabled: true,
             mil6010b: default_mil6010b_form(),
-            mil6010b_enabled: false,
+            dcc_bridge_enabled: false,
             mil6010b_config: pandora_instruments::Mil6010bConfig::default(),
             mil6010b_target_samples: default_mil6010b_target_samples(),
             env_sensor: EnvSensorConfig {
@@ -1045,11 +1045,11 @@ mod tests {
             name: "bench a".into(),
             calibrator: cal,
             meter: dmm,
-            meter_3458a_enabled: false,
+            reference_dmm_enabled: false,
             meter_5790a: default_meter_5790a_form(),
-            meter_5790a_enabled: true,
+            ac_transfer_standard_enabled: true,
             mil6010b: default_mil6010b_form(),
-            mil6010b_enabled: false,
+            dcc_bridge_enabled: false,
             mil6010b_config: pandora_instruments::Mil6010bConfig::default(),
             mil6010b_target_samples: default_mil6010b_target_samples(),
             env_sensor: EnvSensorConfig {
@@ -1127,8 +1127,8 @@ mod tests {
         store.save_to(&tmp).expect("save local presets");
         let loaded = UserProfilesStore::load_from(&tmp);
         assert_eq!(loaded.bench_presets.len(), 1);
-        assert!(!loaded.bench_presets[0].meter_3458a_enabled);
-        assert!(loaded.bench_presets[0].meter_5790a_enabled);
+        assert!(!loaded.bench_presets[0].reference_dmm_enabled);
+        assert!(loaded.bench_presets[0].ac_transfer_standard_enabled);
         assert!(loaded.bench_presets[0].env_sensor.enabled);
         assert_eq!(loaded.bench_presets[0].env_sensor.host, "192.0.2.66");
         assert_eq!(loaded.bench_presets[0].env_sensor.port, 10005);
@@ -1217,11 +1217,11 @@ mod tests {
             name: "5720A + 6010B".into(),
             calibrator: EndpointFormState::default_calibrator(false),
             meter: EndpointFormState::default_meter(false),
-            meter_3458a_enabled: false,
+            reference_dmm_enabled: false,
             meter_5790a: default_meter_5790a_form(),
-            meter_5790a_enabled: false,
+            ac_transfer_standard_enabled: false,
             mil6010b: mil_ep.clone(),
-            mil6010b_enabled: true,
+            dcc_bridge_enabled: true,
             mil6010b_config: mil_cfg.clone(),
             mil6010b_target_samples: 50,
             env_sensor: EnvSensorConfig::default(),
@@ -1247,7 +1247,7 @@ mod tests {
             .iter()
             .find(|p| p.name == "5720A + 6010B")
             .expect("preset persisted");
-        assert!(preset.mil6010b_enabled);
+        assert!(preset.dcc_bridge_enabled);
         assert_eq!(preset.mil6010b.vxi11_host, "192.0.2.50");
         assert_eq!(preset.mil6010b.vxi11_pad, 12);
         assert!((preset.mil6010b_config.ix_ma - 25.0).abs() < 1e-9);

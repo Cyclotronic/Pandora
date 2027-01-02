@@ -913,7 +913,7 @@ pub fn build_metrology_config_fields(
         fields.push(ConfigField::toggle(
             "meter.enabled",
             "Reference DMM Enabled",
-            cfg.meter_3458a_enabled,
+            cfg.has_reference_dmm(),
             "Enable primary Reference DMM (disable only when 5790A is sole reference)",
         ));
         let dmm_idx = PrimaryReferenceDmm::ALL
@@ -1228,7 +1228,7 @@ fn persist_metrology_config(
     snap.web_security = g.security.clone();
     snap.calibrator = cal_form;
     snap.meter = meter_form;
-    snap.meter_3458a_enabled = g.run_config.meter_3458a_enabled;
+    snap.reference_dmm_enabled = g.run_config.has_reference_dmm();
     snap.calibrator_family = Some(g.run_config.calibrator_family);
     snap.datron_opt_20_acv = g.run_config.datron_opt_20_acv;
     snap.datron_opt_30_hv_1000v = g.run_config.datron_opt_30_hv_1000v;
@@ -1351,7 +1351,7 @@ pub fn apply_metrology_config_event(
                     "cal.datron_opt50" => g.run_config.datron_opt_50_resistance = value,
                     "cal.datron_opt60" => g.run_config.datron_opt_60_current_10a = value,
                     "cal.datron_opt70" => g.run_config.datron_opt_70_wideband = value,
-                    "meter.enabled" => g.run_config.meter_3458a_enabled = value,
+                    "meter.enabled" => g.run_config.set_reference_dmm_enabled(value),
                     "meter.opt002" => g.run_config.meter_has_opt002 = value,
                     "meter.blank_vfd" => g.run_config.meter_3458a_blank_display = value,
                     "meter.use_5790a_acv" => g.run_config.use_5790a_for_acv = value,

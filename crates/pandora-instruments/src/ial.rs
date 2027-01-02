@@ -610,6 +610,151 @@ impl BenchSetup {
         self.instances.iter().filter(|i| i.enabled).collect()
     }
 
+    /// Returns all currently enabled instrument instances paired with their persistent
+    /// [`InstrumentFootprint`] metadata from `inventory`.
+    pub fn active_instances_with_footprint<'a>(
+        &'a self,
+        inventory: &'a FootprintInventory,
+    ) -> Vec<(&'a InstrumentInstance, &'a InstrumentFootprint)> {
+        self.instances
+            .iter()
+            .filter(|i| i.enabled)
+            .filter_map(|i| inventory.get(&i.footprint_id).map(|fp| (i, fp)))
+            .collect()
+    }
+
+    /// Returns all currently enabled instrument instances assigned to a specific functional role.
+    pub fn active_instances_by_role(&self, role: InstrumentType) -> Vec<&InstrumentInstance> {
+        self.instances
+            .iter()
+            .filter(|i| i.enabled && i.instrument_type == role)
+            .collect()
+    }
+
+    /// Returns all currently enabled instrument instances whose registered driver supports `func`.
+    /// Supports multiple instances of the same instrument model on distinct addresses.
+    pub fn active_instances_with_capability<'a>(
+        &'a self,
+        inventory: &'a FootprintInventory,
+        registry: &DriverRegistry,
+        func: DriverFunction,
+    ) -> Vec<(&'a InstrumentInstance, &'a InstrumentFootprint)> {
+        self.active_instances_with_footprint(inventory)
+            .into_iter()
+            .filter(|(_, fp)| {
+                registry
+                    .get(&fp.driver_id)
+                    .is_some_and(|drv| drv.metadata().supported_functions.contains(&func))
+            })
+            .collect()
+    }
+
+    /// Returns all currently enabled instrument instances matching `driver_id` (case-insensitive).
+    /// Supports multiple copies of the same physical model on distinct addresses.
+    pub fn active_instances_for_driver<'a>(
+        &'a self,
+        inventory: &'a FootprintInventory,
+        driver_id: &str,
+    ) -> Vec<(&'a InstrumentInstance, &'a InstrumentFootprint)> {
+        self.active_instances_with_footprint(inventory)
+            .into_iter()
+            .filter(|(_, fp)| fp.driver_id.eq_ignore_ascii_case(driver_id))
+            .collect()
+    }
+
+    /// Returns `true` if at least one active instance in this bench setup supports `func`.
+    pub fn has_active_capability(
+        &self,
+        inventory: &FootprintInventory,
+        registry: &DriverRegistry,
+        func: DriverFunction,
+    ) -> bool {
+        !self
+            .active_instances_with_capability(inventory, registry, func)
+            .is_empty()
+    }
+
+    /// Returns `true` if at least one active non-source AC transfer / wideband measurement standard
+    /// (e.g. Fluke 5790A/5790B) is enabled in this bench setup.
+    pub fn has_active_ac_transfer_standard(
+        &self,
+        inventory: &FootprintInventory,
+        registry: &DriverRegistry,
+    ) -> bool {
+        self.active_instances_with_footprint(inventory)
+            .into_iter()
+            .any(|(_, fp)| {
+                if matches!(
+                    fp.family,
+                    InstrumentFamily::Calibrator
+                        | InstrumentFamily::Source
+                        | InstrumentFamily::Interconnect
+                        | InstrumentFamily::Interface
+                ) {
+                    return false;
+                }
+                registry.get(&fp.driver_id).is_some_and(|drv| {
+                    drv.metadata()
+                        .supported_functions
+                        .contains(&DriverFunction::WidebandAc)
+                })
+            })
+    }
+
+    /// Returns `true` if at least one active resistance bridge (capability
+    /// [`DriverFunction::BridgeResistance`]) is enabled in this bench setup.
+    pub fn has_active_dcc_bridge(
+        &self,
+        inventory: &FootprintInventory,
+        registry: &DriverRegistry,
+    ) -> bool {
+        self.has_active_capability(inventory, registry, DriverFunction::BridgeResistance)
+    }
+
+    /// Returns `true` if at least one active primary reference DMM or voltmeter/nanovoltmeter
+    /// (excluding AC transfer standards and DCC resistance bridges) is enabled in this bench setup.
+    pub fn has_active_reference_dmm(
+        &self,
+        inventory: &FootprintInventory,
+        registry: &DriverRegistry,
+    ) -> bool {
+        self.active_instances_with_footprint(inventory)
+            .into_iter()
+            .any(|(_, fp)| {
+                if !matches!(
+                    fp.family,
+                    InstrumentFamily::Multimeter | InstrumentFamily::Voltmeter
+                ) {
+                    return false;
+                }
+                let Some(drv) = registry.get(&fp.driver_id) else {
+                    return true;
+                };
+                let funcs = &drv.metadata().supported_functions;
+                !funcs.contains(&DriverFunction::WidebandAc)
+                    && !funcs.contains(&DriverFunction::BridgeResistance)
+            })
+    }
+
+    /// Detects duplicate non-empty `endpoint_override` addresses across active instances so
+    /// multiple instances of the same instrument model are permitted on distinct addresses
+    /// while accidental address collisions are rejected.
+    pub fn duplicate_endpoint_overrides(&self) -> Vec<(String, Vec<FootprintId>)> {
+        let mut by_ep: BTreeMap<String, Vec<FootprintId>> = BTreeMap::new();
+        for inst in self.active_instances() {
+            if let Some(raw) = inst.endpoint_override.as_deref() {
+                let norm = raw.trim().to_ascii_lowercase();
+                if !norm.is_empty() && norm != "sim" && norm != "simulated" {
+                    by_ep
+                        .entry(norm)
+                        .or_default()
+                        .push(inst.footprint_id.clone());
+                }
+            }
+        }
+        by_ep.into_iter().filter(|(_, ids)| ids.len() > 1).collect()
+    }
+
     /// Formats the canonical 0.8.x Calibration Specifications row label:
     /// `"<Tag/ID> — <Type> — <Family> — <Model>"` with zero hardcoded instrument bleed.
     pub fn spec_selector_label(

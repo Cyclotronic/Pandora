@@ -3926,9 +3926,6 @@ impl Default for GenericDmmArtifactConfig {
 pub struct RunConfiguration {
     pub calibrator_endpoint: EndpointConfig,
     pub meter_endpoint: EndpointConfig,
-    /// When `false`, HP 3458A is omitted from bench connection/polling and Fluke 5790A serves as the sole reference meter (for DCV >= 600 µV, ACV, and ACI; resistance suites are disabled).
-    #[serde(default = "default_true")]
-    pub meter_3458a_enabled: bool,
     #[serde(default)]
     pub user_tags: InstrumentUserTags,
     #[serde(default)]
@@ -4312,9 +4309,6 @@ pub struct RunConfiguration {
     /// External Precision Low-Voltage Divider profile (Keithley Model 262 or Custom/DIY, < 100 mV Extended Calibration Mode).
     #[serde(default)]
     pub precision_divider: crate::divider::PrecisionDividerProfile,
-    /// Enable MIL 6010B Direct Current Comparator (DCC) Resistance Bridge (Bench Connection -> Optional Configurations).
-    #[serde(default)]
-    pub mil6010b_enabled: bool,
     /// Optional Measurements International Model 6010B DCC Resistance Bridge endpoint.
     #[serde(default)]
     pub mil6010b_endpoint: Option<EndpointConfig>,
@@ -4351,16 +4345,385 @@ pub struct RunConfiguration {
 }
 
 impl RunConfiguration {
+    /// Returns `true` if at least one primary reference DMM/voltmeter is enabled in the active
+    /// IAL bench setup (or by default when no explicit IAL `bench_setup` is attached).
+    pub fn has_reference_dmm(&self) -> bool {
+        if let (Some(setup), Some(inv)) = (&self.bench_setup, &self.footprint_inventory) {
+            let reg = pandora_instruments::ial::DriverRegistry::with_builtin_drivers();
+            return setup.has_active_reference_dmm(inv, &reg);
+        }
+        true
+    }
+
+    /// Returns `true` if an AC transfer / wideband measurement standard (e.g. Fluke 5790A/B) is
+    /// enabled in the active IAL bench setup (or configured via `meter_5790a_endpoint` when no
+    /// explicit AC transfer instance is present in `bench_setup`).
+    pub fn has_ac_transfer_standard(&self) -> bool {
+        use pandora_instruments::ial::{
+            DriverFunction, DriverRegistry, InstrumentDriver, InstrumentFamily,
+        };
+        if let (Some(setup), Some(inv)) = (&self.bench_setup, &self.footprint_inventory) {
+            let reg = DriverRegistry::with_builtin_drivers();
+            let has_slot = setup.instances.iter().any(|i| {
+                inv.get(&i.footprint_id).is_some_and(|fp| {
+                    !matches!(
+                        fp.family,
+                        InstrumentFamily::Calibrator
+                            | InstrumentFamily::Source
+                            | InstrumentFamily::Interconnect
+                            | InstrumentFamily::Interface
+                    ) && reg.get(&fp.driver_id).is_some_and(|d| {
+                        d.metadata()
+                            .supported_functions
+                            .contains(&DriverFunction::WidebandAc)
+                    })
+                })
+            });
+            if has_slot {
+                return setup.has_active_ac_transfer_standard(inv, &reg);
+            }
+        }
+        self.meter_5790a_endpoint.is_some()
+    }
+
+    /// Returns `true` if a DCC resistance bridge (capability `DriverFunction::BridgeResistance`)
+    /// is enabled in the active IAL bench setup (or configured via `mil6010b_endpoint` when no
+    /// explicit DCC bridge instance is present in `bench_setup`).
+    pub fn has_dcc_bridge(&self) -> bool {
+        use pandora_instruments::ial::{DriverFunction, DriverRegistry, InstrumentDriver};
+        if let (Some(setup), Some(inv)) = (&self.bench_setup, &self.footprint_inventory) {
+            let reg = DriverRegistry::with_builtin_drivers();
+            let has_slot = setup.instances.iter().any(|i| {
+                inv.get(&i.footprint_id).is_some_and(|fp| {
+                    reg.get(&fp.driver_id).is_some_and(|d| {
+                        d.metadata()
+                            .supported_functions
+                            .contains(&DriverFunction::BridgeResistance)
+                    })
+                })
+            });
+            if has_slot {
+                return setup.has_active_dcc_bridge(inv, &reg);
+            }
+        }
+        self.mil6010b_endpoint.is_some()
+    }
+
+    /// Returns the canonical IAL `driver_id` for `self.primary_dmm`.
+    pub fn primary_dmm_driver_id(&self) -> &'static str {
+        match self.primary_dmm {
+            PrimaryReferenceDmm::Hp3458A => "hp_3458a",
+            PrimaryReferenceDmm::Datron1271 => "datron_1271",
+            PrimaryReferenceDmm::Datron1281 => "datron_1281",
+            PrimaryReferenceDmm::Datron4950 => "datron_4950",
+            PrimaryReferenceDmm::Fluke8508a => "fluke_8508a",
+            PrimaryReferenceDmm::Keithley2001 => "keithley_2001",
+            PrimaryReferenceDmm::Keithley2002 => "keithley_2002",
+            PrimaryReferenceDmm::Hp34420a => "hp_34420a",
+            PrimaryReferenceDmm::Keithley182 => "keithley_182",
+            PrimaryReferenceDmm::Keithley2182 => "keithley_2182a",
+            PrimaryReferenceDmm::SiglentSdm3065x => "siglent_sdm3065x",
+        }
+    }
+
+    fn footprint_from_meta(
+        fp_id: pandora_instruments::ial::FootprintId,
+        meta: &pandora_instruments::ial::InstrumentDriverMeta,
+    ) -> pandora_instruments::ial::InstrumentFootprint {
+        pandora_instruments::ial::InstrumentFootprint {
+            footprint_id: fp_id,
+            display_tag: meta.model.clone(),
+            manufacturer: meta.manufacturer.clone(),
+            model: meta.model.clone(),
+            serial_number: String::new(),
+            family: meta.family,
+            driver_id: meta.driver_id.clone(),
+            user_notes: String::new(),
+            pdf_report_path: None,
+            pdf_report_sha256: None,
+            cal_report_id: None,
+            interconnect: None,
+            fixed_point_standard: None,
+        }
+    }
+
+    /// Materializes `bench_setup` and `footprint_inventory` from the current endpoint configuration
+    /// when not yet present so pure-IAL capability routing and mutations always operate on a
+    /// single source of truth.
+    pub fn ensure_ial_bench(&mut self) {
+        use pandora_instruments::ial::{
+            BenchSetup, DriverRegistry, FootprintId, InstrumentDriver, InstrumentInstance,
+            InstrumentType,
+        };
+        if self.bench_setup.is_some() && self.footprint_inventory.is_some() {
+            return;
+        }
+        let reg = DriverRegistry::with_builtin_drivers();
+        let mut inv = self.footprint_inventory.take().unwrap_or_default();
+        let mut setup = self.bench_setup.take().unwrap_or_else(|| BenchSetup {
+            name: "Active Bench".to_string(),
+            description: String::new(),
+            instances: Vec::new(),
+        });
+
+        let mut add_slot = |fp_code: &str,
+                            driver_id: &str,
+                            role: InstrumentType,
+                            enabled: bool,
+                            ep: Option<&EndpointConfig>| {
+            let Ok(fp_id) = FootprintId::new(fp_code) else {
+                return;
+            };
+            if inv.get(&fp_id).is_none() {
+                if let Some(drv) = reg.get(driver_id) {
+                    inv.upsert(Self::footprint_from_meta(fp_id.clone(), drv.metadata()));
+                }
+            }
+            if !setup.instances.iter().any(|i| i.footprint_id == fp_id) {
+                setup.instances.push(InstrumentInstance {
+                    footprint_id: fp_id,
+                    instrument_type: role,
+                    enabled,
+                    selected_spec_interval: None,
+                    pre_commands: None,
+                    endpoint_override: ep.map(|e| e.bus_summary()),
+                });
+            }
+        };
+
+        let cal_drv = crate::bench_coordinator::calibrator_family_driver_id(self.calibrator_family);
+        add_slot(
+            "FP_CAL_PRIMARY",
+            cal_drv,
+            InstrumentType::Dut,
+            true,
+            Some(&self.calibrator_endpoint),
+        );
+        let dmm_drv = self.primary_dmm_driver_id();
+        add_slot(
+            "FP_DMM_PRIMARY",
+            dmm_drv,
+            InstrumentType::MeasurementReference,
+            true,
+            Some(&self.meter_endpoint),
+        );
+        if let Some(ref ep5790) = self.meter_5790a_endpoint {
+            add_slot(
+                "FP_AC_TRANSFER_PRIMARY",
+                "fluke_5790a",
+                InstrumentType::MeasurementReference,
+                true,
+                Some(ep5790),
+            );
+        }
+        if let Some(ref ep6010) = self.mil6010b_endpoint {
+            add_slot(
+                "FP_DCC_BRIDGE_PRIMARY",
+                "mil_6010b",
+                InstrumentType::MeasurementReference,
+                true,
+                Some(ep6010),
+            );
+        }
+
+        self.bench_setup = Some(setup);
+        self.footprint_inventory = Some(inv);
+    }
+
+    /// Enables or disables primary reference DMM capability in the active IAL bench setup.
+    pub fn set_reference_dmm_enabled(&mut self, enabled: bool) {
+        use pandora_instruments::ial::{
+            DriverFunction, DriverRegistry, FootprintId, InstrumentDriver, InstrumentFamily,
+            InstrumentInstance, InstrumentType,
+        };
+        self.ensure_ial_bench();
+        let reg = DriverRegistry::with_builtin_drivers();
+        let dmm_drv = self.primary_dmm_driver_id().to_string();
+        let meter_ep_summary = self.meter_endpoint.bus_summary();
+        if let (Some(setup), Some(inv)) = (&mut self.bench_setup, &mut self.footprint_inventory) {
+            let mut matched = false;
+            for inst in &mut setup.instances {
+                let Some(fp) = inv.get(&inst.footprint_id) else {
+                    continue;
+                };
+                if !matches!(
+                    fp.family,
+                    InstrumentFamily::Multimeter | InstrumentFamily::Voltmeter
+                ) {
+                    continue;
+                }
+                let is_special = reg.get(&fp.driver_id).is_some_and(|drv| {
+                    let f = &drv.metadata().supported_functions;
+                    f.contains(&DriverFunction::WidebandAc)
+                        || f.contains(&DriverFunction::BridgeResistance)
+                });
+                if !is_special {
+                    inst.enabled = enabled;
+                    matched = true;
+                }
+            }
+            if enabled && !matched {
+                if let (Ok(fp_id), Some(drv)) =
+                    (FootprintId::new("FP_DMM_PRIMARY"), reg.get(&dmm_drv))
+                {
+                    inv.upsert(Self::footprint_from_meta(fp_id.clone(), drv.metadata()));
+                    setup.instances.push(InstrumentInstance {
+                        footprint_id: fp_id,
+                        instrument_type: InstrumentType::MeasurementReference,
+                        enabled: true,
+                        selected_spec_interval: None,
+                        pre_commands: None,
+                        endpoint_override: Some(meter_ep_summary),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Enables or disables AC transfer standard capability in the active IAL bench setup and
+    /// synchronizes `meter_5790a_endpoint`.
+    pub fn set_ac_transfer_standard_enabled(
+        &mut self,
+        enabled: bool,
+        endpoint: Option<EndpointConfig>,
+    ) {
+        use pandora_instruments::ial::{
+            DriverFunction, DriverRegistry, FootprintId, InstrumentDriver, InstrumentFamily,
+            InstrumentInstance, InstrumentType,
+        };
+        if enabled {
+            if let Some(ep) = endpoint {
+                self.meter_5790a_endpoint = Some(ep);
+            } else if self.meter_5790a_endpoint.is_none() {
+                self.meter_5790a_endpoint = Some(EndpointConfig::Visa {
+                    resource: "GPIB0::6::INSTR".to_string(),
+                });
+            }
+        } else {
+            self.meter_5790a_endpoint = None;
+        }
+        if self.bench_setup.is_none() || self.footprint_inventory.is_none() {
+            return;
+        }
+        let reg = DriverRegistry::with_builtin_drivers();
+        let ep_summary = self.meter_5790a_endpoint.as_ref().map(|e| e.bus_summary());
+        if let (Some(setup), Some(inv)) = (&mut self.bench_setup, &mut self.footprint_inventory) {
+            let mut matched = false;
+            for inst in &mut setup.instances {
+                let Some(fp) = inv.get(&inst.footprint_id) else {
+                    continue;
+                };
+                if matches!(
+                    fp.family,
+                    InstrumentFamily::Calibrator
+                        | InstrumentFamily::Source
+                        | InstrumentFamily::Interconnect
+                        | InstrumentFamily::Interface
+                ) {
+                    continue;
+                }
+                if reg.get(&fp.driver_id).is_some_and(|drv| {
+                    drv.metadata()
+                        .supported_functions
+                        .contains(&DriverFunction::WidebandAc)
+                }) {
+                    inst.enabled = enabled;
+                    if let Some(ref s) = ep_summary {
+                        inst.endpoint_override = Some(s.clone());
+                    }
+                    matched = true;
+                }
+            }
+            if enabled && !matched {
+                if let (Ok(fp_id), Some(drv)) = (
+                    FootprintId::new("FP_AC_TRANSFER_PRIMARY"),
+                    reg.get("fluke_5790a"),
+                ) {
+                    inv.upsert(Self::footprint_from_meta(fp_id.clone(), drv.metadata()));
+                    setup.instances.push(InstrumentInstance {
+                        footprint_id: fp_id,
+                        instrument_type: InstrumentType::MeasurementReference,
+                        enabled: true,
+                        selected_spec_interval: None,
+                        pre_commands: None,
+                        endpoint_override: ep_summary,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Enables or disables DCC resistance bridge capability in the active IAL bench setup and
+    /// synchronizes `mil6010b_endpoint`.
+    pub fn set_dcc_bridge_enabled(&mut self, enabled: bool, endpoint: Option<EndpointConfig>) {
+        use pandora_instruments::ial::{
+            DriverFunction, DriverRegistry, FootprintId, InstrumentDriver, InstrumentInstance,
+            InstrumentType,
+        };
+        if enabled {
+            if let Some(ep) = endpoint {
+                self.mil6010b_endpoint = Some(ep);
+            } else if self.mil6010b_endpoint.is_none() {
+                self.mil6010b_endpoint = Some(EndpointConfig::Visa {
+                    resource: "GPIB0::15::INSTR".to_string(),
+                });
+            }
+        } else {
+            self.mil6010b_endpoint = None;
+        }
+        if self.bench_setup.is_none() || self.footprint_inventory.is_none() {
+            return;
+        }
+        let reg = DriverRegistry::with_builtin_drivers();
+        let ep_summary = self.mil6010b_endpoint.as_ref().map(|e| e.bus_summary());
+        if let (Some(setup), Some(inv)) = (&mut self.bench_setup, &mut self.footprint_inventory) {
+            let mut matched = false;
+            for inst in &mut setup.instances {
+                let Some(fp) = inv.get(&inst.footprint_id) else {
+                    continue;
+                };
+                if reg.get(&fp.driver_id).is_some_and(|drv| {
+                    drv.metadata()
+                        .supported_functions
+                        .contains(&DriverFunction::BridgeResistance)
+                }) {
+                    inst.enabled = enabled;
+                    if let Some(ref s) = ep_summary {
+                        inst.endpoint_override = Some(s.clone());
+                    }
+                    matched = true;
+                }
+            }
+            if enabled && !matched {
+                if let (Ok(fp_id), Some(drv)) = (
+                    FootprintId::new("FP_DCC_BRIDGE_PRIMARY"),
+                    reg.get("mil_6010b"),
+                ) {
+                    inv.upsert(Self::footprint_from_meta(fp_id.clone(), drv.metadata()));
+                    setup.instances.push(InstrumentInstance {
+                        footprint_id: fp_id,
+                        instrument_type: InstrumentType::MeasurementReference,
+                        enabled: true,
+                        selected_spec_interval: None,
+                        pre_commands: None,
+                        endpoint_override: ep_summary,
+                    });
+                }
+            }
+        }
+    }
+
     /// Returns every duplicate physical endpoint conflict among the active instruments in this
-    /// bench configuration (calibrator, HP 3458A if enabled, and Fluke 5790A if enabled).
+    /// bench configuration (calibrator, primary reference DMM if active, AC transfer standard if
+    /// active, and DCC resistance bridge if active).
     pub fn duplicate_endpoint_conflicts(&self) -> Vec<pandora_transport::EndpointConflict> {
         let cal_role = format!(
             "Source Calibrator ({})",
             self.calibrator_family.short_label()
         );
-        let mut active: Vec<(&str, &EndpointConfig)> = Vec::with_capacity(3);
+        let mut active: Vec<(&str, &EndpointConfig)> = Vec::with_capacity(4);
         active.push((cal_role.as_str(), &self.calibrator_endpoint));
-        if self.meter_3458a_enabled {
+        if self.has_reference_dmm() {
             let role = match self.primary_dmm {
                 PrimaryReferenceDmm::Hp3458A => "Reference Meter (HP 3458A)",
                 PrimaryReferenceDmm::Datron1271 => "Reference Meter (Datron 1271)",
@@ -4376,10 +4739,12 @@ impl RunConfiguration {
             };
             active.push((role, &self.meter_endpoint));
         }
-        if let Some(ref ep5790) = self.meter_5790a_endpoint {
-            active.push(("AC Transfer Standard (Fluke 5790A)", ep5790));
+        if self.has_ac_transfer_standard() {
+            if let Some(ref ep5790) = self.meter_5790a_endpoint {
+                active.push(("AC Transfer Standard (Fluke 5790A)", ep5790));
+            }
         }
-        if self.mil6010b_enabled {
+        if self.has_dcc_bridge() {
             if let Some(ref ep6010) = self.mil6010b_endpoint {
                 active.push(("DCC Resistance Bridge (MIL 6010B)", ep6010));
             }
@@ -4444,7 +4809,6 @@ impl Default for RunConfiguration {
         Self {
             calibrator_endpoint: EndpointConfig::default_calibrator_visa(),
             meter_endpoint: EndpointConfig::default_meter_3458a_visa(),
-            meter_3458a_enabled: true,
             user_tags: InstrumentUserTags::default(),
             keep_display_name: InstrumentKeepDisplayFlags::default(),
             operation_mode: OperationMode::BasicCalibration,
@@ -4590,7 +4954,6 @@ impl Default for RunConfiguration {
             siglent_sdm3065x_autozero: true,
             siglent_sdm3065x_high_z_10g: false,
             precision_divider: crate::divider::PrecisionDividerProfile::keithley_262_preset(),
-            mil6010b_enabled: false,
             mil6010b_endpoint: None,
             mil6010b_config: pandora_instruments::Mil6010bConfig::default(),
             mil6010b_rs_source: None,
@@ -5395,7 +5758,7 @@ impl RunConfiguration {
             .meter_5790a_endpoint
             .is_some()
             .then(|| self.fluke_5790_model.display_name().to_string());
-        let reference_meter = if self.meter_3458a_enabled {
+        let reference_meter = if self.has_reference_dmm() {
             Some(self.primary_dmm.label().to_string())
         } else {
             meter_5790.clone()
@@ -7339,8 +7702,8 @@ pub fn diff_run_configurations(
     );
     push_if(
         "Reference Meter Enabled",
-        current.meter_3458a_enabled.to_string(),
-        imported.meter_3458a_enabled.to_string(),
+        current.has_reference_dmm().to_string(),
+        imported.has_reference_dmm().to_string(),
     );
     push_if(
         "Reference Meter Endpoint",

@@ -1118,7 +1118,7 @@ fn generate_stage_pdf_report_inner(
 
     let ref_tier_lbl = match config.custom_ref_uncert_ppm {
         Some(u) => format!("Custom Ref ±{u:.2} ppm"),
-        None if !config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some() => {
+        None if !config.has_reference_dmm() && config.has_ac_transfer_standard() => {
             format!(
                 "{} Transfer Standard",
                 config.fluke_5790_model.display_name()
@@ -1203,7 +1203,7 @@ fn generate_stage_pdf_report_inner(
         )
     };
     let meter_tag_str =
-        if !config.meter_3458a_enabled && !config.user_tags.meter_5790a.trim().is_empty() {
+        if !config.has_reference_dmm() && !config.user_tags.meter_5790a.trim().is_empty() {
             format!(" [Tag: {}]", config.user_tags.meter_5790a.trim())
         } else if !config.user_tags.meter_3458a.trim().is_empty() {
             format!(" [Tag: {}]", config.user_tags.meter_3458a.trim())

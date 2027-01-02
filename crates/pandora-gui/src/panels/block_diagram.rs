@@ -448,7 +448,7 @@ pub(crate) fn format_ial_block_param_lines(fp: &InstrumentFootprint) -> Vec<Stri
 impl BlockDiagramState {
     fn bench_signature(
         config: &pandora_core::RunConfiguration,
-        meter_5790a_enabled: bool,
+        ac_transfer_enabled: bool,
         mil6010b_active: bool,
     ) -> String {
         let fixed_stds: Vec<&str> = config
@@ -460,9 +460,9 @@ impl BlockDiagramState {
         format!(
             "{:?}|{}|{:?}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             config.calibrator_family,
-            config.meter_3458a_enabled,
+            config.has_reference_dmm(),
             config.primary_dmm,
-            meter_5790a_enabled,
+            ac_transfer_enabled,
             mil6010b_active,
             config.cable_harness,
             config.calibrator_endpoint,
@@ -484,12 +484,12 @@ impl BlockDiagramState {
         &mut self,
         config: &pandora_core::RunConfiguration,
         calibrator_serial: Option<&str>,
-        meter_5790a_enabled: bool,
+        ac_transfer_enabled: bool,
         meter_5790a_serial: Option<&str>,
         mil6010b_active: bool,
         force: bool,
     ) {
-        let sig = Self::bench_signature(config, meter_5790a_enabled, mil6010b_active);
+        let sig = Self::bench_signature(config, ac_transfer_enabled, mil6010b_active);
         if !force && self.last_bench_signature == sig && !self.bench_setup.instances.is_empty() {
             return;
         }
@@ -551,7 +551,7 @@ impl BlockDiagramState {
         }
 
         // 2. Primary Reference DMM / Nanovoltmeter (only when enabled)
-        if config.meter_3458a_enabled {
+        if config.has_reference_dmm() {
             let (dmm_id_raw, dmm_mfg, dmm_model, dmm_drv, dmm_fam) =
                 dmm_footprint_meta(config.primary_dmm);
             if let Ok(dmm_fp) = FootprintId::new(dmm_id_raw) {
@@ -582,7 +582,7 @@ impl BlockDiagramState {
         }
 
         // 3. Optional AC Measurement Standard (Fluke 5790A — only when enabled)
-        if meter_5790a_enabled {
+        if ac_transfer_enabled {
             if let Ok(ac_fp) = FootprintId::new("FP_AC_5790A_A") {
                 inv.upsert(InstrumentFootprint {
                     footprint_id: ac_fp.clone(),
@@ -816,11 +816,11 @@ impl BlockDiagramState {
 
         let (cal_fp_id_s, _, _, _) = calibrator_footprint_meta(config.calibrator_family);
         register_iface(&config.calibrator_endpoint, cal_fp_id_s);
-        if config.meter_3458a_enabled {
+        if config.has_reference_dmm() {
             let (dmm_fp_id_s, _, _, _, _) = dmm_footprint_meta(config.primary_dmm);
             register_iface(&config.meter_endpoint, dmm_fp_id_s);
         }
-        if meter_5790a_enabled {
+        if ac_transfer_enabled {
             if let Some(ref ep) = config.meter_5790a_endpoint {
                 register_iface(ep, "FP_AC_5790A_A");
             }
@@ -859,7 +859,7 @@ impl BlockDiagramState {
         }
 
         if force || !self.lock_custom_wiring {
-            let default_group = if !config.meter_3458a_enabled {
+            let default_group = if !config.has_reference_dmm() {
                 WiringGroup::OpenTerminals
             } else if config
                 .enabled_functions
@@ -972,7 +972,7 @@ impl BlockDiagramState {
         &mut self,
         config: &pandora_core::RunConfiguration,
         calibrator_serial: Option<&str>,
-        meter_5790a_enabled: bool,
+        ac_transfer_enabled: bool,
         meter_5790a_serial: Option<&str>,
         mil6010b_active: bool,
         group: WiringGroup,
@@ -980,7 +980,7 @@ impl BlockDiagramState {
         self.sync_from_config(
             config,
             calibrator_serial,
-            meter_5790a_enabled,
+            ac_transfer_enabled,
             meter_5790a_serial,
             mil6010b_active,
             false,
@@ -2356,13 +2356,13 @@ impl BlockDiagramPanel {
                             .as_ref()
                             .map(|m| m.serial.clone())
                             .filter(|s| !s.trim().is_empty());
-                        let mil6010b_active = app.config.mil6010b_enabled
+                        let mil6010b_active = app.config.has_dcc_bridge()
                             || app.mil6010b_state.connected
                             || app.mil6010b_running;
                         app.block_diagram.sync_from_config(
                             &app.config,
                             cal_sn.as_deref(),
-                            app.meter_5790a_enabled,
+                            app.config.has_ac_transfer_standard(),
                             m5790_sn.as_deref(),
                             mil6010b_active,
                             true,
@@ -5019,8 +5019,8 @@ mod tests {
             Cal5700App::new_for_flavor(AppFlavor::Calibration, EngineChannels::dummy().0, true);
         app.config.calibrator_family = CalibratorFamily::Datron4808;
         app.config.primary_dmm = PrimaryReferenceDmm::Datron1281;
-        app.config.meter_3458a_enabled = true;
-        app.meter_5790a_enabled = false;
+        app.config.set_reference_dmm_enabled(true);
+        app.config.set_ac_transfer_standard_enabled(false, None);
         app.sync_block_diagram(true);
 
         let xml = app.block_diagram.export_drawio_string();
@@ -5138,7 +5138,6 @@ mod tests {
         let cfg = pandora_core::RunConfiguration {
             calibrator_family: CalibratorFamily::Datron4808,
             primary_dmm: PrimaryReferenceDmm::Datron1281,
-            meter_3458a_enabled: true,
             ..Default::default()
         };
 
@@ -5317,7 +5316,6 @@ mod tests {
     #[test]
     fn shared_vxi11_gateway_connects_all_instruments_including_5790a_and_6010b_tree() {
         let cfg = pandora_core::RunConfiguration {
-            meter_3458a_enabled: true,
             calibrator_endpoint: pandora_transport::EndpointConfig::Vxi11Lan {
                 host: "192.0.2.10".to_string(),
                 interface: "gpib0".to_string(),

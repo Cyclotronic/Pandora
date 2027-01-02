@@ -1941,7 +1941,7 @@ async function saveWebConfig(overrideMode) {
   const payload = {
     nplc, ac_aperture_secs: aper, readings_per_point: reads, discard_first_readings: rej,
     allow_hv_above_100v: hv, enabled_functions: fns,
-    meter_3458a_enabled: m3458a, meter_5790a_enabled: m5790a,
+    reference_dmm_enabled: m3458a, ac_transfer_standard_enabled: m5790a,
     use_5790a_for_acv: u5790Acv, use_5790a_for_aci: u5790Aci,
     keep_source_alive_5790a: keepAlive,
     fluke_5790_model: model5790,
@@ -2136,10 +2136,10 @@ async function saveWebBenchConfig() {
   const payload = {
     calibrator_family: famVal,
     calibrator_endpoint: readEndpointFromDom('bc-cal', isDatron ? 16 : 4, isDatron ? '4808' : 'fluke5720a'),
-    meter_3458a_enabled: !!document.getElementById('bc-m3458-en')?.checked,
+    reference_dmm_enabled: !!document.getElementById('bc-m3458-en')?.checked,
     meter_has_opt002: !!document.getElementById('bc-m3458-opt2')?.checked,
     meter_endpoint: readEndpointFromDom('bc-m3458', 22, 'hp3458a_ref'),
-    meter_5790a_enabled: !!document.getElementById('bc-m5790-en')?.checked,
+    ac_transfer_standard_enabled: !!document.getElementById('bc-m5790-en')?.checked,
     fluke_5790_model: document.getElementById('bc-m5790-model')?.value || 'fluke5790_a',
     meter_5790a_endpoint: readEndpointFromDom('bc-m5790', 6, 'Sim5790A'),
     user_tags: {
@@ -3048,9 +3048,9 @@ function renderBenchConnectionHtml(st) {
           ${renderValidationBadgeHtml(vres.cal)}
         </div>
         <div class="card" style="background:var(--card-alt);padding:11px">
-          <div class="card-title" style="font-size:14px">HP 3458A Reference DMM <span class="chip ${st.meter_state?'chip-good':'chip-muted'}">${rc.meter_3458a_enabled===false?'DISABLED':(st.meter_state?'ONLINE':'NOT POLLED')}</span></div>
+          <div class="card-title" style="font-size:14px">HP 3458A Reference DMM <span class="chip ${st.meter_state?'chip-good':'chip-muted'}">${rc.reference_dmm_enabled===false?'DISABLED':(st.meter_state?'ONLINE':'NOT POLLED')}</span></div>
           <div class="toolbar" style="font-size:12.5px">
-            <label><input id="bc-m3458-en" type="checkbox" ${rc.meter_3458a_enabled!==false?'checked':''}/> Enable HP 3458A</label>
+            <label><input id="bc-m3458-en" type="checkbox" ${rc.reference_dmm_enabled!==false?'checked':''}/> Enable HP 3458A</label>
             <label><input id="bc-m3458-opt2" type="checkbox" ${rc.meter_has_opt002?'checked':''}/> Option 002 (4 ppm/yr)</label>
           </div>
           <div class="toolbar" style="font-size:12.5px"><label style="width:100%">User Tag: <input id="bc-m3458-tag" type="text" style="width:100%" placeholder="e.g. Ref 3458A-A" value="${esc(tags.meter_3458a||'')}"/></label></div>
@@ -3066,9 +3066,9 @@ function renderBenchConnectionHtml(st) {
           ${renderValidationBadgeHtml(vres.dmm)}
         </div>
         <div class="card" style="background:var(--card-alt);padding:11px">
-          <div class="card-title" style="font-size:14px">Fluke 5790A / 5790B AC Std <span class="chip ${st.meter_5790a_state?'chip-good':'chip-muted'}">${rc.meter_5790a_enabled?(st.meter_5790a_state?'ONLINE':'ENABLED'):'DISABLED'}</span></div>
+          <div class="card-title" style="font-size:14px">Fluke 5790A / 5790B AC Std <span class="chip ${st.meter_5790a_state?'chip-good':'chip-muted'}">${rc.ac_transfer_standard_enabled?(st.meter_5790a_state?'ONLINE':'ENABLED'):'DISABLED'}</span></div>
           <div class="toolbar" style="font-size:12.5px">
-            <label><input id="bc-m5790-en" type="checkbox" ${rc.meter_5790a_enabled?'checked':''}/> Enable 5790A/B</label>
+            <label><input id="bc-m5790-en" type="checkbox" ${rc.ac_transfer_standard_enabled?'checked':''}/> Enable 5790A/B</label>
             <label>Model: <select id="bc-m5790-model"><option value="fluke5790_a" ${rc.fluke_5790_model!=='fluke5790_b'?'selected':''}>5790A</option><option value="fluke5790_b" ${rc.fluke_5790_model==='fluke5790_b'?'selected':''}>5790B</option></select></label>
           </div>
           <div class="toolbar" style="font-size:12.5px"><label style="width:100%">User Tag: <input id="bc-m5790-tag" type="text" style="width:100%" placeholder="e.g. 5790A AC Ref" value="${esc(tags.meter_5790a||'')}"/></label></div>
@@ -3302,8 +3302,8 @@ function renderCalArea(main, st) {
       </div>
       <div class="toolbar" style="font-size:13px">
         <strong>Detectors &amp; 5790A:</strong>
-        <label><input id="cfg-m3458a" type="checkbox" ${rc.meter_3458a_enabled!==false?'checked':''}/> HP 3458A</label>
-        <label><input id="cfg-m5790a" type="checkbox" ${rc.meter_5790a_enabled?'checked':''}/> Fluke 5790A/B</label>
+        <label><input id="cfg-m3458a" type="checkbox" ${rc.reference_dmm_enabled!==false?'checked':''}/> HP 3458A</label>
+        <label><input id="cfg-m5790a" type="checkbox" ${rc.ac_transfer_standard_enabled?'checked':''}/> Fluke 5790A/B</label>
         <label><input id="cfg-5790-acv" type="checkbox" ${rc.use_5790a_for_acv?'checked':''}/> 5790A for ACV</label>
         <label><input id="cfg-5790-aci" type="checkbox" ${rc.use_5790a_for_aci?'checked':''}/> 5790A for ACI</label>
         <label><input id="cfg-keep-alive" type="checkbox" ${rc.keep_source_alive_5790a?'checked':''}/> Keep source live (1 mV 5790A)</label>
@@ -3603,7 +3603,7 @@ function renderCalArea(main, st) {
   const msIntLbl = ms
     ? (ms.aperture_secs != null ? `APER ${ms.aperture_secs} s` : `${ms.nplc} NPLC`)
     : '—';
-  const show5790Bezel = !!(f5790 || rcTop.meter_5790a_enabled);
+  const show5790Bezel = !!(f5790 || rcTop.ac_transfer_standard_enabled);
   const settlingHtml = st.settling_countdown
     ? `<span class="chip chip-warn">Settling ${esc(st.settling_countdown[0])}: ${Number(st.settling_countdown[1]).toFixed(1)}s / ${Number(st.settling_countdown[2]).toFixed(1)}s</span>`
     : '';
@@ -3633,7 +3633,7 @@ function renderCalArea(main, st) {
         <div class="bezel">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
             <strong>${ms ? `${esc(ms.id_string||'HP 3458A')}` : 'HP / Keysight 3458A Reference'} ${tagsTop.meter_3458a ? `<span class="chip chip-pass">${esc(tagsTop.meter_3458a)}</span>` : ''}</strong>
-            <span class="chip ${ms ? 'chip-good' : 'chip-muted'}">${ms ? (ms.internal_temp_c != null ? `${ms.internal_temp_c.toFixed(1)}°C` : 'ONLINE') : (rcTop.meter_3458a_enabled===false ? 'DISABLED' : 'OFFLINE')}</span>
+            <span class="chip ${ms ? 'chip-good' : 'chip-muted'}">${ms ? (ms.internal_temp_c != null ? `${ms.internal_temp_c.toFixed(1)}°C` : 'ONLINE') : (rcTop.reference_dmm_enabled===false ? 'DISABLED' : 'OFFLINE')}</span>
           </div>
           <div class="bezel-glass">
             <div>

@@ -633,7 +633,6 @@ pub struct Cal5700App {
     pub meter_ep_form: EndpointFormState,
     pub meter_5790a_form: EndpointFormState,
     pub disciplined_dut_form: EndpointFormState,
-    pub meter_5790a_enabled: bool,
     pub discovered_visa: Vec<DiscoveredResource>,
     pub visa_scan_error: Option<String>,
     pub validation_results:
@@ -1101,11 +1100,11 @@ impl Cal5700App {
             self.fn_acv = false;
             self.fn_dci = false;
             self.fn_aci = false;
-            self.fn_ohm = self.config.meter_3458a_enabled;
+            self.fn_ohm = self.config.has_reference_dmm();
             self.fn_ohm_2w = false;
             self.fn_ohm_dcc = false;
         } else if new_family.is_dcv_only() {
-            self.fn_dcv = self.config.meter_3458a_enabled;
+            self.fn_dcv = self.config.has_reference_dmm();
             self.fn_acv = false;
             self.fn_dci = false;
             self.fn_aci = false;
@@ -1114,7 +1113,7 @@ impl Cal5700App {
             self.fn_ohm_dcc = false;
         } else if new_family.is_ac_only() {
             let ac_ref_on =
-                self.config.meter_3458a_enabled || self.config.meter_5790a_endpoint.is_some();
+                self.config.has_reference_dmm() || self.config.has_ac_transfer_standard();
             self.fn_dcv = false;
             self.fn_acv = ac_ref_on;
             self.fn_dci = false;
@@ -1561,7 +1560,6 @@ impl Cal5700App {
             meter_ep_form,
             meter_5790a_form,
             disciplined_dut_form,
-            meter_5790a_enabled: false,
             discovered_visa: Vec::new(),
             visa_scan_error: None,
             validation_results: std::collections::BTreeMap::new(),
@@ -1864,13 +1862,13 @@ impl Cal5700App {
     pub fn sync_block_diagram(&mut self, force: bool) {
         let cal_ser = self.calibrator_state.as_ref().map(|c| c.serial.as_str());
         let ac_ser = self.meter_5790a_state.as_ref().map(|m| m.serial.as_str());
-        let mil_active = self.config.mil6010b_enabled
+        let mil_active = self.config.has_dcc_bridge()
             || self.mil6010b_running
             || !self.mil6010b_samples.is_empty();
         self.block_diagram.sync_from_config(
             &self.config,
             cal_ser,
-            self.meter_5790a_enabled,
+            self.config.has_ac_transfer_standard(),
             ac_ser,
             mil_active,
             force,
@@ -1882,53 +1880,52 @@ impl Cal5700App {
     /// `Calibration Parameters` (enabled test functions & `EvaluationProfile`) so all three
     /// workspaces remain continuously synchronized without any manual sync button.
     pub fn propagate_diagram_to_bench_and_params(&mut self) {
-        // 1. Propagate instrument enable/disable toggles back to Bench Connection config.
-        for inst in &self.block_diagram.bench_setup.instances {
-            let drv = self
-                .block_diagram
-                .inventory
-                .get(&inst.footprint_id)
-                .map(|f| f.driver_id.as_str())
-                .unwrap_or("");
-            match drv {
-                "fluke_5790a" => {
-                    self.meter_5790a_enabled = inst.enabled;
-                }
-                "mil_6010b" => {
-                    let was_enabled = self.config.mil6010b_enabled;
-                    self.config.mil6010b_enabled = inst.enabled;
-                    if inst.enabled && !was_enabled {
-                        pandora_core::protocol::backfill_ohm_dcc_points(
-                            &mut self.config.custom_points,
-                            self.config.calibrator_family.is_datron(),
-                        );
-                    }
-                }
-                "hp_3458a" | "datron_1281" | "datron_1271" | "datron_4950" | "fluke_8508a"
-                | "keithley_2002" | "keithley_2001" | "keithley_2182" | "keithley_2182a"
-                | "keithley_182" | "hp_34420a" | "siglent_sdm3065x" => {
-                    self.config.meter_3458a_enabled = inst.enabled;
-                }
-                _ => {}
-            }
+        // 1. Sync IAL bench_setup & footprint_inventory directly as the single source of truth.
+        let had_dcc_before = self.config.has_dcc_bridge();
+        self.config.bench_setup = Some(self.block_diagram.bench_setup.clone());
+        self.config.footprint_inventory = Some(self.block_diagram.inventory.clone());
+
+        let has_ac_transfer = self.config.has_ac_transfer_standard();
+        self.config.meter_5790a_endpoint =
+            (has_ac_transfer || self.config.use_5790a_for_acv || self.config.use_5790a_for_aci)
+                .then(|| self.meter_5790a_form.to_endpoint());
+
+        let has_dcc = self.config.has_dcc_bridge();
+        self.config.mil6010b_endpoint = has_dcc.then(|| self.mil6010b_ep_form.to_endpoint());
+        if has_dcc && !had_dcc_before {
+            pandora_core::protocol::backfill_ohm_dcc_points(
+                &mut self.config.custom_points,
+                self.config.calibrator_family.is_datron(),
+            );
         }
 
-        // 1b. Dual-source DCC bridge: if MIL 6010B is enabled and a secondary resistance-sourcing
-        // IAL instrument (e.g. Fluke 5720A as Rs standard alongside 5450A as Rx DUT) is enabled in
-        // the bench setup, bind it automatically to `mil6010b_rs_source`.
-        if self.config.mil6010b_enabled {
+        // 1b. Dual-source DCC bridge: if a DCC bridge is active and a secondary resistance-sourcing
+        // IAL calibrator (including a second instance of the same model on a distinct address) is
+        // enabled in the bench setup, bind it automatically to `mil6010b_rs_source`.
+        if has_dcc {
             let mut found_rs: Option<pandora_core::protocol::Mil6010bRsSourceConfig> = None;
-            let primary_fam = self.config.calibrator_family;
-            for inst in &self.block_diagram.bench_setup.instances {
-                if !inst.enabled {
+            let primary_dut_fp = self
+                .block_diagram
+                .bench_setup
+                .active_instances_by_role(pandora_instruments::ial::InstrumentType::Dut)
+                .into_iter()
+                .next()
+                .map(|i| i.footprint_id.clone());
+            for inst in self.block_diagram.bench_setup.active_instances() {
+                if primary_dut_fp.as_ref() == Some(&inst.footprint_id) {
                     continue;
                 }
                 let Some(fp) = self.block_diagram.inventory.get(&inst.footprint_id) else {
                     continue;
                 };
+                if fp.family != pandora_instruments::ial::InstrumentFamily::Calibrator {
+                    continue;
+                }
                 let candidate_fam = match fp.driver_id.as_str() {
                     "fluke_5700a" => Some(pandora_core::CalibratorFamily::Fluke5700A),
-                    "fluke_5700a_ep" => Some(pandora_core::CalibratorFamily::Fluke5700Aep),
+                    "fluke_5700a_ep" | "fluke_5700aep" => {
+                        Some(pandora_core::CalibratorFamily::Fluke5700Aep)
+                    }
                     "fluke_5720a" => Some(pandora_core::CalibratorFamily::Fluke5720A),
                     "fluke_5730a" => Some(pandora_core::CalibratorFamily::Fluke5730A),
                     "fluke_5450a" => Some(pandora_core::CalibratorFamily::Fluke5450A),
@@ -1937,16 +1934,14 @@ impl Cal5700App {
                     _ => None,
                 };
                 if let Some(fam) = candidate_fam {
-                    if fam != primary_fam {
-                        let ep = self.config.calibrator_endpoint.clone();
-                        found_rs = Some(pandora_core::protocol::Mil6010bRsSourceConfig {
-                            enabled: true,
-                            family: fam,
-                            endpoint: ep,
-                            label: fp.display_tag.clone(),
-                        });
-                        break;
-                    }
+                    let ep = self.config.calibrator_endpoint.clone();
+                    found_rs = Some(pandora_core::protocol::Mil6010bRsSourceConfig {
+                        enabled: true,
+                        family: fam,
+                        endpoint: ep,
+                        label: fp.display_tag.clone(),
+                    });
+                    break;
                 }
             }
             self.config.mil6010b_rs_source = found_rs;
@@ -2108,7 +2103,7 @@ impl Cal5700App {
         self.block_diagram.apply_connection_gate(
             &self.config,
             cal_ser,
-            self.meter_5790a_enabled,
+            self.config.has_ac_transfer_standard(),
             ac_ser,
             mil_active,
             group,
@@ -2633,11 +2628,11 @@ impl Cal5700App {
             cal72_recent_table_open: self.cal72_recent_table_open,
             calibrator: self.cal_ep_form.clone(),
             meter: self.meter_ep_form.clone(),
-            meter_3458a_enabled: self.config.meter_3458a_enabled,
+            reference_dmm_enabled: self.config.has_reference_dmm(),
             meter_5790a: self.meter_5790a_form.clone(),
-            meter_5790a_enabled: self.meter_5790a_enabled,
+            ac_transfer_standard_enabled: self.config.has_ac_transfer_standard(),
             mil6010b: self.mil6010b_ep_form.clone(),
-            mil6010b_enabled: self.config.mil6010b_enabled,
+            dcc_bridge_enabled: self.config.has_dcc_bridge(),
             mil6010b_config: self.config.mil6010b_config.clone(),
             mil6010b_target_samples: self.mil6010b_target_samples.clamp(1, 5000),
             env_sensor: self.config.env_sensor.clone(),
@@ -2860,12 +2855,14 @@ impl Cal5700App {
             self.cal_ep_form = EndpointFormState::from_endpoint(&mcp_cfg.calibrator_endpoint);
             self.meter_ep_form = EndpointFormState::from_endpoint(&mcp_cfg.meter_endpoint);
             self.config.calibrator_family = mcp_cfg.calibrator_family;
-            self.config.meter_3458a_enabled = mcp_cfg.meter_3458a_enabled;
+            self.config
+                .set_reference_dmm_enabled(mcp_cfg.has_reference_dmm());
             if let Some(ref ep5790) = mcp_cfg.meter_5790a_endpoint {
-                self.meter_5790a_enabled = true;
+                self.config
+                    .set_ac_transfer_standard_enabled(true, Some(ep5790.clone()));
                 self.meter_5790a_form = EndpointFormState::from_endpoint(ep5790);
             } else {
-                self.meter_5790a_enabled = false;
+                self.config.set_ac_transfer_standard_enabled(false, None);
             }
             self.fn_dcv = mcp_cfg
                 .enabled_functions
@@ -3062,9 +3059,18 @@ impl Cal5700App {
                 self.meter_5790a_form = snap.meter_5790a.clone();
                 self.mil6010b_ep_form = snap.mil6010b.clone();
             }
-            self.config.meter_3458a_enabled = snap.meter_3458a_enabled;
-            self.meter_5790a_enabled = snap.meter_5790a_enabled;
-            self.config.mil6010b_enabled = snap.mil6010b_enabled;
+            self.config
+                .set_reference_dmm_enabled(snap.reference_dmm_enabled);
+            self.config.set_ac_transfer_standard_enabled(
+                snap.ac_transfer_standard_enabled,
+                snap.ac_transfer_standard_enabled
+                    .then(|| self.meter_5790a_form.to_endpoint()),
+            );
+            self.config.set_dcc_bridge_enabled(
+                snap.dcc_bridge_enabled,
+                snap.dcc_bridge_enabled
+                    .then(|| self.mil6010b_ep_form.to_endpoint()),
+            );
             self.config.mil6010b_config = snap.mil6010b_config.clone();
             self.mil6010b_target_samples = snap.mil6010b_target_samples.clamp(1, 5000);
             self.config.env_sensor = snap.env_sensor.clone();
@@ -3652,11 +3658,11 @@ impl Cal5700App {
             name: trimmed.clone(),
             calibrator: self.cal_ep_form.clone(),
             meter: self.meter_ep_form.clone(),
-            meter_3458a_enabled: self.config.meter_3458a_enabled,
+            reference_dmm_enabled: self.config.has_reference_dmm(),
             meter_5790a: self.meter_5790a_form.clone(),
-            meter_5790a_enabled: self.meter_5790a_enabled,
+            ac_transfer_standard_enabled: self.config.has_ac_transfer_standard(),
             mil6010b: self.mil6010b_ep_form.clone(),
-            mil6010b_enabled: self.config.mil6010b_enabled,
+            dcc_bridge_enabled: self.config.has_dcc_bridge(),
             mil6010b_config: self.config.mil6010b_config.clone(),
             mil6010b_target_samples: self.mil6010b_target_samples.clamp(1, 5000),
             env_sensor: self.config.env_sensor.clone(),
@@ -3683,11 +3689,20 @@ impl Cal5700App {
             self.bench_preset_name_input = p.name.clone();
             self.cal_ep_form = p.calibrator;
             self.meter_ep_form = p.meter;
-            self.config.meter_3458a_enabled = p.meter_3458a_enabled;
+            self.config
+                .set_reference_dmm_enabled(p.reference_dmm_enabled);
             self.meter_5790a_form = p.meter_5790a;
-            self.meter_5790a_enabled = p.meter_5790a_enabled;
+            self.config.set_ac_transfer_standard_enabled(
+                p.ac_transfer_standard_enabled,
+                p.ac_transfer_standard_enabled
+                    .then(|| self.meter_5790a_form.to_endpoint()),
+            );
             self.mil6010b_ep_form = p.mil6010b;
-            self.config.mil6010b_enabled = p.mil6010b_enabled;
+            self.config.set_dcc_bridge_enabled(
+                p.dcc_bridge_enabled,
+                p.dcc_bridge_enabled
+                    .then(|| self.mil6010b_ep_form.to_endpoint()),
+            );
             self.config.mil6010b_config = p.mil6010b_config;
             self.mil6010b_target_samples = p.mil6010b_target_samples.clamp(1, 5000);
             self.config.env_sensor = p.env_sensor;
@@ -3807,7 +3822,8 @@ impl Cal5700App {
             self.config.meter_5790a_dfilt_restart = p.meter_5790a_dfilt_restart;
             self.config.pre_run_5790a_cmds = p.pre_run_5790a_cmds;
             if p.use_5790a_for_acv || p.use_5790a_for_aci {
-                self.meter_5790a_enabled = true;
+                let ep = self.meter_5790a_form.to_endpoint();
+                self.config.set_ac_transfer_standard_enabled(true, Some(ep));
             }
             self.config.perform_adjustment = p.perform_adjustment;
             self.config.nplc = crate::limits::bound_nplc(p.nplc);
@@ -3934,29 +3950,28 @@ impl Cal5700App {
     pub fn sync_config_from_forms(&mut self) {
         self.config.calibrator_endpoint = self.cal_ep_form.to_endpoint();
         self.config.meter_endpoint = self.meter_ep_form.to_endpoint();
-        if !self.config.meter_3458a_enabled {
+        if !self.config.has_reference_dmm() {
             self.fn_ohm = false;
             self.fn_ohm_2w = false;
         }
-        if !self.config.mil6010b_enabled {
+        if !self.config.has_dcc_bridge() {
             self.fn_ohm_dcc = false;
         }
-        // Only populate `meter_5790a_endpoint` when 5790A is explicitly enabled in Bench Connection
-        // or selected for Alternate ACV/ACI. When both HP 3458A and Fluke 5790A are disabled, keep
-        // `meter_5790a_endpoint` as `None` so calibrator-only checks & backups never probe 5790A.
-        self.config.meter_5790a_endpoint = (self.meter_5790a_enabled
+        // Only populate `meter_5790a_endpoint` when an AC transfer standard is explicitly enabled
+        // in the IAL bench or selected for Alternate ACV/ACI. When both primary DMM and AC transfer
+        // standard are disabled, keep `meter_5790a_endpoint` as `None` so calibrator-only checks &
+        // backups never probe it.
+        let need_5790a = self.config.has_ac_transfer_standard()
             || self.config.use_5790a_for_acv
-            || self.config.use_5790a_for_aci)
-            .then(|| self.meter_5790a_form.to_endpoint());
+            || self.config.use_5790a_for_aci;
+        self.config.meter_5790a_endpoint = need_5790a.then(|| self.meter_5790a_form.to_endpoint());
         self.config.disciplined_dut_endpoint = (self.config.operation_mode
             == pandora_core::OperationMode::DisciplinedCalibration
             && self.config.disciplined_dut_enabled)
             .then(|| self.disciplined_dut_form.to_endpoint());
-        self.config.mil6010b_endpoint = self
-            .config
-            .mil6010b_enabled
-            .then(|| self.mil6010b_ep_form.to_endpoint());
-        if self.config.mil6010b_enabled {
+        let has_dcc = self.config.has_dcc_bridge();
+        self.config.mil6010b_endpoint = has_dcc.then(|| self.mil6010b_ep_form.to_endpoint());
+        if has_dcc {
             pandora_core::protocol::backfill_ohm_dcc_points(
                 &mut self.config.custom_points,
                 self.config.calibrator_family.is_datron(),
@@ -3993,7 +4008,7 @@ impl Cal5700App {
         if self.fn_ohm_2w {
             fns.push("OHM2W".to_string());
         }
-        if self.fn_ohm_dcc && self.config.mil6010b_enabled {
+        if self.fn_ohm_dcc && self.config.has_dcc_bridge() {
             fns.push("OHM-DCC".to_string());
         }
         if self.fn_dci {
@@ -4129,7 +4144,7 @@ impl Cal5700App {
                     "Reference Target  : {} ({} Enabled={})",
                     self.config.meter_endpoint.bus_summary(),
                     dmm_lbl,
-                    self.config.meter_3458a_enabled
+                    self.config.has_reference_dmm()
                 );
                 let _ = writeln!(
                     buf,
@@ -4139,7 +4154,7 @@ impl Cal5700App {
                         .as_ref()
                         .map(|e| e.bus_summary())
                         .unwrap_or_else(|| "<disabled>".to_string()),
-                    self.meter_5790a_enabled
+                    self.config.has_ac_transfer_standard()
                 );
                 let _ = writeln!(
                     buf,
@@ -4384,8 +4399,8 @@ impl Cal5700App {
     }
 
     pub fn formatted_meter_id(&self, prefer_5790a: bool) -> String {
-        let use_5790a =
-            prefer_5790a || (!self.config.meter_3458a_enabled && self.meter_5790a_enabled);
+        let use_5790a = prefer_5790a
+            || (!self.config.has_reference_dmm() && self.config.has_ac_transfer_standard());
         if use_5790a {
             let base = self
                 .meter_5790a_state
@@ -4398,7 +4413,7 @@ impl Cal5700App {
             } else {
                 format!("{base} [{tag}]")
             }
-        } else if !self.config.meter_3458a_enabled {
+        } else if !self.config.has_reference_dmm() {
             "Standalone (No Reference Meter)".to_string()
         } else {
             let base = self
@@ -6349,7 +6364,7 @@ impl Cal5700App {
             | CalibratorFamily::Fluke5700Aep
             | CalibratorFamily::Fluke5720A
             | CalibratorFamily::Fluke5730A => {
-                self.meter_5790a_enabled
+                self.config.has_ac_transfer_standard()
                     && self.meter_5790a_state.as_ref().map_or(true, |s| s.has_wbnd)
             }
             _ => false,
@@ -6762,9 +6777,9 @@ impl Cal5700App {
         ui.separator();
         ui.add_space(2.0);
 
-        let meter_ok = if self.config.meter_3458a_enabled {
+        let meter_ok = if self.config.has_reference_dmm() {
             self.meter_state.is_some()
-        } else if self.meter_5790a_enabled {
+        } else if self.config.has_ac_transfer_standard() {
             self.meter_5790a_state.is_some()
         } else {
             // Calibrator-only mode (both reference meters disabled)
@@ -8036,7 +8051,7 @@ impl Cal5700App {
                 }
                 if self.phase_status.3
                     || self.meter_state.is_none()
-                    || !self.config.meter_3458a_enabled
+                    || !self.config.has_reference_dmm()
                 {
                     self.active_meter_bezel_5790a = true;
                 }
@@ -9470,20 +9485,22 @@ mod tests {
         let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
         let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
         // A saved 5790A endpoint that is not selected for this run stays in the address book only.
-        app.config.meter_3458a_enabled = true;
+        app.config.set_reference_dmm_enabled(true);
         app.config.use_5790a_for_acv = false;
         app.config.use_5790a_for_aci = false;
-        app.meter_5790a_enabled = false;
+        app.config.set_ac_transfer_standard_enabled(false, None);
         app.sync_config_from_forms();
         assert!(
             app.config.meter_5790a_endpoint.is_none(),
             "an unselected 5790A must not be given to the engine"
         );
         // Selecting it creates the role.
-        app.meter_5790a_enabled = true;
+        let ep5790 = app.meter_5790a_form.to_endpoint();
+        app.config
+            .set_ac_transfer_standard_enabled(true, Some(ep5790));
         app.sync_config_from_forms();
         assert!(app.config.meter_5790a_endpoint.is_some());
-        app.meter_5790a_enabled = false;
+        app.config.set_ac_transfer_standard_enabled(false, None);
         app.sync_config_from_forms();
         assert!(app.config.meter_5790a_endpoint.is_none());
     }
@@ -9494,8 +9511,8 @@ mod tests {
         let ctx = egui::Context::default();
         let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
         let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
-        app.config.meter_3458a_enabled = false;
-        app.meter_5790a_enabled = false;
+        app.config.set_reference_dmm_enabled(false);
+        app.config.set_ac_transfer_standard_enabled(false, None);
         app.config.use_5790a_for_acv = false;
         app.config.use_5790a_for_aci = false;
         app.meter_state = None;
@@ -9527,7 +9544,9 @@ mod tests {
         let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
         let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, true);
         app.seed_demo_data();
-        app.meter_5790a_enabled = true;
+        let ep5790 = app.meter_5790a_form.to_endpoint();
+        app.config
+            .set_ac_transfer_standard_enabled(true, Some(ep5790));
         app.meter_5790a_state = Some(Fluke5790ALiveState {
             state_certainty: HardwareStateCertainty::Verified,
             updated_at: Utc::now(),
@@ -9733,8 +9752,10 @@ mod tests {
     fn snapshot_and_bench_preset_roundtrip_env_sensor_optional_3458a_and_user_tags() {
         let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
         let mut app = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, channels, false);
-        app.config.meter_3458a_enabled = false;
-        app.meter_5790a_enabled = true;
+        app.config.set_reference_dmm_enabled(false);
+        let ep5790 = app.meter_5790a_form.to_endpoint();
+        app.config
+            .set_ac_transfer_standard_enabled(true, Some(ep5790));
         app.config.env_sensor.enabled = true;
         app.config.env_sensor.host = "192.0.2.88".to_string();
         app.config.env_sensor.port = 5025;
@@ -9753,14 +9774,14 @@ mod tests {
 
         let (ch2, _rx2, _tx2) = EngineChannels::dummy();
         let mut restored = Cal5700App::new_for_flavor(AppFlavor::Cal57xx, ch2, false);
-        assert!(restored.config.meter_3458a_enabled);
+        assert!(restored.config.has_reference_dmm());
         restored
             .import_config_bundle(&tmp)
             .expect("import v0.6.2 config bundle");
         let _ = std::fs::remove_file(&tmp);
 
-        assert!(!restored.config.meter_3458a_enabled);
-        assert!(restored.meter_5790a_enabled);
+        assert!(!restored.config.has_reference_dmm());
+        assert!(restored.config.has_ac_transfer_standard());
         assert!(
             !restored.fn_ohm,
             "OHM must be disabled when 3458A is disabled"
@@ -9778,7 +9799,7 @@ mod tests {
         assert_eq!(restored.config.user_tags.thp_sensor, "LAB-THP-NORTH");
 
         // Verify saved bench preset also restores all fields cleanly
-        restored.config.meter_3458a_enabled = true;
+        restored.config.set_reference_dmm_enabled(true);
         restored.config.env_sensor.enabled = false;
         restored.config.user_tags.calibrator.clear();
         let preset_idx = restored
@@ -9788,8 +9809,8 @@ mod tests {
             .position(|p| p.name == "5790A + THP Bench")
             .expect("bench preset saved");
         restored.apply_saved_bench_preset(preset_idx);
-        assert!(!restored.config.meter_3458a_enabled);
-        assert!(restored.meter_5790a_enabled);
+        assert!(!restored.config.has_reference_dmm());
+        assert!(restored.config.has_ac_transfer_standard());
         assert!(restored.config.env_sensor.enabled);
         assert_eq!(restored.config.env_sensor.host, "192.0.2.88");
         assert_eq!(restored.config.user_tags.calibrator, "BENCH-CAL-A");
@@ -10072,8 +10093,10 @@ mod tests {
         //    activates ACV points without requiring 3458A.
         app.fn_ohm = true;
         app.fn_ohm_2w = true;
-        app.config.meter_3458a_enabled = false;
-        app.meter_5790a_enabled = true;
+        app.config.set_reference_dmm_enabled(false);
+        let ep5790 = app.meter_5790a_form.to_endpoint();
+        app.config
+            .set_ac_transfer_standard_enabled(true, Some(ep5790));
         app.config.use_5790a_for_acv = true;
         app.fn_acv = true;
         app.sync_config_from_forms();
@@ -11989,7 +12012,7 @@ mod tests {
             app.config.enabled_functions,
             vec!["DCV".to_string(), "ACV".to_string(), "ACI".to_string()]
         );
-        assert!(app.meter_5790a_enabled);
+        assert!(app.config.has_ac_transfer_standard());
         assert!(app.config.meter_5790a_endpoint.is_some());
         assert!(app.config.use_5790a_for_acv);
         assert!(app.config.use_5790a_for_aci);
@@ -12065,7 +12088,7 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             app.update_ui(ctx);
         });
-        assert!(!app.meter_5790a_enabled);
+        assert!(!app.config.has_ac_transfer_standard());
         assert!(app.config.meter_5790a_endpoint.is_none());
     }
 }

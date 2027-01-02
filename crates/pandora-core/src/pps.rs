@@ -684,7 +684,7 @@ pub fn filter_points_for_ial_config(
     let is_res_only = fam.is_resistance_only();
     let is_dcv_only = fam.is_dcv_only();
     let is_ac_only = fam.is_ac_only();
-    let has_6010b = config.mil6010b_enabled;
+    let has_6010b = config.has_dcc_bridge();
     let enabled_fns: Vec<String> = config
         .enabled_functions
         .iter()

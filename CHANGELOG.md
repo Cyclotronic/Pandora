@@ -4,6 +4,19 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.49] - 2027-01-02
+
+### Added
+- **Pure-IAL Capability Routing & Multi-Instance Instrument Support (`BenchSetup` & `RunConfiguration`)**:
+  - Added capability- and role-based query methods on `BenchSetup` (`active_instances_with_footprint`, `active_instances_by_role`, `active_instances_with_capability`, `active_instances_for_driver`, `has_active_capability`, `has_active_reference_dmm`, `has_active_ac_transfer_standard`, `has_active_dcc_bridge`, and `duplicate_endpoint_overrides`) in `pandora-instruments`.
+  - Added pure-IAL routing and mutation helpers on `RunConfiguration` (`has_reference_dmm`, `has_ac_transfer_standard`, `has_dcc_bridge`, `ensure_ial_bench`, `set_reference_dmm_enabled`, `set_ac_transfer_standard_enabled`, `set_dcc_bridge_enabled`).
+  - Enabled multiple active instances of the same instrument model on distinct addresses in `BenchSetup` / `BenchCoordinator` validation (e.g., dual calibrators or dual DMMs with distinct footprints and addresses) while rejecting accidental duplicate active endpoint addresses.
+
+### Changed
+- **Eliminated Legacy Model-Named Config Booleans Across Engine, GUI, Web, TUI, MCP & Reports**:
+  - Removed `meter_3458a_enabled` and `mil6010b_enabled` from `RunConfiguration`, removed `meter_5790a_enabled` from `Cal5700App`, and migrated `ResolvedPlan`, `SavedBenchPreset`, `LastSessionSnapshot`, `pandora-web` (`web_server.rs` / `web_ui.html`), `pandora-reporting`, `pandora-gui` panels, `tui_runner.rs`, and `mcp.rs` to capability-named routing (`reference_dmm_enabled`, `ac_transfer_standard_enabled`, `dcc_bridge_enabled`), preserving backwards-compatible JSON deserialization aliases for existing saved bench files.
+  - Simplified `propagate_diagram_to_bench_and_params` so the active IAL `BenchSetup` and `FootprintInventory` serve directly as the single source of truth without hardcoded model-name synchronization loops, including dual-source DCC bridge binding across multiple calibrator instances.
+
 ## [0.8.48] - 2027-01-02
 
 ### Added

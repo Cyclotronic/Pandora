@@ -2283,15 +2283,15 @@ impl HeaderPanel {
                                 pandora_core::PrimaryReferenceDmm::Keithley2182 => app.meter_2182_state.is_some(),
                                 pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => app.meter_sdm3065x_state.is_some(),
                             };
-                            let show_5790a_tab = app.meter_5790a_enabled
+                            let show_5790a_tab = app.config.has_ac_transfer_standard()
                                 || app.meter_5790a_state.is_some()
                                 || app.detector_5790a_last_fault.is_some();
-                            let show_6010b_tab = app.config.mil6010b_enabled
+                            let show_6010b_tab = app.config.has_dcc_bridge()
                                 || app.mil6010b_state.connected
                                 || app.mil6010b_running
                                 || !app.mil6010b_samples.is_empty();
                             let prefer_5790a_only =
-                                !app.config.meter_3458a_enabled && app.meter_5790a_enabled;
+                                !app.config.has_reference_dmm() && app.config.has_ac_transfer_standard();
                             let show_6010b_now = app.active_meter_bezel_mil6010b && show_6010b_tab;
                             let show_5790a_now = !show_6010b_now
                                 && (prefer_5790a_only
@@ -3959,7 +3959,7 @@ impl HeaderPanel {
                                             );
                                             draw_pill(
                                                 ui,
-                                                if app.config.meter_3458a_enabled {
+                                                if app.config.has_reference_dmm() {
                                                     "OFFLINE"
                                                 } else {
                                                     "DISABLED"
@@ -4009,9 +4009,9 @@ impl HeaderPanel {
                                                 );
                                                 ui.label(
                                                     RichText::new(
-                                                        if app.config.meter_3458a_enabled {
+                                                        if app.config.has_reference_dmm() {
                                                             "NOT CONNECTED"
-                                                        } else if app.meter_5790a_enabled {
+                                                        } else if app.config.has_ac_transfer_standard() {
                                                             disabled_lbl.as_str()
                                                         } else {
                                                             "NO REF METER"
@@ -4055,8 +4055,8 @@ impl HeaderPanel {
                                                 };
                                                 ui.label(
                                                     RichText::new(
-                                                        if !app.config.meter_3458a_enabled
-                                                            && !app.meter_5790a_enabled
+                                                        if !app.config.has_reference_dmm()
+                                                            && !app.config.has_ac_transfer_standard()
                                                         {
                                                             "Calibrator-only mode (checks & backups)"
                                                         } else {

@@ -974,7 +974,7 @@ impl pandora_core::mcp::McpStateSync for WebMcpSync {
             || g.run_config.meter_endpoint != state.run_config.meter_endpoint
             || g.run_config.meter_5790a_endpoint != state.run_config.meter_5790a_endpoint
             || g.run_config.calibrator_family != state.run_config.calibrator_family
-            || g.run_config.meter_3458a_enabled != state.run_config.meter_3458a_enabled
+            || g.run_config.has_reference_dmm() != state.run_config.has_reference_dmm()
         {
             g.mcp_config_dirty = true;
         }
@@ -1230,8 +1230,8 @@ struct WebRunConfigView<'a> {
     custom_points_count: usize,
     custom_points: &'a [EditableTestPoint],
     samples_to_settle: &'a SamplesToSettleConfig,
-    meter_3458a_enabled: bool,
-    meter_5790a_enabled: bool,
+    reference_dmm_enabled: bool,
+    ac_transfer_standard_enabled: bool,
     use_5790a_for_acv: bool,
     use_5790a_for_aci: bool,
     keep_source_alive_5790a: bool,
@@ -1904,8 +1904,8 @@ fn handle_http_connection(
                     custom_points_count: g.run_config.custom_points.len(),
                     custom_points: &g.run_config.custom_points,
                     samples_to_settle: &g.run_config.samples_to_settle,
-                    meter_3458a_enabled: g.run_config.meter_3458a_enabled,
-                    meter_5790a_enabled: g.run_config.meter_5790a_endpoint.is_some(),
+                    reference_dmm_enabled: g.run_config.has_reference_dmm(),
+                    ac_transfer_standard_enabled: g.run_config.has_ac_transfer_standard(),
                     use_5790a_for_acv: g.run_config.use_5790a_for_acv,
                     use_5790a_for_aci: g.run_config.use_5790a_for_aci,
                     keep_source_alive_5790a: g.run_config.keep_source_alive_5790a,
@@ -2421,9 +2421,11 @@ fn handle_http_connection(
                 calibrator_family: Option<pandora_core::CalibratorFamily>,
                 calibrator_endpoint: Option<EndpointConfig>,
                 meter_endpoint: Option<EndpointConfig>,
-                meter_3458a_enabled: Option<bool>,
+                #[serde(alias = "meter_3458a_enabled")]
+                reference_dmm_enabled: Option<bool>,
                 meter_has_opt002: Option<bool>,
-                meter_5790a_enabled: Option<bool>,
+                #[serde(alias = "meter_5790a_enabled")]
+                ac_transfer_standard_enabled: Option<bool>,
                 meter_5790a_endpoint: Option<EndpointConfig>,
                 fluke_5790_model: Option<Fluke5790Model>,
                 user_tags: Option<InstrumentUserTags>,
@@ -2452,8 +2454,8 @@ fn handle_http_connection(
                 if let Some(ep) = req.meter_endpoint {
                     g.run_config.meter_endpoint = ep;
                 }
-                if let Some(v) = req.meter_3458a_enabled {
-                    g.run_config.meter_3458a_enabled = v;
+                if let Some(v) = req.reference_dmm_enabled {
+                    g.run_config.set_reference_dmm_enabled(v);
                 }
                 if let Some(v) = req.meter_has_opt002 {
                     g.run_config.meter_has_opt002 = v;
@@ -2461,33 +2463,37 @@ fn handle_http_connection(
                 if let Some(m) = req.fluke_5790_model {
                     g.run_config.fluke_5790_model = m;
                 }
-                if let Some(en) = req.meter_5790a_enabled {
+                if let Some(en) = req.ac_transfer_standard_enabled {
                     if en {
-                        if let Some(ep) = req.meter_5790a_endpoint {
-                            g.run_config.meter_5790a_endpoint = Some(ep);
-                        } else if g.run_config.meter_5790a_endpoint.is_none() {
-                            let is_sim = matches!(
-                                g.run_config.calibrator_endpoint,
-                                EndpointConfig::Simulated { .. }
-                            );
-                            g.run_config.meter_5790a_endpoint = Some(if is_sim {
-                                EndpointConfig::Simulated {
-                                    profile: "Sim5790A".to_string(),
-                                    pad: 6,
-                                }
+                        let ep = req.meter_5790a_endpoint.or_else(|| {
+                            if g.run_config.meter_5790a_endpoint.is_some() {
+                                None
                             } else {
-                                EndpointConfig::Visa {
-                                    resource: "GPIB0::6::INSTR".to_string(),
-                                }
-                            });
-                        }
+                                let is_sim = matches!(
+                                    g.run_config.calibrator_endpoint,
+                                    EndpointConfig::Simulated { .. }
+                                );
+                                Some(if is_sim {
+                                    EndpointConfig::Simulated {
+                                        profile: "Sim5790A".to_string(),
+                                        pad: 6,
+                                    }
+                                } else {
+                                    EndpointConfig::Visa {
+                                        resource: "GPIB0::6::INSTR".to_string(),
+                                    }
+                                })
+                            }
+                        });
+                        g.run_config.set_ac_transfer_standard_enabled(true, ep);
                     } else {
-                        g.run_config.meter_5790a_endpoint = None;
+                        g.run_config.set_ac_transfer_standard_enabled(false, None);
                         g.run_config.use_5790a_for_acv = false;
                         g.run_config.use_5790a_for_aci = false;
                     }
                 } else if let Some(ep) = req.meter_5790a_endpoint {
-                    g.run_config.meter_5790a_endpoint = Some(ep);
+                    g.run_config
+                        .set_ac_transfer_standard_enabled(true, Some(ep));
                 }
                 if let Some(tags) = req.user_tags {
                     g.run_config.user_tags = tags;
@@ -2888,8 +2894,10 @@ fn handle_http_connection(
                 discard_first_readings: Option<usize>,
                 allow_hv_above_100v: Option<bool>,
                 enabled_functions: Option<Vec<String>>,
-                meter_3458a_enabled: Option<bool>,
-                meter_5790a_enabled: Option<bool>,
+                #[serde(alias = "meter_3458a_enabled")]
+                reference_dmm_enabled: Option<bool>,
+                #[serde(alias = "meter_5790a_enabled")]
+                ac_transfer_standard_enabled: Option<bool>,
                 use_5790a_for_acv: Option<bool>,
                 use_5790a_for_aci: Option<bool>,
                 keep_source_alive_5790a: Option<bool>,
@@ -3039,8 +3047,8 @@ fn handle_http_connection(
                 if let Some(fns) = req.enabled_functions {
                     g.run_config.enabled_functions = fns;
                 }
-                if let Some(v) = req.meter_3458a_enabled {
-                    g.run_config.meter_3458a_enabled = v;
+                if let Some(v) = req.reference_dmm_enabled {
+                    g.run_config.set_reference_dmm_enabled(v);
                 }
                 if let Some(v) = req.use_5790a_for_acv {
                     g.run_config.use_5790a_for_acv = v;
@@ -3088,15 +3096,15 @@ fn handle_http_connection(
                 if let Some(sts) = req.samples_to_settle {
                     g.run_config.samples_to_settle = sts;
                 }
-                let need_5790a = req.meter_5790a_enabled.unwrap_or(false)
+                let need_5790a = req.ac_transfer_standard_enabled.unwrap_or(false)
                     || g.run_config.use_5790a_for_acv
                     || g.run_config.use_5790a_for_aci;
-                if need_5790a && g.run_config.meter_5790a_endpoint.is_none() {
+                if need_5790a && !g.run_config.has_ac_transfer_standard() {
                     let is_sim = matches!(
                         g.run_config.calibrator_endpoint,
                         pandora_transport::EndpointConfig::Simulated { .. }
                     );
-                    g.run_config.meter_5790a_endpoint = Some(if is_sim {
+                    let ep = if is_sim {
                         pandora_transport::EndpointConfig::Simulated {
                             profile: "Sim5790A".to_string(),
                             pad: 6,
@@ -3105,12 +3113,14 @@ fn handle_http_connection(
                         pandora_transport::EndpointConfig::Visa {
                             resource: "GPIB0::6::INSTR".to_string(),
                         }
-                    });
-                } else if req.meter_5790a_enabled == Some(false)
+                    };
+                    g.run_config
+                        .set_ac_transfer_standard_enabled(true, Some(ep));
+                } else if req.ac_transfer_standard_enabled == Some(false)
                     && !g.run_config.use_5790a_for_acv
                     && !g.run_config.use_5790a_for_aci
                 {
-                    g.run_config.meter_5790a_endpoint = None;
+                    g.run_config.set_ac_transfer_standard_enabled(false, None);
                 }
                 g.mcp_config_dirty = true;
             }
@@ -4623,7 +4633,7 @@ fn format_web_calibrator_id(g: &SharedWebSnapshot) -> String {
 
 fn format_web_meter_id(g: &SharedWebSnapshot, prefer_5790a: bool) -> String {
     let use_5790a =
-        prefer_5790a || (!g.run_config.meter_3458a_enabled && g.meter_5790a_state.is_some());
+        prefer_5790a || (!g.run_config.has_reference_dmm() && g.meter_5790a_state.is_some());
     if use_5790a {
         let base = g
             .meter_5790a_state
@@ -6345,7 +6355,7 @@ mod tests {
         assert_eq!(st_val["run_config"]["meter_5790a_input"], "input2");
         assert_eq!(st_val["run_config"]["meter_5790a_dfilt_mode"], "medium");
         assert_eq!(st_val["run_config"]["capture_stage"], "as_returned");
-        assert_eq!(st_val["run_config"]["meter_5790a_enabled"], true);
+        assert_eq!(st_val["run_config"]["ac_transfer_standard_enabled"], true);
 
         // 2. Seed Results, AC Flatness, and Linearity records and verify CSV + PDF exports
         {
@@ -7098,7 +7108,7 @@ mod tests {
         let bench_body = serde_json::json!({
             "calibrator_family": "fluke5730_a",
             "meter_has_opt002": true,
-            "meter_5790a_enabled": true,
+            "ac_transfer_standard_enabled": true,
             "user_tags": {
                 "calibrator": "Primary 5730A",
                 "meter_3458a": "Ref 3458A-1",

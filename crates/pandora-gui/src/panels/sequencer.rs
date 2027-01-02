@@ -219,14 +219,18 @@ impl ProtocolTableGroup {
             Self::Dcv => !fam.is_resistance_only() && !fam.is_ac_only(),
             Self::Acv => !fam.is_resistance_only() && !fam.is_dcv_only(),
             Self::Acv5790 => {
-                app.meter_5790a_enabled && !fam.is_resistance_only() && !fam.is_dcv_only()
+                app.config.has_ac_transfer_standard()
+                    && !fam.is_resistance_only()
+                    && !fam.is_dcv_only()
             }
             Self::Ohm | Self::Ohm2w => !fam.is_dcv_only() && !fam.is_ac_only(),
-            Self::OhmDcc => app.config.mil6010b_enabled && !fam.is_dcv_only() && !fam.is_ac_only(),
+            Self::OhmDcc => app.config.has_dcc_bridge() && !fam.is_dcv_only() && !fam.is_ac_only(),
             Self::Dci => !fam.is_resistance_only() && !fam.is_dcv_only() && !fam.is_ac_only(),
             Self::Aci => !fam.is_resistance_only() && !fam.is_dcv_only(),
             Self::Aci5790 => {
-                app.meter_5790a_enabled && !fam.is_resistance_only() && !fam.is_dcv_only()
+                app.config.has_ac_transfer_standard()
+                    && !fam.is_resistance_only()
+                    && !fam.is_dcv_only()
             }
         }
     }
@@ -1443,13 +1447,13 @@ impl SequencerPanel {
         pal: &Palette,
         is_datron: bool,
     ) {
-        let m3458a_on = app.config.meter_3458a_enabled;
+        let m3458a_on = app.config.has_reference_dmm();
         let dmm_lbl = app.config.primary_dmm.short_label();
         if !m3458a_on {
             app.fn_ohm = false;
             app.fn_ohm_2w = false;
         }
-        let dcc_on = app.config.mil6010b_enabled;
+        let dcc_on = app.config.has_dcc_bridge();
         if !dcc_on {
             app.fn_ohm_dcc = false;
         }
@@ -1571,7 +1575,7 @@ impl SequencerPanel {
             .on_disabled_hover_text(dcc_disabled_tip);
         } else if is_datron {
             ui.checkbox(&mut app.fn_dcv, "DC Voltage (DCV)  —  100 µV to 1000 V");
-            if !m3458a_on && app.meter_5790a_enabled {
+            if !m3458a_on && app.config.has_ac_transfer_standard() {
                 ui.label(
                     RichText::new(
                         "   ↳ Reference DMM disabled: DCV points (>= 600 µV) are measured via Fluke 5790A.",
@@ -1621,7 +1625,7 @@ impl SequencerPanel {
                 &mut app.fn_dcv,
                 "DC Voltage (DCV)  —  220 mV to 1100 V ranges",
             );
-            if !m3458a_on && app.meter_5790a_enabled {
+            if !m3458a_on && app.config.has_ac_transfer_standard() {
                 ui.label(
                     RichText::new(
                         "   ↳ Reference DMM disabled: DCV points (>= 600 µV) are measured via Fluke 5790A.",
@@ -2271,7 +2275,7 @@ impl SequencerPanel {
                                     if ui.button("DCV + OHM").clicked() {
                                         app.fn_dcv = true;
                                         app.fn_acv = false;
-                                        app.fn_ohm = app.config.meter_3458a_enabled;
+                                        app.fn_ohm = app.config.has_reference_dmm();
                                         app.fn_ohm_2w = false;
                                         app.fn_ohm_dcc = false;
                                         app.fn_dci = false;
@@ -2280,9 +2284,9 @@ impl SequencerPanel {
                                     if ui.button("All Available").clicked() {
                                         app.fn_dcv = true;
                                         app.fn_acv = true;
-                                        app.fn_ohm = app.config.meter_3458a_enabled;
-                                        app.fn_ohm_2w = app.config.meter_3458a_enabled;
-                                        app.fn_ohm_dcc = app.config.mil6010b_enabled;
+                                        app.fn_ohm = app.config.has_reference_dmm();
+                                        app.fn_ohm_2w = app.config.has_reference_dmm();
+                                        app.fn_ohm_dcc = app.config.has_dcc_bridge();
                                         app.fn_dci = true;
                                         app.fn_aci = true;
                                     }
@@ -2447,7 +2451,7 @@ impl SequencerPanel {
 
                         let active_dmm_label = app.config.primary_dmm.label();
                         let active_dmm_short = app.config.primary_dmm.short_label();
-                        let show_5790a_alt = app.meter_5790a_enabled
+                        let show_5790a_alt = app.config.has_ac_transfer_standard()
                             && !app.config.calibrator_family.is_dcv_only()
                             && !app.config.calibrator_family.is_resistance_only();
                         if !show_5790a_alt {
@@ -2698,7 +2702,7 @@ impl SequencerPanel {
                                 let dmm_kind = app.config.primary_dmm;
                                 let dmm_lbl = dmm_kind.short_label();
                                 if dmm_kind == PrimaryReferenceDmm::Hp3458A
-                                    && app.config.meter_3458a_enabled
+                                    && app.config.has_reference_dmm()
                                 {
                                     ui.label("Pre-Run ACAL (HP 3458A):");
                                     crate::theme::combo_box("seq_pre_run_acal_3458a_cb")
@@ -2717,7 +2721,7 @@ impl SequencerPanel {
                                     ui.end_row();
                                 }
                                 let nplc_bounds = pandora_core::dmm_nplc_bounds(dmm_kind);
-                                let nplc_applicable = app.config.meter_3458a_enabled
+                                let nplc_applicable = app.config.has_reference_dmm()
                                     && app.config.point_profile
                                         != VerificationPointProfile::Fluke5790AAcv
                                     && nplc_bounds.is_some();
@@ -2808,14 +2812,14 @@ impl SequencerPanel {
                                 } else {
                                     ui.label(
                                         RichText::new(format!("{dmm_lbl} Resolution:")).color(
-                                            if app.config.meter_3458a_enabled {
+                                            if app.config.has_reference_dmm() {
                                                 pal.text_primary
                                             } else {
                                                 pal.text_muted
                                             },
                                         ),
                                     );
-                                    ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                    ui.add_enabled_ui(app.config.has_reference_dmm(), |ui| {
                                         ui.horizontal_wrapped(|ui| match dmm_kind {
                                             PrimaryReferenceDmm::Fluke8508a => {
                                                 for r in pandora_instruments::Fluke8508aResolution::ALL {
@@ -2879,14 +2883,14 @@ impl SequencerPanel {
                                 ) {
                                     ui.label(
                                         RichText::new(format!("{dmm_lbl} Input:")).color(
-                                            if app.config.meter_3458a_enabled {
+                                            if app.config.has_reference_dmm() {
                                                 pal.text_primary
                                             } else {
                                                 pal.text_muted
                                             },
                                         ),
                                     );
-                                    ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                    ui.add_enabled_ui(app.config.has_reference_dmm(), |ui| {
                                         ui.horizontal_wrapped(|ui| match dmm_kind {
                                             PrimaryReferenceDmm::Datron1281 => {
                                                 crate::theme::combo_box("seq_d1281_input_term")
@@ -2991,7 +2995,7 @@ impl SequencerPanel {
                                     ui.end_row();
                                 } else if dmm_kind == PrimaryReferenceDmm::Keithley2002 {
                                     ui.label("K2002 AutoZero & Sync:");
-                                    ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                    ui.add_enabled_ui(app.config.has_reference_dmm(), |ui| {
                                         ui.horizontal_wrapped(|ui| {
                                             ui.selectable_value(
                                                 &mut app.config.keithley2002_autozero_type,
@@ -3068,7 +3072,7 @@ impl SequencerPanel {
                                     PrimaryReferenceDmm::Hp3458A => {
                                         ui.label("3458A Ohms OCOMP:");
                                         ui.horizontal(|ui| {
-                                            ui.add_enabled_ui(app.config.meter_3458a_enabled, |ui| {
+                                            ui.add_enabled_ui(app.config.has_reference_dmm(), |ui| {
                                                 for m in MeterOcompMode::ALL {
                                                     ui.selectable_value(
                                                         &mut app.config.meter_ocomp_mode,
@@ -3098,7 +3102,7 @@ impl SequencerPanel {
                                         ui.label("K2002 Ohms OCOMP:");
                                         ui.horizontal(|ui| {
                                             ui.add_enabled(
-                                                app.config.meter_3458a_enabled,
+                                                app.config.has_reference_dmm(),
                                                 egui::Checkbox::new(
                                                     &mut app.config.keithley2002_ocomp,
                                                     "Enable :OCOMpensated Ohms (ranges ≤ 200 kΩ)",
@@ -3111,7 +3115,7 @@ impl SequencerPanel {
                                         ui.label("K2001 Ohms OCOMP:");
                                         ui.horizontal(|ui| {
                                             ui.add_enabled(
-                                                app.config.meter_3458a_enabled,
+                                                app.config.has_reference_dmm(),
                                                 egui::Checkbox::new(
                                                     &mut app.config.keithley2001_ocomp,
                                                     "Enable :OCOMpensated Ohms (ranges ≤ 20 kΩ)",
@@ -3124,7 +3128,7 @@ impl SequencerPanel {
                                         ui.label("8508A True-Ohms:");
                                         ui.horizontal(|ui| {
                                             ui.add_enabled(
-                                                app.config.meter_3458a_enabled,
+                                                app.config.has_reference_dmm(),
                                                 egui::Checkbox::new(
                                                     &mut app.config.fluke8508a_true_ohms,
                                                     "Use True-Ohms (switched current reversal ≤ 20 kΩ)",
@@ -3137,14 +3141,14 @@ impl SequencerPanel {
                                         ui.label("1281 True-Ohms:");
                                         ui.horizontal(|ui| {
                                             ui.add_enabled(
-                                                app.config.meter_3458a_enabled,
+                                                app.config.has_reference_dmm(),
                                                 egui::Checkbox::new(
                                                     &mut app.config.datron1281_true_ohms,
                                                     "Use True-Ohms (≤ 100 kΩ)",
                                                 ),
                                             );
                                             ui.add_enabled(
-                                                app.config.meter_3458a_enabled,
+                                                app.config.has_reference_dmm(),
                                                 egui::Checkbox::new(
                                                     &mut app.config.datron1281_dc_filter,
                                                     "Analog Filter (FILT_ON)",
@@ -3160,7 +3164,7 @@ impl SequencerPanel {
                                         ui.label("1271 True-Ohms:");
                                         ui.horizontal(|ui| {
                                             ui.add_enabled(
-                                                app.config.meter_3458a_enabled,
+                                                app.config.has_reference_dmm(),
                                                 egui::Checkbox::new(
                                                     &mut app.config.datron1271_true_ohms,
                                                     "Use True-Ohms (≤ 10 kΩ)",
@@ -3173,7 +3177,7 @@ impl SequencerPanel {
                                         ui.label("4950 True-Ohms:");
                                         ui.horizontal(|ui| {
                                             ui.add_enabled(
-                                                app.config.meter_3458a_enabled,
+                                                app.config.has_reference_dmm(),
                                                 egui::Checkbox::new(
                                                     &mut app.config.datron4950_true_ohms,
                                                     "Use True-Ohms (≤ 10 kΩ)",
@@ -3186,7 +3190,7 @@ impl SequencerPanel {
                                 }
 
                                 // Uniform DMM Additional Settings & Parameters (for all multimeters)
-                                if app.config.meter_3458a_enabled {
+                                if app.config.has_reference_dmm() {
                                     match dmm_kind {
                                         PrimaryReferenceDmm::Datron1281 => {
                                             ui.label("1281 ACV & Guard:");
@@ -3839,7 +3843,7 @@ impl SequencerPanel {
                                 });
                                 ui.end_row();
 
-                                let show_5790a_params = app.meter_5790a_enabled
+                                let show_5790a_params = app.config.has_ac_transfer_standard()
                                     || app.config.use_5790a_for_acv
                                     || app.config.use_5790a_for_aci;
                                 if show_5790a_params {
@@ -4087,7 +4091,7 @@ impl SequencerPanel {
                                     .code_editor()
                                     .hint_text(ref_dmm_hint),
                             );
-                            if app.meter_5790a_enabled
+                            if app.config.has_ac_transfer_standard()
                                 || app.config.use_5790a_for_acv
                                 || app.config.use_5790a_for_aci
                             {
@@ -4737,6 +4741,7 @@ impl SequencerPanel {
                             }
                             row.set_selected(is_sel);
                             let mut row_bounds = egui::Rect::NOTHING;
+                            let ref_dmm_active = app.config.has_reference_dmm();
                             let pt = &mut app.config.custom_points[gi];
 
                             let is_gate = pt.is_gate_row();
@@ -5067,7 +5072,7 @@ impl SequencerPanel {
                                             });
                                     }
                                     ProtocolCol::NplcAper => {
-                                        let pt_dmm_applicable = app.config.meter_3458a_enabled
+                                        let pt_dmm_applicable = ref_dmm_active
                                             && !matches!(
                                                 pt.detector_override,
                                                 PointDetectorChoice::Fluke5790A
@@ -5785,7 +5790,7 @@ impl SequencerPanel {
                         let is_res_only = app.config.calibrator_family.is_resistance_only();
                         let is_dcv_only = app.config.calibrator_family.is_dcv_only();
                         let source_supports_ac = !is_res_only && !is_dcv_only;
-                        let show_5790a_btns = app.meter_5790a_enabled && source_supports_ac;
+                        let show_5790a_btns = app.config.has_ac_transfer_standard() && source_supports_ac;
                         if is_datron {
                             if ui.button("Load Datron Sec. 7 Cardinal -> Custom").clicked() {
                                 app.config.custom_points =
@@ -6951,7 +6956,7 @@ impl SequencerPanel {
                 {
                     available_adj_modes.push(OperationMode::FullRangeAdjustment57xx);
                 }
-                if app.config.meter_3458a_enabled {
+                if app.config.has_reference_dmm() {
                     available_adj_modes.push(OperationMode::ArtifactAdjustment3458A);
                 }
 
@@ -7013,7 +7018,7 @@ impl SequencerPanel {
 
                 // 4. Certified Artifact Values, 5730A Passcode & Active Reference DMM Adjustment Parameters
                 let show_57xx_artifacts = app.config.calibrator_family.is_fluke();
-                let show_ref_dmm_adj = app.config.meter_3458a_enabled;
+                let show_ref_dmm_adj = app.config.has_reference_dmm();
                 if show_57xx_artifacts || show_ref_dmm_adj {
                 ui.add_enabled_ui(app.config.adjustments_unlocked, |ui| {
                     let cols_n = if show_57xx_artifacts && show_ref_dmm_adj && ui.available_width() >= 1350.0 {

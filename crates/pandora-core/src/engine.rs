@@ -949,7 +949,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                         }
                         if let Ok(mut gm) = active_meter_ep_router.lock() {
                             *gm = config
-                                .meter_3458a_enabled
+                                .has_reference_dmm()
                                 .then(|| (config.meter_endpoint.clone(), config.primary_dmm));
                         }
                         let _ = cal_cmd_tx.send(cmd);
@@ -1799,7 +1799,7 @@ impl EngineWorker {
                 }
 
                 let mut meter_desc = None;
-                if config.meter_3458a_enabled
+                if config.has_reference_dmm()
                     && config.primary_dmm == crate::PrimaryReferenceDmm::Datron1271
                 {
                     let d1271_tgt = config
@@ -1858,7 +1858,7 @@ impl EngineWorker {
                             );
                         }
                     }
-                } else if config.meter_3458a_enabled
+                } else if config.has_reference_dmm()
                     && config.primary_dmm == crate::PrimaryReferenceDmm::Datron4950
                 {
                     let d4950_tgt = config
@@ -1918,7 +1918,7 @@ impl EngineWorker {
                             );
                         }
                     }
-                } else if config.meter_3458a_enabled
+                } else if config.has_reference_dmm()
                     && config.primary_dmm == crate::PrimaryReferenceDmm::Fluke8508a
                 {
                     let f8508_tgt = config
@@ -1976,7 +1976,7 @@ impl EngineWorker {
                             );
                         }
                     }
-                } else if config.meter_3458a_enabled
+                } else if config.has_reference_dmm()
                     && config.primary_dmm == crate::PrimaryReferenceDmm::Datron1281
                 {
                     let d1281_tgt = config
@@ -2035,7 +2035,7 @@ impl EngineWorker {
                             );
                         }
                     }
-                } else if config.meter_3458a_enabled
+                } else if config.has_reference_dmm()
                     && config.primary_dmm == crate::PrimaryReferenceDmm::Keithley2001
                 {
                     let k2001_tgt = config
@@ -2108,7 +2108,7 @@ impl EngineWorker {
                             );
                         }
                     }
-                } else if config.meter_3458a_enabled
+                } else if config.has_reference_dmm()
                     && config.primary_dmm == crate::PrimaryReferenceDmm::Keithley2002
                 {
                     let k2002_tgt = config
@@ -2163,7 +2163,7 @@ impl EngineWorker {
                             );
                         }
                     }
-                } else if config.meter_3458a_enabled
+                } else if config.has_reference_dmm()
                     && config.primary_dmm == crate::PrimaryReferenceDmm::Hp34420a
                 {
                     let nvm_tgt = config.meter_endpoint.format_bus_target("HP 34420A", false);
@@ -2216,7 +2216,7 @@ impl EngineWorker {
                             );
                         }
                     }
-                } else if config.meter_3458a_enabled
+                } else if config.has_reference_dmm()
                     && config.primary_dmm == crate::PrimaryReferenceDmm::Keithley182
                 {
                     let k182_tgt = config
@@ -2271,7 +2271,7 @@ impl EngineWorker {
                             );
                         }
                     }
-                } else if config.meter_3458a_enabled
+                } else if config.has_reference_dmm()
                     && config.primary_dmm == crate::PrimaryReferenceDmm::Keithley2182
                 {
                     let k2182_tgt = config
@@ -2326,7 +2326,7 @@ impl EngineWorker {
                             );
                         }
                     }
-                } else if config.meter_3458a_enabled
+                } else if config.has_reference_dmm()
                     && config.primary_dmm == crate::PrimaryReferenceDmm::SiglentSdm3065x
                 {
                     let sdm_tgt = config
@@ -2383,7 +2383,7 @@ impl EngineWorker {
                             );
                         }
                     }
-                } else if config.meter_3458a_enabled {
+                } else if config.has_reference_dmm() {
                     match self.hub.open_session_with_timeout(
                         &dmm_tgt,
                         config.meter_endpoint.clone(),
@@ -2650,7 +2650,7 @@ impl EngineWorker {
                         let _ = sess.go_local();
                     }
                 }
-                if config.meter_3458a_enabled {
+                if config.has_reference_dmm() {
                     let dmm_tgt = config.meter_endpoint.format_bus_target(
                         config.primary_dmm.short_label(),
                         config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A,
@@ -3233,7 +3233,7 @@ impl EngineWorker {
                 }
                 self.last_config = config.clone();
                 self.parked_5790a_in_run = false;
-                if config.meter_3458a_enabled {
+                if config.has_reference_dmm() {
                     if let Ok(mut lease) = self.leased_campaign_meter.lock() {
                         *lease = Some(config.meter_endpoint.clone());
                     }
@@ -3712,7 +3712,7 @@ impl EngineWorker {
                 self.last_calibrator_ep = Some(config.calibrator_endpoint.clone());
                 self.last_config = config.clone();
                 self.parked_5790a_in_run = false;
-                if sweep.ref_meter != LinearityRefMeter::Fluke5790A && config.meter_3458a_enabled {
+                if sweep.ref_meter != LinearityRefMeter::Fluke5790A && config.has_reference_dmm() {
                     if let Ok(mut lease) = self.leased_campaign_meter.lock() {
                         *lease = Some(config.meter_endpoint.clone());
                     }
@@ -3763,7 +3763,7 @@ impl EngineWorker {
                 self.last_calibrator_ep = Some(config.calibrator_endpoint.clone());
                 self.last_config = config.clone();
                 self.parked_5790a_in_run = false;
-                if sweep.ref_meter != LinearityRefMeter::Fluke5790A && config.meter_3458a_enabled {
+                if sweep.ref_meter != LinearityRefMeter::Fluke5790A && config.has_reference_dmm() {
                     if let Ok(mut lease) = self.leased_campaign_meter.lock() {
                         *lease = Some(config.meter_endpoint.clone());
                     }
@@ -4417,7 +4417,7 @@ impl EngineWorker {
                     }
                 }
 
-                if config.meter_3458a_enabled {
+                if config.has_reference_dmm() {
                     let dmm_lbl = config.primary_dmm.label();
                     let dmm_tgt = config.meter_endpoint.format_bus_target(
                         config.primary_dmm.short_label(),
@@ -4781,7 +4781,7 @@ impl EngineWorker {
             config.calibrator_family.short_label(),
             config.calibrator_endpoint.clone(),
         );
-        if config.meter_3458a_enabled {
+        if config.has_reference_dmm() {
             push_unique(
                 config.primary_dmm.short_label(),
                 config.meter_endpoint.clone(),
@@ -5364,7 +5364,7 @@ impl EngineWorker {
             .ev_tx
             .send(EngineEvent::RunPlanResolved(resolved_plan.clone()));
         self.journal_begin(&config, &run_id, resolved_plan);
-        let meter_sim_ok = if config.meter_3458a_enabled {
+        let meter_sim_ok = if config.has_reference_dmm() {
             matches!(config.meter_endpoint, EndpointConfig::Simulated { .. })
         } else {
             config
@@ -5385,7 +5385,7 @@ impl EngineWorker {
         let mut config = config;
         // Pre-Run HP 3458A ACAL (only on fresh run start, not mid-run network recovery resume).
         if self.resume_completed_points == 0
-            && config.meter_3458a_enabled
+            && config.has_reference_dmm()
             && config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A
         {
             if let Some(kind) = config.pre_run_acal_3458a.to_acal_kind() {
@@ -5419,7 +5419,7 @@ impl EngineWorker {
         if config.operation_mode == crate::OperationMode::ArtifactAdjustment3458A
             || phases == [CalibrationPhase::Meter3458AArtifactCal]
         {
-            if !config.meter_3458a_enabled {
+            if !config.has_reference_dmm() {
                 return Err(CampaignAbort::Error(format!(
                     "{} is disabled in 1. Bench Connection; enable it before starting DMM adjustment.",
                     config.primary_dmm.label()
@@ -5542,7 +5542,7 @@ impl EngineWorker {
         // Flexible instrument combinations (0.8.x): do NOT gate campaigns on having HP 3458A or
         // Fluke 5790A enabled (e.g., Fluke 5720A + MIL 6010B, Datron 4808 + MIL 6010B, Fluke 5450A
         // + MIL 6010B, or single-instrument setups are all valid).
-        if !config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some() {
+        if !config.has_reference_dmm() && config.meter_5790a_endpoint.is_some() {
             self.log(
                 LogLevel::Info,
                 format!(
@@ -5550,9 +5550,9 @@ impl EngineWorker {
                     config.primary_dmm.label()
                 ),
             );
-        } else if !config.meter_3458a_enabled
+        } else if !config.has_reference_dmm()
             && config.meter_5790a_endpoint.is_none()
-            && config.mil6010b_enabled
+            && config.has_dcc_bridge()
         {
             self.log(
                 LogLevel::Info,
@@ -5575,7 +5575,7 @@ impl EngineWorker {
             || is_5790a_acv_profile
             || config.use_5790a_for_acv
             || config.use_5790a_for_aci
-            || (!config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some());
+            || (!config.has_reference_dmm() && config.meter_5790a_endpoint.is_some());
         let needs_unlock = phases.iter().any(|p| {
             matches!(
                 p,
@@ -5637,7 +5637,7 @@ impl EngineWorker {
             || config.use_5790a_for_acv
             || config.use_5790a_for_aci
             || has_custom_5790a
-            || (!config.meter_3458a_enabled
+            || (!config.has_reference_dmm()
                 && config.meter_5790a_endpoint.is_some()
                 && phases.contains(&CalibrationPhase::PerformanceVerification));
         let mut meter_5790a = if needs_5790a {
@@ -5666,7 +5666,7 @@ impl EngineWorker {
         let has_non_dcc_enabled_fn = eff_enabled_fns
             .iter()
             .any(|f| !f.eq_ignore_ascii_case("OHM-DCC"));
-        let needs_3458a = config.meter_3458a_enabled
+        let needs_3458a = config.has_reference_dmm()
             && (has_custom_3458a
                 || phases
                     .iter()
@@ -6922,7 +6922,7 @@ impl EngineWorker {
         {
             eff_cfg.enabled_functions.push("ACV".to_string());
         }
-        if !eff_cfg.meter_3458a_enabled {
+        if !eff_cfg.has_reference_dmm() {
             let before_len = eff_cfg.enabled_functions.len();
             eff_cfg.enabled_functions.retain(|f| {
                 !matches!(
@@ -7511,7 +7511,7 @@ impl EngineWorker {
             || config.point_profile == VerificationPointProfile::Fluke5790AAcv
             || config.use_5790a_for_acv
             || config.use_5790a_for_aci
-            || (!config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some());
+            || (!config.has_reference_dmm() && config.meter_5790a_endpoint.is_some());
         let next_is_freq_only: Vec<bool> = (0..dyn_rows.len())
             .map(|i| {
                 let cur = &dyn_rows[i];
@@ -7590,7 +7590,7 @@ impl EngineWorker {
                 match row.detector_override {
                     PointDetectorChoice::Fluke5790A => true,
                     PointDetectorChoice::Auto => {
-                        !config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some()
+                        !config.has_reference_dmm() && config.meter_5790a_endpoint.is_some()
                     }
                     _ => false,
                 }
@@ -12605,7 +12605,7 @@ impl EngineWorker {
         let _ = f5440.standby();
         let _ = f5440.configure_terminals(false, false, false);
 
-        if !config.meter_3458a_enabled {
+        if !config.has_reference_dmm() {
             let _ = f5440.standby();
             return Err(CampaignAbort::Error(
                 "Reference DMM must be enabled for Fluke 5440A/B DCV verification.".to_string(),
@@ -13510,7 +13510,7 @@ impl EngineWorker {
             ));
         }
 
-        let needs_dmm = config.meter_3458a_enabled
+        let needs_dmm = config.has_reference_dmm()
             && ohm_pts.iter().any(|pt| {
                 !pt.function.trim().eq_ignore_ascii_case("OHM-DCC")
                     && pt.detector_override != PointDetectorChoice::Mil6010bDcc
@@ -15700,7 +15700,7 @@ impl EngineWorker {
             }
             meter_5790 = Some(drv5790);
         } else {
-            if !config.meter_3458a_enabled {
+            if !config.has_reference_dmm() {
                 return Err((
                     Vec::new(),
                     format!(
@@ -17276,7 +17276,7 @@ impl EngineWorker {
                 .map_err(|msg| (Vec::new(), msg))?;
             meter_5790 = Some(drv5790);
         } else {
-            if !config.meter_3458a_enabled {
+            if !config.has_reference_dmm() {
                 return Err((
                     Vec::new(),
                     format!(
@@ -18682,7 +18682,7 @@ impl EngineWorker {
         let transfer_mode = config.disciplined_transfer_mode;
         let is_datron_cal = config.calibrator_family.is_datron();
 
-        if !config.meter_3458a_enabled {
+        if !config.has_reference_dmm() {
             return Err(CampaignAbort::Error(
                 "Reference DMM is disabled in 1. Bench Connection; enable it before starting Disciplined Calibration."
                     .to_string(),
@@ -19602,12 +19602,12 @@ impl EngineWorker {
             || config.use_5790a_for_acv
             || config.use_5790a_for_aci
             || has_custom_5790a
-            || (!config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some());
+            || (!config.has_reference_dmm() && config.meter_5790a_endpoint.is_some());
         let has_non_dcc_enabled_fn = config
             .enabled_functions
             .iter()
             .any(|f| !f.eq_ignore_ascii_case("OHM-DCC"));
-        let needs_3458a = config.meter_3458a_enabled
+        let needs_3458a = config.has_reference_dmm()
             && (needs_unlock
                 || (!is_5790a_acv_profile && has_non_dcc_enabled_fn)
                 || (config.point_profile == VerificationPointProfile::CustomTable
@@ -20621,7 +20621,7 @@ impl EngineWorker {
                     match row_ovr.detector_override {
                         PointDetectorChoice::Fluke5790A => true,
                         PointDetectorChoice::Auto => {
-                            !config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some()
+                            !config.has_reference_dmm() && config.meter_5790a_endpoint.is_some()
                         }
                         _ => false,
                     }
@@ -22284,7 +22284,7 @@ impl EngineWorker {
         if let Some(t) = config.calibrator_endpoint.tcp_probe_target() {
             probe_targets.push(t);
         }
-        if config.meter_3458a_enabled {
+        if config.has_reference_dmm() {
             if let Some(t) = config.meter_endpoint.tcp_probe_target() {
                 if !probe_targets.contains(&t) {
                     probe_targets.push(t);
@@ -22445,7 +22445,7 @@ impl EngineWorker {
             verified.push(format!("Calibrator OK ({})", reply.trim()));
         }
 
-        if config.meter_3458a_enabled {
+        if config.has_reference_dmm() {
             let is_3458a = config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A;
             let dmm_tgt = config
                 .meter_endpoint
@@ -22517,7 +22517,7 @@ impl EngineWorker {
             }
         }
 
-        if config.meter_3458a_enabled {
+        if config.has_reference_dmm() {
             let is_3458a = config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A;
             let dmm_tgt = config
                 .meter_endpoint
@@ -27365,7 +27365,7 @@ mod tests {
 
         // The 5790A retry path reports which try produced the record; a clean point is try 1.
         let mut cfg5790 = cfg.clone();
-        cfg5790.meter_3458a_enabled = false;
+        cfg5790.set_reference_dmm_enabled(false);
         cfg5790.meter_5790a_endpoint = Some(EndpointConfig::Simulated {
             profile: "Sim5790A".into(),
             pad: 6,
@@ -27453,7 +27453,7 @@ mod tests {
 
         // The Fluke 5790 as the only meter: its readings, and its roles.
         let mut cfg5790 = cfg.clone();
-        cfg5790.meter_3458a_enabled = false;
+        cfg5790.set_reference_dmm_enabled(false);
         cfg5790.env_sensor.enabled = false;
         cfg5790.meter_5790a_endpoint = Some(EndpointConfig::Simulated {
             profile: "Sim5790A".into(),
@@ -27533,7 +27533,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out_dir);
 
         let mut cfg = sim_config(&out_dir);
-        cfg.meter_3458a_enabled = false;
+        cfg.set_reference_dmm_enabled(false);
         cfg.meter_5790a_endpoint = Some(EndpointConfig::Simulated {
             profile: "Sim5790A".into(),
             pad: 6,
@@ -28420,7 +28420,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out_dir);
 
         let mut cfg = sim_config(&out_dir);
-        cfg.meter_3458a_enabled = false;
+        cfg.set_reference_dmm_enabled(false);
         cfg.meter_5790a_endpoint = Some(EndpointConfig::Simulated {
             profile: "Sim5790A".into(),
             pad: 6,
@@ -28750,7 +28750,6 @@ mod tests {
                 profile: "hp3458a".into(),
                 pad: 22,
             },
-            meter_3458a_enabled: true,
             meter_5790a_endpoint: Some(EndpointConfig::Simulated {
                 profile: "fluke5790a".into(),
                 pad: 6,
@@ -28812,7 +28811,6 @@ mod tests {
                 profile: "hp3458a".into(),
                 pad: 22,
             },
-            meter_3458a_enabled: true,
             ..RunConfiguration::default()
         };
         let _ = &mut cfg_datron;
@@ -28896,7 +28894,7 @@ mod tests {
         // 1. Campaign on low 5790A range (22 mV) with pre-run 5790A commands & DFILT options
         //    must park 5790A on locked 1000 V range upon completion!
         let mut cfg = sim_config(&out_dir);
-        cfg.meter_3458a_enabled = false;
+        cfg.set_reference_dmm_enabled(false);
         cfg.meter_5790a_endpoint = Some(EndpointConfig::Simulated {
             profile: "fluke5790a".into(),
             pad: 6,
@@ -29331,7 +29329,7 @@ mod tests {
             let hub = TransportHub::new();
             let ch = spawn_engine_with_hub(hub.clone());
             let mut cfg = sim_config(&out_dir);
-            cfg.meter_3458a_enabled = true;
+            cfg.set_reference_dmm_enabled(true);
             cfg.use_5790a_for_acv = false;
             cfg.use_5790a_for_aci = false;
             cfg.meter_5790a_endpoint = ref_selected.then(|| EndpointConfig::Simulated {
@@ -29901,7 +29899,7 @@ mod tests {
         let hub = TransportHub::new();
         let ch = spawn_engine_with_hub(hub.clone());
         let mut cfg = sim_config(&out_dir);
-        cfg.meter_3458a_enabled = false;
+        cfg.set_reference_dmm_enabled(false);
         cfg.meter_5790a_endpoint = None;
         cfg.use_5790a_for_acv = false;
         cfg.use_5790a_for_aci = false;

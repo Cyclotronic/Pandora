@@ -1118,7 +1118,7 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
             println!("[cal] {}", cal_res.summary_line());
             all_ok &= cal_res.ok;
 
-            if app.config.meter_3458a_enabled {
+            if app.config.has_reference_dmm() {
                 let m_lbl = cli
                     .common
                     .identify_display
@@ -1134,7 +1134,7 @@ pub fn run_binary_entrypoint(flavor: AppFlavor) -> eframe::Result<()> {
                 println!("[dmm] {}", m_res.summary_line());
                 all_ok &= m_res.ok;
             }
-            if app.meter_5790a_enabled {
+            if app.config.has_ac_transfer_standard() {
                 let m5_lbl = cli
                     .common
                     .identify_display

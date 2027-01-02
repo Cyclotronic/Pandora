@@ -588,7 +588,7 @@ impl McpEngineSession {
                     "version": self.tool_version,
                     "calibrator_family": g.run_config.calibrator_family,
                     "calibrator_endpoint": g.run_config.calibrator_endpoint,
-                    "meter_3458a_enabled": g.run_config.meter_3458a_enabled,
+                    "reference_dmm_enabled": g.run_config.has_reference_dmm(),
                     "meter_endpoint": g.run_config.meter_endpoint,
                     "meter_5790a_endpoint": g.run_config.meter_5790a_endpoint,
                     "calibrator_state": g.calibrator_state,
@@ -721,7 +721,7 @@ impl McpEngineSession {
                     }
                     "meter_3458a" => {
                         if let Some(en) = args.get("enabled").and_then(Value::as_bool) {
-                            g.run_config.meter_3458a_enabled = en;
+                            g.run_config.set_reference_dmm_enabled(en);
                         }
                         if let Some(tag) = args.get("user_tag").and_then(Value::as_str) {
                             g.run_config.user_tags.meter_3458a = tag.to_string();
@@ -758,7 +758,7 @@ impl McpEngineSession {
                     "configured_role": role,
                     "endpoint": ep,
                     "calibrator_family": g.run_config.calibrator_family,
-                    "meter_3458a_enabled": g.run_config.meter_3458a_enabled,
+                    "reference_dmm_enabled": g.run_config.has_reference_dmm(),
                 }))
             }
             "pandora_connect_and_poll" => {

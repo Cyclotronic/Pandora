@@ -323,6 +323,24 @@ pub fn validate_bench_setup(
             ));
         }
     }
+    let dup_eps = setup.duplicate_endpoint_overrides();
+    if !dup_eps.is_empty() {
+        let details = dup_eps
+            .into_iter()
+            .map(|(ep, ids)| {
+                let joined = ids
+                    .into_iter()
+                    .map(|id| id.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("endpoint `{ep}` shared by [{joined}]")
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(format!(
+            "Bench setup has duplicate active instrument address(es): {details}. Assign distinct addresses for multiple instances."
+        ));
+    }
     Ok(())
 }
 
@@ -876,5 +894,141 @@ mod tests {
             pt.spec_ppm
         );
         assert!(pt.spec_source.contains("Datron 4200A"));
+    }
+
+    #[test]
+    fn pure_ial_capability_routing_replaces_legacy_booleans() {
+        use pandora_transport::EndpointConfig;
+
+        let mut cfg = RunConfiguration::default();
+        assert!(cfg.has_reference_dmm());
+        assert!(!cfg.has_ac_transfer_standard());
+        assert!(!cfg.has_dcc_bridge());
+
+        cfg.set_reference_dmm_enabled(false);
+        assert!(!cfg.has_reference_dmm());
+        assert!(cfg.bench_setup.is_some());
+        assert!(cfg.footprint_inventory.is_some());
+
+        cfg.set_ac_transfer_standard_enabled(
+            true,
+            Some(EndpointConfig::Simulated {
+                profile: "Sim5790A".into(),
+                pad: 6,
+            }),
+        );
+        assert!(cfg.has_ac_transfer_standard());
+        assert!(cfg.meter_5790a_endpoint.is_some());
+
+        cfg.set_dcc_bridge_enabled(
+            true,
+            Some(EndpointConfig::Simulated {
+                profile: "mil6010b".into(),
+                pad: 15,
+            }),
+        );
+        assert!(cfg.has_dcc_bridge());
+        assert!(cfg.mil6010b_endpoint.is_some());
+
+        cfg.set_ac_transfer_standard_enabled(false, None);
+        cfg.set_dcc_bridge_enabled(false, None);
+        assert!(!cfg.has_ac_transfer_standard());
+        assert!(cfg.meter_5790a_endpoint.is_none());
+        assert!(!cfg.has_dcc_bridge());
+        assert!(cfg.mil6010b_endpoint.is_none());
+
+        cfg.set_reference_dmm_enabled(true);
+        assert!(cfg.has_reference_dmm());
+    }
+
+    #[test]
+    fn multiple_instances_of_same_instrument_on_distinct_addresses_are_supported() {
+        let mut inv = FootprintInventory::default();
+        inv.upsert(make_fp(
+            "FP_CAL_5720A_DUT",
+            "fluke_5720a",
+            InstrumentFamily::Calibrator,
+            "Fluke",
+            "5720A",
+            "5720A-DUT",
+        ));
+        inv.upsert(make_fp(
+            "FP_CAL_5720A_REF",
+            "fluke_5720a",
+            InstrumentFamily::Calibrator,
+            "Fluke",
+            "5720A",
+            "5720A-REF",
+        ));
+        inv.upsert(make_fp(
+            "FP_DMM_3458A_A",
+            "hp_3458a",
+            InstrumentFamily::Multimeter,
+            "HP",
+            "3458A",
+            "3458A-A",
+        ));
+        inv.upsert(make_fp(
+            "FP_DMM_3458A_B",
+            "hp_3458a",
+            InstrumentFamily::Multimeter,
+            "HP",
+            "3458A",
+            "3458A-B",
+        ));
+
+        let mut cal_dut = make_inst("FP_CAL_5720A_DUT", InstrumentType::Dut);
+        cal_dut.endpoint_override = Some("GPIB0::4::INSTR".to_string());
+        let mut cal_ref = make_inst("FP_CAL_5720A_REF", InstrumentType::MeasurementReference);
+        cal_ref.endpoint_override = Some("GPIB0::5::INSTR".to_string());
+        let mut dmm_a = make_inst("FP_DMM_3458A_A", InstrumentType::MeasurementReference);
+        dmm_a.endpoint_override = Some("GPIB0::22::INSTR".to_string());
+        let mut dmm_b = make_inst("FP_DMM_3458A_B", InstrumentType::MeasurementReference);
+        dmm_b.endpoint_override = Some("GPIB0::23::INSTR".to_string());
+
+        let setup = BenchSetup {
+            name: "Dual 5720A + Dual 3458A Bench".into(),
+            description: String::new(),
+            instances: vec![
+                cal_dut.clone(),
+                cal_ref.clone(),
+                dmm_a.clone(),
+                dmm_b.clone(),
+            ],
+        };
+        assert_eq!(
+            setup.active_instances_for_driver(&inv, "fluke_5720a").len(),
+            2
+        );
+        assert_eq!(setup.active_instances_for_driver(&inv, "hp_3458a").len(), 2);
+
+        let cfg = RunConfiguration {
+            bench_setup: Some(setup),
+            footprint_inventory: Some(inv.clone()),
+            ..Default::default()
+        };
+        assert!(cfg.has_reference_dmm());
+        let coord = BenchCoordinator::from_config(&cfg)
+            .expect("two instances of the same model on distinct addresses must validate cleanly");
+        assert_eq!(coord.setup().unwrap().active_instances().len(), 4);
+
+        // Duplicate address on two active instances must be rejected.
+        let mut dup_cal_ref = cal_ref;
+        dup_cal_ref.endpoint_override = Some("GPIB0::4::INSTR".to_string());
+        let dup_cfg = RunConfiguration {
+            bench_setup: Some(BenchSetup {
+                name: "Duplicate Address Bench".into(),
+                description: String::new(),
+                instances: vec![cal_dut, dup_cal_ref],
+            }),
+            footprint_inventory: Some(inv),
+            ..Default::default()
+        };
+        let err = BenchCoordinator::from_config(&dup_cfg)
+            .expect_err("duplicate active endpoint override must be rejected");
+        assert!(
+            err.contains("duplicate active instrument address"),
+            "unexpected error: {err}"
+        );
     }
 }

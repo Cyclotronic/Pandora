@@ -652,8 +652,8 @@ mod tests {
         let mut app =
             Cal5700App::new_for_flavor(AppFlavor::Calibration, EngineChannels::dummy().0, true);
         app.config.calibrator_family = CalibratorFamily::Datron4808;
-        app.config.meter_3458a_enabled = false;
-        app.meter_5790a_enabled = false;
+        app.config.set_reference_dmm_enabled(false);
+        app.config.set_ac_transfer_standard_enabled(false, None);
         app.sync_block_diagram(true);
         app.sync_evaluation_profile_from_bench();
 
@@ -701,7 +701,7 @@ mod tests {
             Cal5700App::new_for_flavor(AppFlavor::Calibration, EngineChannels::dummy().0, true);
         app.config.calibrator_family = CalibratorFamily::Datron4808;
         app.config.primary_dmm = PrimaryReferenceDmm::Datron1281;
-        app.config.meter_3458a_enabled = true;
+        app.config.set_reference_dmm_enabled(true);
         app.sync_block_diagram(true);
         app.sync_evaluation_profile_from_bench();
 
@@ -774,8 +774,8 @@ mod tests {
             Cal5700App::new_for_flavor(AppFlavor::Calibration, EngineChannels::dummy().0, true);
         app.config.calibrator_family = CalibratorFamily::Datron4808;
         app.config.primary_dmm = PrimaryReferenceDmm::Datron1281;
-        app.config.meter_3458a_enabled = true;
-        app.meter_5790a_enabled = false;
+        app.config.set_reference_dmm_enabled(true);
+        app.config.set_ac_transfer_standard_enabled(false, None);
         app.sync_block_diagram(true);
         app.sync_evaluation_profile_from_bench();
 

@@ -947,7 +947,7 @@ impl ConnectionPanel {
                 let cal_form_before = app.cal_ep_form.clone();
                 let meter_form_before = app.meter_ep_form.clone();
                 let m5790a_form_before = app.meter_5790a_form.clone();
-                let m3458a_en_before = app.config.meter_3458a_enabled;
+                let m3458a_en_before = app.config.has_reference_dmm();
                 let mut meta_changed = false;
                 let mut sim_knobs_dirty = false;
                 let mut switch_cal_to: Option<CalibratorFamily> = None;
@@ -1248,6 +1248,7 @@ impl ConnectionPanel {
                         };
                         let mut dmm_switched_to: Option<pandora_core::PrimaryReferenceDmm> = None;
                         let prev_dmm = app.config.primary_dmm;
+                        let mut ref_dmm_en = app.config.has_reference_dmm();
                         let (dmm_changed, dmm_h) = Self::show_endpoint_card_with_extras(
                             ui,
                             pal,
@@ -1291,7 +1292,7 @@ impl ConnectionPanel {
                             },
                             meter_badge,
                             Some((
-                                &mut app.config.meter_3458a_enabled,
+                                &mut ref_dmm_en,
                                 if is_1271 {
                                     "Enable Datron 1271 Reference Meter"
                                 } else if is_1281 {
@@ -1449,6 +1450,9 @@ impl ConnectionPanel {
                                 }
                             }
                         }
+                        if ref_dmm_en != m3458a_en_before {
+                            app.config.set_reference_dmm_enabled(ref_dmm_en);
+                        }
                     });
                 let _ = (prev_pair_h, left_card_h, right_card_h, primary_pair_h_id);
                 if let Some(fam) = switch_cal_to {
@@ -1549,12 +1553,15 @@ impl ConnectionPanel {
                         }
                     }
                 }
-                if m3458a_en_before && !app.config.meter_3458a_enabled && app.meter_5790a_enabled {
+                if m3458a_en_before
+                    && !app.config.has_reference_dmm()
+                    && app.config.has_ac_transfer_standard()
+                {
                     app.active_meter_bezel_5790a = true;
                 }
-                if !app.config.meter_3458a_enabled
-                    && !app.meter_5790a_enabled
-                    && !app.config.mil6010b_enabled
+                if !app.config.has_reference_dmm()
+                    && !app.config.has_ac_transfer_standard()
+                    && !app.config.has_dcc_bridge()
                 {
                     app.active_meter_bezel_5790a = false;
                     ui.add_space(6.0);
@@ -1565,7 +1572,7 @@ impl ConnectionPanel {
                         .size(12.2)
                         .color(pal.text_muted),
                     );
-                } else if !app.config.meter_3458a_enabled && !app.meter_5790a_enabled {
+                } else if !app.config.has_reference_dmm() && !app.config.has_ac_transfer_standard() {
                     app.active_meter_bezel_5790a = false;
                 }
 
@@ -1682,7 +1689,7 @@ impl ConnectionPanel {
 
                 let show_inst_c = app.config.operation_mode
                     == pandora_core::OperationMode::ExtendedCalibration
-                    || app.meter_5790a_enabled
+                    || app.config.has_ac_transfer_standard()
                     || app.block_diagram.bench_setup.instances.iter().any(|i| {
                         i.footprint_id.as_str() == "FP_DMM_5790A_A"
                             || i.footprint_id.as_str() == "FP_AC_5790A_A"
@@ -1709,7 +1716,8 @@ impl ConnectionPanel {
                     "Instrument C  •  {}  [DMM_5790A_A]",
                     app.config.fluke_5790_model.display_name()
                 );
-                let prev_5790_en = app.meter_5790a_enabled;
+                let prev_5790_en = app.config.has_ac_transfer_standard();
+                let mut ac_transfer_en = prev_5790_en;
                 let (m5790_changed, _) = Self::show_endpoint_card_with_extras(
                     ui,
                     pal,
@@ -1719,7 +1727,7 @@ impl ConnectionPanel {
                     "e.g. GPIB0::6::INSTR",
                     m5790a_badge,
                     Some((
-                        &mut app.meter_5790a_enabled,
+                        &mut ac_transfer_en,
                         "Enable Fluke 5790A / 5790B AC Measurement Standard",
                     )),
                     &mut app.config.user_tags.meter_5790a,
@@ -1762,7 +1770,13 @@ impl ConnectionPanel {
                     |_| {},
                 );
                 meta_changed |= m5790_changed;
-                if prev_5790_en && !app.meter_5790a_enabled {
+                if ac_transfer_en != prev_5790_en {
+                    app.config.set_ac_transfer_standard_enabled(
+                        ac_transfer_en,
+                        ac_transfer_en.then(|| app.meter_5790a_form.to_endpoint()),
+                    );
+                }
+                if prev_5790_en && !ac_transfer_en {
                     app.config.use_5790a_for_acv = false;
                     app.config.use_5790a_for_aci = false;
                     app.active_meter_bezel_5790a = false;
@@ -1800,7 +1814,7 @@ impl ConnectionPanel {
 
                 let show_inst_d = app.config.operation_mode
                     == pandora_core::OperationMode::ExtendedCalibration
-                    || app.config.mil6010b_enabled
+                    || app.config.has_dcc_bridge()
                     || app.block_diagram.bench_setup.instances.iter().any(|i| {
                         i.footprint_id.as_str() == "FP_BRG_6010B_A"
                             || i.footprint_id.as_str() == "FP_DCC_6010B_A"
@@ -1829,7 +1843,7 @@ impl ConnectionPanel {
                             );
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if app.config.mil6010b_enabled
+                            if app.config.has_dcc_bridge()
                                 && ui
                                     .add_enabled(
                                         !app.mil6010b_running,
@@ -1846,7 +1860,7 @@ impl ConnectionPanel {
                                     EngineCommand::QueryMil6010bStatus { endpoint: ep },
                                 );
                             }
-                            if !app.config.mil6010b_enabled {
+                            if !app.config.has_dcc_bridge() {
                                 draw_pill(ui, "Disabled", pal.text_muted, pal.card_alt_bg);
                             } else if app.mil6010b_state.connected {
                                 draw_pill(ui, "Connected", Color32::WHITE, pal.good);
@@ -1857,9 +1871,10 @@ impl ConnectionPanel {
                     });
 
                     ui.add_space(4.0);
+                    let mut dcc_bridge_en = app.config.has_dcc_bridge();
                     if ui
                         .checkbox(
-                            &mut app.config.mil6010b_enabled,
+                            &mut dcc_bridge_en,
                             RichText::new("Enable MIL 6010B DCC Resistance Bridge")
                                 .size(12.8)
                                 .strong(),
@@ -1867,7 +1882,11 @@ impl ConnectionPanel {
                         .changed()
                     {
                         meta_changed = true;
-                        if app.config.mil6010b_enabled {
+                        app.config.set_dcc_bridge_enabled(
+                            dcc_bridge_en,
+                            dcc_bridge_en.then(|| app.mil6010b_ep_form.to_endpoint()),
+                        );
+                        if dcc_bridge_en {
                             pandora_core::protocol::backfill_ohm_dcc_points(
                                 &mut app.config.custom_points,
                                 is_datron,
@@ -1879,7 +1898,7 @@ impl ConnectionPanel {
                         }
                     }
 
-                    if app.config.mil6010b_enabled {
+                    if app.config.has_dcc_bridge() {
                         ui.add_space(4.0);
                         let backends = [
                             "VISA (NI/Keysight)",
@@ -2339,13 +2358,13 @@ impl ConnectionPanel {
                 card_frame(pal).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        let connect_lbl = if app.config.meter_3458a_enabled {
-                            if app.meter_5790a_enabled {
+                        let connect_lbl = if app.config.has_reference_dmm() {
+                            if app.config.has_ac_transfer_standard() {
                                 "Connect & Verify All Instruments"
                             } else {
                                 "Connect & Verify Both Instruments"
                             }
-                        } else if app.meter_5790a_enabled {
+                        } else if app.config.has_ac_transfer_standard() {
                             "Connect & Verify Calibrator + 5790A"
                         } else {
                             "Connect & Verify Calibrator Only"
@@ -2410,12 +2429,12 @@ impl ConnectionPanel {
                             app.open_gpib_bus_scanner(GpibScannerReturnTarget::BenchConnection);
                         }
 
-                        let meter_ready = if app.config.meter_3458a_enabled {
+                        let meter_ready = if app.config.has_reference_dmm() {
                             app.meter_state.as_ref().is_some_and(|m| {
                                 m.state_certainty
                                     == pandora_instruments::HardwareStateCertainty::Verified
                             })
-                        } else if app.meter_5790a_enabled {
+                        } else if app.config.has_ac_transfer_standard() {
                             app.meter_5790a_state.as_ref().is_some_and(|m| {
                                 m.state_certainty
                                     == pandora_instruments::HardwareStateCertainty::Verified

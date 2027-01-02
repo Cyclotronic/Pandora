@@ -1045,7 +1045,7 @@ impl Service3458aPanel {
                     .clicked()
                 {
                     if let Some((_, _, ep)) = selected {
-                        app.config.meter_3458a_enabled = true;
+                        app.config.set_reference_dmm_enabled(true);
                         app.config.meter_endpoint = ep;
                         app.config.operation_mode = OperationMode::ArtifactAdjustment3458A;
                         app.config.io_timeout_secs = u64::from(app.cal72_io_timeout_secs.max(5));

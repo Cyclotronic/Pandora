@@ -575,7 +575,7 @@ impl GpibMonitor {
                                 {
                                     app.console_target_is_meter = false;
                                 }
-                                if app.config.mil6010b_enabled
+                                if app.config.has_dcc_bridge()
                                     && ui
                                         .selectable_value(
                                             &mut app.console_cal_target_idx,
@@ -1855,7 +1855,7 @@ impl GpibMonitor {
                                 if ui.add(dmm_btn).clicked() {
                                     app.meter_ep_form =
                                         EndpointFormState::from_endpoint(&hit.endpoint);
-                                    app.config.meter_3458a_enabled = true;
+                                    app.config.set_reference_dmm_enabled(true);
                                     app.sync_config_from_forms();
                                     app.persist_local_state();
                                     app.gpib_scanner_last_assigned = Some(format!(
@@ -1874,7 +1874,7 @@ impl GpibMonitor {
                                     if ui.add(m90_btn).clicked() {
                                         app.meter_5790a_form =
                                             EndpointFormState::from_endpoint(&hit.endpoint);
-                                        app.meter_5790a_enabled = true;
+                                        app.config.set_ac_transfer_standard_enabled(true, Some(hit.endpoint.clone()));
                                         app.sync_config_from_forms();
                                         app.persist_local_state();
                                         app.gpib_scanner_last_assigned = Some(format!(

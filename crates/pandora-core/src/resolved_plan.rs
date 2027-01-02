@@ -138,7 +138,7 @@ pub struct ResolvedRunSettings {
     pub global_soak_delay_secs: Option<f64>,
     pub perform_adjustment: bool,
     pub allow_hv_above_100v: bool,
-    pub meter_3458a_enabled: bool,
+    pub reference_dmm_enabled: bool,
     pub use_5790a_for_acv: bool,
     pub use_5790a_for_aci: bool,
     pub keep_source_alive_5790a: bool,
@@ -274,7 +274,7 @@ struct PhysicalSettingsSealView<'a> {
     global_soak_delay_secs: Option<f64>,
     perform_adjustment: bool,
     allow_hv_above_100v: bool,
-    meter_3458a_enabled: bool,
+    reference_dmm_enabled: bool,
     use_5790a_for_acv: bool,
     use_5790a_for_aci: bool,
     keep_source_alive_5790a: bool,
@@ -380,7 +380,7 @@ impl ResolvedTestPlan {
             global_soak_delay_secs: self.settings.global_soak_delay_secs,
             perform_adjustment: self.settings.perform_adjustment,
             allow_hv_above_100v: self.settings.allow_hv_above_100v,
-            meter_3458a_enabled: self.settings.meter_3458a_enabled,
+            reference_dmm_enabled: self.settings.reference_dmm_enabled,
             use_5790a_for_acv: self.settings.use_5790a_for_acv,
             use_5790a_for_aci: self.settings.use_5790a_for_aci,
             keep_source_alive_5790a: self.settings.keep_source_alive_5790a,
@@ -487,7 +487,7 @@ fn detector_label(
         | PointDetectorChoice::Hp3458ADci
         | PointDetectorChoice::Hp3458AAci => primary_dmm_label.to_string(),
         PointDetectorChoice::Auto => {
-            if (!config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some())
+            if (!config.has_reference_dmm() && config.has_ac_transfer_standard())
                 || (config.point_profile == VerificationPointProfile::Fluke5790AAcv
                     && (func_code == "ACV" || func_code == "ACI"))
             {
@@ -1348,7 +1348,7 @@ pub fn resolve_test_plan(
     {
         eff_cfg.enabled_functions.push("ACV".to_string());
     }
-    if !eff_cfg.meter_3458a_enabled {
+    if !eff_cfg.has_reference_dmm() {
         eff_cfg.enabled_functions.retain(|f| {
             !matches!(
                 f.trim().to_ascii_uppercase().as_str(),
@@ -1454,7 +1454,7 @@ pub fn resolve_test_plan(
         global_soak_delay_secs: eff_cfg.global_soak_delay_secs.map(clamp_soak),
         perform_adjustment: eff_cfg.perform_adjustment,
         allow_hv_above_100v: eff_cfg.allow_hv_above_100v,
-        meter_3458a_enabled: eff_cfg.meter_3458a_enabled,
+        reference_dmm_enabled: eff_cfg.has_reference_dmm(),
         use_5790a_for_acv: eff_cfg.use_5790a_for_acv,
         use_5790a_for_aci: eff_cfg.use_5790a_for_aci,
         keep_source_alive_5790a: eff_cfg.keep_source_alive_5790a,

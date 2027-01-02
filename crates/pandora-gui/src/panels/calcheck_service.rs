@@ -3073,7 +3073,7 @@ impl LinearitySweepPanel {
         let can_use_5790a = matches!(self.sweep.function.as_str(), "DCV" | "ACV" | "ACI");
         if !can_use_5790a {
             self.sweep.ref_meter = LinearityRefMeter::from_primary_dmm(config.primary_dmm);
-        } else if !config.meter_3458a_enabled && config.meter_5790a_endpoint.is_some() {
+        } else if !config.has_reference_dmm() && config.meter_5790a_endpoint.is_some() {
             self.sweep.ref_meter = LinearityRefMeter::Fluke5790A;
         }
 
@@ -3113,57 +3113,57 @@ impl LinearitySweepPanel {
                             for rm in LinearityRefMeter::ALL {
                                 let enabled = match rm {
                                     LinearityRefMeter::Hp3458A => {
-                                        config.meter_3458a_enabled
+                                        config.has_reference_dmm()
                                             && config.primary_dmm
                                                 == pandora_core::PrimaryReferenceDmm::Hp3458A
                                     }
                                     LinearityRefMeter::Datron1271 => {
-                                        config.meter_3458a_enabled
+                                        config.has_reference_dmm()
                                             && config.primary_dmm
                                                 == pandora_core::PrimaryReferenceDmm::Datron1271
                                     }
                                     LinearityRefMeter::Datron1281 => {
-                                        config.meter_3458a_enabled
+                                        config.has_reference_dmm()
                                             && config.primary_dmm
                                                 == pandora_core::PrimaryReferenceDmm::Datron1281
                                     }
                                     LinearityRefMeter::Datron4950 => {
-                                        config.meter_3458a_enabled
+                                        config.has_reference_dmm()
                                             && config.primary_dmm
                                                 == pandora_core::PrimaryReferenceDmm::Datron4950
                                     }
                                     LinearityRefMeter::Fluke8508a => {
-                                        config.meter_3458a_enabled
+                                        config.has_reference_dmm()
                                             && config.primary_dmm
                                                 == pandora_core::PrimaryReferenceDmm::Fluke8508a
                                     }
                                     LinearityRefMeter::Keithley2001 => {
-                                        config.meter_3458a_enabled
+                                        config.has_reference_dmm()
                                             && config.primary_dmm
                                                 == pandora_core::PrimaryReferenceDmm::Keithley2001
                                     }
                                     LinearityRefMeter::Keithley2002 => {
-                                        config.meter_3458a_enabled
+                                        config.has_reference_dmm()
                                             && config.primary_dmm
                                                 == pandora_core::PrimaryReferenceDmm::Keithley2002
                                     }
                                     LinearityRefMeter::Hp34420a => {
-                                        config.meter_3458a_enabled
+                                        config.has_reference_dmm()
                                             && config.primary_dmm
                                                 == pandora_core::PrimaryReferenceDmm::Hp34420a
                                     }
                                     LinearityRefMeter::Keithley182 => {
-                                        config.meter_3458a_enabled
+                                        config.has_reference_dmm()
                                             && config.primary_dmm
                                                 == pandora_core::PrimaryReferenceDmm::Keithley182
                                     }
                                     LinearityRefMeter::Keithley2182 => {
-                                        config.meter_3458a_enabled
+                                        config.has_reference_dmm()
                                             && config.primary_dmm
                                                 == pandora_core::PrimaryReferenceDmm::Keithley2182
                                     }
                                     LinearityRefMeter::SiglentSdm3065x => {
-                                        config.meter_3458a_enabled
+                                        config.has_reference_dmm()
                                             && config.primary_dmm
                                                 == pandora_core::PrimaryReferenceDmm::SiglentSdm3065x
                                     }
