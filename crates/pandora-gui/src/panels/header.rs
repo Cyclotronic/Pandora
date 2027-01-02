@@ -1981,18 +1981,26 @@ impl HeaderPanel {
                                                 },
                                                 |ui| {
                                                         ui.spacing_mut().item_spacing.y = 3.5;
-                                                        let human_range =
-                                                            pandora_instruments::units::human_calibrator_range_label(
-                                                                &cs.active_range,
+                                                        let telemetry =
+                                                            pandora_instruments::calibrator_live_telemetry(
+                                                                cs,
                                                             );
-                                                        let (rng_txt, rng_col) = if cs.range_locked {
+                                                        let (rng_txt, rng_col) = if telemetry
+                                                            .range_locked
+                                                        {
                                                             (
-                                                                format!("{human_range} [LOCK]"),
+                                                                format!(
+                                                                    "{} [LOCK]",
+                                                                    telemetry.active_range_label
+                                                                ),
                                                                 vfd.tile_active_fg,
                                                             )
                                                         } else {
                                                             (
-                                                                format!("{human_range} [AUTO]"),
+                                                                format!(
+                                                                    "{} [AUTO]",
+                                                                    telemetry.active_range_label
+                                                                ),
                                                                 vfd.secondary,
                                                             )
                                                         };
@@ -2004,15 +2012,16 @@ impl HeaderPanel {
                                                             rng_col,
                                                         );
 
-                                                        let uncert_lbl =
-                                                            if let Some(u) = cs.live_uncert_ppm {
-                                                                format!(
-                                                                    "±{} ppm",
-                                                                    format_compact_decimal(u, 2)
-                                                                )
-                                                            } else {
-                                                                "—".to_string()
-                                                            };
+                                                        let uncert_lbl = if let Some(u) =
+                                                            telemetry.uncertainty_ppm
+                                                        {
+                                                            format!(
+                                                                "±{} ppm",
+                                                                format_compact_decimal(u, 2)
+                                                            )
+                                                        } else {
+                                                            "—".to_string()
+                                                        };
                                                         Self::draw_vfd_aux_kv(
                                                             ui,
                                                             &vfd,
@@ -2021,20 +2030,28 @@ impl HeaderPanel {
                                                             vfd.secondary,
                                                         );
 
-                                                        if let Some((f_code, ref f_msg)) =
-                                                            cs.last_fault
-                                                        {
-                                                            let is_info = pandora_instruments::fluke5700::is_fluke_57xx_info_fault(
-                                                                f_code, f_msg,
-                                                            );
+                                                        if let Some(ref notice) = telemetry.notice {
+                                                            let notice_col = match notice.severity {
+                                                                pandora_instruments::DiagnosticSeverity::Info => {
+                                                                    pal.accent
+                                                                }
+                                                                pandora_instruments::DiagnosticSeverity::Warn => {
+                                                                    pal.weak
+                                                                }
+                                                                pandora_instruments::DiagnosticSeverity::Fault => {
+                                                                    pal.bad
+                                                                }
+                                                            };
                                                             Self::draw_vfd_aux_kv(
                                                                 ui,
                                                                 &vfd,
-                                                                if is_info { "INFO" } else { "FAULT" },
-                                                                &format!("{f_code}: {f_msg}"),
-                                                                if is_info { pal.accent } else { pal.bad },
+                                                                notice.severity.label(),
+                                                                &notice.display_summary(),
+                                                                notice_col,
                                                             );
-                                                        } else if let Some(ct) = cs.cal_temp_c {
+                                                        } else if let Some(ct) =
+                                                            telemetry.internal_temp_c
+                                                        {
                                                             Self::draw_vfd_aux_kv(
                                                                 ui,
                                                                 &vfd,
@@ -2046,7 +2063,9 @@ impl HeaderPanel {
                                                                 vfd.title_fg,
                                                             );
                                                         } else {
-                                                            let state_s = if cs.operate {
+                                                            let state_s = if telemetry
+                                                                .output_energized
+                                                            {
                                                                 "OPERATE ACTIVE"
                                                             } else {
                                                                 "STANDBY SAFE"

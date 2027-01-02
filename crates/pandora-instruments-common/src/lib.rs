@@ -3,10 +3,14 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+pub mod telemetry;
 pub mod thp_sensor;
 pub mod units;
 
 pub use pandora_transport::TransportError;
+pub use telemetry::{
+    DiagnosticNotice, DiagnosticSeverity, InstrumentLiveTelemetry, TelemetryAuxField,
+};
 pub use units::{fluke_idn_has_5725a, human_calibrator_range_label};
 
 /// Offline reference text for one instrument family (operation, communication, service),

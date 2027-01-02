@@ -9,9 +9,10 @@
 pub use pandora_instruments_bridges::mil6010b;
 pub use pandora_instruments_calibrators::{datron4708, fluke5440b, fluke5450a, fluke5700};
 pub use pandora_instruments_common::{
-    fluke_idn_has_5725a, human_calibrator_range_label, thp_sensor, units, CalFunction,
-    CalibratorLiveState, CalibratorModel, HardwareStateCertainty, Hp3458ADisplayState,
-    InstrumentReferenceDocs, Meter3458ALiveState, MeterOcompMode, TransportError,
+    fluke_idn_has_5725a, human_calibrator_range_label, telemetry, thp_sensor, units, CalFunction,
+    CalibratorLiveState, CalibratorModel, DiagnosticNotice, DiagnosticSeverity,
+    HardwareStateCertainty, Hp3458ADisplayState, InstrumentLiveTelemetry, InstrumentReferenceDocs,
+    Meter3458ALiveState, MeterOcompMode, TelemetryAuxField, TransportError,
 };
 pub use pandora_instruments_dmms::{
     datron1271, datron1281, datron4950, dmm6500, fluke5790a, fluke8508a, hp34420a, hp3458a,
@@ -20,9 +21,15 @@ pub use pandora_instruments_dmms::{
 #[cfg(feature = "smu")]
 pub use pandora_instruments_smu::{smu, thermal};
 
+pub mod diagnostics;
 pub mod ial;
 pub mod probe;
 pub mod scanner;
+
+pub use diagnostics::{
+    calibrator_live_telemetry, classify_bus_payload_severity, classify_instrument_diagnostic,
+    meter_3458a_live_telemetry,
+};
 
 pub use datron1271::{
     covering_1271_range, datron1271_uncertainty_for_value, format_1271_range_label,

@@ -3872,22 +3872,6 @@ impl Cal5700App {
                 self.config.perform_adjustment = false;
                 if let Some(saved) = self.mode_profiles.get(&(mode as u8)).cloned() {
                     saved.apply_to_config(&mut self.config);
-                } else {
-                    match mode {
-                        OperationMode::QuickCheck => {
-                            crate::panels::sequencer::apply_instrument_settings_preset(
-                                &mut self.config,
-                                crate::panels::sequencer::InstrumentSettingsPreset::QuickFunctionTest,
-                            );
-                        }
-                        OperationMode::BasicCalibration => {
-                            crate::panels::sequencer::apply_instrument_settings_preset(
-                                &mut self.config,
-                                crate::panels::sequencer::InstrumentSettingsPreset::OptimalMetrology,
-                            );
-                        }
-                        _ => {}
-                    }
                 }
             }
             OperationMode::ArtifactAdjustment57xx => {

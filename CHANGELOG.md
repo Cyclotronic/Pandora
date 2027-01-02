@@ -4,6 +4,20 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.47] - 2027-01-02
+
+### Added
+- **Driver-Agnostic Diagnostic & Live Telemetry Layer (`DiagnosticNotice` & `InstrumentLiveTelemetry`)**:
+  - Added unified `DiagnosticSeverity` (`INFO` / `WARN` / `FAULT`), `DiagnosticNotice`, `TelemetryAuxField`, and `InstrumentLiveTelemetry` abstractions in `pandora-instruments-common`, backed by centralized driver classification and telemetry projection helpers (`classify_instrument_diagnostic`, `classify_bus_payload_severity`, `calibrator_live_telemetry`, and `meter_3458a_live_telemetry`) in `pandora-instruments` with full unit test coverage.
+
+### Changed
+- **Decoupled GUI & Engine Diagnostic/Telemetry Consumers from Model-Specific Fault Checks**:
+  - Migrated the VFD calibration header deck (`header.rs`), live **I/O Stream Log** (`gpib_monitor.rs`), **Instrument Fault Queue Viewer** (`calcheck_service.rs`), and engine `CAL_CHK` / `Self-Diagnostics` fault loops (`engine.rs`) to consume the unified `DiagnosticNotice` and `InstrumentLiveTelemetry` abstractions instead of calling model-specific fault helpers directly.
+
+### Removed
+- **Removed Legacy `Quick Function Test` & `Optimal Metrology` Instrument Settings Presets**:
+  - Removed `InstrumentSettingsPreset`, `apply_instrument_settings_preset`, `is_quick_function_preset`, `is_optimal_metrology_preset`, and automatic mode-switch preset overrides so explicit user settings and saved mode profiles remain authoritative without hidden parameter mutations.
+
 ## [0.8.46] - 2027-01-02
 
 ### Changed

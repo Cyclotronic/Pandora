@@ -3491,9 +3491,11 @@ impl EngineWorker {
                                 let mut real_fault_count = 0usize;
                                 let mut info_count = 0usize;
                                 for (fc, fm) in &summary.faults {
-                                    if pandora_instruments::fluke5700::is_fluke_57xx_info_fault(
-                                        *fc, fm,
-                                    ) {
+                                    let notice =
+                                        pandora_instruments::classify_instrument_diagnostic(
+                                            *fc, fm, None,
+                                        );
+                                    if notice.severity.is_info() {
                                         info_count += 1;
                                         self.log(
                                             LogLevel::Info,
@@ -5365,7 +5367,9 @@ impl EngineWorker {
                         let mut real_fault_count = 0usize;
                         let mut info_count = 0usize;
                         for (fc, fm) in &faults {
-                            if pandora_instruments::fluke5700::is_fluke_57xx_info_fault(*fc, fm) {
+                            let notice =
+                                pandora_instruments::classify_instrument_diagnostic(*fc, fm, None);
+                            if notice.severity.is_info() {
                                 info_count += 1;
                                 self.log(
                                     LogLevel::Info,

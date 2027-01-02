@@ -1231,17 +1231,21 @@ impl GpibMonitor {
                             let ev = &app.bus_events[filtered[r]];
                             let (inst_lbl, gw_lbl, bus_lbl, pad_lbl) = ev.display_address_columns();
                             let payload_up = ev.payload.to_ascii_uppercase();
-                            let is_info_notice_row =
-                                pandora_instruments::fluke5700::is_fluke_57xx_info_bus_payload(
-                                    &ev.payload,
-                                );
-                            let is_err_row = !is_info_notice_row
-                                && (matches!(
+                            let row_severity = pandora_instruments::classify_bus_payload_severity(
+                                matches!(
                                     ev.direction,
                                     BusDirection::Error | BusDirection::GateRefused
-                                ) || payload_up.contains("FAULT")
-                                    || payload_up.contains("ERROR")
-                                    || payload_up.contains("TIMEOUT"));
+                                ),
+                                &ev.payload,
+                            );
+                            let is_info_notice_row = matches!(
+                                row_severity,
+                                Some(pandora_instruments::DiagnosticSeverity::Info)
+                            );
+                            let is_err_row = matches!(
+                                row_severity,
+                                Some(pandora_instruments::DiagnosticSeverity::Fault)
+                            );
                             let err_row_col = if pal.is_dark {
                                 Color32::from_rgb(255, 138, 138)
                             } else {

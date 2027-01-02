@@ -279,7 +279,9 @@ impl ServiceFunctionsPanel {
             .faults
             .iter()
             .filter(|(c, e)| {
-                *c != 0 && !pandora_instruments::fluke5700::is_fluke_57xx_info_fault(*c, e)
+                pandora_instruments::classify_instrument_diagnostic(*c, e, None)
+                    .severity
+                    .is_fault()
             })
             .count();
         let info_notices = summary.faults.len().saturating_sub(real_faults);
@@ -359,7 +361,9 @@ impl ServiceFunctionsPanel {
         let real_faults = faults
             .iter()
             .filter(|(c, e)| {
-                *c != 0 && !pandora_instruments::fluke5700::is_fluke_57xx_info_fault(*c, e)
+                pandora_instruments::classify_instrument_diagnostic(*c, e, None)
+                    .severity
+                    .is_fault()
             })
             .count();
         let info_notices = faults.len().saturating_sub(real_faults);
@@ -2422,8 +2426,9 @@ impl ServiceFunctionsPanel {
                     let real_f = f
                         .iter()
                         .filter(|(c, e)| {
-                            *c != 0
-                                && !pandora_instruments::fluke5700::is_fluke_57xx_info_fault(*c, e)
+                            pandora_instruments::classify_instrument_diagnostic(*c, e, None)
+                                .severity
+                                .is_fault()
                         })
                         .count();
                     let info_f = f.len().saturating_sub(real_f);
@@ -2499,17 +2504,21 @@ impl ServiceFunctionsPanel {
                             .body(|body| {
                                 body.rows(22.0, self.fault_queue_log.len(), |mut row| {
                                     let (ts, code, expl) = &self.fault_queue_log[row.index()];
-                                    let is_info = *code == 0
-                                        || pandora_instruments::fluke5700::is_fluke_57xx_info_fault(
-                                            *code, expl,
+                                    let notice =
+                                        pandora_instruments::classify_instrument_diagnostic(
+                                            *code, expl, None,
                                         );
-                                    let sev_col = if is_info { pal.accent } else { pal.bad };
+                                    let sev_col = match notice.severity {
+                                        pandora_instruments::DiagnosticSeverity::Info => pal.accent,
+                                        pandora_instruments::DiagnosticSeverity::Warn => pal.weak,
+                                        pandora_instruments::DiagnosticSeverity::Fault => pal.bad,
+                                    };
                                     row.col(|ui| {
                                         ui.monospace(ts);
                                     });
                                     row.col(|ui| {
                                         ui.label(
-                                            RichText::new(if is_info { "INFO" } else { "FAULT" })
+                                            RichText::new(notice.severity.label())
                                                 .monospace()
                                                 .strong()
                                                 .color(sev_col),
