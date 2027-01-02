@@ -1792,32 +1792,57 @@ fn is_safe_hp34420a_config(uc: &str, base: &str) -> bool {
 
 /// Returns `true` for non-destructive Siglent SDM3065X SCPI measurement configuration commands.
 fn is_safe_siglent_sdm3065x_config(uc: &str, base: &str) -> bool {
-    matches!(
-        base,
-        "CONF:VOLT:DC"
-            | "CONF:VOLT:AC"
-            | "CONF:CURR:DC"
-            | "CONF:CURR:AC"
-            | "CONF:RES"
-            | "CONF:FRES"
-            | "CONF:CAP"
-            | "CONF:FREQ"
-            | "CONF:PER"
-            | "CONF:CONT"
-            | "CONF:DIOD"
-            | "CONF:TEMP"
-            | "VOLT:DC:NPLC"
-            | "CURR:DC:NPLC"
-            | "RES:NPLC"
-            | "FRES:NPLC"
-            | "ZERO:AUTO"
-            | "VOLT:DC:IMP"
-            | "TRIG:SOUR"
-            | "SAMP:COUN"
-            | "ABOR"
-            | "DISP"
-            | "SYST:LOC"
-    ) && !uc.contains("CAL:")
+    if uc.contains("CAL:") {
+        return false;
+    }
+    let is_null_cmd = {
+        let stripped = base.trim_start_matches(':');
+        let rest = stripped.strip_prefix("SENS:").unwrap_or(stripped);
+        let valid_prefix = rest.starts_with("VOLT:DC:")
+            || rest.starts_with("VOLT:AC:")
+            || rest.starts_with("CURR:DC:")
+            || rest.starts_with("CURR:AC:")
+            || rest.starts_with("RES:")
+            || rest.starts_with("FRES:")
+            || rest.starts_with("CAP:")
+            || rest.starts_with("FREQ:")
+            || rest.starts_with("PER:")
+            || rest.starts_with("TEMP:");
+        valid_prefix
+            && (rest.ends_with(":NULL:STAT")
+                || rest.ends_with(":NULL:STAT?")
+                || rest.ends_with(":NULL:VAL")
+                || rest.ends_with(":NULL:VAL?")
+                || rest.ends_with(":NULL:VAL:AUTO")
+                || rest.ends_with(":NULL:VAL:AUTO?"))
+    };
+    is_null_cmd
+        || matches!(
+            base,
+            "CONF:VOLT:DC"
+                | "CONF:VOLT:AC"
+                | "CONF:CURR:DC"
+                | "CONF:CURR:AC"
+                | "CONF:RES"
+                | "CONF:FRES"
+                | "CONF:CAP"
+                | "CONF:FREQ"
+                | "CONF:PER"
+                | "CONF:CONT"
+                | "CONF:DIOD"
+                | "CONF:TEMP"
+                | "VOLT:DC:NPLC"
+                | "CURR:DC:NPLC"
+                | "RES:NPLC"
+                | "FRES:NPLC"
+                | "ZERO:AUTO"
+                | "VOLT:DC:IMP"
+                | "TRIG:SOUR"
+                | "SAMP:COUN"
+                | "ABOR"
+                | "DISP"
+                | "SYST:LOC"
+        )
 }
 
 /// Returns `true` for HP / Agilent 34420A adjustment commands allowed ONLY in
@@ -4436,6 +4461,29 @@ mod tests {
             ":SENS:FRES:REF:ACQ",
             ":SENS:FRES:REF:STAT ON",
             ":SENS:FRES:REF?",
+            // HP 34420A
+            "CALC:STAT OFF",
+            "CALC:FUNC NULL",
+            "CALC:NULL:OFFS 1.250000000E-07",
+            "CALC:STAT ON",
+            // Keithley 182
+            "Z0X",
+            "Z1X",
+            // Keithley 2182 / 2182A
+            ":SENS:CHAN 1",
+            ":SENS:VOLT:CHAN1:REF:STAT OFF",
+            ":SENS:VOLT:CHAN1:REF:ACQ",
+            ":SENS:VOLT:CHAN1:REF:STAT ON",
+            ":SENS:VOLT:CHAN1:REF?",
+            // Siglent SDM3065X
+            "VOLT:DC:NULL:STAT OFF",
+            "VOLT:DC:NULL:VAL 1.250000000E-06",
+            "VOLT:DC:NULL:STAT ON",
+            "VOLT:DC:NULL:VAL?",
+            "FRES:NULL:STAT OFF",
+            "FRES:NULL:VAL 0.000000000E+00",
+            "FRES:NULL:STAT ON",
+            "FRES:NULL:VAL?",
         ] {
             assert!(
                 check_gate(cmd, ver).is_ok(),

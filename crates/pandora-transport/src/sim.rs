@@ -6165,6 +6165,8 @@ pub struct SimSiglentSdm3065xState {
     pub nplc: f64,
     pub autozero: String,
     pub display_enabled: bool,
+    pub null_enabled: bool,
+    pub null_offset: f64,
     pub errors: VecDeque<(i32, String)>,
     pub rng: SimRng,
     pub(crate) tx_queue: VecDeque<SimReply>,
@@ -6178,6 +6180,8 @@ impl SimSiglentSdm3065xState {
             nplc: 10.0,
             autozero: "ON".to_string(),
             display_enabled: true,
+            null_enabled: false,
+            null_offset: 0.0,
             errors: VecDeque::new(),
             rng: SimRng::new(seed),
             tx_queue: VecDeque::new(),
@@ -6244,9 +6248,26 @@ impl SimSiglentSdm3065xState {
                 self.display_enabled = false;
             } else if up == "DISP ON" || up == "DISP 1" {
                 self.display_enabled = true;
+            } else if up.contains(":NULL:STAT ") {
+                self.null_enabled = up.ends_with("ON") || up.ends_with('1');
+            } else if up.ends_with(":NULL:STAT?") {
+                self.tx_queue.push_back(SimReply::Message(
+                    if self.null_enabled { "1" } else { "0" }.to_string(),
+                ));
+            } else if up.contains(":NULL:VAL ") {
+                if let Some(v) = up
+                    .split_whitespace()
+                    .last()
+                    .and_then(|s| s.parse::<f64>().ok())
+                {
+                    self.null_offset = v;
+                }
+            } else if up.ends_with(":NULL:VAL?") {
+                self.tx_queue
+                    .push_back(SimReply::Message(format!("{:+.8E}", self.null_offset)));
             } else if up == "READ?" || up == "FETC?" || up == "FETCH?" {
                 let base = source_val.unwrap_or(0.0);
-                let val = if self.active_function.starts_with("VOLT:AC")
+                let raw = if self.active_function.starts_with("VOLT:AC")
                     || self.active_function.starts_with("CURR:AC")
                 {
                     let mag = if source_freq_hz > 0.0 {
@@ -6258,6 +6279,11 @@ impl SimSiglentSdm3065xState {
                 } else {
                     let sigma = (self.range_val * 2e-6).max(base.abs() * 3e-6).max(1e-7);
                     base + self.rng.gauss(0.0, sigma)
+                };
+                let val = if self.null_enabled {
+                    raw - self.null_offset
+                } else {
+                    raw
                 };
                 self.tx_queue
                     .push_back(SimReply::Message(format!("{val:+.8E}")));
@@ -6275,6 +6301,9 @@ pub struct SimKeithley2001State {
     pub nplc: f64,
     pub preamp_1801_enabled: bool,
     pub preamp_1801_filter: String,
+    pub rel_enabled: bool,
+    pub rel_offset: f64,
+    pub last_raw_val: f64,
     pub cal_unlocked: bool,
     pub errors: VecDeque<(i32, String)>,
     pub rng: SimRng,
@@ -6292,6 +6321,9 @@ impl SimKeithley2001State {
             nplc: 10.0,
             preamp_1801_enabled: false,
             preamp_1801_filter: "SLOW".to_string(),
+            rel_enabled: false,
+            rel_offset: 0.0,
+            last_raw_val: 0.0,
             cal_unlocked: true,
             errors: VecDeque::new(),
             rng: SimRng::new(seed),
@@ -6388,9 +6420,16 @@ impl SimKeithley2001State {
                 if let Some(tok) = up.split_whitespace().last() {
                     self.preamp_1801_filter = tok.to_string();
                 }
+            } else if up.ends_with(":REF:ACQ") {
+                self.rel_offset = source_val.unwrap_or(self.last_raw_val);
+            } else if up.contains(":REF:STAT ") {
+                self.rel_enabled = up.ends_with("ON") || up.ends_with('1');
+            } else if up.ends_with(":REF?") {
+                self.tx_queue
+                    .push_back(SimReply::Message(fmt_sci_c(self.rel_offset, 8, true)));
             } else if up == ":READ?" || up == ":SENS:DATA:LAT?" || up == ":SENS:DATA:FRES?" {
                 let base = source_val.unwrap_or(0.0);
-                let val = if self.active_function == "VOLT:AC" || self.active_function == "CURR:AC"
+                let raw = if self.active_function == "VOLT:AC" || self.active_function == "CURR:AC"
                 {
                     let mag = if source_freq_hz > 0.0 {
                         base.abs()
@@ -6402,6 +6441,12 @@ impl SimKeithley2001State {
                     base + self.rng.gauss(0.0, 6e-10)
                 } else {
                     base + self.rng.gauss(0.0, (base.abs() * 2e-6).max(5e-8))
+                };
+                self.last_raw_val = raw;
+                let val = if self.rel_enabled {
+                    raw - self.rel_offset
+                } else {
+                    raw
                 };
                 self.tx_queue
                     .push_back(SimReply::Message(fmt_sci_c(val, 8, true)));
@@ -6420,6 +6465,9 @@ pub struct SimFluke8508aState {
     pub input_terminal: String,
     pub rear_ratio_ref: f64,
     pub guard_external: bool,
+    pub sub_c_enabled: bool,
+    pub sub_c_val: f64,
+    pub last_raw_val: f64,
     pub errors: VecDeque<(i32, String)>,
     pub rng: SimRng,
     pub(crate) tx_queue: VecDeque<SimReply>,
@@ -6437,6 +6485,9 @@ impl SimFluke8508aState {
             input_terminal: "FRONT".to_string(),
             rear_ratio_ref: 10.0,
             guard_external: false,
+            sub_c_enabled: false,
+            sub_c_val: 0.0,
+            last_raw_val: 0.0,
             errors: VecDeque::new(),
             rng: SimRng::new(seed),
             tx_queue: VecDeque::new(),
@@ -6479,9 +6530,22 @@ impl SimFluke8508aState {
                     .push_back(SimReply::Message(self.input_terminal.clone()));
             } else if let Some(arg) = up.strip_prefix("INPUT ") {
                 self.input_terminal = arg.trim().to_string();
+            } else if up == "SUB_C ON" {
+                self.sub_c_enabled = true;
+            } else if up == "SUB_C OFF" {
+                self.sub_c_enabled = false;
+            } else if up == "C LAST_RDG" {
+                self.sub_c_val = self.last_raw_val;
+            } else if let Some(arg) = up.strip_prefix("C ") {
+                if let Ok(v) = arg.trim().parse::<f64>() {
+                    self.sub_c_val = v;
+                }
+            } else if up == "C?" {
+                self.tx_queue
+                    .push_back(SimReply::Message(fmt_sci_c(self.sub_c_val, 8, true)));
             } else if up == "RDG?" || up == "X?" {
                 let base = source_val.unwrap_or(0.0);
-                let val = if self.input_terminal == "OFF" {
+                let raw = if self.input_terminal == "OFF" {
                     0.0
                 } else if self.input_terminal == "RATIO" {
                     let denom = if self.rear_ratio_ref.abs() > 1e-12 {
@@ -6505,6 +6569,12 @@ impl SimFluke8508aState {
                         _ => 4e-6,
                     };
                     base + self.rng.gauss(0.0, (base.abs() * noise).max(1e-8))
+                };
+                self.last_raw_val = raw;
+                let val = if self.sub_c_enabled {
+                    raw - self.sub_c_val
+                } else {
+                    raw
                 };
                 self.tx_queue
                     .push_back(SimReply::Message(fmt_sci_c(val, 8, true)));
@@ -6702,6 +6772,9 @@ pub struct SimDatron1271State {
     pub input_terminal: String,
     pub guard_external: bool,
     pub selfcorr: bool,
+    pub sub_c_enabled: bool,
+    pub sub_c_val: f64,
+    pub last_raw_val: f64,
     pub cal_enabled_scope: Option<String>,
     pub last_cal_value: Option<f64>,
     pub selfcal_count: u32,
@@ -6723,6 +6796,9 @@ impl SimDatron1271State {
             input_terminal: "FRONT".to_string(),
             guard_external: false,
             selfcorr: true,
+            sub_c_enabled: false,
+            sub_c_val: 0.0,
+            last_raw_val: 0.0,
             cal_enabled_scope: None,
             last_cal_value: None,
             selfcal_count: 0,
@@ -6840,9 +6916,22 @@ impl SimDatron1271State {
                     ));
                     self.tx_queue.push_back(SimReply::Message("1".to_string()));
                 }
+            } else if up == "SUB_C ON" {
+                self.sub_c_enabled = true;
+            } else if up == "SUB_C OFF" {
+                self.sub_c_enabled = false;
+            } else if up == "C LAST_RDG" {
+                self.sub_c_val = self.last_raw_val;
+            } else if let Some(arg) = up.strip_prefix("C ") {
+                if let Ok(v) = arg.trim().parse::<f64>() {
+                    self.sub_c_val = v;
+                }
+            } else if up == "C?" {
+                self.tx_queue
+                    .push_back(SimReply::Message(fmt_sci_c(self.sub_c_val, 8, true)));
             } else if up == "X?" || up == "RDG?" {
                 let base = source_val.unwrap_or(0.0);
-                let val = if self.input_terminal == "OFF" {
+                let raw = if self.input_terminal == "OFF" {
                     0.0
                 } else if self.active_function == "ACV" || self.active_function == "ACI" {
                     let mag = if source_freq_hz > 0.0 || self.acv_coupling == "DCCP" {
@@ -6859,6 +6948,12 @@ impl SimDatron1271State {
                         _ => 6e-6,
                     };
                     base + self.rng.gauss(0.0, (base.abs() * noise).max(1e-8))
+                };
+                self.last_raw_val = raw;
+                let val = if self.sub_c_enabled {
+                    raw - self.sub_c_val
+                } else {
+                    raw
                 };
                 self.tx_queue
                     .push_back(SimReply::Message(fmt_sci_c(val, 8, true)));

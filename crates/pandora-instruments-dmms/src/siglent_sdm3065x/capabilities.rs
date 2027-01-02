@@ -95,6 +95,12 @@ impl SiglentSdm3065xFunction {
         self.supports_nplc()
     }
 
+    /// Returns `true` if the function supports `[SENSe:]<func>:NULL:STATe` / `:NULL:VALue`
+    /// (SDM3065X Programming Guide §§6.2–6.7).
+    pub const fn supports_null(self) -> bool {
+        !matches!(self, Self::Continuity | Self::Diode)
+    }
+
     pub const fn unit_label(self) -> &'static str {
         match self {
             Self::DcVolts => "V DC",

@@ -217,15 +217,14 @@ impl PrimaryDmmSession {
         }
     }
 
-    /// Returns `true` when OEM-verified hardware Zero NULL (`MATH NULL` / `REL` / `SUB_C`) is
-    /// implemented for this DMM model.
+    /// Returns `true` when OEM-verified volatile hardware Zero NULL (`MATH NULL` / `REL` /
+    /// `SUB_C` / `CALC:FUNC NULL` / `:NULL:STAT`) is implemented for this DMM model.
+    ///
+    /// Note: The Datron / Wavetek 4950 has no volatile math/null subtraction mode; its `ZERO?`
+    /// command writes to non-volatile RAM (0% band of DCV/DCI/Ohms only) and can only be cleared
+    /// by entering Calibration Mode (`ENBCAL CERTIFIED` with the rear switch enabled).
     pub const fn supports_zero_null(&self) -> bool {
-        matches!(
-            &self.driver,
-            PrimaryDmmDriver::Hp3458A(_)
-                | PrimaryDmmDriver::Keithley2002(_)
-                | PrimaryDmmDriver::Datron1281(_)
-        )
+        !matches!(&self.driver, PrimaryDmmDriver::Datron4950(_))
     }
 
     /// Acquires a fresh zero reference reading and enables hardware math NULL / REL on the DMM,
@@ -234,11 +233,26 @@ impl PrimaryDmmSession {
         match &mut self.driver {
             PrimaryDmmDriver::Hp3458A(m) => m.enable_zero_null().map_err(|e| e.to_string()),
             PrimaryDmmDriver::Keithley2002(m) => m.enable_zero_null().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Keithley2001(m) => m.enable_zero_null().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Fluke8508a(m) => m.enable_zero_null().map_err(|e| e.to_string()),
             PrimaryDmmDriver::Datron1281(m) => m.enable_zero_null().map_err(|e| e.to_string()),
-            _ => Err(format!(
-                "Hardware Zero NULL is not yet validated for {} (supported on HP 3458A, Keithley 2002, and Datron 1281)",
-                self.kind().label()
-            )),
+            PrimaryDmmDriver::Datron1271(m) => m.enable_zero_null().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Hp34420a(m) => {
+                m.acquire_zero_point_null(1).map_err(|e| e.to_string())
+            }
+            PrimaryDmmDriver::Keithley182(m) => {
+                m.acquire_zero_point_null(1).map_err(|e| e.to_string())
+            }
+            PrimaryDmmDriver::Keithley2182(m) => {
+                let ch = m.live_state().active_channel;
+                m.acquire_zero_point_null(ch).map_err(|e| e.to_string())
+            }
+            PrimaryDmmDriver::SiglentSdm3065x(m) => m.enable_zero_null().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Datron4950(_) => Err(
+                "Datron 4950 has no volatile MATH/NULL/REL mode (its Input Zero `ZERO?` writes \
+                 to non-volatile RAM and can only be cleared in Calibration Mode)"
+                    .to_string(),
+            ),
         }
     }
 
@@ -247,11 +261,24 @@ impl PrimaryDmmSession {
         match &mut self.driver {
             PrimaryDmmDriver::Hp3458A(m) => m.disable_zero_null().map_err(|e| e.to_string()),
             PrimaryDmmDriver::Keithley2002(m) => m.disable_zero_null().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Keithley2001(m) => m.disable_zero_null().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Fluke8508a(m) => m.disable_zero_null().map_err(|e| e.to_string()),
             PrimaryDmmDriver::Datron1281(m) => m.disable_zero_null().map_err(|e| e.to_string()),
-            _ => Err(format!(
-                "Hardware Zero NULL is not yet validated for {} (supported on HP 3458A, Keithley 2002, and Datron 1281)",
-                self.kind().label()
-            )),
+            PrimaryDmmDriver::Datron1271(m) => m.disable_zero_null().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Hp34420a(m) => m.clear_zero_point_null().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Keithley182(m) => m.disable_zero_null().map_err(|e| e.to_string()),
+            PrimaryDmmDriver::Keithley2182(m) => {
+                let ch = m.live_state().active_channel;
+                m.clear_zero_point_null(ch).map_err(|e| e.to_string())
+            }
+            PrimaryDmmDriver::SiglentSdm3065x(m) => {
+                m.disable_zero_null().map_err(|e| e.to_string())
+            }
+            PrimaryDmmDriver::Datron4950(_) => Err(
+                "Datron 4950 has no volatile MATH/NULL/REL mode (its Input Zero `ZERO?` writes \
+                 to non-volatile RAM and can only be cleared in Calibration Mode)"
+                    .to_string(),
+            ),
         }
     }
 
@@ -3135,5 +3162,71 @@ mod primary_dmm_uncertainty_tests {
             u_zero.is_some_and(|ppm| ppm.is_finite() && ppm > 0.0),
             "Datron 1281 0 Ohm on 100 Ohm range uncertainty must be Some(>0), got {u_zero:?}"
         );
+    }
+
+    #[test]
+    fn hardware_zero_null_roundtrip_across_all_primary_dmms() {
+        use pandora_transport::{SimBench, SimSession, WriteGateMode};
+
+        let bench = std::sync::Arc::new(parking_lot::Mutex::new(SimBench::with_seed(42)));
+        let cases = [
+            (PrimaryReferenceDmm::Keithley2001, "keithley_2001", 16, true),
+            (PrimaryReferenceDmm::Fluke8508a, "fluke_8508a", 20, true),
+            (PrimaryReferenceDmm::Datron1271, "datron_1271", 16, true),
+            (PrimaryReferenceDmm::Hp34420a, "hp_34420a", 23, true),
+            (PrimaryReferenceDmm::Keithley182, "keithley_182", 7, true),
+            (PrimaryReferenceDmm::Keithley2182, "keithley_2182", 7, true),
+            (
+                PrimaryReferenceDmm::SiglentSdm3065x,
+                "siglent_sdm3065x",
+                12,
+                true,
+            ),
+            (PrimaryReferenceDmm::Datron4950, "datron_4950", 16, false),
+        ];
+
+        for (kind, profile, pad, expected_supported) in cases {
+            let ep = EndpointConfig::Simulated {
+                profile: profile.to_string(),
+                pad,
+            };
+            let cfg = RunConfiguration {
+                primary_dmm: kind,
+                meter_endpoint: ep.clone(),
+                ..RunConfiguration::default()
+            };
+            let sess = Box::new(SimSession::new(
+                profile,
+                ep,
+                WriteGateMode::VerificationOutput,
+                bench.clone(),
+                pad,
+            ));
+            let mut dmm = PrimaryDmmSession::new(sess, &cfg, Duration::from_secs(5));
+            assert_eq!(
+                dmm.supports_zero_null(),
+                expected_supported,
+                "supports_zero_null mismatch for {kind:?}"
+            );
+            if expected_supported {
+                let offset = dmm
+                    .enable_zero_null()
+                    .unwrap_or_else(|e| panic!("enable_zero_null failed for {kind:?}: {e}"));
+                assert!(
+                    offset.is_finite(),
+                    "enable_zero_null offset not finite for {kind:?}: {offset}"
+                );
+                dmm.disable_zero_null()
+                    .unwrap_or_else(|e| panic!("disable_zero_null failed for {kind:?}: {e}"));
+            } else {
+                let err = dmm
+                    .enable_zero_null()
+                    .expect_err("Datron 4950 must refuse volatile zero NULL");
+                assert!(
+                    err.contains("non-volatile") && err.contains("ZERO?"),
+                    "unexpected Datron 4950 error: {err}"
+                );
+            }
+        }
     }
 }

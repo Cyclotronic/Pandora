@@ -248,6 +248,45 @@ impl SiglentSdm3065xDriver {
         Ok(())
     }
 
+    /// Acquires and enables Siglent SDM3065X per-function hardware NULL subtraction
+    /// (Programming Guide §§6.2–6.7): disables prior NULL (`<func>:NULL:STAT OFF`), acquires
+    /// one raw zero reading (`READ?`), programs `<func>:NULL:VAL <offset>` and
+    /// `<func>:NULL:STAT ON`, and returns the verified `<func>:NULL:VAL?` offset.
+    pub fn enable_zero_null(&mut self) -> Result<f64, SiglentSdm3065xError> {
+        let func = self.live_state.active_function;
+        if !func.supports_null() {
+            return Err(SiglentSdm3065xError::InvalidParameter(format!(
+                "Siglent SDM3065X hardware NULL is not supported for {}",
+                func.unit_label()
+            )));
+        }
+        let prefix = func.scpi_conf_token();
+        self.write_cmd(&format!("{prefix}:NULL:STAT OFF"))?;
+        let raw_rdg = self.read_single()?;
+        self.write_cmd(&format!("{prefix}:NULL:VAL {:.9E}", raw_rdg.value))?;
+        self.write_cmd(&format!("{prefix}:NULL:STAT ON"))?;
+        let stored_raw = self.query_line_with_timeout(
+            &format!("{prefix}:NULL:VAL?"),
+            self.io_timeout.max(Duration::from_secs(5)),
+        )?;
+        let stored = parse_reading_reply(&stored_raw)?;
+        self.live_state.updated_at = Utc::now();
+        Ok(stored)
+    }
+
+    /// Disables Siglent SDM3065X per-function hardware NULL subtraction
+    /// (`<func>:NULL:STAT OFF`, Programming Guide §§6.2–6.7).
+    pub fn disable_zero_null(&mut self) -> Result<(), SiglentSdm3065xError> {
+        let func = self.live_state.active_function;
+        if !func.supports_null() {
+            return Ok(());
+        }
+        let prefix = func.scpi_conf_token();
+        self.write_cmd(&format!("{prefix}:NULL:STAT OFF"))?;
+        self.live_state.updated_at = Utc::now();
+        Ok(())
+    }
+
     /// Aborts any active measurement and clears status registers.
     pub fn abort_and_clear(&mut self) -> Result<(), SiglentSdm3065xError> {
         self.write_cmd("ABOR")?;

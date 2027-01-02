@@ -265,4 +265,24 @@ impl Fluke8508aDriver {
         self.live_state.updated_at = Utc::now();
         Ok(self.live_state.clone())
     }
+
+    /// Acquires and enables Fluke 8508A Math Subtraction Zero NULL (Users Manual §§4-28..4-29):
+    /// disables prior subtraction (`SUB_C OFF`), triggers one raw reading (`RDG?`), latches it
+    /// via `C LAST_RDG`, enables `SUB_C ON`, and returns the verified `C?` subtraction constant.
+    pub fn enable_zero_null(&mut self) -> Result<f64, Fluke8508aError> {
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        self.link.write("SUB_C OFF", t)?;
+        let _raw_rdg = self.trigger_and_read()?;
+        self.link.write("C LAST_RDG", t)?;
+        self.link.write("SUB_C ON", t)?;
+        let raw_c = self.link.query("C?", t)?;
+        parse_reading_reply(&raw_c)
+    }
+
+    /// Disables Fluke 8508A Math Subtraction Zero NULL (`SUB_C OFF`, Users Manual §4-28).
+    pub fn disable_zero_null(&mut self) -> Result<(), Fluke8508aError> {
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        self.link.write("SUB_C OFF", t)?;
+        Ok(())
+    }
 }

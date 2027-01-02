@@ -291,4 +291,24 @@ impl Datron1271Driver {
         self.set_selfcorr(selfcorr)?;
         Ok(self.live_state.clone())
     }
+
+    /// Acquires and enables Datron 1271 Math Subtraction Zero NULL (User Manual §§5-58..5-59):
+    /// disables prior subtraction (`SUB_C OFF`), triggers one raw reading (`X?`), latches it
+    /// via `C LAST_RDG`, enables `SUB_C ON`, and returns the verified `C?` subtraction constant.
+    pub fn enable_zero_null(&mut self) -> Result<f64, Datron1271Error> {
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        self.link.write("SUB_C OFF", t)?;
+        let _raw_rdg = self.trigger_and_read()?;
+        self.link.write("C LAST_RDG", t)?;
+        self.link.write("SUB_C ON", t)?;
+        let raw_c = self.link.query("C?", t)?;
+        parse_reading_reply(&raw_c)
+    }
+
+    /// Disables Datron 1271 Math Subtraction Zero NULL (`SUB_C OFF`, User Manual §5-58).
+    pub fn disable_zero_null(&mut self) -> Result<(), Datron1271Error> {
+        let t = self.io_timeout.max(Duration::from_secs(10));
+        self.link.write("SUB_C OFF", t)?;
+        Ok(())
+    }
 }

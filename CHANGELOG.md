@@ -4,6 +4,19 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.53] - 2027-01-02
+
+### Added
+- **OEM-Verified Hardware Zero NULL Across All Volatile-NULL Reference DMMs**:
+  - Added `enable_zero_null()` and `disable_zero_null()` in `pandora-instruments-dmms` for:
+    - **Keithley 2001** (`:SENS:<func>:REF:STAT OFF`, `:SENS:<func>:REF:ACQ`, `:SENS:<func>:REF:STAT ON`, readback `:SENS:<func>:REF?`)
+    - **Fluke 8508A** (`SUB_C OFF`, `RDG?`, `C LAST_RDG`, `SUB_C ON`, readback `C?`)
+    - **Datron 1271** (`SUB_C OFF`, `X?`, `C LAST_RDG`, `SUB_C ON`, readback `C?`)
+    - **Siglent SDM3065X** (`<func>:NULL:STAT OFF`, `READ?`, `<func>:NULL:VAL <offset>`, `<func>:NULL:STAT ON`, readback `<func>:NULL:VAL?`, gated by `SiglentSdm3065xFunction::supports_null()`)
+  - Wired all 10 volatile-NULL-capable reference DMMs (`HP 3458A`, `Keithley 2002`, `Keithley 2001`, `Fluke 8508A`, `Datron 1281`, `Datron 1271`, `HP 34420A`, `Keithley 182`, `Keithley 2182/A`, and `Siglent SDM3065X`) into `PrimaryDmmSession::{supports_zero_null, enable_zero_null, disable_zero_null}` (`pandora-core`).
+  - Documented and guarded the **Datron / Wavetek 4950** hardware limitation: the 4950 has no volatile math/null subtraction mode (its `ZERO?` command writes to non-volatile RAM in the 0% band only and can only be cleared in Calibration Mode), so volatile Zero NULL explicitly reports this hardware limitation instead of mutating NVRAM.
+  - Permitted Siglent SDM3065X per-function `:NULL:STAT`, `:NULL:VAL`, and `:NULL:VAL:AUTO` commands in `WriteGateMode::VerificationOutput` (`pandora-transport/src/gate.rs`) and added simulated Zero NULL state handling in `SimKeithley2001State`, `SimFluke8508aState`, `SimDatron1271State`, and `SimSiglentSdm3065xState` (`pandora-transport/src/sim.rs`).
+
 ## [0.8.52] - 2027-01-02
 
 ### Added

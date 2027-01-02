@@ -298,6 +298,30 @@ impl Keithley2001Driver {
         Ok(())
     }
 
+    /// Acquires and enables Keithley Model 2001 relative/null reference for the active function
+    /// (`2001-900-01` §3.6.2 & §4.19.9: `:SENS:<func>:REF:STAT OFF`, `:SENS:<func>:REF:ACQ`,
+    /// `:SENS:<func>:REF:STAT ON`, readback `:SENS:<func>:REF?`).
+    pub fn enable_zero_null(&mut self) -> Result<f64, Keithley2001Error> {
+        let prefix = self.live_state.active_function.scpi_sense_prefix();
+        let t = self.reading_timeout();
+        self.link
+            .write(&format!(":SENS:{prefix}:REF:STAT OFF"), t)?;
+        self.link.write(&format!(":SENS:{prefix}:REF:ACQ"), t)?;
+        self.link.write(&format!(":SENS:{prefix}:REF:STAT ON"), t)?;
+        let raw = self.link.query(&format!(":SENS:{prefix}:REF?"), t)?;
+        parse_reading_reply(&raw)
+    }
+
+    /// Disables Keithley Model 2001 relative/null reference for the active function
+    /// (`2001-900-01` §4.19.9: `:SENS:<func>:REF:STAT OFF`).
+    pub fn disable_zero_null(&mut self) -> Result<(), Keithley2001Error> {
+        let prefix = self.live_state.active_function.scpi_sense_prefix();
+        let t = self.io_timeout.max(Duration::from_secs(5));
+        self.link
+            .write(&format!(":SENS:{prefix}:REF:STAT OFF"), t)?;
+        Ok(())
+    }
+
     fn reading_timeout(&self) -> Duration {
         let line_hz = self.live_state.line_freq_hz.unwrap_or(50.0).max(50.0);
         let single_secs = (self.live_state.nplc / line_hz)
