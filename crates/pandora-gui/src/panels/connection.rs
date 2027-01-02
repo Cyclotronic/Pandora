@@ -862,15 +862,47 @@ impl ConnectionPanel {
 
     #[allow(dead_code)]
     fn show_lan_thp_sensor_card(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) -> bool {
-        let latest_env = app
+        let latest_env_compact: Option<String> = app
             .live_post_samples
             .last()
             .or_else(|| app.live_pre_samples.last())
-            .and_then(|s| Some((s.env_temp_c?, s.env_rh_pct?, s.env_pressure_hpa?)))
+            .map(|s| (s.env_temp_c, s.env_rh_pct, s.env_pressure_hpa))
+            .filter(|(t, rh, p)| {
+                t.is_some_and(|v| v.is_finite())
+                    || rh.is_some_and(|v| v.is_finite() && v > 0.0)
+                    || p.is_some_and(|v| v.is_finite() && v > 0.0)
+            })
             .or_else(|| {
                 app.completed_results
                     .last()
-                    .and_then(|r| Some((r.env_temp_c?, r.env_rh_pct?, r.env_pressure_hpa?)))
+                    .map(|r| (r.env_temp_c, r.env_rh_pct, r.env_pressure_hpa))
+                    .filter(|(t, rh, p)| {
+                        t.is_some_and(|v| v.is_finite())
+                            || rh.is_some_and(|v| v.is_finite() && v > 0.0)
+                            || p.is_some_and(|v| v.is_finite() && v > 0.0)
+                    })
+            })
+            .or_else(|| {
+                app.lab_config_ui
+                    .latest_fresh_sensor_reading(app.config.lab_config.sensors.stale_after_secs)
+                    .map(|r| (r.temp_c, r.rh_pct, r.pressure_hpa))
+            })
+            .and_then(|(t, rh, p)| {
+                let mut parts = Vec::new();
+                if let Some(v) = t.filter(|v| v.is_finite()) {
+                    parts.push(format!("{v:.2} °C"));
+                }
+                if let Some(v) = rh.filter(|v| v.is_finite() && *v > 0.0) {
+                    parts.push(format!("{v:.1} %RH"));
+                }
+                if let Some(v) = p.filter(|v| v.is_finite() && *v > 0.0) {
+                    parts.push(format!("{v:.1} hPa"));
+                }
+                if parts.is_empty() {
+                    None
+                } else {
+                    Some(parts.join(" • "))
+                }
             });
 
         card_frame(pal).show(ui, |ui| {
@@ -880,12 +912,8 @@ impl ConnectionPanel {
                 && !app.config.env_sensor.enabled
             {
                 ("Disabled".to_string(), pal.text_muted, pal.card_alt_bg)
-            } else if let Some((t, rh, p)) = latest_env {
-                (
-                    format!("{t:.2}°C • {rh:.1}%RH • {p:.1} hPa"),
-                    Color32::WHITE,
-                    pal.good,
-                )
+            } else if let Some(compact) = latest_env_compact {
+                (compact, Color32::WHITE, pal.good)
             } else {
                 (sensor_badge, pal.accent_fg(), pal.accent_soft_bg)
             };

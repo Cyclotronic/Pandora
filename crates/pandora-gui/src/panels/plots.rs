@@ -3165,12 +3165,14 @@ impl PlotsPanel {
                 pal.accent_fg(),
                 pal.accent_soft_bg,
             );
-            draw_pill(
-                ui,
-                &format!("Mean RH: {:.1}%", env.mean_rh_pct),
-                pal.text_primary,
-                pal.card_alt_bg,
-            );
+            if env.mean_rh_pct.is_finite() && env.mean_rh_pct > 0.0 {
+                draw_pill(
+                    ui,
+                    &format!("Mean RH: {:.1}%", env.mean_rh_pct),
+                    pal.text_primary,
+                    pal.card_alt_bg,
+                );
+            }
             if env.mean_pressure_hpa > 0.0 {
                 draw_pill(
                     ui,

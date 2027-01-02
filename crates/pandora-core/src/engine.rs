@@ -6686,10 +6686,63 @@ impl EngineWorker {
         ))
     }
 
-    /// Resolves the ambient temperature (°C) to transmit via `CAL_TEMP`: polls the live lab THP
-    /// sensor when `config.env_sensor.enabled` is true, falling back to `config.ambient_temp_c`
-    /// only when no THP sensor is configured or the sensor read fails / returns out-of-range data.
+    /// Resolves the ambient temperature (°C) to transmit via `CAL_TEMP`: polls Standardized Lab
+    /// Sensors (`config.lab_config.sensors`) when active, or legacy `config.env_sensor` when
+    /// enabled, falling back to `config.ambient_temp_c` only when no sensor is configured or the
+    /// sensor read fails / returns out-of-range data.
     fn resolve_cal_temp_c(&self, config: &RunConfiguration, simulated: bool) -> (f64, String) {
+        if config.lab_config.sensors.topology != pandora_environmentals::SensorTopology::Disabled {
+            match pandora_environmentals::poll_lab_sensors_monitored(
+                &config.lab_config.sensors,
+                Some(&self.hub.monitor),
+                simulated,
+            ) {
+                Ok(r) => match r.temp_c {
+                    Some(t) if t.is_finite() && (15.0..=35.0).contains(&t) => {
+                        let detail = match r.rh_pct.filter(|v| v.is_finite() && *v > 0.0) {
+                            Some(rh) => format!("{t:.2} °C, {rh:.1}% RH"),
+                            None => format!("{t:.2} °C"),
+                        };
+                        return (t, format!("live lab sensor {} ({detail})", r.source));
+                    }
+                    Some(t) => {
+                        self.log(
+                            LogLevel::Warn,
+                            format!(
+                                "Lab sensor ({}) returned out-of-range temperature {t:.2} °C; falling back to configured ambient_temp_c ({:.2} °C)",
+                                r.source, config.ambient_temp_c
+                            ),
+                        );
+                    }
+                    None => {
+                        self.log(
+                            LogLevel::Warn,
+                            format!(
+                                "Lab sensor ({}) returned no temperature channel before CAL_TEMP; falling back to configured ambient_temp_c ({:.2} °C)",
+                                r.source, config.ambient_temp_c
+                            ),
+                        );
+                    }
+                },
+                Err(e) => {
+                    self.log(
+                        LogLevel::Warn,
+                        format!(
+                            "Lab sensor ({}) read failed before CAL_TEMP ({e}); falling back to configured ambient_temp_c ({:.2} °C)",
+                            config.lab_config.sensors.summary_badge(),
+                            config.ambient_temp_c
+                        ),
+                    );
+                }
+            }
+            return (
+                config.ambient_temp_c,
+                format!(
+                    "configured ambient_temp_c ({:.2} °C)",
+                    config.ambient_temp_c
+                ),
+            );
+        }
         if config.env_sensor.enabled {
             let thp_cfg = ThpSensorConfig {
                 enabled: true,
@@ -31940,5 +31993,87 @@ mod tests {
         let csv = csv_path.expect("Expected service_schedule_history.csv path");
         assert!(csv.exists(), "Expected CSV log at {}", csv.display());
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn standardized_lab_sensors_drive_cal_temp_and_dry_run_preview() {
+        let mut cfg = RunConfiguration {
+            operation_mode: crate::OperationMode::ArtifactAdjustment57xx,
+            ambient_temp_c: 22.0,
+            ..Default::default()
+        };
+        cfg.env_sensor.enabled = false;
+        cfg.lab_config.sensors.topology = pandora_environmentals::SensorTopology::ManualOnly;
+        cfg.lab_config.sensors.manual_fallback.temp_c = Some(23.45);
+        cfg.lab_config.sensors.manual_fallback.rh_pct = None;
+
+        // Dry-run protocol preview must reflect Standardized Lab Sensors for CAL_TEMP
+        let preview = crate::protocol::simulate_adjustment_plan(&cfg);
+        assert!(
+            preview.iter().any(|step| step
+                .calibrator_commands
+                .iter()
+                .any(|c| c.contains("CAL_TEMP <Lab Sensor:"))),
+            "Expected CAL_TEMP preview to reference Lab Sensor"
+        );
+
+        // EngineWorker::resolve_cal_temp_c must read Standardized Lab Sensors before fallback
+        let (_cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
+        let (ev_tx, _ev_rx) = crossbeam_channel::unbounded();
+        let worker = EngineWorker {
+            hub: TransportHub::new(),
+            cmd_rx,
+            ev_tx,
+            emergency_stop: Arc::new(AtomicBool::new(false)),
+            reset_epoch: Arc::new(AtomicU64::new(0)),
+            active_epoch: 0,
+            last_fault_standby_confirmed: true,
+            failed_link_target: None,
+            resume_completed_points: 0,
+            leased_campaign_meter: Arc::new(std::sync::Mutex::new(None)),
+            active_calibrator_ep: Arc::new(std::sync::Mutex::new(None)),
+            active_wiring: None,
+            skipped_wiring_group: None,
+            latest_env: None,
+            last_real_env_poll: None,
+            latest_env_read_at: None,
+            active_campaign_harness: CableHarnessMode::IndividualLeads,
+            hv_continuity_verified_for_wiring: false,
+            shunt_continuity_verified_for_wiring: false,
+            next_gate_id: 0,
+            current_run_id: None,
+            current_capture_stage: None,
+            current_instrument_roles: None,
+            resolved_plans: Vec::new(),
+            journal: std::sync::Mutex::new(None),
+            journal_want: std::sync::Mutex::new(None),
+            journal_backlog: std::sync::Mutex::new(Vec::new()),
+            journal_fault_active: AtomicBool::new(false),
+            diag_bundle_fault_active: AtomicBool::new(false),
+            last_calibrator_ep: None,
+            last_config: cfg.clone(),
+            last_phase_status: Arc::new(std::sync::Mutex::new((None, String::new(), 0.0, false))),
+            paused: Arc::new(AtomicBool::new(false)),
+            parked_5790a_in_run: false,
+            meter_blank_display_flag: Arc::new(AtomicBool::new(false)),
+            deferred_cmds: std::collections::VecDeque::new(),
+            bench_coordinator: crate::bench_coordinator::BenchCoordinator::default(),
+            network_recovery: Arc::new((std::sync::Mutex::new(None), std::sync::Condvar::new())),
+            service_schedule_active: false,
+            service_schedule_cfg: crate::service_scheduler::ServiceScheduleConfig::default(),
+            service_schedule_run_cfg: None,
+            service_schedule_cycles: 0,
+            service_schedule_last_utc: None,
+            service_schedule_next_due_utc: None,
+            service_schedule_last_passed: None,
+            service_schedule_history_csv: None,
+            service_schedule_recent: Vec::new(),
+        };
+        let (temp_c, src) = worker.resolve_cal_temp_c(&cfg, false);
+        assert!((temp_c - 23.45).abs() < 1e-6, "got {temp_c}");
+        assert!(
+            src.contains("live lab sensor") && !src.contains("% RH"),
+            "Temp-only lab sensor source should omit synthetic RH: {src}"
+        );
     }
 }

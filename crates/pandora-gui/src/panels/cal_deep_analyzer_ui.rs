@@ -291,6 +291,18 @@ impl CalDeepAnalyzerPanel {
         }
     }
 
+    /// Focuses/selects a constant from a table row click.
+    /// Plain click focuses that single constant on the chart; Ctrl/Cmd+Click toggles multi-select.
+    pub fn focus_constant(&mut self, name: &str, multi_select: bool) {
+        if multi_select {
+            self.toggle_constant_selection(name);
+        } else {
+            self.selected_constants.clear();
+            self.selected_constants.insert(name.to_string());
+            self.selected_constant = Some(name.to_string());
+        }
+    }
+
     /// Selects the top `limit` constants ranked by absolute drift / peak-to-peak shift.
     pub fn select_top_drifters(&mut self, limit: usize) {
         let Some(ref rep) = self.cached_report else {
@@ -1267,10 +1279,20 @@ impl CalDeepAnalyzerPanel {
                 resizable_chart_handle(ui, "deep_cal_ab_delta_bars", 210.0, 140.0, 640.0, pal);
 
                 ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "Click any constant row to focus it on the chart (Ctrl+Click to multi-select).",
+                    )
+                    .size(11.0)
+                    .color(pal.text_muted),
+                );
+                let ab_multi_select = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+                let mut ab_clicked_constant: Option<String> = None;
                 TableBuilder::new(ui)
                     .id_salt("deep_cal_ab_table")
                     .striped(true)
                     .resizable(true)
+                    .sense(egui::Sense::click())
                     .max_scroll_height(240.0)
                     .column(Column::initial(140.0).at_least(90.0))
                     .column(Column::initial(55.0))
@@ -1301,10 +1323,19 @@ impl CalDeepAnalyzerPanel {
                             v.map(|x| format!("{x:+.3}"))
                                 .unwrap_or_else(|| "—".to_string())
                         };
-                        for r in &ab_rows {
+                        for r in &ab.rows {
+                            let is_sel = self.selected_constants.contains(&r.constant_name);
+                            let is_focus = self.selected_constant.as_deref()
+                                == Some(r.constant_name.as_str());
                             body.row(20.0, |mut row| {
+                                row.set_selected(is_sel);
                                 row.col(|ui| {
-                                    ui.label(&r.constant_name);
+                                    let txt = if is_focus {
+                                        RichText::new(&r.constant_name).strong().color(pal.accent)
+                                    } else {
+                                        RichText::new(&r.constant_name)
+                                    };
+                                    ui.label(txt);
                                 });
                                 row.col(|ui| {
                                     ui.label(&r.function_group);
@@ -1347,9 +1378,15 @@ impl CalDeepAnalyzerPanel {
                                     };
                                     ui.label(RichText::new(r.status.label()).color(col).strong());
                                 });
+                                if row.response().clicked() {
+                                    ab_clicked_constant = Some(r.constant_name.clone());
+                                }
                             });
                         }
                     });
+                if let Some(cname) = ab_clicked_constant {
+                    self.focus_constant(&cname, ab_multi_select);
+                }
             }
         });
 
@@ -1630,6 +1667,8 @@ impl CalDeepAnalyzerPanel {
                                     }
                                     let is_focus = self.selected_constant.as_deref()
                                         == Some(&s.constant_name);
+                                    let multi_sel =
+                                        ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
                                     if ui
                                         .selectable_label(
                                             is_focus,
@@ -1637,7 +1676,7 @@ impl CalDeepAnalyzerPanel {
                                         )
                                         .clicked()
                                     {
-                                        self.toggle_constant_selection(&s.constant_name);
+                                        self.focus_constant(&s.constant_name, multi_sel);
                                     }
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
@@ -1970,10 +2009,21 @@ impl CalDeepAnalyzerPanel {
                     }
 
                     ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(
+                            "Click any constant row to focus it on the chart (Ctrl+Click to multi-select).",
+                        )
+                        .size(11.0)
+                        .color(pal.text_muted),
+                    );
+                    let trends_multi_select =
+                        ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+                    let mut trends_clicked_constant: Option<String> = None;
                     TableBuilder::new(ui)
                         .id_salt("deep_cal_trends_table")
                         .striped(true)
                         .resizable(true)
+                        .sense(egui::Sense::click())
                         .max_scroll_height(240.0)
                         .column(Column::initial(130.0).at_least(90.0))
                         .column(Column::initial(50.0))
@@ -2010,14 +2060,22 @@ impl CalDeepAnalyzerPanel {
                                 v.map(|x| format!("{x:+.3}"))
                                     .unwrap_or_else(|| "—".to_string())
                             };
-                            for s in &plotted_series {
+                            for s in &filtered {
+                                let is_sel =
+                                    self.selected_constants.contains(&s.constant_name);
+                                let is_focus = self.selected_constant.as_deref()
+                                    == Some(s.constant_name.as_str());
                                 body.row(20.0, |mut row| {
+                                    row.set_selected(is_sel);
                                     row.col(|ui| {
-                                        let is_sel =
-                                            self.selected_constants.contains(&s.constant_name);
-                                        if ui.selectable_label(is_sel, &s.constant_name).clicked() {
-                                            self.toggle_constant_selection(&s.constant_name);
-                                        }
+                                        let txt = if is_focus {
+                                            RichText::new(&s.constant_name)
+                                                .strong()
+                                                .color(pal.accent)
+                                        } else {
+                                            RichText::new(&s.constant_name)
+                                        };
+                                        ui.label(txt);
                                     });
                                     row.col(|ui| {
                                         ui.label(&s.function_group);
@@ -2076,9 +2134,15 @@ impl CalDeepAnalyzerPanel {
                                                 .strong(),
                                         );
                                     });
+                                    if row.response().clicked() {
+                                        trends_clicked_constant = Some(s.constant_name.clone());
+                                    }
                                 });
                             }
                         });
+                    if let Some(cname) = trends_clicked_constant {
+                        self.focus_constant(&cname, trends_multi_select);
+                    }
                 });
             });
         });
@@ -2116,6 +2180,28 @@ mod tests {
         assert!(panel.selected_constants.contains("DCV 11V"));
         panel.select_top_drifters(2);
         assert_eq!(panel.selected_constants.len(), 2);
+        assert!(panel.selected_constants.contains("ACV 22V"));
+    }
+
+    #[test]
+    fn constant_row_click_focuses_and_ctrl_click_multi_selects() {
+        let mut panel = CalDeepAnalyzerPanel::default();
+        panel.seed_demo_history();
+        assert!(panel.selected_constants.len() >= 2);
+        // Plain click focuses a single constant on the chart
+        panel.focus_constant("DCV 11V", false);
+        assert_eq!(panel.selected_constants.len(), 1);
+        assert!(panel.selected_constants.contains("DCV 11V"));
+        assert_eq!(panel.selected_constant.as_deref(), Some("DCV 11V"));
+        // Ctrl+Click adds another constant to multi-select
+        panel.focus_constant("ACV 22V", true);
+        assert_eq!(panel.selected_constants.len(), 2);
+        assert!(panel.selected_constants.contains("DCV 11V"));
+        assert!(panel.selected_constants.contains("ACV 22V"));
+        assert_eq!(panel.selected_constant.as_deref(), Some("ACV 22V"));
+        // Plain click on another constant switches focus cleanly
+        panel.focus_constant("ACV 22V", false);
+        assert_eq!(panel.selected_constants.len(), 1);
         assert!(panel.selected_constants.contains("ACV 22V"));
     }
 

@@ -11425,7 +11425,13 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
                     "STBY; *WAI".to_string(),
                     "CAL_RPT? CHECK".to_string(),
                     "CAL_RPT? CAL".to_string(),
-                    if config.env_sensor.enabled {
+                    if config.lab_config.sensors.is_active() {
+                        format!(
+                            "CAL_TEMP <Lab Sensor: {}> (fallback {:.2} C)",
+                            config.lab_config.sensors.summary_badge(),
+                            config.ambient_temp_c
+                        )
+                    } else if config.env_sensor.enabled {
                         format!(
                             "CAL_TEMP <THP {}:{}> (fallback {:.2} C)",
                             config.env_sensor.host, config.env_sensor.port, config.ambient_temp_c

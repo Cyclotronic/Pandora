@@ -436,10 +436,15 @@ impl ResultsPanel {
                 if let Some(env) =
                     pandora_core::LabEnvSummary::from_results(&app.completed_results)
                 {
-                    let thp_txt = format!(
-                        "THP {:+.1}°C • {:.0}%RH",
-                        env.mean_temp_c, env.mean_rh_pct
-                    );
+                    let has_rh = env.mean_rh_pct.is_finite() && env.mean_rh_pct > 0.0;
+                    let thp_txt = if has_rh {
+                        format!(
+                            "THP {:+.1} °C • {:.0}% RH",
+                            env.mean_temp_c, env.mean_rh_pct
+                        )
+                    } else {
+                        format!("Temp {:+.2} °C", env.mean_temp_c)
+                    };
                     let font_id = egui::FontId::new(12.0, egui::FontFamily::Proportional);
                     let galley =
                         ui.painter()
@@ -453,16 +458,21 @@ impl ResultsPanel {
                         ui.painter()
                             .galley(rect.min + pad, galley, pal.text_primary);
                     }
-                    let p_note = if env.mean_pressure_hpa > 0.0 {
+                    let rh_note = if has_rh {
+                        format!(" • {:.1}% RH", env.mean_rh_pct)
+                    } else {
+                        String::new()
+                    };
+                    let p_note = if env.mean_pressure_hpa.is_finite() && env.mean_pressure_hpa > 0.0
+                    {
                         format!(" • {:.1} hPa", env.mean_pressure_hpa)
                     } else {
                         String::new()
                     };
                     resp.on_hover_text(format!(
-                        "Mean Ambient THP across {} points: {:+.2} °C • {:.1}% RH{p_note}",
+                        "Mean Ambient across {} points: {:+.2} °C{rh_note}{p_note}",
                         app.completed_results.len(),
                         env.mean_temp_c,
-                        env.mean_rh_pct,
                     ));
                 }
             });

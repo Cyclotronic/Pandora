@@ -1165,18 +1165,24 @@ fn generate_stage_pdf_report_inner(
         } else {
             format!(" [{tag_src}]")
         };
-        env_parts.push(format!(
-            "Lab Env{thp_tag}: {:+.2} ± {:.2} °C [{:.2}..{:.2}], RH: {:.1} ± {:.1} %, P: {:.1} ± {:.1} hPa (u_env ≈ {:.3} ppm)",
-            env.mean_temp_c,
-            std_t,
-            env.min_temp_c,
-            env.max_temp_c,
-            env.mean_rh_pct,
-            env.std_rh_pct,
-            env.mean_pressure_hpa,
-            env.std_pressure_hpa,
-            u_env_ppm,
-        ));
+        let mut env_str = format!(
+            "Lab Env{thp_tag}: {:+.2} ± {:.2} °C [{:.2}..{:.2}]",
+            env.mean_temp_c, std_t, env.min_temp_c, env.max_temp_c,
+        );
+        if env.mean_rh_pct.is_finite() && env.mean_rh_pct > 0.0 {
+            env_str.push_str(&format!(
+                ", RH: {:.1} ± {:.1} %",
+                env.mean_rh_pct, env.std_rh_pct
+            ));
+        }
+        if env.mean_pressure_hpa.is_finite() && env.mean_pressure_hpa > 0.0 {
+            env_str.push_str(&format!(
+                ", P: {:.1} ± {:.1} hPa",
+                env.mean_pressure_hpa, env.std_pressure_hpa
+            ));
+        }
+        env_str.push_str(&format!(" (u_env ≈ {:.3} ppm)", u_env_ppm));
+        env_parts.push(env_str);
     } else if config.lab_config.inclusion.include_lab_sensors_in_reports {
         env_parts.push(format!(
             "Ambient: {:.2} °C (operator)",

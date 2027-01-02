@@ -101,6 +101,23 @@ impl LabConfigUiState {
         }
     }
 
+    /// Returns the latest live sensor probe reading if it is still within `stale_after_secs`.
+    pub fn latest_fresh_sensor_reading(&self, stale_after_secs: u64) -> Option<LabEnvReading> {
+        let g = self.sensor_probe.lock().unwrap_or_else(|e| e.into_inner());
+        let r = g.latest.as_ref()?;
+        let freshness = FreshnessState::evaluate(
+            Some(r.timestamp_utc),
+            Utc::now(),
+            stale_after_secs,
+            "No sample yet",
+        );
+        if freshness.is_fresh() {
+            Some(r.clone())
+        } else {
+            None
+        }
+    }
+
     /// Synchronizes text-edit buffers from a loaded `LabConfiguration`.
     pub fn sync_buffers_from_config(&mut self, cfg: &LabConfiguration) {
         self.lat_text = cfg

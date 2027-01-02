@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.60] - 2027-01-02
+
+### Added
+- **Deep Cal Analyzer Constant-Row Click-to-Select (`pandora-gui`)**:
+  - Added `CalDeepAnalyzerPanel::focus_constant()` (`cal_deep_analyzer_ui.rs`) and full-row click-to-select across both the **Stability Audit Trends** table (`deep_cal_trends_table`) and the **Timeline Audit A/B Delta Ledger** (`deep_cal_ab_table`): plain click immediately focuses that constant on the chart while keeping all filtered rows visible in the table, and `Ctrl+Click` / `Cmd+Click` toggles multi-constant comparison.
+
+### Fixed
+- **Standardized Lab Sensors Parity Across `CAL_TEMP`, Bench Connection, Plots, Results & PDF Reports (`pandora-core`, `pandora-gui`, `pandora-reporting`)**:
+  - Updated `EngineWorker::resolve_cal_temp_c()` (`pandora-core/src/engine.rs`) and adjustment dry-run previews (`pandora-core/src/protocol.rs`) to poll **Standardized Lab Sensors** (`LabConfiguration.sensors`, including multi-channel TCP RTD servers such as NI cDAQ-9174 / NI 9216, HTTP JSON, SCPI TCP, Separate Channels, and Manual Ambient) before falling back to legacy THP settings or `ambient_temp_c`.
+  - Updated the **Bench Connection** *Laboratory Environment & Sensors* card (`connection.rs`) and `LabConfigUiState::latest_fresh_sensor_reading()` (`lab_config.rs`) so temperature-only and partial-channel lab sensors display live readings immediately without requiring all three T/RH/P channels to be populated.
+  - Removed synthetic `0.0%` RH and `0.0 hPa` pressure readouts from **Calibration PDF Reports** (`pandora-reporting/src/report.rs`), **Results & Plots** summary badges (`results.rs`), and **Environmental Correlation** pills (`plots.rs`) when temperature-only RTD sensors are used.
+
 ## [0.8.59] - 2027-01-02
 
 ### Added
