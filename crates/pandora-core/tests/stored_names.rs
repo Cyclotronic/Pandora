@@ -111,9 +111,7 @@ fn backup_file_name_keeps_stored_extension() {
                 profile: "default".into(),
                 pad: 9,
             },
-            WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::CalibrationUnlocked,
         )
         .unwrap();
     let mut fluke = Fluke5700Driver::new(sess);

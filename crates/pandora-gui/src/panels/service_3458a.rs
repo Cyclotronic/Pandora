@@ -2108,14 +2108,7 @@ impl Service3458aPanel {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);
-            match hub.open_session_with_timeout(
-                &tgt,
-                ep,
-                WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: false,
-                },
-                tmo,
-            ) {
+            match hub.open_session_with_timeout(&tgt, ep, WriteGateMode::VerificationOutput, tmo) {
                 Ok(sess) => {
                     let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
                     let res = dmm.run_self_test_cancellable(
@@ -2271,14 +2264,7 @@ impl Service3458aPanel {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);
-            match hub.open_session_with_timeout(
-                &tgt,
-                ep,
-                WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: false,
-                },
-                tmo,
-            ) {
+            match hub.open_session_with_timeout(&tgt, ep, WriteGateMode::VerificationOutput, tmo) {
                 Ok(sess) => {
                     let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
                     let res = dmm.set_acv_sync_diagnostic();
@@ -2325,14 +2311,7 @@ impl Service3458aPanel {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);
-            match hub.open_session_with_timeout(
-                &tgt,
-                ep,
-                WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: false,
-                },
-                tmo,
-            ) {
+            match hub.open_session_with_timeout(&tgt, ep, WriteGateMode::VerificationOutput, tmo) {
                 Ok(sess) => {
                     let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
                     let res = dmm.initialize_for_metrology(10.0);
@@ -2380,14 +2359,7 @@ impl Service3458aPanel {
             let lock = hub.bus_lock_for(&ep);
             let _g = lock.lock();
             let tgt = ep.format_bus_target(&lbl, true);
-            match hub.open_session_with_timeout(
-                &tgt,
-                ep,
-                WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: false,
-                },
-                tmo,
-            ) {
+            match hub.open_session_with_timeout(&tgt, ep, WriteGateMode::VerificationOutput, tmo) {
                 Ok(sess) => {
                     let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
                     let res = dmm.run_acal(kind);

@@ -1,52 +1,167 @@
-//! Dedicated Deep CalCheck / CalReport Analyzer & A/B Comparison Studio workspace panel
-//! (`Pandora-Calibration` 0.7.x).
+//! Dedicated Calibrator Data History Analytics & Fleet Health Studio
+//! (`Pandora-Calibration` 0.8.x).
 //!
-//! Provides:
-//! - Strict Per-S/N Dataset Isolation (`<output_dir>/calibrators/<MODEL>_SN_<SERIAL>/`)
-//! - Non-destructive migration of legacy flat CSVs
-//! - Historical Constant & Shift Trend plots
-//! - Drift & Thermal Analytics (OLS, Theil-Sen robust slope, Step-Jump detection, 30/90/180/365d forecasts)
-//! - Same-Instrument Time A/B and Cross-Instrument S/N A/B Comparison Studio
-//! - Isolated per-S/N CSV and PDF report exports
+//! Hybrid Option 2 + Option 3 architecture:
+//! - **Tab 1 (Primary): Timeline Audit** — Multi-year chronological event pin strip with
+//!   interactive `A ↔ B` cursors, Same-Instrument Time & Cross-Instrument S/N A/B delta charts
+//!   and ledger, plus **Fleet Health** cross-S/N ranking to identify the best-performing unit.
+//! - **Tab 2 (Secondary): Stability Audit** — Master-Detail Constant Workbench with searchable
+//!   **Sparkline Constant Sidebar**, **multi-constant selection** for simultaneous overlay across
+//!   Drift Timeline, Thermal Correlation, Forecast (30/90/180/365d), and Step-Jump Alerts.
+//! - Strict Per-S/N Dataset Isolation (`<output_dir>/calibrators/<MODEL>_SN_<SERIAL>/`),
+//!   non-destructive legacy CSV migration, and isolated CSV / PDF report exports.
 
 use crate::theme::{
     bounded_dynamic_y_axis_formatter, bounded_dynamic_y_grid_spacer, card_frame,
     draw_external_legend, draw_pill, resizable_chart_handle, resizable_chart_height, LegendGlyph,
     Palette,
 };
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32, Pos2, RichText, Stroke, Vec2};
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{Bar, BarChart, HLine, Line, LineStyle, MarkerShape, Points};
 use pandora_analysis::cal_deep_analyzer::{
     analyze_calcheck_history, compute_ab_comparison, export_ab_comparison_csv,
     export_deep_analysis_csv, list_isolated_calibrator_stores,
     migrate_flat_calcheck_csv_to_sn_store, AbComparisonMode, AbComparisonReport, AbDeltaStatus,
-    DeepCalAnalysisReport, IsolatedCalibratorStore,
+    ConstantSeriesAnalysis, DeepCalAnalysisReport, IsolatedCalibratorStore,
 };
 use pandora_instruments::fluke5700::CalCheckHistoryRow;
 use pandora_reporting::write_deep_cal_pdf_report;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+const TRACE_PALETTE: [Color32; 12] = [
+    Color32::from_rgb(31, 119, 180),
+    Color32::from_rgb(255, 127, 14),
+    Color32::from_rgb(44, 160, 44),
+    Color32::from_rgb(214, 39, 40),
+    Color32::from_rgb(148, 103, 189),
+    Color32::from_rgb(140, 86, 75),
+    Color32::from_rgb(227, 119, 194),
+    Color32::from_rgb(127, 127, 127),
+    Color32::from_rgb(188, 189, 34),
+    Color32::from_rgb(23, 190, 207),
+    Color32::from_rgb(57, 106, 177),
+    Color32::from_rgb(218, 124, 48),
+];
+
+/// Summary metrics for one isolated S/N calibrator store used in Fleet Health ranking.
+#[derive(Debug, Clone)]
+pub struct FleetUnitMetrics {
+    pub store_idx: usize,
+    pub model: String,
+    pub serial: String,
+    pub label: String,
+    pub snapshot_count: usize,
+    pub matched_constants: usize,
+    pub mean_abs_shift_ppm: f64,
+    pub max_abs_drift_ppm_per_day: Option<f64>,
+    pub mean_pk_pk_ppm: f64,
+    pub total_step_jumps: usize,
+    /// Per-constant latest shift (ppm) for side-by-side fleet constant comparison.
+    pub constant_latest_ppm: BTreeMap<String, f64>,
+    /// Composite health score (lower is better).
+    pub health_score: f64,
+}
+
+/// Computes ranked Fleet Health metrics across multiple per-S/N reports, optionally scoped to a
+/// user-selected subset of constants. Lower `health_score` ranks higher (`#1 Best`).
+pub fn compute_fleet_health_ranking(
+    reports: &[(usize, String, DeepCalAnalysisReport)],
+    selected_constants: &BTreeSet<String>,
+) -> Vec<FleetUnitMetrics> {
+    let mut out = Vec::with_capacity(reports.len());
+    for (store_idx, label, rep) in reports {
+        let scoped: Vec<&ConstantSeriesAnalysis> = if selected_constants.is_empty() {
+            rep.series.iter().collect()
+        } else {
+            rep.series
+                .iter()
+                .filter(|s| selected_constants.contains(&s.constant_name))
+                .collect()
+        };
+        if scoped.is_empty() {
+            continue;
+        }
+        let mut sum_abs_shift = 0.0;
+        let mut sum_pk_pk = 0.0;
+        let mut max_abs_drift: Option<f64> = None;
+        let mut jumps = 0usize;
+        let mut constant_latest_ppm = BTreeMap::new();
+        for s in &scoped {
+            sum_abs_shift += s.latest_shift_ppm.abs();
+            sum_pk_pk += s.peak_to_peak_ppm;
+            jumps += s.step_jumps.len();
+            constant_latest_ppm.insert(s.constant_name.clone(), s.latest_shift_ppm);
+            let drift = s
+                .theil_sen_slope_ppm_per_day
+                .or(s.ols_slope_ppm_per_day)
+                .map(f64::abs);
+            if let Some(d) = drift {
+                max_abs_drift = Some(max_abs_drift.map_or(d, |cur| cur.max(d)));
+            }
+        }
+        let n = scoped.len() as f64;
+        let mean_abs_shift_ppm = sum_abs_shift / n;
+        let mean_pk_pk_ppm = sum_pk_pk / n;
+        // Composite score: lower shift, lower pk-pk, lower drift, and zero step-jumps rank best.
+        let health_score = mean_abs_shift_ppm
+            + 0.5 * mean_pk_pk_ppm
+            + max_abs_drift.unwrap_or(0.0) * 30.0
+            + (jumps as f64) * 5.0;
+        out.push(FleetUnitMetrics {
+            store_idx: *store_idx,
+            model: rep.model.clone(),
+            serial: rep.serial.clone(),
+            label: label.clone(),
+            snapshot_count: rep.snapshot_timestamps.len(),
+            matched_constants: scoped.len(),
+            mean_abs_shift_ppm,
+            max_abs_drift_ppm_per_day: max_abs_drift,
+            mean_pk_pk_ppm,
+            total_step_jumps: jumps,
+            constant_latest_ppm,
+            health_score,
+        });
+    }
+    out.sort_by(|a, b| {
+        a.health_score
+            .partial_cmp(&b.health_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.serial.cmp(&b.serial))
+    });
+    out
+}
 
 #[derive(Debug, Clone)]
 pub struct CalDeepAnalyzerPanel {
-    /// 0 = Historical Trends, 1 = Drift & Thermal Analytics, 2 = A/B Comparison Studio
+    /// 0 = Timeline Audit (Primary — Option 3 + A/B + Fleet Health),
+    /// 1 = Stability Audit (Secondary — Option 2 Master-Detail Sparkline Workbench)
     pub subtab: usize,
+    /// Stability Audit plot perspective:
+    /// 0 = Drift Timeline, 1 = Thermal Correlation, 2 = Forecast (30/90/180/365d), 3 = Step-Jumps
+    pub stability_plot_tab: usize,
     /// false = CalCheck (`calcheck_history.csv`), true = CalReport Shifts (`cal_shifts_history.csv`)
     pub use_cal_shifts: bool,
     pub discovered_stores: Vec<IsolatedCalibratorStore>,
     pub selected_store_idx: usize,
     pub active_rows: Vec<CalCheckHistoryRow>,
     pub cached_report: Option<DeepCalAnalysisReport>,
+    /// Primary focused constant (kept synced with `selected_constants`).
     pub selected_constant: Option<String>,
+    /// Multi-constant selection set for overlaid comparison across charts and Fleet Health.
+    pub selected_constants: BTreeSet<String>,
     pub group_filter: String,
     pub search_filter: String,
-    // A/B Comparison Studio state
+    // A/B Comparison Studio state (integrated into Timeline Audit)
     pub ab_mode: AbComparisonMode,
     pub ab_time_idx_a: usize,
     pub ab_time_idx_b: usize,
     pub ab_store_idx_a: usize,
     pub ab_store_idx_b: usize,
     pub cached_ab: Option<AbComparisonReport>,
+    /// Cached per-S/N reports for Fleet Health cross-unit comparison.
+    pub fleet_reports: Vec<(usize, String, DeepCalAnalysisReport)>,
     pub status_banner: Option<(bool, String, Option<PathBuf>)>,
     pub export_modal: Option<(String, PathBuf)>,
     pub initial_scan_done: bool,
@@ -59,12 +174,14 @@ impl Default for CalDeepAnalyzerPanel {
     fn default() -> Self {
         Self {
             subtab: 0,
+            stability_plot_tab: 0,
             use_cal_shifts: false,
             discovered_stores: Vec::new(),
             selected_store_idx: 0,
             active_rows: Vec::new(),
             cached_report: None,
             selected_constant: None,
+            selected_constants: BTreeSet::new(),
             group_filter: "ALL".to_string(),
             search_filter: String::new(),
             ab_mode: AbComparisonMode::SameInstrumentTime,
@@ -73,6 +190,7 @@ impl Default for CalDeepAnalyzerPanel {
             ab_store_idx_a: 0,
             ab_store_idx_b: 0,
             cached_ab: None,
+            fleet_reports: Vec::new(),
             status_banner: None,
             export_modal: None,
             initial_scan_done: false,
@@ -96,14 +214,113 @@ fn personality_model_matches(store_model: &str, active_model: &str) -> bool {
     if sm == am || sm.contains(&am) || am.contains(&sm) {
         return true;
     }
-    // Compare model number tokens (e.g. "5450A", "5720A", "4808", "5440B")
     let digits = |s: &str| -> String { s.chars().filter(|c| c.is_ascii_digit()).collect() };
     let sd = digits(&sm);
     let ad = digits(&am);
     !ad.is_empty() && sd == ad
 }
 
+/// Draws a compact inline sparkline inside the Constant Sidebar using `egui::Painter`.
+fn draw_inline_sparkline(
+    ui: &mut egui::Ui,
+    points: &[f64],
+    color: Color32,
+    width: f32,
+    height: f32,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    if points.is_empty() {
+        return;
+    }
+    let mut min_v = f64::INFINITY;
+    let mut max_v = f64::NEG_INFINITY;
+    for &v in points {
+        if v.is_finite() {
+            min_v = min_v.min(v);
+            max_v = max_v.max(v);
+        }
+    }
+    if !min_v.is_finite() || !max_v.is_finite() {
+        return;
+    }
+    let span = (max_v - min_v).max(1e-6);
+    let pad_y = 2.0;
+    let inner_h = (rect.height() - 2.0 * pad_y).max(2.0);
+    // Subtle baseline
+    let mid_y = rect.center().y;
+    painter.line_segment(
+        [
+            Pos2::new(rect.left(), mid_y),
+            Pos2::new(rect.right(), mid_y),
+        ],
+        Stroke::new(0.6_f32, color.gamma_multiply(0.28)),
+    );
+    if points.len() == 1 {
+        painter.circle_filled(rect.center(), 2.0, color);
+        return;
+    }
+    let step_x = rect.width() / ((points.len() - 1) as f32);
+    let mut coords = Vec::with_capacity(points.len());
+    for (i, &v) in points.iter().enumerate() {
+        let norm = ((v - min_v) / span).clamp(0.0, 1.0) as f32;
+        let x = rect.left() + (i as f32) * step_x;
+        let y = rect.bottom() - pad_y - norm * inner_h;
+        coords.push(Pos2::new(x, y));
+    }
+    painter.add(egui::Shape::line(
+        coords.clone(),
+        Stroke::new(1.5_f32, color),
+    ));
+    if let Some(&last) = coords.last() {
+        painter.circle_filled(last, 2.0, color);
+    }
+}
+
 impl CalDeepAnalyzerPanel {
+    /// Toggles a constant in the multi-constant selection set and keeps `selected_constant` synced.
+    pub fn toggle_constant_selection(&mut self, name: &str) {
+        if self.selected_constants.contains(name) {
+            self.selected_constants.remove(name);
+            if self.selected_constant.as_deref() == Some(name) {
+                self.selected_constant = self.selected_constants.iter().next().cloned();
+            }
+        } else {
+            self.selected_constants.insert(name.to_string());
+            self.selected_constant = Some(name.to_string());
+        }
+    }
+
+    /// Selects the top `limit` constants ranked by absolute drift / peak-to-peak shift.
+    pub fn select_top_drifters(&mut self, limit: usize) {
+        let Some(ref rep) = self.cached_report else {
+            return;
+        };
+        let mut ranked: Vec<&ConstantSeriesAnalysis> = rep.series.iter().collect();
+        ranked.sort_by(|a, b| {
+            let sa = a
+                .theil_sen_slope_ppm_per_day
+                .or(a.ols_slope_ppm_per_day)
+                .map(f64::abs)
+                .unwrap_or(0.0)
+                * 30.0
+                + a.peak_to_peak_ppm;
+            let sb = b
+                .theil_sen_slope_ppm_per_day
+                .or(b.ols_slope_ppm_per_day)
+                .map(f64::abs)
+                .unwrap_or(0.0)
+                * 30.0
+                + b.peak_to_peak_ppm;
+            sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        self.selected_constants.clear();
+        for s in ranked.into_iter().take(limit) {
+            self.selected_constants.insert(s.constant_name.clone());
+        }
+        self.selected_constant = self.selected_constants.iter().next().cloned();
+    }
+
     /// Refreshes the list of isolated per-S/N calibrator stores under `<output_dir>/calibrators/`,
     /// scoped strictly to the active IAL bench personality (`active_model`).
     pub fn refresh_stores_for_personality(
@@ -119,7 +336,6 @@ impl CalDeepAnalyzerPanel {
             .collect();
         self.initial_scan_done = true;
         self.active_personality_key = format!("{active_model}::{active_serial}");
-        // Prefer exact serial match for the active personality if present.
         if let Some(exact_idx) = self
             .discovered_stores
             .iter()
@@ -135,12 +351,35 @@ impl CalDeepAnalyzerPanel {
         if self.ab_store_idx_b >= self.discovered_stores.len() {
             self.ab_store_idx_b = self.discovered_stores.len().saturating_sub(1);
         }
+        self.rebuild_fleet_reports();
         if self.discovered_stores.is_empty() {
             self.active_rows.clear();
             self.cached_report = None;
             self.cached_ab = None;
         } else {
             self.reload_active_store();
+        }
+    }
+
+    /// Rebuilds per-S/N Fleet Health analysis reports across all discovered stores.
+    pub fn rebuild_fleet_reports(&mut self) {
+        self.fleet_reports.clear();
+        let label = if self.use_cal_shifts {
+            "CalReport Shifts"
+        } else {
+            "CalCheck History"
+        };
+        for (idx, st) in self.discovered_stores.iter().enumerate() {
+            let path = if self.use_cal_shifts {
+                &st.cal_shifts_csv
+            } else {
+                &st.calcheck_csv
+            };
+            let rows = pandora_core::load_calcheck_csv(path).unwrap_or_default();
+            if !rows.is_empty() {
+                let rep = analyze_calcheck_history(&st.model, &st.serial, label, &rows);
+                self.fleet_reports.push((idx, st.display_label(), rep));
+            }
         }
     }
 
@@ -191,10 +430,23 @@ impl CalDeepAnalyzerPanel {
         rows: Vec<CalCheckHistoryRow>,
     ) {
         let report = analyze_calcheck_history(model, serial, dataset_label, &rows);
+        // Prune selected constants that don't exist in this dataset.
+        self.selected_constants
+            .retain(|c| report.series.iter().any(|s| &s.constant_name == c));
+        if self.selected_constants.is_empty() {
+            for s in report.series.iter().take(3) {
+                self.selected_constants.insert(s.constant_name.clone());
+            }
+        }
         if self.selected_constant.as_ref().map_or(true, |c| {
             !report.series.iter().any(|s| &s.constant_name == c)
         }) {
-            self.selected_constant = report.series.first().map(|s| s.constant_name.clone());
+            self.selected_constant = self
+                .selected_constants
+                .iter()
+                .next()
+                .cloned()
+                .or_else(|| report.series.first().map(|s| s.constant_name.clone()));
         }
         let n_snaps = report.snapshot_timestamps.len();
         self.ab_time_idx_a = 0;
@@ -351,7 +603,7 @@ impl CalDeepAnalyzerPanel {
                 card_frame(pal).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        draw_pill(ui, "DEEP CAL ANALYZER", Color32::WHITE, pal.accent);
+                        draw_pill(ui, "CALIBRATOR HISTORY ANALYTICS", Color32::WHITE, pal.accent);
                         draw_pill(
                             ui,
                             &format!(
@@ -366,13 +618,14 @@ impl CalDeepAnalyzerPanel {
                             Color32::WHITE,
                             pal.good,
                         );
-                        ui.label(
-                            RichText::new(
-                                "Historical Constant & Shift Trends • Drift & Thermal Analytics • A/B Comparison Studio",
-                            )
-                            .strong()
-                            .size(14.5),
-                        );
+                        if !self.selected_constants.is_empty() {
+                            draw_pill(
+                                ui,
+                                &format!("{} constants selected", self.selected_constants.len()),
+                                Color32::WHITE,
+                                Color32::from_rgb(37, 99, 235),
+                            );
+                        }
                     });
                     ui.add_space(6.0);
 
@@ -412,6 +665,7 @@ impl CalDeepAnalyzerPanel {
                             ui.selectable_value(&mut self.use_cal_shifts, true, "CalReport Shifts");
                         }
                         if self.use_cal_shifts != prev_shifts {
+                            self.rebuild_fleet_reports();
                             self.reload_active_store();
                         }
 
@@ -501,11 +755,10 @@ impl CalDeepAnalyzerPanel {
                         }
                     });
 
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(&mut self.subtab, 0, "1. Historical Constant & Shift Trends");
-                        ui.selectable_value(&mut self.subtab, 1, "2. Drift & Thermal Analytics");
-                        ui.selectable_value(&mut self.subtab, 2, "3. A/B Comparison Studio");
+                        ui.selectable_value(&mut self.subtab, 0, "1. Timeline Audit");
+                        ui.selectable_value(&mut self.subtab, 1, "2. Stability Audit");
                         ui.separator();
 
                         if ui.button("Export Deep CSV").clicked() {
@@ -661,14 +914,14 @@ impl CalDeepAnalyzerPanel {
                 ui.add_space(8.0);
 
                 match self.subtab {
-                    0 => self.show_historical_trends(ui, pal),
-                    1 => self.show_drift_and_thermal(ui, pal),
-                    _ => self.show_ab_studio(ui, pal),
+                    0 => self.show_timeline_audit(ui, pal),
+                    _ => self.show_stability_audit(ui, pal),
                 }
             });
     }
 
-    fn show_historical_trends(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+    /// Primary Tab 1: **Timeline Audit** (Option 3 Event Pin Strip + A↔B Cursors + Fleet Health).
+    fn show_timeline_audit(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let Some(report) = self.cached_report.clone() else {
             card_frame(pal).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -682,273 +935,15 @@ impl CalDeepAnalyzerPanel {
             return;
         };
 
+        // 1. Chronological Multi-Year Event Pin Strip with A ↔ B Cursors
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Function Group:").strong());
-                for g in [
-                    "ALL", "REF", "DCV", "DCI", "ACV", "ACI", "OHM", "WBV", "OTHER",
-                ] {
-                    ui.selectable_value(&mut self.group_filter, g.to_string(), g);
-                }
-                ui.separator();
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search_filter)
-                        .hint_text("Filter constant...")
-                        .desired_width(150.0),
+                ui.label(
+                    RichText::new("Chronological Event Pin Strip (A ↔ B Audit)")
+                        .strong()
+                        .size(14.0),
                 );
-            });
-
-            let needle = self.search_filter.trim().to_ascii_lowercase();
-            let filtered: Vec<_> = report
-                .series
-                .iter()
-                .filter(|s| {
-                    (self.group_filter == "ALL" || s.function_group == self.group_filter)
-                        && (needle.is_empty()
-                            || s.constant_name.to_ascii_lowercase().contains(&needle))
-                })
-                .collect();
-
-            ui.add_space(6.0);
-            let trace_palette = [
-                Color32::from_rgb(31, 119, 180),
-                Color32::from_rgb(255, 127, 14),
-                Color32::from_rgb(44, 160, 44),
-                Color32::from_rgb(214, 39, 40),
-                Color32::from_rgb(148, 103, 189),
-                Color32::from_rgb(140, 86, 75),
-                Color32::from_rgb(227, 119, 194),
-                Color32::from_rgb(127, 127, 127),
-                Color32::from_rgb(188, 189, 34),
-                Color32::from_rgb(23, 190, 207),
-                Color32::from_rgb(57, 106, 177),
-                Color32::from_rgb(218, 124, 48),
-            ];
-            let mut trend_legend: Vec<(LegendGlyph, String)> =
-                vec![(LegendGlyph::DashedLine(pal.text_muted), "0 ppm".to_string())];
-            let mut has_step_jumps = false;
-            if let Some(sel_name) = self.selected_constant.clone() {
-                ui.horizontal(|ui| {
-                    draw_pill(
-                        ui,
-                        &format!("Focused Constant: {sel_name}"),
-                        Color32::WHITE,
-                        pal.accent,
-                    );
-                    if ui.small_button("Show All Filtered").clicked() {
-                        self.selected_constant = None;
-                    }
-                });
-                ui.add_space(4.0);
-            }
-            let plotted_series: Vec<_> = if let Some(ref sel_name) = self.selected_constant {
-                let matched: Vec<_> = filtered
-                    .iter()
-                    .copied()
-                    .filter(|s| s.constant_name == *sel_name)
-                    .collect();
-                if matched.is_empty() {
-                    filtered.iter().copied().take(12).collect()
-                } else {
-                    matched
-                }
-            } else {
-                filtered.iter().copied().take(12).collect()
-            };
-            let trend_h =
-                resizable_chart_height(ui, "deep_cal_historical_trends_plot", 280.0, 140.0, 720.0);
-            egui_plot::Plot::new("deep_cal_historical_trends_plot")
-                .height(trend_h)
-                .y_grid_spacer(bounded_dynamic_y_grid_spacer(trend_h, None))
-                .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
-                .x_axis_label("Elapsed Time [days]")
-                .y_axis_label("Shift [ppm]")
-                .show(ui, |plot_ui| {
-                    crate::theme::apply_standalone_axis_locks(
-                        plot_ui,
-                        "deep_cal_historical_trends_plot",
-                    );
-                    plot_ui.hline(
-                        HLine::new(0.0)
-                            .name("0 ppm")
-                            .style(LineStyle::Dashed { length: 6.0 })
-                            .color(pal.text_muted),
-                    );
-                    for (idx, s) in plotted_series.iter().enumerate() {
-                        let col = trace_palette[idx % trace_palette.len()];
-                        trend_legend.push((LegendGlyph::SolidLine(col), s.constant_name.clone()));
-                        let pts: Vec<[f64; 2]> = s
-                            .points
-                            .iter()
-                            .map(|p| [p.elapsed_days, p.shift_ppm])
-                            .collect();
-                        plot_ui.line(
-                            Line::new(pts.clone())
-                                .name(s.constant_name.clone())
-                                .color(col),
-                        );
-                        plot_ui.points(
-                            Points::new(pts)
-                                .color(col)
-                                .radius(3.5_f32)
-                                .shape(MarkerShape::Circle),
-                        );
-                        if !s.step_jumps.is_empty() {
-                            has_step_jumps = true;
-                            let jpts: Vec<[f64; 2]> = s
-                                .step_jumps
-                                .iter()
-                                .filter_map(|j| {
-                                    s.points
-                                        .get(j.point_index)
-                                        .map(|p| [p.elapsed_days, p.shift_ppm])
-                                })
-                                .collect();
-                            plot_ui.points(
-                                Points::new(jpts)
-                                    .name(format!("{} step-jump", s.constant_name))
-                                    .radius(6.5_f32)
-                                    .shape(MarkerShape::Diamond)
-                                    .color(pal.bad),
-                            );
-                        }
-                    }
-                });
-            if has_step_jumps {
-                trend_legend.push((LegendGlyph::FilledDiamond(pal.bad), "Step-Jump".to_string()));
-            }
-            {
-                let entries: Vec<(LegendGlyph, &str)> =
-                    trend_legend.iter().map(|(g, s)| (*g, s.as_str())).collect();
-                ui.add_space(3.0);
-                draw_external_legend(ui, pal, &entries);
-            }
-            resizable_chart_handle(
-                ui,
-                "deep_cal_historical_trends_plot",
-                280.0,
-                140.0,
-                720.0,
-                pal,
-            );
-
-            ui.add_space(8.0);
-            TableBuilder::new(ui)
-                .id_salt("deep_cal_trends_table")
-                .striped(true)
-                .resizable(true)
-                .max_scroll_height(260.0)
-                .column(Column::initial(130.0).at_least(90.0))
-                .column(Column::initial(55.0))
-                .column(Column::initial(40.0))
-                .column(Column::initial(85.0))
-                .column(Column::initial(75.0))
-                .column(Column::initial(95.0))
-                .column(Column::initial(95.0))
-                .column(Column::initial(80.0))
-                .column(Column::initial(80.0))
-                .column(Column::initial(80.0))
-                .column(Column::initial(65.0))
-                .header(22.0, |mut h| {
-                    for title in [
-                        "Constant",
-                        "Grp",
-                        "N",
-                        "Latest (ppm)",
-                        "Pk-Pk",
-                        "OLS (ppm/d)",
-                        "Theil-Sen (/d)",
-                        "30d Fcst",
-                        "90d Fcst",
-                        "365d Fcst",
-                        "Jumps",
-                    ] {
-                        h.col(|ui| {
-                            ui.label(RichText::new(title).strong().size(12.0));
-                        });
-                    }
-                })
-                .body(|mut body| {
-                    let fmt_opt = |v: Option<f64>| {
-                        v.map(|x| format!("{x:+.3}"))
-                            .unwrap_or_else(|| "—".to_string())
-                    };
-                    for s in filtered {
-                        body.row(20.0, |mut row| {
-                            row.col(|ui| {
-                                let is_sel =
-                                    self.selected_constant.as_deref() == Some(&s.constant_name);
-                                if ui.selectable_label(is_sel, &s.constant_name).clicked() {
-                                    self.selected_constant = Some(s.constant_name.clone());
-                                }
-                            });
-                            row.col(|ui| {
-                                ui.label(&s.function_group);
-                            });
-                            row.col(|ui| {
-                                ui.label(s.sample_count.to_string());
-                            });
-                            row.col(|ui| {
-                                ui.label(
-                                    RichText::new(format!("{:+.3}", s.latest_shift_ppm))
-                                        .monospace(),
-                                );
-                            });
-                            row.col(|ui| {
-                                ui.label(
-                                    RichText::new(format!("{:.3}", s.peak_to_peak_ppm)).monospace(),
-                                );
-                            });
-                            row.col(|ui| {
-                                ui.label(
-                                    RichText::new(fmt_opt(s.ols_slope_ppm_per_day)).monospace(),
-                                );
-                            });
-                            row.col(|ui| {
-                                ui.label(
-                                    RichText::new(fmt_opt(s.theil_sen_slope_ppm_per_day))
-                                        .monospace(),
-                                );
-                            });
-                            row.col(|ui| {
-                                ui.label(RichText::new(fmt_opt(s.forecast_30d_ppm)).monospace());
-                            });
-                            row.col(|ui| {
-                                ui.label(RichText::new(fmt_opt(s.forecast_90d_ppm)).monospace());
-                            });
-                            row.col(|ui| {
-                                ui.label(RichText::new(fmt_opt(s.forecast_365d_ppm)).monospace());
-                            });
-                            row.col(|ui| {
-                                let c = if s.step_jumps.is_empty() {
-                                    pal.good
-                                } else {
-                                    pal.bad
-                                };
-                                ui.label(
-                                    RichText::new(s.step_jumps.len().to_string())
-                                        .color(c)
-                                        .strong(),
-                                );
-                            });
-                        });
-                    }
-                });
-        });
-    }
-
-    fn show_drift_and_thermal(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        let Some(report) = self.cached_report.clone() else {
-            card_frame(pal).show(ui, |ui| {
-                ui.label("No dataset loaded for Drift & Thermal Analytics.");
-            });
-            return;
-        };
-
-        card_frame(pal).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
                 draw_pill(
                     ui,
                     &format!("Snapshots: {}", report.snapshot_timestamps.len()),
@@ -983,132 +978,83 @@ impl CalDeepAnalyzerPanel {
                     );
                 }
             });
+            ui.add_space(6.0);
 
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Inspect Constant:").strong());
-                let cur = self
-                    .selected_constant
-                    .clone()
-                    .unwrap_or_else(|| "Select constant".to_string());
-                crate::theme::combo_box("deep_cal_thermal_const_combo")
-                    .selected_text(cur)
-                    .width(220.0)
-                    .show_ui(ui, |ui| {
-                        for s in &report.series {
-                            ui.selectable_value(
-                                &mut self.selected_constant,
-                                Some(s.constant_name.clone()),
-                                format!("{} ({})", s.constant_name, s.function_group),
-                            );
-                        }
-                    });
-            });
-
-            if let Some(sel) = self
-                .selected_constant
-                .as_deref()
-                .and_then(|c| report.series.iter().find(|s| s.constant_name == c))
-            {
-                ui.add_space(6.0);
-                let temp_pts: Vec<[f64; 2]> = sel
-                    .points
-                    .iter()
-                    .filter_map(|p| p.cal_temp_c.map(|t| [t, p.shift_ppm]))
-                    .collect();
-                ui.label(
-                    RichText::new(format!(
-                        "{} — Tempco: {} (R² = {}) | OLS: {} ppm/d | Theil-Sen: {} ppm/d | 180d Fcst: {} ppm",
-                        sel.constant_name,
-                        sel.tempco_ppm_per_c
-                            .map(|v| format!("{v:+.4} ppm/°C"))
-                            .unwrap_or_else(|| "insufficient ΔT".into()),
-                        sel.tempco_r2
-                            .map(|v| format!("{v:.3}"))
-                            .unwrap_or_else(|| "—".into()),
-                        sel.ols_slope_ppm_per_day
-                            .map(|v| format!("{v:+.4}"))
-                            .unwrap_or_else(|| "—".into()),
-                        sel.theil_sen_slope_ppm_per_day
-                            .map(|v| format!("{v:+.4}"))
-                            .unwrap_or_else(|| "—".into()),
-                        sel.forecast_180d_ppm
-                            .map(|v| format!("{v:+.3}"))
-                            .unwrap_or_else(|| "—".into()),
-                    ))
-                    .size(12.5)
-                    .strong(),
-                );
-                let thermal_h = resizable_chart_height(
-                    ui,
-                    "deep_cal_thermal_scatter",
-                    220.0,
-                    140.0,
-                    640.0,
-                );
-                egui_plot::Plot::new("deep_cal_thermal_scatter")
-                    .height(thermal_h)
-                    .y_grid_spacer(bounded_dynamic_y_grid_spacer(thermal_h, None))
-                    .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
-                    .x_axis_label("Calibration Temperature [°C]")
-                    .y_axis_label("Shift [ppm]")
-                    .show(ui, |plot_ui| {
-                        crate::theme::apply_standalone_axis_locks(
-                            plot_ui,
-                            "deep_cal_thermal_scatter",
-                        );
-                        plot_ui.points(
-                            Points::new(temp_pts)
-                                .name("Shift vs Temp")
-                                .radius(4.5_f32)
-                                .color(pal.accent),
-                        );
-                    });
-                resizable_chart_handle(
-                    ui,
-                    "deep_cal_thermal_scatter",
-                    220.0,
-                    140.0,
-                    640.0,
-                    pal,
-                );
-            }
-
-            ui.add_space(8.0);
-            ui.label(RichText::new("Detected Step-Jump Alerts").strong().size(13.5));
-            let all_jumps: Vec<_> = report
+            let jump_timestamps: BTreeSet<&str> = report
                 .series
                 .iter()
-                .flat_map(|s| {
-                    s.step_jumps
-                        .iter()
-                        .map(move |j| (&s.constant_name, &s.function_group, j))
-                })
+                .flat_map(|s| s.step_jumps.iter().map(|j| j.timestamp_utc.as_str()))
                 .collect();
-            if all_jumps.is_empty() {
-                ui.label(
-                    RichText::new("No abnormal step-jumps detected across tracked constants.")
-                        .color(pal.good),
-                );
-            } else {
-                for (cname, grp, j) in all_jumps {
-                    ui.label(
-                        RichText::new(format!(
-                            "⚠ [{grp}] {cname} @ {}: {:+.3} -> {:+.3} ppm (Δ {:+.3} ppm, threshold {:.2} ppm)",
-                            j.timestamp_utc, j.prev_ppm, j.new_ppm, j.delta_ppm, j.threshold_ppm
-                        ))
-                        .color(pal.bad)
-                        .monospace(),
-                    );
-                }
-            }
-        });
-    }
 
-    fn show_ab_studio(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        card_frame(pal).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let mut changed = false;
+            let mut ab_changed = false;
+            if report.snapshot_timestamps.is_empty() {
+                ui.label(RichText::new("No timestamped snapshots in dataset.").color(pal.text_muted));
+            } else {
+                ui.label(
+                    RichText::new("Click any event pin to set Cursor B (Target); Shift+Click sets Cursor A (Baseline).")
+                        .size(11.5)
+                        .color(pal.text_muted),
+                );
+                ui.add_space(4.0);
+                egui::ScrollArea::horizontal()
+                    .id_salt("timeline_event_pin_strip")
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let shift_down = ui.input(|i| i.modifiers.shift);
+                            for (idx, ts) in report.snapshot_timestamps.iter().enumerate() {
+                                let short_date = ts.get(..10).unwrap_or(ts.as_str());
+                                let is_a = self.ab_mode == AbComparisonMode::SameInstrumentTime
+                                    && idx == self.ab_time_idx_a;
+                                let is_b = self.ab_mode == AbComparisonMode::SameInstrumentTime
+                                    && idx == self.ab_time_idx_b;
+                                let has_jump = jump_timestamps.contains(ts.as_str());
+                                let tag = if is_a && is_b {
+                                    "A/B"
+                                } else if is_a {
+                                    "A"
+                                } else if is_b {
+                                    "B"
+                                } else if has_jump {
+                                    "!"
+                                } else {
+                                    "●"
+                                };
+                                let fill = if is_a {
+                                    Color32::from_rgb(37, 99, 235)
+                                } else if is_b {
+                                    Color32::from_rgb(217, 119, 6)
+                                } else if has_jump {
+                                    pal.bad
+                                } else {
+                                    pal.card_alt_bg
+                                };
+                                let txt_col = if is_a || is_b || has_jump {
+                                    Color32::WHITE
+                                } else {
+                                    pal.text_primary
+                                };
+                                let btn = egui::Button::new(
+                                    RichText::new(format!("{tag} {short_date}"))
+                                        .size(11.5)
+                                        .strong()
+                                        .color(txt_col),
+                                )
+                                .fill(fill);
+                                if ui.add(btn).on_hover_text(ts).clicked() {
+                                    self.ab_mode = AbComparisonMode::SameInstrumentTime;
+                                    if shift_down {
+                                        self.ab_time_idx_a = idx;
+                                    } else {
+                                        self.ab_time_idx_b = idx;
+                                    }
+                                    ab_changed = true;
+                                }
+                            }
+                        });
+                    });
+            }
+
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Comparison Mode:").strong());
                 if ui
@@ -1119,7 +1065,7 @@ impl CalDeepAnalyzerPanel {
                     )
                     .changed()
                 {
-                    changed = true;
+                    ab_changed = true;
                 }
                 if ui
                     .selectable_value(
@@ -1129,77 +1075,53 @@ impl CalDeepAnalyzerPanel {
                     )
                     .changed()
                 {
-                    changed = true;
+                    ab_changed = true;
                 }
-            });
-
-            ui.add_space(4.0);
-            match self.ab_mode {
-                AbComparisonMode::SameInstrumentTime => {
-                    let snaps = self
-                        .cached_report
-                        .as_ref()
-                        .map(|r| r.snapshot_timestamps.clone())
-                        .unwrap_or_default();
-                    if snaps.len() < 2 {
-                        ui.label(
-                            RichText::new(
-                                "Need at least 2 timestamped snapshots on the active S/N for Same-Instrument Time A/B comparison.",
-                            )
-                            .color(pal.text_muted),
-                        );
-                    } else {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Snapshot A (Baseline):").strong());
-                            let la = snaps
-                                .get(self.ab_time_idx_a)
-                                .cloned()
-                                .unwrap_or_default();
+                ui.separator();
+                match self.ab_mode {
+                    AbComparisonMode::SameInstrumentTime => {
+                        let snaps = &report.snapshot_timestamps;
+                        if snaps.len() >= 2 {
+                            ui.label(RichText::new("A:").strong());
+                            let la = snaps.get(self.ab_time_idx_a).cloned().unwrap_or_default();
                             crate::theme::combo_box("ab_time_a")
                                 .selected_text(la)
-                                .width(210.0)
+                                .width(195.0)
                                 .show_ui(ui, |ui| {
                                     for (i, ts) in snaps.iter().enumerate() {
                                         if ui
                                             .selectable_value(&mut self.ab_time_idx_a, i, ts)
                                             .changed()
                                         {
-                                            changed = true;
+                                            ab_changed = true;
                                         }
                                     }
                                 });
-                            ui.label(RichText::new("Snapshot B (Target):").strong());
-                            let lb = snaps
-                                .get(self.ab_time_idx_b)
-                                .cloned()
-                                .unwrap_or_default();
+                            ui.label(RichText::new("B:").strong());
+                            let lb = snaps.get(self.ab_time_idx_b).cloned().unwrap_or_default();
                             crate::theme::combo_box("ab_time_b")
                                 .selected_text(lb)
-                                .width(210.0)
+                                .width(195.0)
                                 .show_ui(ui, |ui| {
                                     for (i, ts) in snaps.iter().enumerate() {
                                         if ui
                                             .selectable_value(&mut self.ab_time_idx_b, i, ts)
                                             .changed()
                                         {
-                                            changed = true;
+                                            ab_changed = true;
                                         }
                                     }
                                 });
-                        });
+                        } else {
+                            ui.label(
+                                RichText::new("Need ≥ 2 snapshots for Same-Instrument Time A↔B.")
+                                    .color(pal.text_muted),
+                            );
+                        }
                     }
-                }
-                AbComparisonMode::CrossInstrumentSerial => {
-                    if self.discovered_stores.is_empty() {
-                        ui.label(
-                            RichText::new(
-                                "No isolated per-S/N stores found under <output_dir>/calibrators/. Capture or migrate datasets for two instruments to run Cross-Instrument S/N A/B comparison.",
-                            )
-                            .color(pal.text_muted),
-                        );
-                    } else {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Calibrator A:").strong());
+                    AbComparisonMode::CrossInstrumentSerial => {
+                        if !self.discovered_stores.is_empty() {
+                            ui.label(RichText::new("Unit A:").strong());
                             let la = self
                                 .discovered_stores
                                 .get(self.ab_store_idx_a)
@@ -1207,7 +1129,7 @@ impl CalDeepAnalyzerPanel {
                                 .unwrap_or_default();
                             crate::theme::combo_box("ab_store_a")
                                 .selected_text(la)
-                                .width(230.0)
+                                .width(210.0)
                                 .show_ui(ui, |ui| {
                                     for (i, st) in self.discovered_stores.iter().enumerate() {
                                         if ui
@@ -1218,11 +1140,11 @@ impl CalDeepAnalyzerPanel {
                                             )
                                             .changed()
                                         {
-                                            changed = true;
+                                            ab_changed = true;
                                         }
                                     }
                                 });
-                            ui.label(RichText::new("Calibrator B:").strong());
+                            ui.label(RichText::new("Unit B:").strong());
                             let lb = self
                                 .discovered_stores
                                 .get(self.ab_store_idx_b)
@@ -1230,7 +1152,7 @@ impl CalDeepAnalyzerPanel {
                                 .unwrap_or_default();
                             crate::theme::combo_box("ab_store_b")
                                 .selected_text(lb)
-                                .width(230.0)
+                                .width(210.0)
                                 .show_ui(ui, |ui| {
                                     for (i, st) in self.discovered_stores.iter().enumerate() {
                                         if ui
@@ -1241,18 +1163,19 @@ impl CalDeepAnalyzerPanel {
                                             )
                                             .changed()
                                         {
-                                            changed = true;
+                                            ab_changed = true;
                                         }
                                     }
                                 });
-                        });
+                        }
                     }
                 }
-            }
-            if changed {
+            });
+            if ab_changed {
                 self.recompute_ab();
             }
 
+            // A/B Delta Bar Chart + Ledger
             if let Some(ref ab) = self.cached_ab {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
@@ -1294,8 +1217,21 @@ impl CalDeepAnalyzerPanel {
                 });
 
                 ui.add_space(6.0);
-                let bars: Vec<Bar> = ab
-                    .rows
+                let ab_rows: Vec<_> = if self.selected_constants.is_empty() {
+                    ab.rows.iter().collect()
+                } else {
+                    let matching: Vec<_> = ab
+                        .rows
+                        .iter()
+                        .filter(|r| self.selected_constants.contains(&r.constant_name))
+                        .collect();
+                    if matching.is_empty() {
+                        ab.rows.iter().collect()
+                    } else {
+                        matching
+                    }
+                };
+                let bars: Vec<Bar> = ab_rows
                     .iter()
                     .enumerate()
                     .filter_map(|(i, r)| {
@@ -1335,7 +1271,7 @@ impl CalDeepAnalyzerPanel {
                     .id_salt("deep_cal_ab_table")
                     .striped(true)
                     .resizable(true)
-                    .max_scroll_height(250.0)
+                    .max_scroll_height(240.0)
                     .column(Column::initial(140.0).at_least(90.0))
                     .column(Column::initial(55.0))
                     .column(Column::initial(95.0))
@@ -1365,7 +1301,7 @@ impl CalDeepAnalyzerPanel {
                             v.map(|x| format!("{x:+.3}"))
                                 .unwrap_or_else(|| "—".to_string())
                         };
-                        for r in &ab.rows {
+                        for r in &ab_rows {
                             body.row(20.0, |mut row| {
                                 row.col(|ui| {
                                     ui.label(&r.constant_name);
@@ -1381,7 +1317,9 @@ impl CalDeepAnalyzerPanel {
                                 });
                                 row.col(|ui| {
                                     ui.label(
-                                        RichText::new(fmt_opt(r.delta_b_minus_a_ppm)).monospace().strong(),
+                                        RichText::new(fmt_opt(r.delta_b_minus_a_ppm))
+                                            .monospace()
+                                            .strong(),
                                     );
                                 });
                                 row.col(|ui| {
@@ -1414,5 +1352,802 @@ impl CalDeepAnalyzerPanel {
                     });
             }
         });
+
+        ui.add_space(8.0);
+
+        // 2. Fleet Health — Cross-S/N Unit Comparison & Best-Unit Ranking
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Fleet Health — Cross-S/N Comparison & Best-Performer Ranking")
+                        .strong()
+                        .size(14.0),
+                );
+                draw_pill(
+                    ui,
+                    &format!("{} S/N Units", self.fleet_reports.len()),
+                    Color32::WHITE,
+                    pal.accent,
+                );
+                if !self.selected_constants.is_empty() {
+                    draw_pill(
+                        ui,
+                        &format!(
+                            "Scoped to {} selected constants",
+                            self.selected_constants.len()
+                        ),
+                        Color32::WHITE,
+                        Color32::from_rgb(37, 99, 235),
+                    );
+                }
+            });
+            ui.add_space(4.0);
+
+            let ranking =
+                compute_fleet_health_ranking(&self.fleet_reports, &self.selected_constants);
+            if ranking.is_empty() {
+                ui.label(
+                    RichText::new(
+                        "Capture or migrate isolated per-S/N datasets for 2+ units of this model to compare constants across serial numbers and identify the best-performing unit.",
+                    )
+                    .color(pal.text_muted),
+                );
+            } else {
+                // Multi-S/N bar comparison of Mean |Shift| across units
+                let fleet_bars: Vec<Bar> = ranking
+                    .iter()
+                    .enumerate()
+                    .map(|(i, u)| {
+                        let col = if i == 0 {
+                            pal.good
+                        } else if u.total_step_jumps > 0 {
+                            pal.bad
+                        } else {
+                            TRACE_PALETTE[i % TRACE_PALETTE.len()]
+                        };
+                        Bar::new(i as f64, u.mean_abs_shift_ppm)
+                            .name(format!("#{} {} (SN {})", i + 1, u.model, u.serial))
+                            .fill(col)
+                            .width(0.55)
+                    })
+                    .collect();
+                let fleet_h =
+                    resizable_chart_height(ui, "deep_cal_fleet_health_bars", 170.0, 120.0, 480.0);
+                egui_plot::Plot::new("deep_cal_fleet_health_bars")
+                    .height(fleet_h)
+                    .y_grid_spacer(bounded_dynamic_y_grid_spacer(fleet_h, None))
+                    .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
+                    .x_axis_label("Fleet Rank [#]")
+                    .y_axis_label("Mean |Shift| [ppm]")
+                    .show(ui, |plot_ui| {
+                        crate::theme::apply_standalone_axis_locks(
+                            plot_ui,
+                            "deep_cal_fleet_health_bars",
+                        );
+                        plot_ui.bar_chart(BarChart::new(fleet_bars).name("Mean |Shift| [ppm]"));
+                    });
+                resizable_chart_handle(ui, "deep_cal_fleet_health_bars", 170.0, 120.0, 480.0, pal);
+
+                ui.add_space(6.0);
+                let mut switch_to_store: Option<usize> = None;
+                TableBuilder::new(ui)
+                    .id_salt("deep_cal_fleet_health_table")
+                    .striped(true)
+                    .resizable(true)
+                    .max_scroll_height(200.0)
+                    .column(Column::initial(65.0))
+                    .column(Column::initial(180.0).at_least(110.0))
+                    .column(Column::initial(70.0))
+                    .column(Column::initial(85.0))
+                    .column(Column::initial(105.0))
+                    .column(Column::initial(95.0))
+                    .column(Column::initial(110.0))
+                    .column(Column::initial(65.0))
+                    .column(Column::initial(85.0))
+                    .header(22.0, |mut h| {
+                        for title in [
+                            "Rank",
+                            "Instrument / S/N",
+                            "Snaps",
+                            "Constants",
+                            "Mean |Shift| (ppm)",
+                            "Mean Pk-Pk",
+                            "Max |Drift| (/d)",
+                            "Jumps",
+                            "Score",
+                        ] {
+                            h.col(|ui| {
+                                ui.label(RichText::new(title).strong().size(12.0));
+                            });
+                        }
+                    })
+                    .body(|mut body| {
+                        for (rank, u) in ranking.iter().enumerate() {
+                            body.row(22.0, |mut row| {
+                                row.col(|ui| {
+                                    if rank == 0 {
+                                        draw_pill(ui, "#1 BEST", Color32::WHITE, pal.good);
+                                    } else {
+                                        ui.label(RichText::new(format!("#{}", rank + 1)).strong());
+                                    }
+                                });
+                                row.col(|ui| {
+                                    let is_active = u.store_idx == self.selected_store_idx;
+                                    if ui
+                                        .selectable_label(is_active, &u.label)
+                                        .on_hover_text("Click to load this S/N unit into the analyzer")
+                                        .clicked()
+                                    {
+                                        switch_to_store = Some(u.store_idx);
+                                    }
+                                });
+                                row.col(|ui| {
+                                    ui.label(u.snapshot_count.to_string());
+                                });
+                                row.col(|ui| {
+                                    ui.label(u.matched_constants.to_string());
+                                });
+                                row.col(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("{:.3}", u.mean_abs_shift_ppm))
+                                            .monospace(),
+                                    );
+                                });
+                                row.col(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("{:.3}", u.mean_pk_pk_ppm))
+                                            .monospace(),
+                                    );
+                                });
+                                row.col(|ui| {
+                                    ui.label(
+                                        RichText::new(
+                                            u.max_abs_drift_ppm_per_day
+                                                .map(|d| format!("{d:.4}"))
+                                                .unwrap_or_else(|| "—".into()),
+                                        )
+                                        .monospace(),
+                                    );
+                                });
+                                row.col(|ui| {
+                                    let col = if u.total_step_jumps == 0 {
+                                        pal.good
+                                    } else {
+                                        pal.bad
+                                    };
+                                    ui.label(
+                                        RichText::new(u.total_step_jumps.to_string())
+                                            .color(col)
+                                            .strong(),
+                                    );
+                                });
+                                row.col(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("{:.2}", u.health_score))
+                                            .monospace()
+                                            .strong(),
+                                    );
+                                });
+                            });
+                        }
+                    });
+                if let Some(new_idx) = switch_to_store {
+                    self.selected_store_idx = new_idx;
+                    self.reload_active_store();
+                }
+            }
+        });
+    }
+
+    /// Secondary Tab 2: **Stability Audit** (Option 2 Master-Detail Constant Workbench with
+    /// Sparkline Sidebar + Multi-Constant Overlay + Tabbed Spacious Plots + Bottom Table).
+    fn show_stability_audit(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let Some(report) = self.cached_report.clone() else {
+            card_frame(pal).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("No dataset loaded for Stability Audit.").color(pal.text_muted),
+                );
+            });
+            return;
+        };
+
+        let needle = self.search_filter.trim().to_ascii_lowercase();
+        let filtered: Vec<&ConstantSeriesAnalysis> = report
+            .series
+            .iter()
+            .filter(|s| {
+                (self.group_filter == "ALL" || s.function_group == self.group_filter)
+                    && (needle.is_empty() || s.constant_name.to_ascii_lowercase().contains(&needle))
+            })
+            .collect();
+
+        // Master-Detail horizontal split: Left Sparkline Sidebar (~285px) + Right Spacious Charts
+        ui.horizontal_top(|ui| {
+            // Left: Sparkline Constant Sidebar with Multi-Constant Checkboxes
+            let sidebar_w = 285.0_f32.min(ui.available_width() * 0.34).max(220.0);
+            ui.vertical(|ui| {
+                ui.set_width(sidebar_w);
+                card_frame(pal).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("Constants & Sparklines")
+                            .strong()
+                            .size(13.5),
+                    );
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.search_filter)
+                            .hint_text("Filter constants...")
+                            .desired_width(ui.available_width()),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for g in [
+                            "ALL", "REF", "DCV", "DCI", "ACV", "ACI", "OHM", "WBV", "OTHER",
+                        ] {
+                            ui.selectable_value(&mut self.group_filter, g.to_string(), g);
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.small_button("Top 5 Drifters").clicked() {
+                            self.select_top_drifters(5);
+                        }
+                        if ui.small_button("All Filtered").clicked() {
+                            for s in &filtered {
+                                self.selected_constants.insert(s.constant_name.clone());
+                            }
+                            if self.selected_constant.is_none() {
+                                self.selected_constant =
+                                    self.selected_constants.iter().next().cloned();
+                            }
+                        }
+                        if ui.small_button("Clear").clicked() {
+                            self.selected_constants.clear();
+                            self.selected_constant = None;
+                        }
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .id_salt("stability_sparkline_sidebar")
+                        .max_height(470.0)
+                        .show(ui, |ui| {
+                            for s in &filtered {
+                                let mut checked =
+                                    self.selected_constants.contains(&s.constant_name);
+                                let status_col = if !s.step_jumps.is_empty() {
+                                    pal.bad
+                                } else if s.latest_shift_ppm.abs() > 5.0 {
+                                    Color32::from_rgb(217, 119, 6)
+                                } else {
+                                    pal.good
+                                };
+                                ui.horizontal(|ui| {
+                                    if ui.checkbox(&mut checked, "").changed() {
+                                        self.toggle_constant_selection(&s.constant_name);
+                                    }
+                                    let is_focus = self.selected_constant.as_deref()
+                                        == Some(&s.constant_name);
+                                    if ui
+                                        .selectable_label(
+                                            is_focus,
+                                            RichText::new(&s.constant_name).size(11.8),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.toggle_constant_selection(&s.constant_name);
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{:+.2}",
+                                                    s.latest_shift_ppm
+                                                ))
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(status_col),
+                                            );
+                                            let spark_pts: Vec<f64> =
+                                                s.points.iter().map(|p| p.shift_ppm).collect();
+                                            draw_inline_sparkline(
+                                                ui,
+                                                &spark_pts,
+                                                status_col,
+                                                48.0,
+                                                14.0,
+                                            );
+                                        },
+                                    );
+                                });
+                            }
+                        });
+                });
+            });
+
+            ui.add_space(6.0);
+
+            // Right: Spacious Tabbed Plot Workspace + Bottom Analytics Table
+            ui.vertical(|ui| {
+                card_frame(pal).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut self.stability_plot_tab, 0, "Drift Timeline");
+                        ui.selectable_value(&mut self.stability_plot_tab, 1, "Thermal Correlation");
+                        ui.selectable_value(
+                            &mut self.stability_plot_tab,
+                            2,
+                            "Forecast (30/90/180/365d)",
+                        );
+                        ui.selectable_value(
+                            &mut self.stability_plot_tab,
+                            3,
+                            format!("Step-Jump Alerts ({})", report.total_step_jumps),
+                        );
+                    });
+                    ui.add_space(6.0);
+
+                    let plotted_series: Vec<&ConstantSeriesAnalysis> =
+                        if !self.selected_constants.is_empty() {
+                            let matched: Vec<_> = filtered
+                                .iter()
+                                .copied()
+                                .filter(|s| self.selected_constants.contains(&s.constant_name))
+                                .collect();
+                            if matched.is_empty() {
+                                filtered.iter().copied().take(8).collect()
+                            } else {
+                                matched
+                            }
+                        } else {
+                            filtered.iter().copied().take(8).collect()
+                        };
+
+                    match self.stability_plot_tab {
+                        0 => {
+                            let mut trend_legend: Vec<(LegendGlyph, String)> = vec![(
+                                LegendGlyph::DashedLine(pal.text_muted),
+                                "0 ppm".to_string(),
+                            )];
+                            let mut has_step_jumps = false;
+                            let trend_h = resizable_chart_height(
+                                ui,
+                                "deep_cal_historical_trends_plot",
+                                300.0,
+                                150.0,
+                                720.0,
+                            );
+                            egui_plot::Plot::new("deep_cal_historical_trends_plot")
+                                .height(trend_h)
+                                .y_grid_spacer(bounded_dynamic_y_grid_spacer(trend_h, None))
+                                .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
+                                .x_axis_label("Elapsed Time [days]")
+                                .y_axis_label("Shift [ppm]")
+                                .show(ui, |plot_ui| {
+                                    crate::theme::apply_standalone_axis_locks(
+                                        plot_ui,
+                                        "deep_cal_historical_trends_plot",
+                                    );
+                                    plot_ui.hline(
+                                        HLine::new(0.0)
+                                            .name("0 ppm")
+                                            .style(LineStyle::Dashed { length: 6.0 })
+                                            .color(pal.text_muted),
+                                    );
+                                    for (idx, s) in plotted_series.iter().enumerate() {
+                                        let col = TRACE_PALETTE[idx % TRACE_PALETTE.len()];
+                                        trend_legend.push((
+                                            LegendGlyph::SolidLine(col),
+                                            s.constant_name.clone(),
+                                        ));
+                                        let pts: Vec<[f64; 2]> = s
+                                            .points
+                                            .iter()
+                                            .map(|p| [p.elapsed_days, p.shift_ppm])
+                                            .collect();
+                                        plot_ui.line(
+                                            Line::new(pts.clone())
+                                                .name(s.constant_name.clone())
+                                                .color(col),
+                                        );
+                                        plot_ui.points(
+                                            Points::new(pts)
+                                                .color(col)
+                                                .radius(3.5_f32)
+                                                .shape(MarkerShape::Circle),
+                                        );
+                                        if !s.step_jumps.is_empty() {
+                                            has_step_jumps = true;
+                                            let jpts: Vec<[f64; 2]> = s
+                                                .step_jumps
+                                                .iter()
+                                                .filter_map(|j| {
+                                                    s.points
+                                                        .get(j.point_index)
+                                                        .map(|p| [p.elapsed_days, p.shift_ppm])
+                                                })
+                                                .collect();
+                                            plot_ui.points(
+                                                Points::new(jpts)
+                                                    .name(format!("{} step-jump", s.constant_name))
+                                                    .radius(6.5_f32)
+                                                    .shape(MarkerShape::Diamond)
+                                                    .color(pal.bad),
+                                            );
+                                        }
+                                    }
+                                });
+                            if has_step_jumps {
+                                trend_legend.push((
+                                    LegendGlyph::FilledDiamond(pal.bad),
+                                    "Step-Jump".to_string(),
+                                ));
+                            }
+                            {
+                                let entries: Vec<(LegendGlyph, &str)> = trend_legend
+                                    .iter()
+                                    .map(|(g, s)| (*g, s.as_str()))
+                                    .collect();
+                                ui.add_space(3.0);
+                                draw_external_legend(ui, pal, &entries);
+                            }
+                            resizable_chart_handle(
+                                ui,
+                                "deep_cal_historical_trends_plot",
+                                300.0,
+                                150.0,
+                                720.0,
+                                pal,
+                            );
+                        }
+                        1 => {
+                            // Multi-constant Thermal Correlation scatter overlay
+                            let mut thermal_legend: Vec<(LegendGlyph, String)> = Vec::new();
+                            let thermal_h = resizable_chart_height(
+                                ui,
+                                "deep_cal_thermal_scatter",
+                                280.0,
+                                140.0,
+                                640.0,
+                            );
+                            egui_plot::Plot::new("deep_cal_thermal_scatter")
+                                .height(thermal_h)
+                                .y_grid_spacer(bounded_dynamic_y_grid_spacer(thermal_h, None))
+                                .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
+                                .x_axis_label("Calibration Temperature [°C]")
+                                .y_axis_label("Shift [ppm]")
+                                .show(ui, |plot_ui| {
+                                    crate::theme::apply_standalone_axis_locks(
+                                        plot_ui,
+                                        "deep_cal_thermal_scatter",
+                                    );
+                                    for (idx, s) in plotted_series.iter().enumerate() {
+                                        let col = TRACE_PALETTE[idx % TRACE_PALETTE.len()];
+                                        let temp_pts: Vec<[f64; 2]> = s
+                                            .points
+                                            .iter()
+                                            .filter_map(|p| {
+                                                p.cal_temp_c.map(|t| [t, p.shift_ppm])
+                                            })
+                                            .collect();
+                                        let tc_lbl = s
+                                            .tempco_ppm_per_c
+                                            .map(|v| format!(" ({v:+.3} ppm/°C)"))
+                                            .unwrap_or_default();
+                                        thermal_legend.push((
+                                            LegendGlyph::FilledCircle(col),
+                                            format!("{}{}", s.constant_name, tc_lbl),
+                                        ));
+                                        plot_ui.points(
+                                            Points::new(temp_pts)
+                                                .name(format!("{}{}", s.constant_name, tc_lbl))
+                                                .radius(4.5_f32)
+                                                .color(col),
+                                        );
+                                    }
+                                });
+                            {
+                                let entries: Vec<(LegendGlyph, &str)> = thermal_legend
+                                    .iter()
+                                    .map(|(g, s)| (*g, s.as_str()))
+                                    .collect();
+                                ui.add_space(3.0);
+                                draw_external_legend(ui, pal, &entries);
+                            }
+                            resizable_chart_handle(
+                                ui,
+                                "deep_cal_thermal_scatter",
+                                280.0,
+                                140.0,
+                                640.0,
+                                pal,
+                            );
+                        }
+                        2 => {
+                            // Multi-constant 30d / 90d / 180d / 365d Forecast Comparison
+                            let mut fcst_bars = Vec::new();
+                            let mut legend_entries: Vec<(LegendGlyph, String)> = Vec::new();
+                            for (idx, s) in plotted_series.iter().enumerate() {
+                                let col = TRACE_PALETTE[idx % TRACE_PALETTE.len()];
+                                legend_entries
+                                    .push((LegendGlyph::SolidLine(col), s.constant_name.clone()));
+                                let base_x = (idx as f64) * 5.0;
+                                for (k, (horizon, val)) in [
+                                    ("30d", s.forecast_30d_ppm),
+                                    ("90d", s.forecast_90d_ppm),
+                                    ("180d", s.forecast_180d_ppm),
+                                    ("365d", s.forecast_365d_ppm),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                {
+                                    if let Some(v) = val {
+                                        fcst_bars.push(
+                                            Bar::new(base_x + (k as f64) * 0.9, v)
+                                                .name(format!("{} {horizon}", s.constant_name))
+                                                .fill(col)
+                                                .width(0.75),
+                                        );
+                                    }
+                                }
+                            }
+                            let fcst_h = resizable_chart_height(
+                                ui,
+                                "deep_cal_forecast_bars",
+                                270.0,
+                                140.0,
+                                640.0,
+                            );
+                            egui_plot::Plot::new("deep_cal_forecast_bars")
+                                .height(fcst_h)
+                                .y_grid_spacer(bounded_dynamic_y_grid_spacer(fcst_h, None))
+                                .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
+                                .x_axis_label("Constant Horizon Group (30d / 90d / 180d / 365d)")
+                                .y_axis_label("Projected Shift [ppm]")
+                                .show(ui, |plot_ui| {
+                                    crate::theme::apply_standalone_axis_locks(
+                                        plot_ui,
+                                        "deep_cal_forecast_bars",
+                                    );
+                                    plot_ui.bar_chart(
+                                        BarChart::new(fcst_bars).name("Projected Shift [ppm]"),
+                                    );
+                                });
+                            {
+                                let entries: Vec<(LegendGlyph, &str)> = legend_entries
+                                    .iter()
+                                    .map(|(g, s)| (*g, s.as_str()))
+                                    .collect();
+                                ui.add_space(3.0);
+                                draw_external_legend(ui, pal, &entries);
+                            }
+                            resizable_chart_handle(
+                                ui,
+                                "deep_cal_forecast_bars",
+                                270.0,
+                                140.0,
+                                640.0,
+                                pal,
+                            );
+                        }
+                        _ => {
+                            let all_jumps: Vec<_> = report
+                                .series
+                                .iter()
+                                .flat_map(|s| {
+                                    s.step_jumps
+                                        .iter()
+                                        .map(move |j| (&s.constant_name, &s.function_group, j))
+                                })
+                                .collect();
+                            if all_jumps.is_empty() {
+                                ui.label(
+                                    RichText::new(
+                                        "No abnormal step-jumps detected across tracked constants.",
+                                    )
+                                    .color(pal.good),
+                                );
+                            } else {
+                                for (cname, grp, j) in all_jumps {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "⚠ [{grp}] {cname} @ {}: {:+.3} -> {:+.3} ppm (Δ {:+.3} ppm, threshold {:.2} ppm)",
+                                            j.timestamp_utc,
+                                            j.prev_ppm,
+                                            j.new_ppm,
+                                            j.delta_ppm,
+                                            j.threshold_ppm
+                                        ))
+                                        .color(pal.bad)
+                                        .monospace(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    ui.add_space(8.0);
+                    TableBuilder::new(ui)
+                        .id_salt("deep_cal_trends_table")
+                        .striped(true)
+                        .resizable(true)
+                        .max_scroll_height(240.0)
+                        .column(Column::initial(130.0).at_least(90.0))
+                        .column(Column::initial(50.0))
+                        .column(Column::initial(36.0))
+                        .column(Column::initial(80.0))
+                        .column(Column::initial(70.0))
+                        .column(Column::initial(90.0))
+                        .column(Column::initial(90.0))
+                        .column(Column::initial(85.0))
+                        .column(Column::initial(75.0))
+                        .column(Column::initial(75.0))
+                        .column(Column::initial(55.0))
+                        .header(22.0, |mut h| {
+                            for title in [
+                                "Constant",
+                                "Grp",
+                                "N",
+                                "Latest (ppm)",
+                                "Pk-Pk",
+                                "OLS (ppm/d)",
+                                "Theil-Sen (/d)",
+                                "Tempco (/°C)",
+                                "30d Fcst",
+                                "365d Fcst",
+                                "Jumps",
+                            ] {
+                                h.col(|ui| {
+                                    ui.label(RichText::new(title).strong().size(12.0));
+                                });
+                            }
+                        })
+                        .body(|mut body| {
+                            let fmt_opt = |v: Option<f64>| {
+                                v.map(|x| format!("{x:+.3}"))
+                                    .unwrap_or_else(|| "—".to_string())
+                            };
+                            for s in &plotted_series {
+                                body.row(20.0, |mut row| {
+                                    row.col(|ui| {
+                                        let is_sel =
+                                            self.selected_constants.contains(&s.constant_name);
+                                        if ui.selectable_label(is_sel, &s.constant_name).clicked() {
+                                            self.toggle_constant_selection(&s.constant_name);
+                                        }
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(&s.function_group);
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(s.sample_count.to_string());
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{:+.3}", s.latest_shift_ppm))
+                                                .monospace(),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{:.3}", s.peak_to_peak_ppm))
+                                                .monospace(),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(
+                                            RichText::new(fmt_opt(s.ols_slope_ppm_per_day))
+                                                .monospace(),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(
+                                            RichText::new(fmt_opt(s.theil_sen_slope_ppm_per_day))
+                                                .monospace(),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(
+                                            RichText::new(fmt_opt(s.tempco_ppm_per_c)).monospace(),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(
+                                            RichText::new(fmt_opt(s.forecast_30d_ppm)).monospace(),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(
+                                            RichText::new(fmt_opt(s.forecast_365d_ppm)).monospace(),
+                                        );
+                                    });
+                                    row.col(|ui| {
+                                        let c = if s.step_jumps.is_empty() {
+                                            pal.good
+                                        } else {
+                                            pal.bad
+                                        };
+                                        ui.label(
+                                            RichText::new(s.step_jumps.len().to_string())
+                                                .color(c)
+                                                .strong(),
+                                        );
+                                    });
+                                });
+                            }
+                        });
+                });
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_row(sn: &str, ts: &str, c: &str, ppm: f64) -> CalCheckHistoryRow {
+        CalCheckHistoryRow {
+            captured_at_utc: ts.to_string(),
+            model: "Fluke 5720A".to_string(),
+            serial: sn.to_string(),
+            firmware: "1.3".to_string(),
+            cal_date: "2026-01-01".to_string(),
+            zero_date: "2026-01-01".to_string(),
+            cal_days: 30,
+            cal_temp_c: 23.0,
+            constant_or_range: c.to_string(),
+            shift_ppm_or_val: ppm,
+            fault_count: 0,
+        }
+    }
+
+    #[test]
+    fn multi_constant_selection_and_top_drifters_work() {
+        let mut panel = CalDeepAnalyzerPanel::default();
+        panel.seed_demo_history();
+        assert!(panel.selected_constants.len() >= 2);
+        panel.toggle_constant_selection("DCV 11V");
+        assert!(!panel.selected_constants.contains("DCV 11V"));
+        panel.toggle_constant_selection("DCV 11V");
+        assert!(panel.selected_constants.contains("DCV 11V"));
+        panel.select_top_drifters(2);
+        assert_eq!(panel.selected_constants.len(), 2);
+        assert!(panel.selected_constants.contains("ACV 22V"));
+    }
+
+    #[test]
+    fn fleet_health_ranking_identifies_best_serial_unit() {
+        let rep_a = analyze_calcheck_history(
+            "Fluke 5720A",
+            "SN0001",
+            "CalCheck",
+            &[
+                mk_row("SN0001", "2026-01-01T00:00:00Z", "DCV 11V", 0.15),
+                mk_row("SN0001", "2026-02-01T00:00:00Z", "DCV 11V", 0.18),
+            ],
+        );
+        let rep_b = analyze_calcheck_history(
+            "Fluke 5720A",
+            "SN0002",
+            "CalCheck",
+            &[
+                mk_row("SN0002", "2026-01-01T00:00:00Z", "DCV 11V", 2.50),
+                mk_row("SN0002", "2026-02-01T00:00:00Z", "DCV 11V", 4.10),
+            ],
+        );
+        let reports = vec![
+            (0, "Fluke 5720A SN0001".to_string(), rep_a),
+            (1, "Fluke 5720A SN0002".to_string(), rep_b),
+        ];
+        let mut sel = BTreeSet::new();
+        sel.insert("DCV 11V".to_string());
+        let ranked = compute_fleet_health_ranking(&reports, &sel);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].serial, "SN0001");
+        assert!(ranked[0].health_score < ranked[1].health_score);
     }
 }

@@ -690,25 +690,15 @@ pub enum WriteGateMode {
     /// Query-only allowlist (safe inspection, metadata, `CAL_CLST?` backups, status).
     ReadOnly,
     /// Allows verification, measurement, SMU, and thermal output sourcing (`OUT`, `OPER`, `STBY`,
-    /// `EXTSENSE`, SCPI/TSP/DDC SMU & DMM measurement/source commands) up to downstream input
-    /// limits, enforcing the ±42 V high-voltage interlock. NVM / calibration-write service
-    /// commands are handled exclusively by separate service gate modes.
-    VerificationOutput {
-        #[serde(alias = "allow_hv_above_100v")]
-        allow_hv_above_42v: bool,
-    },
+    /// `EXTSENSE`, SCPI/TSP/DDC SMU & DMM measurement/source commands) up to downstream hardware
+    /// input limits. NVM / calibration-write service commands are handled exclusively by separate
+    /// service gate modes.
+    VerificationOutput,
     /// Extended Calibration verification output routed to dedicated external standards
-    /// (`Fluke 5790A` AC standard up to 1000 V AC, `Fluke 752A` divider, or external shunts),
-    /// enforcing the ±42 V high-voltage interlock.
-    ExtendedStandardOutput {
-        #[serde(alias = "allow_hv_above_100v")]
-        allow_hv_above_42v: bool,
-    },
+    /// (`Fluke 5790A` AC standard up to 1000 V AC, `Fluke 752A` divider, or external shunts).
+    ExtendedStandardOutput,
     /// Unlocked for a specific 5700A/5720A/5730A adjustment workflow after pre-backup.
-    CalibrationUnlocked {
-        #[serde(alias = "allow_hv_above_100v")]
-        allow_hv_above_42v: bool,
-    },
+    CalibrationUnlocked,
     /// Unlocked exclusively for HP/Agilent/Keysight 3458A external artifact adjustment
     /// (`CAL 0[,<code>]`, `CAL <10V>[,<code>]`, `CAL <10k>[,<code>]`, `CALSTR`).
     Meter3458AArtifactCalUnlocked,
@@ -720,13 +710,10 @@ pub enum WriteGateMode {
     Meter3458ACalRamWriteUnlocked,
     /// Interactive operator I/O debug console (`GPIB Command & Query Console`): intentionally
     /// ungated so operators can transmit arbitrary manual SCPI / IEEE-488 / vendor debug commands
-    /// verbatim without command, unit-prefix, HV, or NVM gates. Automated workflows remain gated.
-    InteractiveConsole {
-        #[serde(alias = "allow_hv_above_100v")]
-        allow_hv_above_42v: bool,
-    },
+    /// verbatim without command, unit-prefix, or NVM gates. Automated workflows remain gated.
+    InteractiveConsole,
     /// Independent low-voltage resistance bridge measurement mode (e.g. MIL 6010B DCC Bridge).
-    /// Bridge sessions are independent of calibrator HV / reference DMM interlocks; permits only
+    /// Bridge sessions are independent of calibrator / reference DMM modes; permits only
     /// bridge measurement and configuration commands (`Q`, `S`, `L`, `R`, `K`, `U`, `I`, `T`,
     /// `A`, `B`, `M`, `J`, `Y`, `Z`, `X`, `H`, `E`, `W`, `V`, `O`).
     BridgeMeasurement,
@@ -736,13 +723,13 @@ impl std::fmt::Display for WriteGateMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ReadOnly => write!(f, "Read-Only"),
-            Self::VerificationOutput { .. } => write!(f, "Verification"),
-            Self::ExtendedStandardOutput { .. } => write!(f, "Extended Verification"),
-            Self::CalibrationUnlocked { .. } => write!(f, "Calibration/Adjustment"),
+            Self::VerificationOutput => write!(f, "Verification"),
+            Self::ExtendedStandardOutput => write!(f, "Extended Verification"),
+            Self::CalibrationUnlocked => write!(f, "Calibration/Adjustment"),
             Self::Meter3458AArtifactCalUnlocked => write!(f, "3458A Artifact Calibration"),
             Self::MeterDatron1281CalUnlocked => write!(f, "1281 Calibration"),
             Self::Meter3458ACalRamWriteUnlocked => write!(f, "3458A CalRAM Write"),
-            Self::InteractiveConsole { .. } => write!(f, "Interactive Console"),
+            Self::InteractiveConsole => write!(f, "Interactive Console"),
             Self::BridgeMeasurement => write!(f, "Bridge Measurement"),
         }
     }

@@ -144,9 +144,7 @@ fn simulator_end_to_end_sync_configure_read_and_self_test() {
         .open_session_with_timeout(
             "Datron 1271",
             ep,
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
             Duration::from_secs(5),
         )
         .expect("open simulated Datron 1271");

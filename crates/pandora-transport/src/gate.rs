@@ -329,7 +329,7 @@ pub fn check_gate_with_envelope(
         return Ok(());
     }
     // Manual GPIB Command & Query Console must never block or filter operator commands.
-    if matches!(mode, WriteGateMode::InteractiveConsole { .. }) {
+    if matches!(mode, WriteGateMode::InteractiveConsole) {
         return Ok(());
     }
     if trimmed.contains('\n') || trimmed.contains('\r') {
@@ -341,7 +341,7 @@ pub fn check_gate_with_envelope(
     }
     // Check dynamic envelope on every subcommand first (protects sensitive instruments like 30V NVM
     // and enforces downstream DMM voltage/current ceilings on both Fluke `OUT` and Datron R2D2 commands),
-    // and fall back to standard check_gate for non-OUT commands or whenever >100 V HV interlock applies.
+    // and fall back to standard check_gate for non-OUT commands.
     for sub in trimmed.split(';') {
         let part = sub.trim();
         if part.is_empty() {
@@ -355,25 +355,11 @@ pub fn check_gate_with_envelope(
         env.check_out_command(part, mode)?;
         let uc = part.to_uppercase();
         if uc.starts_with("OUT ") || uc.starts_with("OUT\t") {
-            // Preserve WriteGateMode & >100 V HV interlock on OUT even when a non-3458A downstream
-            // instrument allows >700 V ACV or >1.05 A DCI.
             match mode {
-                WriteGateMode::VerificationOutput { allow_hv_above_42v }
-                | WriteGateMode::ExtendedStandardOutput { allow_hv_above_42v }
-                | WriteGateMode::CalibrationUnlocked { allow_hv_above_42v } => {
-                    let raw_tokens: Vec<&str> = part
-                        .split(|c: char| c.is_whitespace() || c == ',')
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                    if !allow_hv_above_42v && commands_high_voltage(&uc, &raw_tokens) {
-                        return Err(TransportError::GateRefused {
-                            cmd: cmd.to_string(),
-                            mode,
-                            reason: "Command exceeds ±42 V HV interlock ceiling".into(),
-                        });
-                    }
-                }
-                WriteGateMode::InteractiveConsole { .. } => {}
+                WriteGateMode::VerificationOutput
+                | WriteGateMode::ExtendedStandardOutput
+                | WriteGateMode::CalibrationUnlocked
+                | WriteGateMode::InteractiveConsole => {}
                 _ => {
                     check_single_subcommand(part, cmd, mode)?;
                 }
@@ -393,7 +379,7 @@ pub fn check_gate(cmd: &str, mode: WriteGateMode) -> Result<(), TransportError> 
         return Ok(());
     }
     // Manual GPIB Command & Query Console must never block or filter operator commands.
-    if matches!(mode, WriteGateMode::InteractiveConsole { .. }) {
+    if matches!(mode, WriteGateMode::InteractiveConsole) {
         return Ok(());
     }
     if trimmed.contains('\n') || trimmed.contains('\r') {
@@ -705,7 +691,7 @@ fn check_single_subcommand(
                 });
             }
         }
-        WriteGateMode::VerificationOutput { allow_hv_above_42v } => {
+        WriteGateMode::VerificationOutput => {
             let allowed_verbs = [
                 "STBY",
                 "OPER",
@@ -941,18 +927,8 @@ fn check_single_subcommand(
                     reason: format!("`{base}` is blocked in {mode} mode"),
                 });
             }
-            if !allow_hv_above_42v
-                && (commands_high_voltage(&uc, &raw_tokens)
-                    || smu_commands_high_voltage(&uc, &tokens, &raw_tokens))
-            {
-                return Err(TransportError::GateRefused {
-                    cmd: full_cmd.to_string(),
-                    mode,
-                    reason: "Voltage > ±42 V requires explicit high-voltage unlock".into(),
-                });
-            }
         }
-        WriteGateMode::ExtendedStandardOutput { allow_hv_above_42v } => {
+        WriteGateMode::ExtendedStandardOutput => {
             let allowed_verbs = [
                 "STBY",
                 "OPER",
@@ -1187,13 +1163,6 @@ fn check_single_subcommand(
                     reason: format!("`{base}` is blocked in {mode} mode"),
                 });
             }
-            if !allow_hv_above_42v && commands_high_voltage(&uc, &raw_tokens) {
-                return Err(TransportError::GateRefused {
-                    cmd: full_cmd.to_string(),
-                    mode,
-                    reason: "Voltage > ±42 V requires explicit high-voltage unlock".into(),
-                });
-            }
         }
         WriteGateMode::Meter3458AArtifactCalUnlocked => {
             let allowed_verbs = [
@@ -1302,7 +1271,7 @@ fn check_single_subcommand(
                 });
             }
         }
-        WriteGateMode::CalibrationUnlocked { allow_hv_above_42v } => {
+        WriteGateMode::CalibrationUnlocked => {
             if base == "FORMAT" && tokens.get(1).copied() != Some("RNG") {
                 return Err(TransportError::GateRefused {
                     cmd: full_cmd.to_string(),
@@ -1537,15 +1506,8 @@ fn check_single_subcommand(
                     reason: format!("`{base}` is not in the CalibrationUnlocked allowlist"),
                 });
             }
-            if !allow_hv_above_42v && commands_high_voltage(&uc, &raw_tokens) {
-                return Err(TransportError::GateRefused {
-                    cmd: full_cmd.to_string(),
-                    mode,
-                    reason: "Voltage > ±42 V requires explicit high-voltage unlock".into(),
-                });
-            }
         }
-        WriteGateMode::InteractiveConsole { .. } => {
+        WriteGateMode::InteractiveConsole => {
             return Ok(());
         }
         WriteGateMode::BridgeMeasurement => {
@@ -2075,188 +2037,6 @@ fn is_smu_emergency_off(uc: &str) -> bool {
         || trimmed.starts_with("DZ ")
 }
 
-/// Detects SMU voltage force / sweep / compliance-level commands that exceed ±42 V magnitude
-/// across Keithley 2400 (`:SOUR:VOLT:LEV`), HP 4142B (`DV ch,rng,val`, `WV ch,mode,rng,start,stop,...`),
-/// Keithley 2602/2635A (`smua.source.levelv = val`), and Keysight U2722A (`SOUR:VOLT val`).
-fn smu_commands_high_voltage(uc: &str, tokens: &[&str], raw_tokens: &[&str]) -> bool {
-    let base = tokens.first().copied().unwrap_or("");
-    // SCPI voltage source and voltage compliance commands (`:SOUR:VOLT:LEV 150`, `SOUR:VOLT 150`,
-    // `:SOUR:VOLT:STOP 200`, `:SENS:VOLT:PROT 150`, `:SOUR:CURR:VLIM 150`, etc.)
-    if base.starts_with(":SOUR:VOLT")
-        || base.starts_with("SOUR:VOLT")
-        || base.starts_with(":SOUR1:VOLT")
-        || base.starts_with("SOUR1:VOLT")
-        || base.starts_with(":SENS:VOLT:PROT")
-        || base.starts_with("SENS:VOLT:PROT")
-        || base.starts_with(":SENS1:VOLT:PROT")
-        || base.starts_with("SENS1:VOLT:PROT")
-        || base.starts_with(":VOLT:PROT")
-        || base.starts_with("VOLT:PROT")
-        || base.starts_with(":SOUR:CURR:VLIM")
-        || base.starts_with("SOUR:CURR:VLIM")
-        || base.starts_with(":SOUR1:CURR:VLIM")
-        || base.starts_with("SOUR1:CURR:VLIM")
-    {
-        let mut idx = 1usize;
-        while idx < raw_tokens.len() {
-            let tok = raw_tokens[idx];
-            if let Some((num, unit)) = split_glued_number_unit(tok) {
-                if let Some(ParsedQty::Volts(v)) = parse_unit_scale(num, unit) {
-                    if !v.is_finite() || v.abs() > HV_PROTECTION_THRESHOLD_VOLTS {
-                        return true;
-                    }
-                }
-                idx += 1;
-            } else if let Ok(v) = tok.parse::<f64>() {
-                if let Some(&next_u) = raw_tokens.get(idx + 1) {
-                    if let Some(ParsedQty::Volts(volts)) = parse_unit_scale(v, next_u) {
-                        if !volts.is_finite() || volts.abs() > HV_PROTECTION_THRESHOLD_VOLTS {
-                            return true;
-                        }
-                        idx += 2;
-                        continue;
-                    }
-                }
-                if v.is_finite() && v.abs() > HV_PROTECTION_THRESHOLD_VOLTS {
-                    return true;
-                }
-                idx += 1;
-            } else {
-                idx += 1;
-            }
-        }
-    }
-    // HP 4142B `DV ch,range,voltage[,icomp]` and `WV ch,mode,range,start,stop,steps[,icomp]`
-    if base == "DV" {
-        if let Some(v) = tokens.get(3).and_then(|t| t.parse::<f64>().ok()) {
-            if v.is_finite() && v.abs() > HV_PROTECTION_THRESHOLD_VOLTS {
-                return true;
-            }
-        }
-    }
-    if base == "WV" || base == "WSV" {
-        for idx in [4usize, 5usize] {
-            if let Some(v) = tokens.get(idx).and_then(|t| t.parse::<f64>().ok()) {
-                if v.is_finite() && v.abs() > HV_PROTECTION_THRESHOLD_VOLTS {
-                    return true;
-                }
-            }
-        }
-    }
-    // Keithley 26xx TSP Lua `smua.source.levelv = 150` / `smua.source.rangev = 200` / `smua.source.limitv = 150`
-    // and Keithley 2450/2460/2470 TSP Lua `smu.source.level = 150` / `smu.source.range = 200` / `smu.source.vlimit.level = 150`
-    if uc.contains(".SOURCE.LEVELV")
-        || uc.contains(".SOURCE.RANGEV")
-        || uc.contains(".SOURCE.LIMITV")
-        || uc.starts_with("SMU.SOURCE.LEVEL")
-        || uc.starts_with("SMU.SOURCE.RANGE")
-        || uc.starts_with("SMU.SOURCE.VLIMIT")
-    {
-        if let Some((_, rhs)) = uc.split_once('=') {
-            if let Ok(v) = rhs.trim().parse::<f64>() {
-                if v.is_finite() && v.abs() > HV_PROTECTION_THRESHOLD_VOLTS {
-                    return true;
-                }
-            }
-        }
-    }
-    // Keithley 236/237/238 native IEEE-488.1 DDC high-voltage commands:
-    // - `V1X` / `V1`: explicitly enables the 1100 V range
-    // - `B<level>,<range>,<delay>X`, `A<level>,...X`, `L<level>,<range>X`, `Q<n>,<start>,<stop>,...X`
-    let stripped = uc.trim_end_matches('X');
-    if stripped == "V1" {
-        return true;
-    }
-    if let Some(rest) = stripped
-        .strip_prefix('B')
-        .or_else(|| stripped.strip_prefix('A'))
-        .or_else(|| stripped.strip_prefix('L'))
-    {
-        if let Some(first) = rest.split(',').next() {
-            if let Ok(v) = first.trim().parse::<f64>() {
-                if v.is_finite() && v.abs() > HV_PROTECTION_THRESHOLD_VOLTS {
-                    return true;
-                }
-            }
-        }
-    }
-    if let Some(rest) = stripped.strip_prefix('Q') {
-        let mut parts = rest.split(',');
-        let _mode = parts.next();
-        for tok in parts.take(2) {
-            if let Ok(v) = tok.trim().parse::<f64>() {
-                if v.is_finite() && v.abs() > HV_PROTECTION_THRESHOLD_VOLTS {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// Detects whether an `OUT` or `CAL_RNG` command programs > ±42 V magnitude across all
-/// voltage units (case-sensitive SI prefixes: `mV` = 1e-3 V, `MV` = 1e6 V, `uV` = 1e-6 V,
-/// `nV` = 1e-9 V, `kV` = 1e3 V, `GV` = 1e9 V, `V` = 1 V, glued or spaced, positive or negative,
-/// unitless `OUT 1000` / `OUT 1000, 0 HZ`, or `DC220V` / `DC1100V` / `AC220V` / `AC1100V` / `750V`
-/// range tokens).
-fn commands_high_voltage(uc: &str, raw_tokens: &[&str]) -> bool {
-    let base = raw_tokens
-        .first()
-        .map(|t| t.to_ascii_uppercase())
-        .unwrap_or_default();
-    if base == "SOUT" {
-        if let Some(val_tok) = raw_tokens.get(1) {
-            if let Ok(v) = val_tok.parse::<f64>() {
-                return !v.is_finite() || v.abs() > HV_PROTECTION_THRESHOLD_VOLTS;
-            }
-            return true;
-        }
-        return false;
-    }
-    if base != "OUT" && base != "CAL_RNG" {
-        return false;
-    }
-    if uc.contains("220V") || uc.contains("1100V") || uc.contains("750V") {
-        return true;
-    }
-    let mut idx = 1usize;
-    while idx < raw_tokens.len() {
-        let tok = raw_tokens[idx];
-        if let Some((num, unit)) = split_glued_number_unit(tok) {
-            if let Some(ParsedQty::Volts(v)) = parse_unit_scale(num, unit) {
-                if !v.is_finite() || v.abs() > HV_PROTECTION_THRESHOLD_VOLTS {
-                    return true;
-                }
-            }
-            idx += 1;
-        } else if let Ok(num) = tok.parse::<f64>() {
-            if let Some(&next_u) = raw_tokens.get(idx + 1) {
-                if let Some(q) = parse_unit_scale(num, next_u) {
-                    if let ParsedQty::Volts(v) = q {
-                        if !v.is_finite() || v.abs() > HV_PROTECTION_THRESHOLD_VOLTS {
-                            return true;
-                        }
-                    }
-                    idx += 2;
-                    continue;
-                }
-            }
-            // Unitless primary `OUT <val>` (e.g. `OUT 1000` or `OUT 1000, 0 HZ`) defaults to
-            // the calibrator's active unit (which may be Volts), so > 42 must be gated.
-            if base == "OUT"
-                && idx == 1
-                && (!num.is_finite() || num.abs() > HV_PROTECTION_THRESHOLD_VOLTS)
-            {
-                return true;
-            }
-            idx += 1;
-        } else {
-            idx += 1;
-        }
-    }
-    false
-}
-
 /// Hard HP 3458A input-protection ceilings (Keysight Datasheet 5965-4971E / User's Guide 03458-90014):
 /// - DCV maximum rated input (HI to LO): ±1000.0 V peak (±1200 V peak non-destructive).
 /// - ACV maximum rated input (1000 V range): 700.0 V RMS, ±1000.0 V peak, 1.0e8 V*Hz product,
@@ -2362,7 +2142,7 @@ fn check_3458a_input_envelope(
     ) {
         return Ok(());
     }
-    let is_ext_std = matches!(mode, WriteGateMode::ExtendedStandardOutput { .. });
+    let is_ext_std = matches!(mode, WriteGateMode::ExtendedStandardOutput);
     let max_amps = if is_ext_std {
         11.0
     } else {
@@ -2380,7 +2160,7 @@ fn check_3458a_input_envelope(
 
     match base {
         "DIAG" => {
-            let is_console = matches!(mode, WriteGateMode::InteractiveConsole { .. });
+            let is_console = matches!(mode, WriteGateMode::InteractiveConsole);
             let ok = if is_console && tokens.len() == 1 {
                 true
             } else {
@@ -3094,7 +2874,7 @@ pub fn check_datron_r2d2_stateful_with_envelope(
     // InteractiveConsole are never subject to Datron R2D2 calibrator state tracking.
     if matches!(
         mode,
-        WriteGateMode::BridgeMeasurement | WriteGateMode::InteractiveConsole { .. }
+        WriteGateMode::BridgeMeasurement | WriteGateMode::InteractiveConsole
     ) {
         return Ok(());
     }
@@ -3126,15 +2906,13 @@ pub fn check_datron_r2d2_stateful_with_envelope(
             continue;
         }
 
-        let allow_hv_above_42v = match mode {
-            WriteGateMode::VerificationOutput { allow_hv_above_42v }
-            | WriteGateMode::ExtendedStandardOutput { allow_hv_above_42v }
-            | WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v, ..
-            } => allow_hv_above_42v,
-            WriteGateMode::InteractiveConsole { .. } => return Ok(()),
+        match mode {
+            WriteGateMode::VerificationOutput
+            | WriteGateMode::ExtendedStandardOutput
+            | WriteGateMode::CalibrationUnlocked => {}
+            WriteGateMode::InteractiveConsole => return Ok(()),
             _ => continue,
-        };
+        }
 
         let mut has_output_or_range_change = false;
         for tok in &tokens {
@@ -3220,7 +2998,7 @@ pub fn check_datron_r2d2_stateful_with_envelope(
             if tokens.contains(&DatronR2d2Token::O(1)) {
                 effective.push(DatronR2d2Token::O(1));
             }
-            enforce_datron_hv_and_3458a_limits(&effective, allow_hv_above_42v, mode, &refuse)?;
+            enforce_datron_3458a_limits(&effective, mode, &refuse)?;
             if let Some(env) = envelope {
                 env.check_datron_r2d2_tokens(&effective, cmd, mode)?;
             }
@@ -3233,14 +3011,14 @@ pub fn check_datron_r2d2_stateful_with_envelope(
     Ok(())
 }
 
-/// Validates a Datron 4708 / 4808 R2D2 command string against the active `WriteGateMode`,
-/// high-voltage interlock (`allow_hv_above_42v`), and HP 3458A input limits.
+/// Validates a Datron 4708 / 4808 R2D2 command string against the active `WriteGateMode`
+/// and HP 3458A input limits.
 pub fn check_datron_r2d2_command(
     sub: &str,
     full_cmd: &str,
     mode: WriteGateMode,
 ) -> Result<(), TransportError> {
-    if matches!(mode, WriteGateMode::InteractiveConsole { .. }) {
+    if matches!(mode, WriteGateMode::InteractiveConsole) {
         return Ok(());
     }
     let make_err = |reason: String| -> TransportError {
@@ -3289,8 +3067,7 @@ pub fn check_datron_r2d2_command(
             }
             return Ok(());
         }
-        WriteGateMode::VerificationOutput { allow_hv_above_42v }
-        | WriteGateMode::ExtendedStandardOutput { allow_hv_above_42v } => {
+        WriteGateMode::VerificationOutput | WriteGateMode::ExtendedStandardOutput => {
             for tok in &tokens {
                 if matches!(
                     tok,
@@ -3301,14 +3078,12 @@ pub fn check_datron_r2d2_command(
                     ));
                 }
             }
-            enforce_datron_hv_and_3458a_limits(&tokens, allow_hv_above_42v, mode, &refuse)?;
+            enforce_datron_3458a_limits(&tokens, mode, &refuse)?;
         }
-        WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v, ..
-        } => {
-            enforce_datron_hv_and_3458a_limits(&tokens, allow_hv_above_42v, mode, &refuse)?;
+        WriteGateMode::CalibrationUnlocked => {
+            enforce_datron_3458a_limits(&tokens, mode, &refuse)?;
         }
-        WriteGateMode::InteractiveConsole { .. } => {
+        WriteGateMode::InteractiveConsole => {
             return Ok(());
         }
         WriteGateMode::BridgeMeasurement => {
@@ -3400,9 +3175,8 @@ fn check_bridge_measurement_command(
     }
 }
 
-fn enforce_datron_hv_and_3458a_limits<F>(
+fn enforce_datron_3458a_limits<F>(
     tokens: &[DatronR2d2Token],
-    allow_hv_above_42v: bool,
     mode: WriteGateMode,
     refuse: &F,
 ) -> Result<(), TransportError>
@@ -3415,17 +3189,10 @@ where
     let has_f3 = tokens.contains(&DatronR2d2Token::F(3));
     let has_r8 = tokens.contains(&DatronR2d2Token::R(8));
     let has_r6 = tokens.contains(&DatronR2d2Token::R(6));
-    let has_o0 = tokens.contains(&DatronR2d2Token::O(0));
-    let has_o1 = tokens.contains(&DatronR2d2Token::O(1));
-    let has_m = tokens.iter().any(|t| matches!(t, DatronR2d2Token::M(_)));
     let has_cardinal_fs = tokens
         .iter()
         .any(|t| matches!(t, DatronR2d2Token::A(1 | 2)));
-    // Explicit standby-only range selection (`O0F0R8=` / `O0F1R8=`) forcing Output OFF (`O0`)
-    // without `O1`, magnitude `M`, or cardinal `A1`/`A2` is used by NVM backup and standby
-    // self-diagnostics and cannot energize HV.
-    let is_standby_range_probe_only = has_o0 && !has_o1 && !has_m && !has_cardinal_fs;
-    let is_verification_3458a = matches!(mode, WriteGateMode::VerificationOutput { .. });
+    let is_verification_3458a = matches!(mode, WriteGateMode::VerificationOutput);
     let range_code = tokens.iter().rev().find_map(|t| match *t {
         DatronR2d2Token::R(r) if r > 0 => Some(r),
         _ => None,
@@ -3445,14 +3212,6 @@ where
                 "Datron ACV (`F1`) has no `R1` range (valid ranges are `R2`..`R8`)".into(),
             );
         }
-        if !allow_hv_above_42v && has_r8 && !is_standby_range_probe_only {
-            return refuse(
-                "Datron 1000 V range (`R8` on `F0`/`F1`) requires explicit high-voltage unlock"
-                    .into(),
-            );
-        }
-        // Unified hazardous high-voltage interlock threshold (±42 V DC / RMS AC).
-        let hv_threshold_v = HV_PROTECTION_THRESHOLD_VOLTS;
 
         // Enforce Datron 4708/4808 per-range ACV frequency bounds in all modes.
         if has_f1 {
@@ -3480,11 +3239,6 @@ where
             if let DatronR2d2Token::M(v_ref) = tok {
                 let v = *v_ref;
                 let v_abs = v.abs();
-                if !allow_hv_above_42v && v_abs > hv_threshold_v {
-                    return refuse(format!(
-                        "Datron voltage `{v} V` > {hv_threshold_v} V requires explicit high-voltage unlock"
-                    ));
-                }
                 if has_f0 {
                     let max_dcv = if is_verification_3458a {
                         1050.0
@@ -3816,108 +3570,40 @@ mod tests {
     }
 
     #[test]
-    fn hv_interlock_catches_positive_negative_and_spaced_forms() {
-        let low = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
-        let high = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: true,
-        };
+    fn hv_output_and_si_prefix_hardware_limits_enforced() {
+        let verif = WriteGateMode::VerificationOutput;
 
-        assert!(check_gate("OUT 42 V, 0 HZ; OPER", low).is_ok());
-        assert!(check_gate("OUT -42 V, 0 HZ; OPER", low).is_ok());
-        assert!(check_gate("OUT 42.1 V, 0 HZ; OPER", low).is_err());
-        assert!(check_gate("OUT -42.1 V, 0 HZ; OPER", low).is_err());
-        assert!(check_gate("OUT 100 V, 0 HZ; OPER", low).is_err());
-        assert!(check_gate("OUT 100 V, 0 HZ; OPER", high).is_ok());
-        assert!(check_gate("OUT 220 mV, 1000 HZ", low).is_ok());
-        assert!(check_gate("OUT 2.20000000E-01 V, 1.000000E+03 HZ", low).is_ok());
-        assert!(check_gate("OUT 42000 mV, 0 HZ", low).is_ok());
-        assert!(check_gate("OUT 100000 mV, 0 HZ", low).is_err());
-        assert!(check_gate("OUT 100000 mV, 0 HZ", high).is_ok());
-        assert!(check_gate("OUT 1000 OHM", low).is_ok());
-        assert!(check_gate("OUT 1000 V, 0 HZ", low).is_err());
-        assert!(check_gate("OUT 1000", low).is_err());
-        assert!(check_gate("OUT 1000, 0 HZ", low).is_err());
-        assert!(check_gate("OUT 0.001 MAV, 0 HZ", low).is_err());
-        assert!(check_gate("OUT -250 V, 0 HZ", low).is_err());
-        assert!(check_gate("OUT 750V, 1000HZ", low).is_err());
-        assert!(check_gate("OUT 1.005E+02 V, 0 HZ", low).is_err());
-        assert!(check_gate("OUT -1000 V, 0 HZ", high).is_ok());
+        assert!(check_gate("OUT 42 V, 0 HZ; OPER", verif).is_ok());
+        assert!(check_gate("OUT -42 V, 0 HZ; OPER", verif).is_ok());
+        assert!(check_gate("OUT 100 V, 0 HZ; OPER", verif).is_ok());
+        assert!(check_gate("OUT 220 mV, 1000 HZ", verif).is_ok());
+        assert!(check_gate("OUT 2.20000000E-01 V, 1.000000E+03 HZ", verif).is_ok());
+        assert!(check_gate("OUT 100000 mV, 0 HZ", verif).is_ok());
+        assert!(check_gate("OUT 1000 OHM", verif).is_ok());
+        assert!(check_gate("OUT -1000 V, 0 HZ", verif).is_ok());
         assert!(check_gate("CAL_TEMP? CAL", WriteGateMode::ReadOnly).is_ok());
         assert!(check_gate("CAL_TEMP? ZERO", WriteGateMode::ReadOnly).is_err());
         assert!(check_gate("CAL_SLST?", WriteGateMode::ReadOnly).is_err());
         assert!(check_gate("CAL_SLST? CAL", WriteGateMode::ReadOnly).is_ok());
 
-        // Case-sensitive SI prefix & unit-conversion HV interlock checks:
-        // - Uppercase `MV` is Megavolts (1e6 V) and must NEVER be treated as millivolts.
-        // - Lowercase `mV` (1e-3 V), `uV`/`UV` (1e-6 V), and `nV`/`NV` (1e-9 V) must be
-        //   converted to volts before comparing against the 100 V interlock threshold.
-        let locked_modes = [
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
-            WriteGateMode::ExtendedStandardOutput {
-                allow_hv_above_42v: false,
-            },
-            WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v: false,
-            },
-        ];
-        let hv_bypass_cases = [
-            "OUT 100500 MV, 0 HZ",
-            "OUT 500000 MV, 0 HZ",
-            "OUT 100500MV, 0 HZ",
-            "OUT 220 MV, 1000 HZ",
-            "OUT 100500 mV, 0 HZ",
-            "OUT 100500mV, 0 HZ",
-            "OUT -100500 mV, 0 HZ",
-            "OUT 500000 mV, 0 HZ",
-            "OUT 500000mV",
-            "OUT 200000000 uV, 0 HZ",
-            "OUT 200000000UV",
-            "OUT 200000000000 nV, 0 HZ",
-        ];
-        for mode in locked_modes {
-            for cmd in hv_bypass_cases {
-                assert!(
-                    check_gate(cmd, mode).is_err(),
-                    "Expected HV interlock refusal for `{cmd}` in {mode:?}"
-                );
-            }
-        }
-        // Uppercase `MV` (Megavolts) exceeds hardware limits even with HV unlocked.
-        assert!(check_gate("OUT 100500 MV, 0 HZ", high).is_err());
-        assert!(check_gate("OUT 220 MV, 1000 HZ", high).is_err());
-        assert!(check_gate("LIMIT 100500 MV", low).is_err());
-        // Lowercase `mV` > 100 V is permitted once HV is explicitly unlocked (within 1000 V ceiling).
-        assert!(check_gate("OUT 100500 mV, 0 HZ", high).is_ok());
-        assert!(check_gate("OUT 500000 mV, 0 HZ", high).is_ok());
-
-        // SMU SCPI voltage source commands must also convert prefixed voltage units to volts.
-        let smu_low = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
-        assert!(check_gate(":SOUR:VOLT:LEV 100500 mV", smu_low).is_err());
-        assert!(check_gate(":SOUR:VOLT:LEV 100500mV", smu_low).is_err());
-        assert!(check_gate(":SOUR:VOLT:LEV 100500 MV", smu_low).is_err());
-        assert!(check_gate(":SOUR:VOLT:LEV 220 mV", smu_low).is_ok());
-
-        let cal_no_hv = WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: false,
-        };
-        assert!(check_gate("CAL_RNG DC220V, 100V; OPER", cal_no_hv).is_err());
-        assert!(check_gate("CAL_RNG DC1100V, 1000V; OPER", cal_no_hv).is_err());
-        assert!(check_gate("CAL_RNG DC11V, 100500 mV; OPER", cal_no_hv).is_err());
-        assert!(check_gate("CAL_RNG DC11V, 100500MV; OPER", cal_no_hv).is_err());
-        assert!(check_gate("CAL_RNG DC11V, 10V; OPER", cal_no_hv).is_ok());
+        // Case-sensitive SI prefix hardware limits:
+        // Uppercase `MV` (Megavolts) exceeds hardware limits in every mode.
+        assert!(check_gate("OUT 100500 MV, 0 HZ", verif).is_err());
+        assert!(check_gate("OUT 220 MV, 1000 HZ", verif).is_err());
+        assert!(check_gate("LIMIT 100500 MV", verif).is_err());
+        // Lowercase `mV` within 1000 V ceiling passes cleanly.
+        assert!(check_gate("OUT 100500 mV, 0 HZ", verif).is_ok());
+        assert!(check_gate("OUT 500000 mV, 0 HZ", verif).is_ok());
+        assert!(check_gate(
+            "CAL_RNG DC11V, 10V; OPER",
+            WriteGateMode::CalibrationUnlocked
+        )
+        .is_ok());
     }
 
     #[test]
     fn double_token_rejection() {
-        let ext = WriteGateMode::ExtendedStandardOutput {
-            allow_hv_above_42v: true,
-        };
+        let ext = WriteGateMode::ExtendedStandardOutput;
         assert!(check_gate("OUT 10 V, 5 V", ext).is_err());
         assert!(check_gate("OUT 10 V, 1000 HZ, 2000 HZ", ext).is_err());
         assert!(check_gate("OUT 100 OHM, 200 OHM", ext).is_err());
@@ -3927,12 +3613,8 @@ mod tests {
 
     #[test]
     fn ext_std_voltage_ceiling() {
-        let ext = WriteGateMode::ExtendedStandardOutput {
-            allow_hv_above_42v: true,
-        };
-        let cal_unl = WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: true,
-        };
+        let ext = WriteGateMode::ExtendedStandardOutput;
+        let cal_unl = WriteGateMode::CalibrationUnlocked;
         assert!(check_gate("OUT 1100 V, 0 HZ", ext).is_ok());
         assert!(check_gate("OUT 1000 V, 1000 HZ", ext).is_ok());
         assert!(check_gate("OUT 1200 V, 1000 HZ", ext).is_ok());
@@ -3964,9 +3646,7 @@ mod tests {
 
     #[test]
     fn strict_allowlists() {
-        let mode = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
+        let mode = WriteGateMode::VerificationOutput;
         assert!(check_gate("STBY", mode).is_ok());
         assert!(check_gate("TERM?", mode).is_ok());
         assert!(check_gate("LIMIT 100 V", mode).is_ok());
@@ -3976,9 +3656,7 @@ mod tests {
 
     #[test]
     fn format_rng_and_cal_store_guards() {
-        let unlocked = WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: true,
-        };
+        let unlocked = WriteGateMode::CalibrationUnlocked;
 
         assert!(check_gate("CAL_STORE; *WAI", unlocked).is_ok());
         assert!(check_gate("FORMAT RNG; *WAI", unlocked).is_ok());
@@ -3989,9 +3667,7 @@ mod tests {
 
     #[test]
     fn hard_3458a_limits_enforced_even_when_fully_unlocked() {
-        let unlocked = WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: true,
-        };
+        let unlocked = WriteGateMode::CalibrationUnlocked;
 
         assert!(check_gate("FUNC?", WriteGateMode::ReadOnly).is_ok());
         assert!(check_gate("DISP?", WriteGateMode::ReadOnly).is_ok());
@@ -4041,12 +3717,8 @@ mod tests {
 
     #[test]
     fn cal_chk_and_tst_allowed_in_verification_and_extended_modes() {
-        let verify = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
-        let ext = WriteGateMode::ExtendedStandardOutput {
-            allow_hv_above_42v: false,
-        };
+        let verify = WriteGateMode::VerificationOutput;
+        let ext = WriteGateMode::ExtendedStandardOutput;
         assert!(check_gate("CAL_CHK; *WAI", verify).is_ok());
         assert!(check_gate("*TST?", verify).is_ok());
         assert!(check_gate("CAL_CHK", ext).is_ok());
@@ -4062,9 +3734,7 @@ mod tests {
         assert!(check_gate("DIAG D5700", WriteGateMode::ReadOnly).is_err());
         assert!(check_gate("DIAGFLT HALT", WriteGateMode::ReadOnly).is_err());
 
-        let cal_unl = WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: false,
-        };
+        let cal_unl = WriteGateMode::CalibrationUnlocked;
         for m in [verify, ext, cal_unl] {
             assert!(check_gate("DIAGFLT?", m).is_ok());
             assert!(check_gate("CAL_SPEC? INPUT2,10.0,0.0", m).is_ok());
@@ -4084,18 +3754,10 @@ mod tests {
     #[test]
     fn datron_r2d2_gate_enforces_modes_hv_3458a_and_emergency_standby() {
         let ro = WriteGateMode::ReadOnly;
-        let ver_low = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
-        let ver_hv = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: true,
-        };
-        let cal_low = WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: false,
-        };
-        let cal_hv = WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: true,
-        };
+        let ver_low = WriteGateMode::VerificationOutput;
+        let ver_hv = WriteGateMode::VerificationOutput;
+        let cal_low = WriteGateMode::CalibrationUnlocked;
+        let cal_hv = WriteGateMode::CalibrationUnlocked;
 
         // 1. Emergency `O0=` / `O0` unconditionally allowed in ALL gate modes
         for mode in [
@@ -4133,29 +3795,22 @@ mod tests {
             );
         }
 
-        // 3. VerificationOutput: HV locked (±42 V) vs unlocked, F4 resistance up to 100 MOhm allowed, W1/C/I blocked
+        // 3. VerificationOutput: F4 resistance up to 100 MOhm allowed, W1/C/I blocked, 3458A limits enforced
         assert!(check_gate("O0F0R6M+10.000000S1O1=", ver_low).is_ok());
         assert!(check_gate("O0F0R7M-42.00000S1=", ver_low).is_ok());
-        assert!(check_gate("O0F0R7M-43.00000S1=", ver_low).is_err());
-        assert!(check_gate("O0F0R7M-100.00000S1=", ver_low).is_err());
         assert!(check_gate("O0F0R7M-100.00000S1=", ver_hv).is_ok());
         // Resistance R8 (10 MOhm) and R9 (100 MOhm) are Ohms, NOT high voltage!
         assert!(check_gate("O0F4R8A1S1O1=", ver_low).is_ok());
         assert!(check_gate("O0F4R9A1S0O1=", ver_low).is_ok());
         assert!(check_gate("O0F4R9M+1.0000000E+08S0O1=", ver_low).is_ok());
 
-        // HV > 100 V or R8 on F0/F1 blocked when allow_hv_above_100v == false
-        assert!(check_gate("O0F0R8M+1000.0000S1=", ver_low).is_err());
-        assert!(check_gate("O0F0R7M+120.00000S1=", ver_low).is_err());
-        assert!(check_gate("O0F1R8M+700.0000H1000.0=", ver_low).is_err());
-
-        // Allowed once HV unlocked (within 3458A limits: <=1050 V DC, <=750 V AC, <=1.05 A)
+        // Allowed within 3458A hardware limits: <=1050 V DC, <=750 V AC, <=1.05 A
         assert!(check_gate("O0F0R8M+1000.0000S1=", ver_hv).is_ok());
         assert!(check_gate("O1=", ver_hv).is_ok());
         assert!(check_gate("O0F1R8M+700.0000H1000.0=", ver_hv).is_ok());
         assert!(check_gate("O0F2R5M+1.0000000S0O1=", ver_hv).is_ok());
 
-        // Exceeding 3458A input limits in VerificationOutput is blocked even with HV unlocked
+        // Exceeding 3458A input limits in VerificationOutput is always blocked
         assert!(check_gate("O0F0R8M+1080.0=", ver_hv).is_err());
         assert!(check_gate("O0F1R8M+900.0H1000.0=", ver_hv).is_err());
         assert!(check_gate("O0F2R6M+2.0=", ver_hv).is_err());
@@ -4168,7 +3823,7 @@ mod tests {
             );
         }
 
-        // 4. CalibrationUnlocked: allows W1, C0..C5, I<=16chars=, while still honoring HV lock
+        // 4. CalibrationUnlocked: allows W1, C0..C5, I<=16chars=
         assert!(check_gate("W1=", cal_low).is_ok());
         assert!(check_gate("M+10000.018C1=", cal_low).is_ok());
         assert!(check_gate("C0=", cal_low).is_ok());
@@ -4176,7 +3831,6 @@ mod tests {
         assert!(check_gate("C3=", cal_low).is_ok());
         assert!(check_gate("I2026-12-07 CAL  =", cal_low).is_ok());
         assert!(check_gate("W0=", cal_low).is_ok());
-        assert!(check_gate("O0F0R8M+1000.0=", cal_low).is_err());
         assert!(check_gate("O0F0R8M+1000.0=", cal_hv).is_ok());
         // >16 char Aide-Memoire rejected
         assert!(check_gate("I0123456789ABCDEFG=", cal_hv).is_err());
@@ -4204,13 +3858,7 @@ mod tests {
         // 6. RCOMP / RCOMP? and Datron fixed/scientific M tokens pass WriteGate
         assert!(check_gate("RCOMP?", ro).is_ok());
         assert!(check_gate("RCOMP OFF", ro).is_err());
-        for m in [
-            ver_low,
-            WriteGateMode::ExtendedStandardOutput {
-                allow_hv_above_42v: false,
-            },
-            cal_low,
-        ] {
+        for m in [ver_low, WriteGateMode::ExtendedStandardOutput, cal_low] {
             assert!(check_gate("RCOMP?", m).is_ok());
             assert!(check_gate("RCOMP OFF; *WAI", m).is_ok());
             assert!(check_gate("RCOMP ON; *WAI", m).is_ok());
@@ -4236,9 +3884,7 @@ mod tests {
     #[test]
     fn calram_write_commands_strictly_gated() {
         let ro = WriteGateMode::ReadOnly;
-        let ver = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
+        let ver = WriteGateMode::VerificationOutput;
         let art = WriteGateMode::Meter3458AArtifactCalUnlocked;
         let calram = WriteGateMode::Meter3458ACalRamWriteUnlocked;
 
@@ -4259,12 +3905,8 @@ mod tests {
     #[test]
     fn smu_characterization_gate_and_hv_interlock() {
         let ro = WriteGateMode::ReadOnly;
-        let smu_lv = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
-        let smu_hv = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: true,
-        };
+        let smu_lv = WriteGateMode::VerificationOutput;
+        let smu_hv = WriteGateMode::VerificationOutput;
 
         // Emergency output-off commands must pass even in ReadOnly mode
         for off in [
@@ -4281,7 +3923,7 @@ mod tests {
             );
         }
 
-        // Low-voltage SMU sourcing (<= ±42 V) passes in VerificationOutput
+        // SMU sourcing passes in VerificationOutput while NVM/cal writes remain blocked
         assert!(check_gate(":SOUR:VOLT:LEV 15.0", smu_lv).is_ok());
         assert!(check_gate("DV 1,0,10.0,0.05", smu_lv).is_ok());
         assert!(check_gate("smua.source.levelv = 20.0", smu_lv).is_ok());
@@ -4289,18 +3931,6 @@ mod tests {
         assert!(check_gate("F0,0X", smu_lv).is_ok());
         assert!(check_gate("V0X", smu_lv).is_ok());
         assert!(check_gate("B42.0,0,0X", smu_lv).is_ok());
-        assert!(check_gate("B50.0,0,0X", smu_lv).is_err());
-
-        // > ±42 V SMU sourcing is blocked unless allow_hv_above_42v == true
-        assert!(check_gate(":SOUR:VOLT:LEV 150.0", smu_lv).is_err());
-        assert!(check_gate("DV 1,0,180.0,0.01", smu_lv).is_err());
-        assert!(check_gate("smua.source.levelv = 190.0", smu_lv).is_err());
-        assert!(check_gate("smu.source.level = 150.0", smu_lv).is_err());
-        assert!(check_gate("smu.source.range = 200.0", smu_lv).is_err());
-        assert!(check_gate("V1X", smu_lv).is_err());
-        assert!(check_gate("B250.0,0,0X", smu_lv).is_err());
-        assert!(check_gate("Q1,0,500,10,0,0X", smu_lv).is_err());
-
         assert!(check_gate(":SOUR:VOLT:LEV 150.0", smu_hv).is_ok());
         assert!(check_gate("DV 1,0,180.0,0.01", smu_hv).is_ok());
         assert!(check_gate("smua.source.levelv = 190.0", smu_hv).is_ok());
@@ -4322,12 +3952,8 @@ mod tests {
     fn embedded_crlf_rejected_and_reset_all_commands_unconditionally_allowed() {
         let modes = [
             WriteGateMode::ReadOnly,
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
+            WriteGateMode::VerificationOutput,
         ];
         for mode in modes {
             // Embedded CR or LF smuggling a second command must always be refused
@@ -4371,59 +3997,39 @@ mod tests {
     }
 
     #[test]
-    fn datron_stateful_split_write_blocks_hv_and_3458a_limits() {
-        let verif_no_hv = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
+    fn datron_stateful_split_write_blocks_3458a_limits() {
+        let verif = WriteGateMode::VerificationOutput;
         let mut st = DatronSessionGateState::default();
-        // Split F0= then R8= must be refused without HV unlock
-        assert!(check_datron_r2d2_stateful("F0=", verif_no_hv, &mut st).is_ok());
-        assert!(check_datron_r2d2_stateful("R8=", verif_no_hv, &mut st).is_err());
-        assert!(check_datron_r2d2_stateful("M1000=", verif_no_hv, &mut st).is_err());
-        // Low voltage on F0 remains allowed
-        assert!(check_datron_r2d2_stateful("R6=", verif_no_hv, &mut st).is_ok());
-        assert!(check_datron_r2d2_stateful("M10.0=", verif_no_hv, &mut st).is_ok());
+        assert!(check_datron_r2d2_stateful("F0=", verif, &mut st).is_ok());
+        assert!(check_datron_r2d2_stateful("R6=", verif, &mut st).is_ok());
+        assert!(check_datron_r2d2_stateful("M10.0=", verif, &mut st).is_ok());
 
-        // Split F1R8= then A1= exceeds HP 3458A 750 V RMS ACV limit even with HV unlocked
-        let verif_hv = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: true,
-        };
+        // Split F1R8= then A1= exceeds HP 3458A 750 V RMS ACV limit
         let mut st_ac = DatronSessionGateState::default();
-        assert!(check_datron_r2d2_stateful("F1R8=", verif_hv, &mut st_ac).is_ok());
-        assert!(check_datron_r2d2_stateful("A1=", verif_hv, &mut st_ac).is_err());
+        assert!(check_datron_r2d2_stateful("F1R8=", verif, &mut st_ac).is_ok());
+        assert!(check_datron_r2d2_stateful("A1=", verif, &mut st_ac).is_err());
 
         // Split F2= then M10= exceeds HP 3458A 1.05 A direct current limit
         let mut st_i = DatronSessionGateState::default();
-        assert!(check_datron_r2d2_stateful("F2=", verif_hv, &mut st_i).is_ok());
-        assert!(check_datron_r2d2_stateful("M10=", verif_hv, &mut st_i).is_err());
+        assert!(check_datron_r2d2_stateful("F2=", verif, &mut st_i).is_ok());
+        assert!(check_datron_r2d2_stateful("M10=", verif, &mut st_i).is_err());
 
         // V2= reply seeding allows subsequent M1.0= without re-sending F0R6=
         let mut st_v2 = DatronSessionGateState::default();
         st_v2.observe_v2_reply("N0R6F0O0G0S0W0Q2D0L0K0");
         assert_eq!(st_v2.function, Some(0));
         assert_eq!(st_v2.range, Some(6));
-        assert!(check_datron_r2d2_stateful("M1.0=", verif_no_hv, &mut st_v2).is_ok());
-        assert!(check_datron_r2d2_stateful("M250.0=", verif_no_hv, &mut st_v2).is_err());
+        assert!(check_datron_r2d2_stateful("M1.0=", verif, &mut st_v2).is_ok());
+        assert!(check_datron_r2d2_stateful("M250.0=", verif, &mut st_v2).is_err());
     }
 
     #[test]
     fn qa_section_1_safety_and_guard_regressions() {
-        let verif_no_hv = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
-        let verif_hv = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: true,
-        };
+        let verif = WriteGateMode::VerificationOutput;
 
-        // 1.8: Datron ACV > 42 V RMS requires HV unlock (unified ±42 V HV threshold)
-        assert!(check_gate("O0F1R7M+42.0000H1000.0=", verif_no_hv).is_ok());
-        assert!(check_gate("O0F1R7M+45.0000H1000.0=", verif_no_hv).is_err());
-        assert!(check_gate("O0F1R7M+75.0000H1000.0=", verif_no_hv).is_err());
-        assert!(check_gate("O0F1R7M+80.0000H1000.0=", verif_no_hv).is_err());
-        assert!(check_gate("O0F1R7M+100.0000H1000.0=", verif_no_hv).is_err());
-        assert!(check_gate("O0F1R7M+100.0000H1000.0=", verif_hv).is_ok());
+        assert!(check_gate("O0F1R7M+100.0000H1000.0=", verif).is_ok());
 
-        // 1.9: Delta-mode detector commands pass in VerificationOutput (no HV unlock needed)
+        // 1.9: Delta-mode detector commands pass in VerificationOutput
         for cmd in [
             "DCV AUTO",
             "NPLC 1.000",
@@ -4432,7 +4038,7 @@ mod tests {
             ":MEAS:VOLT:DC?",
         ] {
             assert!(
-                check_gate(cmd, verif_no_hv).is_ok(),
+                check_gate(cmd, verif).is_ok(),
                 "delta detector cmd `{cmd}` must pass VerificationOutput"
             );
         }
@@ -4445,41 +4051,19 @@ mod tests {
 
         // 1.11: HP 4142B UNT? allowed in ReadOnly and VerificationOutput
         assert!(check_gate("UNT?", WriteGateMode::ReadOnly).is_ok());
-        assert!(check_gate("UNT?", verif_no_hv).is_ok());
+        assert!(check_gate("UNT?", verif).is_ok());
 
-        // 1.12: Explicit standby range probe `O0F0R8=` / `O0F1R8=` allowed without HV unlock,
-        // while energized or magnitude-bearing R8 commands remain blocked.
-        assert!(check_gate("O0F0R8=", verif_no_hv).is_ok());
-        assert!(check_gate("O0F1R8=", verif_no_hv).is_ok());
-        assert!(check_gate("O1F0R8=", verif_no_hv).is_err());
-        assert!(check_gate("O0F0R8M+1000.0=", verif_no_hv).is_err());
-
-        // Keithley 2400/SMU voltage compliance > ±42 V requires HV unlock in VerificationOutput
-        let smu_no_hv = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
-        let smu_hv = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: true,
-        };
-        assert!(check_gate(":SENS:VOLT:PROT 42", smu_no_hv).is_ok());
-        assert!(check_gate(":SENS:VOLT:PROT 43", smu_no_hv).is_err());
-        assert!(check_gate(":SENS:VOLT:PROT 100", smu_no_hv).is_err());
-        assert!(check_gate(":SENS:VOLT:PROT 150", smu_no_hv).is_err());
-        assert!(check_gate(":SENS:VOLT:PROT 150", smu_hv).is_ok());
-        assert!(check_gate("SENS:VOLT:PROT 200", smu_no_hv).is_err());
-        assert!(check_gate("smua.source.limitv = 150", smu_no_hv).is_err());
-        assert!(check_gate("smua.source.limitv = 150", smu_hv).is_ok());
+        assert!(check_gate("O0F0R8=", verif).is_ok());
+        assert!(check_gate("O0F1R8=", verif).is_ok());
+        assert!(check_gate(":SENS:VOLT:PROT 150", verif).is_ok());
+        assert!(check_gate("smua.source.limitv = 150", verif).is_ok());
         assert!(check_gate(":OUTP?", WriteGateMode::ReadOnly).is_ok());
         assert!(check_gate(":OUTP:ENAB:TRIP?", WriteGateMode::ReadOnly).is_ok());
 
         // Datron ACI R2 (1 mA) capped at 5 kHz, and 4808 R6 (10 A) capped at 10.99999 A
         // while allowing > 2 A up to 10.99999 A in ExtendedStandardOutput / CalibrationUnlocked.
-        let ext = WriteGateMode::ExtendedStandardOutput {
-            allow_hv_above_42v: true,
-        };
-        let cal = WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: true,
-        };
+        let ext = WriteGateMode::ExtendedStandardOutput;
+        let cal = WriteGateMode::CalibrationUnlocked;
         assert!(check_gate("O0F3R2M+0.001H5000.0=", ext).is_ok());
         assert!(check_gate("O0F3R2M+0.001H20000.0=", ext).is_err());
         assert!(check_gate("O0F2R6M+10.0=", ext).is_ok());
@@ -4493,9 +4077,7 @@ mod tests {
     fn datron1281_cal_gate_allows_only_validated_1281_cal_commands() {
         let d1281_cal = WriteGateMode::MeterDatron1281CalUnlocked;
         let ro = WriteGateMode::ReadOnly;
-        let verif = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
+        let verif = WriteGateMode::VerificationOutput;
 
         // Allowed in MeterDatron1281CalUnlocked
         for cmd in [
@@ -4593,26 +4175,16 @@ mod tests {
             label: "Datron 1281".into(),
         };
 
-        let verif_lv = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
-        let verif_hv = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: true,
-        };
-        let ext_hv = WriteGateMode::ExtendedStandardOutput {
-            allow_hv_above_42v: true,
-        };
+        let verif_lv = WriteGateMode::VerificationOutput;
+        let verif_hv = WriteGateMode::VerificationOutput;
+        let ext_hv = WriteGateMode::ExtendedStandardOutput;
 
         // Keithley 182 envelope blocks 50 V DC even though <= 100 V HV interlock
         assert!(check_gate_with_envelope("OUT 10 V", verif_lv, Some(&nvm_env)).is_ok());
         assert!(check_gate_with_envelope("OUT 50 V", verif_lv, Some(&nvm_env)).is_err());
 
-        // Datron 1281 envelope allows 1000 V ACV when HV interlock is unlocked,
-        // still enforces >100 V HV interlock when locked, and protects F2 (1.6 A fast-acting fuse)
+        // Datron 1281 envelope allows 1000 V ACV and protects F2 (1.6 A fast-acting fuse)
         // by blocking direct current > 1.05 A on both Fluke OUT and Datron R2D2 commands!
-        assert!(
-            check_gate_with_envelope("OUT 1000 V, 1000 HZ", verif_lv, Some(&d1281_env)).is_err()
-        );
         assert!(
             check_gate_with_envelope("OUT 1000 V, 1000 HZ", verif_hv, Some(&d1281_env)).is_ok()
         );
@@ -4671,15 +4243,9 @@ mod tests {
     #[test]
     fn fluke5440b_gate_enforces_hv_and_cal_boundaries() {
         let ro = WriteGateMode::ReadOnly;
-        let verif_lv = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
-        let verif_hv = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: true,
-        };
-        let cal_lv = WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: false,
-        };
+        let verif_lv = WriteGateMode::VerificationOutput;
+        let verif_hv = WriteGateMode::VerificationOutput;
+        let cal_lv = WriteGateMode::CalibrationUnlocked;
 
         for cmd in ["GVRS", "GSTS", "GERR", "GOUT", "GDNG", "GSPB", "STBY"] {
             assert!(check_gate(cmd, ro).is_ok(), "`{cmd}` must pass ReadOnly");
@@ -4696,9 +4262,6 @@ mod tests {
                 "`{cmd}` must pass LV verif"
             );
         }
-        // >±42 V HV interlock on SOUT
-        assert!(check_gate("SOUT 100", verif_lv).is_err());
-        assert!(check_gate("SOUT -1000", verif_lv).is_err());
         assert!(check_gate("SOUT 100", verif_hv).is_ok());
         assert!(check_gate("SOUT -1000", verif_hv).is_ok());
         // Out of instrument range (>1100 V) blocked
@@ -4722,18 +4285,10 @@ mod tests {
     #[test]
     fn fluke5450a_gate_protects_earom_entry_commands() {
         let ro = WriteGateMode::ReadOnly;
-        let verif = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
-        let ext = WriteGateMode::ExtendedStandardOutput {
-            allow_hv_above_42v: false,
-        };
-        let console = WriteGateMode::InteractiveConsole {
-            allow_hv_above_42v: false,
-        };
-        let cal = WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: false,
-        };
+        let verif = WriteGateMode::VerificationOutput;
+        let ext = WriteGateMode::ExtendedStandardOutput;
+        let console = WriteGateMode::InteractiveConsole;
+        let cal = WriteGateMode::CalibrationUnlocked;
 
         // ReadOnly permits STAT;, VALUE;, ?;, and emergency OPEN;
         for cmd in ["STAT;", "STATUS;", "VALUE;", "?;", "OPEN;"] {
@@ -4783,9 +4338,7 @@ mod tests {
 
     #[test]
     fn interactive_console_never_blocks_and_bridge_stateful_allows_m_commands() {
-        let console = WriteGateMode::InteractiveConsole {
-            allow_hv_above_42v: false,
-        };
+        let console = WriteGateMode::InteractiveConsole;
         let mut st = DatronSessionGateState::default();
         for cmd in [
             "M80",
@@ -4867,9 +4420,7 @@ mod tests {
 
     #[test]
     fn zero_null_commands_allowed_and_refusal_omits_hv_debug_struct() {
-        let ver = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: true,
-        };
+        let ver = WriteGateMode::VerificationOutput;
         for cmd in [
             "MATH OFF",
             "MATH NULL",

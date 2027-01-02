@@ -2019,9 +2019,7 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
                         let t0 = Instant::now();
                         let timeout = Duration::from_millis(timeout_ms.clamp(200, 30_000));
                         let op_name = format!("{op:?}");
-                        let gate = WriteGateMode::VerificationOutput {
-                            allow_hv_above_42v: false,
-                        };
+                        let gate = WriteGateMode::VerificationOutput;
                         if matches!(endpoint, EndpointConfig::Simulated { .. }) {
                             let reply = match op {
                                 ManualBusOpKind::Write => {
@@ -2317,9 +2315,7 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
                             } else {
                                 let hub = TransportHub::new();
                                 let gate = if is_mutating {
-                                    WriteGateMode::VerificationOutput {
-                                        allow_hv_above_42v: false,
-                                    }
+                                    WriteGateMode::VerificationOutput
                                 } else {
                                     WriteGateMode::ReadOnly
                                 };
@@ -2537,9 +2533,7 @@ fn execute_sweep(
     }
 
     let simulated = matches!(cfg.endpoint, EndpointConfig::Simulated { .. });
-    let gate_mode = WriteGateMode::VerificationOutput {
-        allow_hv_above_42v: cfg.allow_hv_above_100v,
-    };
+    let gate_mode = WriteGateMode::VerificationOutput;
 
     let mut live_session = if simulated {
         None
@@ -2764,9 +2758,7 @@ fn execute_sweep(
                         let mut det_sess = match hub.open_session(
                             cfg.delta_mode.detector.short_label(),
                             cfg.delta_mode.detector_endpoint.clone(),
-                            WriteGateMode::VerificationOutput {
-                                allow_hv_above_42v: false,
-                            },
+                            WriteGateMode::VerificationOutput,
                         ) {
                             Ok(s) => s,
                             Err(e) => {

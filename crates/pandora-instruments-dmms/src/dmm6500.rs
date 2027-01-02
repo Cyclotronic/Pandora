@@ -440,9 +440,7 @@ mod tests {
     #[test]
     fn dmm6500_configures_and_reads_cleanly_under_smu_gate() {
         let mut sess = MockDmm6500Session::new(
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
             &[
                 "KEITHLEY INSTRUMENTS,MODEL DMM6500,04412345,1.7.12b",
                 "+9.999874E+00",

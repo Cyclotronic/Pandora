@@ -106,9 +106,7 @@ fn end_to_end_simulated_sdm3065x_session() {
         .open_session_with_timeout(
             "Siglent SDM3065X",
             ep,
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
             Duration::from_secs(5),
         )
         .expect("open simulated SDM3065X session");

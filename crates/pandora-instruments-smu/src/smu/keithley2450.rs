@@ -523,9 +523,7 @@ mod tests {
             pulse_mode: false,
             pulse_width_ms: 1.0,
         };
-        let gate_lv = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
+        let gate_lv = WriteGateMode::VerificationOutput;
 
         for mode in Keithley2450CommandSet::ALL {
             let cfg = Keithley2450Config {
@@ -548,21 +546,15 @@ mod tests {
                     .unwrap_or_else(|e| panic!("emergency off `{c}` failed ReadOnly: {e}"));
             }
 
-            // HV (>100 V) must be blocked when allow_hv_above_100v == false
+            // HV sourcing commands pass VerificationOutput while ReadOnly remains blocked
             let mut hv_setup = setup.clone();
             hv_setup.source_level = 250.0;
             let hv_cmd = cfg.set_source_level_command(&hv_setup);
             assert!(
-                check_gate(&hv_cmd, gate_lv).is_err(),
-                "HV command `{hv_cmd}` must be blocked"
+                check_gate(&hv_cmd, WriteGateMode::ReadOnly).is_err(),
+                "Source command `{hv_cmd}` must be blocked in ReadOnly"
             );
-            assert!(check_gate(
-                &hv_cmd,
-                WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: true
-                }
-            )
-            .is_ok());
+            assert!(check_gate(&hv_cmd, WriteGateMode::VerificationOutput).is_ok());
         }
     }
 

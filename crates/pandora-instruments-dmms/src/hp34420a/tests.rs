@@ -134,13 +134,7 @@ fn simulated_34420a_roundtrip_nulling_and_write_gated_adjustment() {
 
     // CalibrationUnlocked session supports full configuration, zero-point nulling, self-test, and adjustment
     let armed_sess = hub
-        .open_session(
-            "hp34420a_armed",
-            ep,
-            WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v: false,
-            },
-        )
+        .open_session("hp34420a_armed", ep, WriteGateMode::CalibrationUnlocked)
         .unwrap();
     let mut drv = Hp34420aDriver::new(armed_sess);
     drv.initialize().unwrap();

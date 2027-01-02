@@ -7840,12 +7840,8 @@ mod tests {
     #[test]
     fn range_adjustment_drops_dcv_and_ohms_error_and_format_rng_resets() {
         let t = Duration::from_secs(1);
-        let unlock = WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: true,
-        };
-        let verify = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: true,
-        };
+        let unlock = WriteGateMode::CalibrationUnlocked;
+        let verify = WriteGateMode::VerificationOutput;
         let (bench, mut cal, mut dmm, _mon) = make_pair(unlock, verify);
 
         // 1. DCV 11V range (`TW3`) at 10 V
@@ -7926,9 +7922,7 @@ mod tests {
     #[test]
     fn cal_switch_disabled_and_5730a_cal_secure_raise_fault_845_and_839() {
         let t = Duration::from_secs(1);
-        let unlock = WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: true,
-        };
+        let unlock = WriteGateMode::CalibrationUnlocked;
         let (bench, mut cal, _dmm, _mon) = make_pair(unlock, WriteGateMode::ReadOnly);
 
         // Rear calibration switch in NORMAL -> store raises 845 ("Can't Store, Rear Switch In NORMAL"),
@@ -7987,9 +7981,7 @@ mod tests {
     #[test]
     fn external_artifact_cal_store_swaps_ab_banks_and_resets_all_tw_multipliers() {
         let t = Duration::from_secs(1);
-        let unlock = WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: true,
-        };
+        let unlock = WriteGateMode::CalibrationUnlocked;
         let (bench, mut cal, _dmm, _mon) = make_pair(unlock, WriteGateMode::ReadOnly);
 
         // Pre-trim TW1 so we can prove CAL_STORE resets all TW1..TW60 to 1.0
@@ -8050,9 +8042,7 @@ mod tests {
     #[test]
     fn v14_100_mohm_extsense_traps_828_and_835_preserve_prior_output() {
         let t = Duration::from_secs(1);
-        let verify = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
+        let verify = WriteGateMode::VerificationOutput;
         let (_bench, mut cal, _dmm, _mon) = make_pair(verify, WriteGateMode::ReadOnly);
 
         // V1.4 accepts EXTSENSE ON at 19 MOHM
@@ -8082,9 +8072,7 @@ mod tests {
     #[test]
     fn v14_out_retains_prior_ac_frequency_until_explicit_zero_hz() {
         let t = Duration::from_secs(1);
-        let verify = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
+        let verify = WriteGateMode::VerificationOutput;
         let (_bench, mut cal, _dmm, _mon) = make_pair(verify, WriteGateMode::ReadOnly);
 
         cal.write("OUT 1 V, 1000 HZ", t).unwrap();
@@ -8123,9 +8111,7 @@ mod tests {
             cal.query("CAL_DATE?", t),
             Err(TransportError::GateRefused { .. })
         ));
-        cal.set_gate_mode(WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        });
+        cal.set_gate_mode(WriteGateMode::VerificationOutput);
         assert!(matches!(
             cal.query("CAL_DATE?", t),
             Err(TransportError::GateRefused { .. })
@@ -8148,9 +8134,7 @@ mod tests {
     #[test]
     fn uncert_returns_all_three_v14_shapes_ppm_pct_and_abs_units() {
         let t = Duration::from_secs(1);
-        let verify = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
+        let verify = WriteGateMode::VerificationOutput;
         let (_bench, mut cal, _dmm, _mon) = make_pair(verify, WriteGateMode::ReadOnly);
 
         // Shape 1: Zero output -> absolute unit
@@ -8178,9 +8162,7 @@ mod tests {
     #[test]
     fn hp3458a_id_vs_scpi_idn_trap_and_overload_conditions() {
         let t = Duration::from_millis(50);
-        let verify = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
+        let verify = WriteGateMode::VerificationOutput;
         let (_bench, mut cal, mut dmm, _mon) = make_pair(verify, verify);
 
         assert_eq!(dmm.query("ID?", t).unwrap(), "HP3458A");
@@ -8218,9 +8200,7 @@ mod tests {
     #[test]
     fn hp3458a_nplc_noise_drift_outliers_acal_and_signed_mread() {
         let t = Duration::from_secs(1);
-        let verify = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
+        let verify = WriteGateMode::VerificationOutput;
         let (bench, mut cal, mut dmm, _mon) = make_pair(verify, verify);
 
         cal.write("OUT 10 V, 0 HZ; OPER", t).unwrap();
@@ -8287,9 +8267,7 @@ mod tests {
     #[test]
     fn rom_fidelity_5720a_fifo_overflow_isr_bit12_clst_names_and_3458a_err_bits_106_opt_poweron() {
         let t = Duration::from_secs(1);
-        let verify = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
+        let verify = WriteGateMode::VerificationOutput;
         let (bench, mut cal, mut dmm, _mon) = make_pair(verify, verify);
 
         // 1. 5720A ISR? in OPER + EXTSENSE equals 6149 (bit 12 SETTLED + bit 11 + bit 2 EXTSENSE + bit 0 OPER)
@@ -8435,9 +8413,7 @@ mod tests {
     #[test]
     fn fluke5720a_tst_and_cal_chk_populate_subppm_shifts() {
         let t = Duration::from_secs(1);
-        let verify = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
+        let verify = WriteGateMode::VerificationOutput;
         let (_bench, mut cal, _dmm, _mon) = make_pair(verify, WriteGateMode::ReadOnly);
 
         assert_eq!(cal.query("*TST?", t).unwrap(), "0\n");
@@ -8472,9 +8448,7 @@ mod tests {
     #[test]
     fn fluke5720a_diag_state_machine_and_5790a_dc_and_underrange() {
         let t = Duration::from_secs(1);
-        let verify = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
+        let verify = WriteGateMode::VerificationOutput;
         let (bench, mut cal, _dmm, _mon) = make_pair(verify, WriteGateMode::ReadOnly);
 
         // 1. Clean DIAG D5700 steps STATE? through 1,"..." -> 0,"..."
@@ -8563,9 +8537,7 @@ mod tests {
     fn sim_5790a_inject_read_failures_fails_next_n_reads_with_timeout() {
         let t = Duration::from_millis(100);
         let bench = Arc::new(Mutex::new(SimBench::new()));
-        let verify = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
+        let verify = WriteGateMode::VerificationOutput;
         let mut cal = SimSession::new(
             "fluke5720a",
             EndpointConfig::Simulated {
@@ -8624,9 +8596,7 @@ mod tests {
     fn datron_4808_4708_r2d2_state_machine_hv_two_step_and_3458a_coupling() {
         let t = Duration::from_millis(100);
         let bench = Arc::new(Mutex::new(SimBench::new()));
-        let verify_hv = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: true,
-        };
+        let verify_hv = WriteGateMode::VerificationOutput;
         let mut dat = SimSession::new(
             "datron4808",
             EndpointConfig::Simulated {

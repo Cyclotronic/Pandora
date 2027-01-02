@@ -892,9 +892,7 @@ mod tests {
     #[test]
     fn all_46_documented_3458a_commands_format_and_dispatch() {
         let (sess, tx) = RecordingSession::new(
-            WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::CalibrationUnlocked,
             false,
             vec![
                 "22",
@@ -1005,13 +1003,7 @@ mod tests {
 
     #[test]
     fn parameter_validation_rejects_out_of_range_values() {
-        let (sess, _tx) = RecordingSession::new(
-            WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v: false,
-            },
-            false,
-            vec![],
-        );
+        let (sess, _tx) = RecordingSession::new(WriteGateMode::CalibrationUnlocked, false, vec![]);
         let mut drv = Hp3458ADriver::new(Box::new(sess));
 
         assert!(drv.set_gpib_address(31).is_err());

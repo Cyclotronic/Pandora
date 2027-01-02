@@ -123,9 +123,7 @@ fn simulated_keithley182_roundtrip_and_readonly_gate() {
         .open_session_with_timeout(
             "k182_test",
             ep.clone(),
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
             Duration::from_secs(2),
         )
         .expect("open simulated k182");
@@ -162,9 +160,7 @@ fn simulated_keithley182_roundtrip_and_readonly_gate() {
         .open_session_with_timeout(
             "k182_cal",
             ep,
-            WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::CalibrationUnlocked,
             Duration::from_secs(2),
         )
         .expect("open cal session");

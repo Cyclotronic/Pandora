@@ -10542,9 +10542,7 @@ mod tests {
             .open_session_with_timeout(
                 "Datron4808",
                 ep_dat,
-                pandora_transport::WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: true,
-                },
+                pandora_transport::WriteGateMode::VerificationOutput,
                 std::time::Duration::from_secs(5),
             )
             .expect("open simulated Datron 4808");
@@ -10633,9 +10631,7 @@ mod tests {
             .open_session_with_timeout(
                 "Fluke 5790A",
                 ep_5790,
-                pandora_transport::WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: true,
-                },
+                pandora_transport::WriteGateMode::VerificationOutput,
                 std::time::Duration::from_secs(5),
             )
             .expect("open simulated Fluke 5790A");

@@ -1501,9 +1501,7 @@ mod tests {
     #[test]
     fn keithley2510_enforces_safety_limits_and_passes_write_gate() {
         let mut sess = MockThermalSession::new(
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
             &["1.25", "24.850", "3.10"],
         );
         let cfg = Keithley2510Config::default();
@@ -1528,9 +1526,7 @@ mod tests {
     #[test]
     fn arroyo5300_initializes_sets_temp_and_emergency_off_passes_readonly() {
         let mut sess = MockThermalSession::new(
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
             &["25.125", "0.840", "2.05"],
         );
         let mut drv = Arroyo5300Driver::new(&mut sess, Arroyo5300Config::default());

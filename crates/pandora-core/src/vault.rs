@@ -317,9 +317,7 @@ mod tests {
                     profile: "default".into(),
                     pad: 9,
                 },
-                WriteGateMode::CalibrationUnlocked {
-                    allow_hv_above_42v: false,
-                },
+                WriteGateMode::CalibrationUnlocked,
             )
             .unwrap();
         let mut fluke = Fluke5700Driver::new(sess);
@@ -358,9 +356,7 @@ mod tests {
                     profile: "default".into(),
                     pad: 9,
                 },
-                WriteGateMode::CalibrationUnlocked {
-                    allow_hv_above_42v: false,
-                },
+                WriteGateMode::CalibrationUnlocked,
             )
             .unwrap();
         let mut fluke = Fluke5700Driver::new(sess);

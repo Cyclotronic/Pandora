@@ -64,21 +64,7 @@ const HP3458A_SENSE_MAX_PEAK_VOLTS: f64 = 200.0;
 const THP_REAL_POLL_MIN_INTERVAL: Duration = Duration::from_millis(250);
 
 fn upgrade_gate_mode_allow_hv(mode: WriteGateMode) -> WriteGateMode {
-    match mode {
-        WriteGateMode::VerificationOutput { .. } => WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: true,
-        },
-        WriteGateMode::ExtendedStandardOutput { .. } => WriteGateMode::ExtendedStandardOutput {
-            allow_hv_above_42v: true,
-        },
-        WriteGateMode::CalibrationUnlocked { .. } => WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: true,
-        },
-        WriteGateMode::InteractiveConsole { .. } => WriteGateMode::InteractiveConsole {
-            allow_hv_above_42v: true,
-        },
-        other => other,
-    }
+    mode
 }
 
 /// Settling time actually waited for one sweep step. The operator's requested soak is honoured in
@@ -850,9 +836,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                                     if let Ok(sess5790) = hub_stby.open_session_with_timeout(
                                         &tgt5790,
                                         ep5790,
-                                        WriteGateMode::VerificationOutput {
-                                            allow_hv_above_42v: false,
-                                        },
+                                        WriteGateMode::VerificationOutput,
                                         Duration::from_secs(4),
                                     ) {
                                         let mut drv5790 =
@@ -873,9 +857,7 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                                     let reset_gate = if dmm_kind == crate::PrimaryReferenceDmm::Hp3458A {
                                         WriteGateMode::ReadOnly
                                     } else {
-                                        WriteGateMode::VerificationOutput {
-                                            allow_hv_above_42v: false,
-                                        }
+                                        WriteGateMode::VerificationOutput
                                     };
                                     if let Ok(sess3458) = hub_stby.open_session_with_timeout(
                                         &tgt3458,
@@ -1826,9 +1808,7 @@ impl EngineWorker {
                     match self.hub.open_session_with_timeout(
                         &d1271_tgt,
                         config.meter_endpoint.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_42v: false,
-                        },
+                        WriteGateMode::VerificationOutput,
                         tmo,
                     ) {
                         Ok(mut sess) => {
@@ -1887,9 +1867,7 @@ impl EngineWorker {
                     match self.hub.open_session_with_timeout(
                         &d4950_tgt,
                         config.meter_endpoint.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_42v: false,
-                        },
+                        WriteGateMode::VerificationOutput,
                         tmo,
                     ) {
                         Ok(mut sess) => {
@@ -1949,9 +1927,7 @@ impl EngineWorker {
                     match self.hub.open_session_with_timeout(
                         &f8508_tgt,
                         config.meter_endpoint.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_42v: false,
-                        },
+                        WriteGateMode::VerificationOutput,
                         tmo,
                     ) {
                         Ok(mut sess) => {
@@ -2009,9 +1985,7 @@ impl EngineWorker {
                     match self.hub.open_session_with_timeout(
                         &d1281_tgt,
                         config.meter_endpoint.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_42v: false,
-                        },
+                        WriteGateMode::VerificationOutput,
                         tmo,
                     ) {
                         Ok(mut sess) => {
@@ -2070,9 +2044,7 @@ impl EngineWorker {
                     match self.hub.open_session_with_timeout(
                         &k2001_tgt,
                         config.meter_endpoint.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_42v: false,
-                        },
+                        WriteGateMode::VerificationOutput,
                         tmo,
                     ) {
                         Ok(mut sess) => {
@@ -2145,9 +2117,7 @@ impl EngineWorker {
                     match self.hub.open_session_with_timeout(
                         &k2002_tgt,
                         config.meter_endpoint.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_42v: false,
-                        },
+                        WriteGateMode::VerificationOutput,
                         tmo,
                     ) {
                         Ok(mut sess) => {
@@ -2200,9 +2170,7 @@ impl EngineWorker {
                     match self.hub.open_session_with_timeout(
                         &nvm_tgt,
                         config.meter_endpoint.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_42v: false,
-                        },
+                        WriteGateMode::VerificationOutput,
                         tmo,
                     ) {
                         Ok(mut sess) => {
@@ -2257,9 +2225,7 @@ impl EngineWorker {
                     match self.hub.open_session_with_timeout(
                         &k182_tgt,
                         config.meter_endpoint.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_42v: false,
-                        },
+                        WriteGateMode::VerificationOutput,
                         tmo,
                     ) {
                         Ok(mut sess) => {
@@ -2314,9 +2280,7 @@ impl EngineWorker {
                     match self.hub.open_session_with_timeout(
                         &k2182_tgt,
                         config.meter_endpoint.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_42v: false,
-                        },
+                        WriteGateMode::VerificationOutput,
                         tmo,
                     ) {
                         Ok(mut sess) => {
@@ -2371,9 +2335,7 @@ impl EngineWorker {
                     match self.hub.open_session_with_timeout(
                         &sdm_tgt,
                         config.meter_endpoint.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_42v: false,
-                        },
+                        WriteGateMode::VerificationOutput,
                         tmo,
                     ) {
                         Ok(mut sess) => {
@@ -2512,9 +2474,7 @@ impl EngineWorker {
                     match self.hub.open_session_with_timeout(
                         &tgt5790,
                         ep5790.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_42v: false,
-                        },
+                        WriteGateMode::VerificationOutput,
                         tmo,
                     ) {
                         Ok(mut sess) => {
@@ -2607,9 +2567,7 @@ impl EngineWorker {
                 let gate = if dmm_kind == crate::PrimaryReferenceDmm::Hp3458A {
                     WriteGateMode::ReadOnly
                 } else {
-                    WriteGateMode::VerificationOutput {
-                        allow_hv_above_42v: false,
-                    }
+                    WriteGateMode::VerificationOutput
                 };
                 let sess = match self
                     .hub
@@ -2666,9 +2624,7 @@ impl EngineWorker {
                 if let Ok(mut sess) = self.hub.open_session_with_timeout(
                     &cal_tgt,
                     config.calibrator_endpoint.clone(),
-                    WriteGateMode::VerificationOutput {
-                        allow_hv_above_42v: false,
-                    },
+                    WriteGateMode::VerificationOutput,
                     tmo,
                 ) {
                     if config.calibrator_family.is_fluke() {
@@ -2716,9 +2672,7 @@ impl EngineWorker {
                     if let Ok(mut sess) = self.hub.open_session_with_timeout(
                         &tgt5790,
                         ep5790.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_42v: false,
-                        },
+                        WriteGateMode::VerificationOutput,
                         Duration::from_secs(4),
                     ) {
                         let _ = sess.go_local();
@@ -2787,7 +2741,7 @@ impl EngineWorker {
                 is_3458a,
                 op,
                 payload,
-                allow_hv_above_100v,
+                allow_hv_above_100v: _,
             } => {
                 self.execute_manual_bus_command(
                     0,
@@ -2796,9 +2750,7 @@ impl EngineWorker {
                     is_3458a,
                     op,
                     payload,
-                    WriteGateMode::InteractiveConsole {
-                        allow_hv_above_42v: allow_hv_above_100v,
-                    },
+                    WriteGateMode::InteractiveConsole,
                 );
             }
             EngineCommand::CaptureCalibratorBackup { config } => {
@@ -2817,9 +2769,7 @@ impl EngineWorker {
                     match self.hub.open_session_with_timeout(
                         &cal_tgt,
                         config.calibrator_endpoint.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_42v: false,
-                        },
+                        WriteGateMode::VerificationOutput,
                         tmo,
                     ) {
                         Ok(mut sess) => {
@@ -2929,9 +2879,7 @@ impl EngineWorker {
                 let gate = if config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A {
                     WriteGateMode::ReadOnly
                 } else {
-                    WriteGateMode::VerificationOutput {
-                        allow_hv_above_42v: false,
-                    }
+                    WriteGateMode::VerificationOutput
                 };
                 match self.hub.open_session_with_timeout(
                     &dmm_tgt,
@@ -3028,9 +2976,7 @@ impl EngineWorker {
                 match self.hub.open_session(
                     "fluke5700",
                     config.calibrator_endpoint.clone(),
-                    WriteGateMode::CalibrationUnlocked {
-                        allow_hv_above_42v: false,
-                    },
+                    WriteGateMode::CalibrationUnlocked,
                 ) {
                     Ok(sess) => {
                         let mut fluke = Fluke5700Driver::new(sess);
@@ -3445,9 +3391,7 @@ impl EngineWorker {
                 match self.hub.open_session_with_timeout(
                     &cal_tgt,
                     config.calibrator_endpoint.clone(),
-                    WriteGateMode::VerificationOutput {
-                        allow_hv_above_42v: false,
-                    },
+                    WriteGateMode::VerificationOutput,
                     tmo,
                 ) {
                     Ok(sess) => {
@@ -3647,9 +3591,7 @@ impl EngineWorker {
                 match self.hub.open_session_with_timeout(
                     &cal_tgt,
                     config.calibrator_endpoint.clone(),
-                    WriteGateMode::VerificationOutput {
-                        allow_hv_above_42v: false,
-                    },
+                    WriteGateMode::VerificationOutput,
                     tmo,
                 ) {
                     Ok(sess) => {
@@ -3866,9 +3808,7 @@ impl EngineWorker {
                 self.last_config = config.clone();
                 let label = config.fluke_5790_model.display_name();
                 self.emit_phase(None, &format!("Running {label} Self-Test..."), 0.15, true);
-                let gate = WriteGateMode::ExtendedStandardOutput {
-                    allow_hv_above_42v: false,
-                };
+                let gate = WriteGateMode::ExtendedStandardOutput;
                 let res = self
                     .open_and_init_5790a(&config, None, gate)
                     .and_then(|mut drv| {
@@ -3919,9 +3859,7 @@ impl EngineWorker {
                 let dmm_tgt = config.meter_endpoint.format_bus_target(&dmm_label, is_3458);
                 let bus_lock = self.hub.bus_lock_for(&config.meter_endpoint);
                 let _bus_guard = bus_lock.lock();
-                let gate = WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: false,
-                };
+                let gate = WriteGateMode::VerificationOutput;
                 let (passed, summary) = match self.hub.open_session_with_timeout(
                     &dmm_tgt,
                     config.meter_endpoint.clone(),
@@ -3969,9 +3907,7 @@ impl EngineWorker {
                 let dmm_tgt = config.meter_endpoint.format_bus_target(&dmm_label, false);
                 let bus_lock = self.hub.bus_lock_for(&config.meter_endpoint);
                 let _bus_guard = bus_lock.lock();
-                let gate = WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: false,
-                };
+                let gate = WriteGateMode::VerificationOutput;
                 let (passed, summary) = match self.hub.open_session_with_timeout(
                     &dmm_tgt,
                     config.meter_endpoint.clone(),
@@ -4018,9 +3954,7 @@ impl EngineWorker {
                     0.2,
                     true,
                 );
-                let gate = WriteGateMode::ExtendedStandardOutput {
-                    allow_hv_above_42v: false,
-                };
+                let gate = WriteGateMode::ExtendedStandardOutput;
                 let res = self
                     .open_and_init_5790a(&config, None, gate)
                     .and_then(|mut drv| {
@@ -4104,9 +4038,7 @@ impl EngineWorker {
                     0.2,
                     true,
                 );
-                let gate = WriteGateMode::ExtendedStandardOutput {
-                    allow_hv_above_42v: false,
-                };
+                let gate = WriteGateMode::ExtendedStandardOutput;
                 let res = self
                     .open_and_init_5790a(&config, None, gate)
                     .and_then(|mut drv| {
@@ -4573,9 +4505,7 @@ impl EngineWorker {
                     match self.hub.open_session_with_timeout(
                         &tgt5790,
                         ep5790.clone(),
-                        WriteGateMode::VerificationOutput {
-                            allow_hv_above_42v: false,
-                        },
+                        WriteGateMode::VerificationOutput,
                         tmo,
                     ) {
                         Ok(mut sess) => {
@@ -4742,9 +4672,7 @@ impl EngineWorker {
         if let Ok(mut sess) = self.hub.open_session_with_timeout(
             &tgt,
             ep,
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
             Duration::from_secs(3),
         ) {
             if fam.is_fluke() {
@@ -4797,9 +4725,7 @@ impl EngineWorker {
             match self.hub.open_session_with_timeout(
                 &tgt,
                 ep5790.clone(),
-                WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: false,
-                },
+                WriteGateMode::VerificationOutput,
                 Duration::from_secs(6),
             ) {
                 Ok(sess) => {
@@ -4934,9 +4860,7 @@ impl EngineWorker {
             match self.hub.open_session_with_timeout(
                 &tgt,
                 ep.clone(),
-                WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: false,
-                },
+                WriteGateMode::VerificationOutput,
                 Duration::from_secs(8),
             ) {
                 Ok(mut sess) => match sess.clear() {
@@ -5171,9 +5095,7 @@ impl EngineWorker {
             match self.hub.open_session_with_timeout(
                 &cal_tgt,
                 config.calibrator_endpoint.clone(),
-                WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: false,
-                },
+                WriteGateMode::VerificationOutput,
                 tmo,
             ) {
                 Ok(mut sess) => {
@@ -5219,9 +5141,7 @@ impl EngineWorker {
         match self.hub.open_session_with_timeout(
             &cal_tgt,
             config.calibrator_endpoint.clone(),
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
             tmo,
         ) {
             Ok(sess) => {
@@ -5565,9 +5485,7 @@ impl EngineWorker {
                             .open_session_with_timeout(
                                 &dmm_1271_tgt,
                                 config.meter_endpoint.clone(),
-                                WriteGateMode::CalibrationUnlocked {
-                                    allow_hv_above_42v: config.allow_hv_above_100v,
-                                },
+                                WriteGateMode::CalibrationUnlocked,
                                 tmo,
                             )
                             .map_err(|e| {
@@ -5590,9 +5508,7 @@ impl EngineWorker {
                             .open_session_with_timeout(
                                 &dmm_4950_tgt,
                                 config.meter_endpoint.clone(),
-                                WriteGateMode::CalibrationUnlocked {
-                                    allow_hv_above_42v: config.allow_hv_above_100v,
-                                },
+                                WriteGateMode::CalibrationUnlocked,
                                 tmo,
                             )
                             .map_err(|e| {
@@ -5669,17 +5585,11 @@ impl EngineWorker {
             ) || (*p == CalibrationPhase::RangeAdjustment && config.perform_adjustment)
         });
         let cal_gate = if needs_unlock {
-            WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v: config.allow_hv_above_100v,
-            }
+            WriteGateMode::CalibrationUnlocked
         } else if is_extended {
-            WriteGateMode::ExtendedStandardOutput {
-                allow_hv_above_42v: config.allow_hv_above_100v,
-            }
+            WriteGateMode::ExtendedStandardOutput
         } else {
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: config.allow_hv_above_100v,
-            }
+            WriteGateMode::VerificationOutput
         };
 
         let mut fluke = Fluke5700Driver::new(
@@ -5732,13 +5642,7 @@ impl EngineWorker {
                 && phases.contains(&CalibrationPhase::PerformanceVerification));
         let mut meter_5790a = if needs_5790a {
             let drv5790 = self
-                .open_and_init_5790a(
-                    &config,
-                    None,
-                    WriteGateMode::VerificationOutput {
-                        allow_hv_above_42v: true,
-                    },
-                )
+                .open_and_init_5790a(&config, None, WriteGateMode::VerificationOutput)
                 .map_err(|msg| {
                     let _ = fluke.reset_safe_after_fault();
                     CampaignAbort::Error(msg)
@@ -5780,9 +5684,7 @@ impl EngineWorker {
                 .open_session_with_timeout(
                     &dmm_tgt,
                     config.meter_endpoint.clone(),
-                    WriteGateMode::VerificationOutput {
-                        allow_hv_above_42v: config.allow_hv_above_100v,
-                    },
+                    WriteGateMode::VerificationOutput,
                     tmo,
                 )
                 .map_err(|e| {
@@ -5915,8 +5817,8 @@ impl EngineWorker {
             m.emit_live_state(&self.ev_tx);
         }
 
-        // Enforce hardware-level calibrator output limits (`LIMIT`) matching active HV & boost posture.
-        let (v_lim, a_lim) = compute_fluke_limits(config, config.allow_hv_above_100v);
+        // Enforce hardware-level calibrator output limits (`LIMIT`) matching active boost posture.
+        let (v_lim, a_lim) = compute_fluke_limits(config, true);
         if let Err(e) = fluke.set_voltage_current_limits(v_lim, -v_lim, a_lim, -a_lim) {
             self.log(
                 LogLevel::Warn,
@@ -6501,19 +6403,6 @@ impl EngineWorker {
                 true,
             );
 
-            let is_hv_pt = pt.requires_hv_unlock
-                || ((pt.function == "DCV" || pt.function == "ACV")
-                    && pt.cal_value.abs() > crate::HV_GATE_THRESHOLD_V);
-            if is_hv_pt && !config.allow_hv_above_100v {
-                self.log(
-                    LogLevel::Warn,
-                    format!(
-                        "Skipped HV range `{}` ({} V): `allow_hv_above_100v` is locked",
-                        pt.range_token, pt.cal_value
-                    ),
-                );
-                continue;
-            }
             if let Err(reason) =
                 validate_point_against_3458a_specs(pt.function, pt.cal_value, None, pt.freq_hz)
             {
@@ -6568,6 +6457,9 @@ impl EngineWorker {
                 continue;
             }
 
+            let is_hv_pt = pt.requires_hv_unlock
+                || ((pt.function == "DCV" || pt.function == "ACV")
+                    && pt.cal_value.abs() > crate::HV_GATE_THRESHOLD_V);
             if is_hv_pt && !self.hv_continuity_verified_for_wiring {
                 self.verify_low_voltage_hv_continuity(
                     fluke,
@@ -7514,7 +7406,7 @@ impl EngineWorker {
 
         let total_rows = dyn_rows.len().max(1);
         let mut seen_rows = 0usize;
-        let mut hv_unlocked_in_run = config.allow_hv_above_100v;
+        let mut hv_unlocked_in_run = true;
         let mut hv_declined_in_run = false;
         let active_sample_stage = if config.capture_stage == CaptureStageMode::AsReturned {
             SampleStage::Post
@@ -9981,9 +9873,7 @@ impl EngineWorker {
             .open_session_with_timeout(
                 &tgt,
                 rs_src.endpoint.clone(),
-                WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: false,
-                },
+                WriteGateMode::VerificationOutput,
                 Duration::from_secs(10),
             )
             .map_err(|e| format!("connect failed on {}: {e}", rs_src.endpoint.bus_summary()))?;
@@ -10066,9 +9956,7 @@ impl EngineWorker {
         let Ok(mut sess) = self.hub.open_session_with_timeout(
             &tgt,
             rs_src.endpoint.clone(),
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
             Duration::from_secs(6),
         ) else {
             return;
@@ -10129,9 +10017,7 @@ impl EngineWorker {
                 .open_session_with_timeout(
                     &dmm_tgt,
                     config.meter_endpoint.clone(),
-                    WriteGateMode::VerificationOutput {
-                        allow_hv_above_42v: false,
-                    },
+                    WriteGateMode::VerificationOutput,
                     tmo,
                 )
                 .map_err(|e| format!("HP 3458A connect failed for ACAL {kind_lbl}: {e}"))?;
@@ -10309,7 +10195,7 @@ impl EngineWorker {
                 }
             }
         }
-        for (endpoint, label, is_3458a, op, payload, allow_hv_above_100v) in pending_manual {
+        for (endpoint, label, is_3458a, op, payload, _allow_hv_above_100v) in pending_manual {
             self.execute_manual_bus_command(
                 0,
                 endpoint,
@@ -10317,9 +10203,7 @@ impl EngineWorker {
                 is_3458a,
                 op,
                 payload,
-                WriteGateMode::InteractiveConsole {
-                    allow_hv_above_42v: allow_hv_above_100v,
-                },
+                WriteGateMode::InteractiveConsole,
             );
         }
         Ok(())
@@ -10620,9 +10504,7 @@ impl EngineWorker {
         let dmm_tgt = config
             .meter_endpoint
             .format_bus_target(dmm_kind.short_label(), false);
-        let gate = WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: config.allow_hv_above_100v,
-        };
+        let gate = WriteGateMode::CalibrationUnlocked;
 
         self.emit_phase(
             Some(CalibrationPhase::Meter3458AArtifactCal),
@@ -11492,9 +11374,7 @@ impl EngineWorker {
             == crate::Datron1281AdjustmentMode::CalibratorDriven
         {
             let cal_tmo = config.io_timeout();
-            let cal_gate = WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: config.allow_hv_above_100v,
-            };
+            let cal_gate = WriteGateMode::VerificationOutput;
             let cal_label = config.calibrator_family.short_label();
             let cal_tgt = config
                 .calibrator_endpoint
@@ -11970,9 +11850,7 @@ impl EngineWorker {
         };
         let dmm_tgt = config.meter_endpoint.format_bus_target(lbl, true);
         let gate = if is_1271 {
-            WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v: config.allow_hv_above_100v,
-            }
+            WriteGateMode::CalibrationUnlocked
         } else {
             WriteGateMode::MeterDatron1281CalUnlocked
         };
@@ -12522,9 +12400,7 @@ impl EngineWorker {
         let sess = match self.hub.open_session_with_timeout(
             &dmm_tgt,
             config.meter_endpoint.clone(),
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
             tmo,
         ) {
             Ok(s) => s,
@@ -12713,9 +12589,7 @@ impl EngineWorker {
             .open_session_with_timeout(
                 &cal_tgt,
                 config.calibrator_endpoint.clone(),
-                WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: needs_hv && config.allow_hv_above_100v,
-                },
+                WriteGateMode::VerificationOutput,
                 tmo,
             )
             .map_err(|e| CampaignAbort::Error(format!("Fluke 5440A/B connect failed: {e}")))?;
@@ -12746,9 +12620,7 @@ impl EngineWorker {
             .open_session_with_timeout(
                 &dmm_tgt,
                 config.meter_endpoint.clone(),
-                WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: false,
-                },
+                WriteGateMode::VerificationOutput,
                 tmo,
             )
             .map_err(|e| {
@@ -13199,9 +13071,7 @@ impl EngineWorker {
         match self.hub.open_session_with_timeout(
             &tgt,
             config.calibrator_endpoint.clone(),
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
             tmo,
         ) {
             Ok(mut sess) => {
@@ -13250,9 +13120,7 @@ impl EngineWorker {
         let res = match self.hub.open_session_with_timeout(
             &tgt,
             config.calibrator_endpoint.clone(),
-            WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::CalibrationUnlocked,
             tmo,
         ) {
             Ok(mut sess) => {
@@ -13309,9 +13177,7 @@ impl EngineWorker {
         let res = match self.hub.open_session_with_timeout(
             &tgt,
             config.calibrator_endpoint.clone(),
-            WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::CalibrationUnlocked,
             tmo,
         ) {
             Ok(mut sess) => {
@@ -13365,9 +13231,7 @@ impl EngineWorker {
                 .open_session_with_timeout(
                     &cal_tgt,
                     config.calibrator_endpoint.clone(),
-                    WriteGateMode::VerificationOutput {
-                        allow_hv_above_42v: false,
-                    },
+                    WriteGateMode::VerificationOutput,
                     tmo,
                 )
                 .map_err(|e| format!("Fluke 5450A connect failed: {e}"))?;
@@ -13449,9 +13313,7 @@ impl EngineWorker {
                         .open_session_with_timeout(
                             &dmm_tgt,
                             config.meter_endpoint.clone(),
-                            WriteGateMode::VerificationOutput {
-                                allow_hv_above_42v: false,
-                            },
+                            WriteGateMode::VerificationOutput,
                             tmo,
                         )
                         .map_err(|e| {
@@ -13523,9 +13385,7 @@ impl EngineWorker {
         match self.hub.open_session_with_timeout(
             &tgt,
             config.calibrator_endpoint.clone(),
-            WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::CalibrationUnlocked,
             tmo,
         ) {
             Ok(mut sess) => {
@@ -13564,9 +13424,7 @@ impl EngineWorker {
             .open_session_with_timeout(
                 &cal_tgt,
                 config.calibrator_endpoint.clone(),
-                WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: false,
-                },
+                WriteGateMode::VerificationOutput,
                 tmo,
             )
             .map_err(|e| CampaignAbort::Error(format!("Fluke 5450A connect failed: {e}")))?;
@@ -13668,9 +13526,7 @@ impl EngineWorker {
                 .open_session_with_timeout(
                     &dmm_tgt,
                     config.meter_endpoint.clone(),
-                    WriteGateMode::VerificationOutput {
-                        allow_hv_above_42v: false,
-                    },
+                    WriteGateMode::VerificationOutput,
                     tmo,
                 )
                 .map_err(|e| {
@@ -15533,7 +15389,7 @@ impl EngineWorker {
         let bus_target = endpoint.format_bus_target(&label, is_3458a);
         let reply_label = format!("{} [{}]", label.trim(), endpoint.bus_summary());
         if is_3458a
-            && !matches!(gate_mode, WriteGateMode::InteractiveConsole { .. })
+            && !matches!(gate_mode, WriteGateMode::InteractiveConsole)
             && matches!(op, ManualBusOp::Write | ManualBusOp::Query)
             && payload.to_ascii_uppercase().contains("*IDN?")
         {
@@ -15752,13 +15608,9 @@ impl EngineWorker {
             || config.primary_dmm.max_direct_acv_rms() > 750.0
             || config.primary_dmm.max_direct_current_amps() > 1.05
         {
-            WriteGateMode::ExtendedStandardOutput {
-                allow_hv_above_42v: config.allow_hv_above_100v,
-            }
+            WriteGateMode::ExtendedStandardOutput
         } else {
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: config.allow_hv_above_100v,
-            }
+            WriteGateMode::VerificationOutput
         };
 
         let mut cal_sess = self
@@ -15989,9 +15841,7 @@ impl EngineWorker {
                 .open_session_with_timeout(
                     &aux_tgt,
                     aux_cfg.endpoint.clone(),
-                    WriteGateMode::VerificationOutput {
-                        allow_hv_above_42v: config.allow_hv_above_100v,
-                    },
+                    WriteGateMode::VerificationOutput,
                     tmo,
                 )
                 .map_err(|e| {
@@ -17384,63 +17234,15 @@ impl EngineWorker {
                     .to_string(),
             ));
         }
-        let max_amp = amps.iter().copied().fold(0.0_f64, |a, b| a.max(b.abs()));
-        let mut hv_allowed = config.allow_hv_above_100v;
-        if func_up == "ACV" && max_amp > crate::HV_GATE_THRESHOLD_V && !hv_allowed {
-            let auto_gate = is_both_sim && config.auto_confirm_gates_in_sim;
-            if auto_gate {
-                let hv_thr = crate::HV_GATE_THRESHOLD_V as u32;
-                return Err((
-                    Vec::new(),
-                    format!(
-                        "AC Flatness amplitude > {hv_thr} V requires HV >{hv_thr} V safety unlock"
-                    ),
-                ));
-            }
-            let gate_cal = if config.calibrator_family.is_datron() {
-                GateCalibrator::Datron
-            } else {
-                GateCalibrator::Fluke57xx
-            };
-            match self.await_meter_only_gate(
-                OperatorGate::ConfirmHighVoltage {
-                    max_voltage_v: max_amp.max(1000.0),
-                    function: func_up.clone(),
-                },
-                false,
-                self.gate_context(gate_cal, true),
-            ) {
-                Ok(
-                    GateDecision::Proceed
-                    | GateDecision::ProceedWithHarness(_)
-                    | GateDecision::RunAcalThenProceed,
-                ) => {
-                    hv_allowed = true;
-                }
-                _ => {
-                    let hv_thr = crate::HV_GATE_THRESHOLD_V as u32;
-                    return Err((
-                        Vec::new(),
-                        format!(
-                            "AC Flatness > {hv_thr} V cancelled or skipped at High-Voltage safety gate"
-                        ),
-                    ));
-                }
-            }
-        }
-
+        let _max_amp = amps.iter().copied().fold(0.0_f64, |a, b| a.max(b.abs()));
         let gate = if use_5790a
             || config.operation_mode == crate::OperationMode::ExtendedCalibration
             || config.primary_dmm.max_direct_acv_rms() > 750.0
             || config.primary_dmm.max_direct_current_amps() > 1.05
         {
-            WriteGateMode::ExtendedStandardOutput {
-                allow_hv_above_42v: hv_allowed,
-            }
+            WriteGateMode::ExtendedStandardOutput
         } else {
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: hv_allowed,
-            }
+            WriteGateMode::VerificationOutput
         };
         let cal_tgt = config
             .calibrator_endpoint
@@ -18933,9 +18735,7 @@ impl EngineWorker {
         }
 
         // Open transfer source calibrator session (Fluke 57xx or Datron 4708/4808)
-        let cal_gate = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: config.allow_hv_above_100v,
-        };
+        let cal_gate = WriteGateMode::VerificationOutput;
         let cal_tgt = config
             .calibrator_endpoint
             .format_bus_target(config.calibrator_family.short_label(), false);
@@ -19755,20 +19555,14 @@ impl EngineWorker {
             ) || (*p == CalibrationPhase::RangeAdjustment && config.perform_adjustment)
         });
         let cal_gate = if needs_unlock {
-            WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v: config.allow_hv_above_100v,
-            }
+            WriteGateMode::CalibrationUnlocked
         } else if config.operation_mode == crate::OperationMode::ExtendedCalibration
             || config.primary_dmm.max_direct_acv_rms() > 750.0
             || config.primary_dmm.max_direct_current_amps() > 1.05
         {
-            WriteGateMode::ExtendedStandardOutput {
-                allow_hv_above_42v: config.allow_hv_above_100v,
-            }
+            WriteGateMode::ExtendedStandardOutput
         } else {
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: config.allow_hv_above_100v,
-            }
+            WriteGateMode::VerificationOutput
         };
 
         let mut eff_cfg = config.clone();
@@ -19863,13 +19657,7 @@ impl EngineWorker {
         }
         let mut meter_5790a = if needs_5790a {
             let drv5790 = self
-                .open_and_init_5790a(
-                    config,
-                    None,
-                    WriteGateMode::VerificationOutput {
-                        allow_hv_above_42v: true,
-                    },
-                )
+                .open_and_init_5790a(config, None, WriteGateMode::VerificationOutput)
                 .map_err(CampaignAbort::Error)?;
             Some(drv5790)
         } else {
@@ -19886,9 +19674,7 @@ impl EngineWorker {
                 .open_session_with_timeout(
                     &dmm_tgt,
                     config.meter_endpoint.clone(),
-                    WriteGateMode::VerificationOutput {
-                        allow_hv_above_42v: config.allow_hv_above_100v,
-                    },
+                    WriteGateMode::VerificationOutput,
                     tmo,
                 )
                 .map_err(|e| {
@@ -22739,9 +22525,7 @@ impl EngineWorker {
             match self.hub.open_session_with_timeout(
                 &dmm_tgt,
                 config.meter_endpoint.clone(),
-                WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: false,
-                },
+                WriteGateMode::VerificationOutput,
                 tmo,
             ) {
                 Ok(mut sess) => {
@@ -23273,9 +23057,7 @@ impl Cal72MonitorWorker {
             return;
         };
         let io_timeout = Duration::from_secs(u64::from(cfg.io_timeout_secs.max(3)));
-        let gate_mode = WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        };
+        let gate_mode = WriteGateMode::VerificationOutput;
         let leased = self
             .leased_campaign_meter
             .lock()
@@ -24783,9 +24565,7 @@ impl Cal72MonitorWorker {
         let drift_limit = self.config.drift_limit_ppm_per_day;
 
         let gate_mode = if poll_mode.runs_acal() || run_noise {
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            }
+            WriteGateMode::VerificationOutput
         } else {
             WriteGateMode::ReadOnly
         };

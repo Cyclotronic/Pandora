@@ -1040,9 +1040,7 @@ mod tests {
         let ev = rx.try_recv().unwrap();
         assert_eq!(ev.direction, BusDirection::GateRefused);
 
-        sess.set_gate_mode(WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        });
+        sess.set_gate_mode(WriteGateMode::VerificationOutput);
         sess.write("OUT 10V", Duration::from_millis(200)).unwrap();
         assert_eq!(sess.read_to_eoi(Duration::from_millis(500)).unwrap(), "OK");
 

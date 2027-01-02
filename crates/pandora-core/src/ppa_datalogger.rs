@@ -213,9 +213,7 @@ fn run_ppa_datalog_session(
         match hub.open_session(
             &ch.label,
             ch.endpoint.clone(),
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
         ) {
             Ok(mut sess) => {
                 if !ch.family.is_smu() {

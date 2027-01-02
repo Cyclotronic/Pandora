@@ -43,9 +43,7 @@ impl GpibSession for MockSession {
         &self.ep
     }
     fn gate_mode(&self) -> WriteGateMode {
-        WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: true,
-        }
+        WriteGateMode::CalibrationUnlocked
     }
     fn set_gate_mode(&mut self, _mode: WriteGateMode) {}
     fn is_desync_suspected(&self) -> bool {
@@ -546,9 +544,7 @@ fn full_diagnostics_monitored_clean_pass_and_interactive_fault_halt_cont_and_abo
         profile: "5720A".to_string(),
         pad: 9,
     };
-    let gate = WriteGateMode::VerificationOutput {
-        allow_hv_above_42v: false,
-    };
+    let gate = WriteGateMode::VerificationOutput;
 
     // 0. Verify `identify()` sends `clear()` first and supports `u32::MAX` ms `io_timeout` without overflow
     let sess = SimSession::with_monitor(
@@ -703,9 +699,7 @@ fn rcomp_clears_off_before_100kohm_preventing_fault_836_and_restores_idle() {
         profile: "5720A".to_string(),
         pad: 9,
     };
-    let gate = WriteGateMode::VerificationOutput {
-        allow_hv_above_42v: false,
-    };
+    let gate = WriteGateMode::VerificationOutput;
     let t = Duration::from_secs(2);
 
     // 1. Verify Sim5720A enforces V1.4 RCOMP hardware rule:
@@ -804,9 +798,7 @@ fn rcomp_clears_off_before_100kohm_preventing_fault_836_and_restores_idle() {
     let sess_cal = SimSession::with_monitor(
         "fluke5720a",
         ep.clone(),
-        WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: false,
-        },
+        WriteGateMode::CalibrationUnlocked,
         bench.clone(),
         9,
         monitor.clone(),
@@ -1173,9 +1165,7 @@ fn cal_check_monitored_arms_diagflt_cont_drains_mid_run_faults_and_restores_diag
         profile: "5720A".to_string(),
         pad: 9,
     };
-    let gate = WriteGateMode::VerificationOutput {
-        allow_hv_above_42v: false,
-    };
+    let gate = WriteGateMode::VerificationOutput;
     let sess = SimSession::with_monitor("fluke5720a", ep, gate, bench.clone(), 9, monitor.clone());
     let mut drv = Fluke5700Driver::new(Box::new(sess));
     drv.identify().unwrap();
@@ -1217,9 +1207,7 @@ fn fluke_arms_and_consumes_4s_delay_only_on_range_switch() {
         profile: "5720A".to_string(),
         pad: 9,
     };
-    let gate = WriteGateMode::VerificationOutput {
-        allow_hv_above_42v: false,
-    };
+    let gate = WriteGateMode::VerificationOutput;
     let sess = SimSession::with_monitor("fluke5720a", ep, gate, bench, 9, monitor);
     let mut drv = Fluke5700Driver::new(Box::new(sess));
     drv.identify().unwrap();
@@ -1385,9 +1373,7 @@ fn cal_check_monitored_retries_transient_stb_timeout_without_bus_clear() {
             profile: "5720A".into(),
             pad: 20,
         },
-        gate: WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        },
+        gate: WriteGateMode::VerificationOutput,
         replies: [
             "FLUKE,5720A,0000100,1.8+B+*",  // *IDN? inside identify()
             "0",                            // ISR? inside standby()

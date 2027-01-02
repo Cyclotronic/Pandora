@@ -1544,9 +1544,7 @@ fn run_thermal_sweep(
     let mut tec_sess = match hub.open_session(
         cfg.controller.short_label(),
         cfg.tec_endpoint.clone(),
-        WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        },
+        WriteGateMode::VerificationOutput,
     ) {
         Ok(s) => s,
         Err(e) => {

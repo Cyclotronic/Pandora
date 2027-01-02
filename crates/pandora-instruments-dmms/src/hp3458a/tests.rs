@@ -35,9 +35,7 @@ impl GpibSession for Mock3458Session {
         &self.ep
     }
     fn gate_mode(&self) -> WriteGateMode {
-        WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        }
+        WriteGateMode::VerificationOutput
     }
     fn set_gate_mode(&mut self, _mode: WriteGateMode) {}
     fn is_desync_suspected(&self) -> bool {
@@ -400,9 +398,7 @@ fn configure_measurement_with_range_supports_all_dci_100na_to_1a_ranges() {
             profile: "3458A".to_string(),
             pad: 22,
         },
-        WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: true,
-        },
+        WriteGateMode::VerificationOutput,
         bench,
         22,
     );
@@ -441,9 +437,7 @@ fn ocomp_ceiling_enforced_at_100kohm_on_both_2w_and_4w_ohms_against_sim3458a() {
     let bench = Arc::new(parking_lot::Mutex::new(SimBench::new()));
     let monitor = BusMonitor::new();
     let rx = monitor.subscribe();
-    let gate = WriteGateMode::VerificationOutput {
-        allow_hv_above_42v: false,
-    };
+    let gate = WriteGateMode::VerificationOutput;
     let t = Duration::from_secs(2);
 
     // 1. Verify Sim3458A rejects raw `OCOMP ON` on `1 MOhm` (`> 105 kOhm`) with HPL error 106
@@ -655,9 +649,7 @@ fn service_footprint_selftest_and_calram_write_verify_roundtrip() {
             profile: "hp3458a".into(),
             pad: 22,
         },
-        WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        },
+        WriteGateMode::VerificationOutput,
         bench.clone(),
         22,
         Some(monitor.clone()),
@@ -1041,9 +1033,7 @@ fn acal_supports_security_code_and_reports_immediate_refusal() {
             })
         }
         fn gate_mode(&self) -> WriteGateMode {
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            }
+            WriteGateMode::VerificationOutput
         }
         fn set_gate_mode(&mut self, _mode: WriteGateMode) {}
         fn is_desync_suspected(&self) -> bool {

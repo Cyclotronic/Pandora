@@ -5539,9 +5539,7 @@ mod tests {
             BusMonitor::new(),
         )
         .unwrap();
-        sess.set_gate_mode(WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        });
+        sess.set_gate_mode(WriteGateMode::VerificationOutput);
 
         // Initial O1= times out -> desync_suspected = true (writes_seen == 1).
         assert!(matches!(

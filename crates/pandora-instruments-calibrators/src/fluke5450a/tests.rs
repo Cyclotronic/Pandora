@@ -17,9 +17,7 @@ impl Mock5450aSession {
                 profile: "Fluke5450A".into(),
                 pad: 11,
             },
-            gate_mode: WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v: false,
-            },
+            gate_mode: WriteGateMode::CalibrationUnlocked,
             writes: Vec::new(),
             replies: replies.into_iter().map(String::from).collect(),
         }
@@ -298,9 +296,7 @@ fn sim_bench_end_to_end_resistance_2w_enhance_and_spcal() {
         let mut sess = SimSession::new(
             "5450A",
             ep.clone(),
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
             bench.clone(),
             11,
         );
@@ -321,9 +317,7 @@ fn sim_bench_end_to_end_resistance_2w_enhance_and_spcal() {
         let mut sess = SimSession::new(
             "5450A",
             ep.clone(),
-            WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::CalibrationUnlocked,
             bench.clone(),
             11,
         );
@@ -342,9 +336,7 @@ fn sim_bench_end_to_end_resistance_2w_enhance_and_spcal() {
         let mut sess = SimSession::new(
             "5450A",
             ep,
-            WriteGateMode::CalibrationUnlocked {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::CalibrationUnlocked,
             bench.clone(),
             11,
         );

@@ -410,15 +410,11 @@ impl PrimaryDmmSession {
 
     pub fn set_gate_mode_allow_hv(&mut self) {
         let upgrade = |gm: pandora_transport::WriteGateMode| match gm {
-            pandora_transport::WriteGateMode::VerificationOutput { .. } => {
-                pandora_transport::WriteGateMode::VerificationOutput {
-                    allow_hv_above_42v: true,
-                }
+            pandora_transport::WriteGateMode::VerificationOutput => {
+                pandora_transport::WriteGateMode::VerificationOutput
             }
-            pandora_transport::WriteGateMode::CalibrationUnlocked { .. } => {
-                pandora_transport::WriteGateMode::CalibrationUnlocked {
-                    allow_hv_above_42v: true,
-                }
+            pandora_transport::WriteGateMode::CalibrationUnlocked => {
+                pandora_transport::WriteGateMode::CalibrationUnlocked
             }
             other => other,
         };

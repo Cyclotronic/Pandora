@@ -165,9 +165,7 @@ fn simulated_session_roundtrip() {
                 profile: "Fluke 8508A".to_string(),
                 pad: FLUKE8508A_DEFAULT_GPIB_PAD,
             },
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
             Duration::from_secs(5),
         )
         .expect("open simulated Fluke 8508A");

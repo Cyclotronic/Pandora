@@ -40,9 +40,7 @@ impl GpibSession for MockSession {
     }
 
     fn gate_mode(&self) -> WriteGateMode {
-        WriteGateMode::VerificationOutput {
-            allow_hv_above_42v: false,
-        }
+        WriteGateMode::VerificationOutput
     }
 
     fn set_gate_mode(&mut self, _mode: WriteGateMode) {}
@@ -399,13 +397,7 @@ fn simulated_bench_datron1281_high_res_acv_and_rear_ratio() {
         pad: 16,
     };
     let sess = hub
-        .open_session(
-            "sim_datron1281",
-            ep,
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
-        )
+        .open_session("sim_datron1281", ep, WriteGateMode::VerificationOutput)
         .expect("open simulated Datron 1281 session");
     let mut drv = Datron1281Driver::new(sess);
     let st = drv.sync_live_state().expect("sync live state");
@@ -630,9 +622,7 @@ fn simulator_confidence_test_and_full_self_test_pass() {
         .open_session_with_timeout(
             "Datron 1281",
             ep,
-            WriteGateMode::VerificationOutput {
-                allow_hv_above_42v: false,
-            },
+            WriteGateMode::VerificationOutput,
             Duration::from_secs(5),
         )
         .unwrap();

@@ -105,12 +105,7 @@ fn computes_printed_2001_and_1801_uncertainties() {
 
 #[test]
 fn b_firmware_sim_supports_1801_preamp_and_adjustment() {
-    let mut drv = open_sim_2001(
-        "keithley2001",
-        WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: false,
-        },
-    );
+    let mut drv = open_sim_2001("keithley2001", WriteGateMode::CalibrationUnlocked);
     let st = drv.identify().expect("identify B-firmware sim");
     assert!(st.preamp_1801_firmware_supported);
     assert!(st.options.has_1801_preamp());
@@ -151,12 +146,7 @@ fn b_firmware_sim_supports_1801_preamp_and_adjustment() {
 
 #[test]
 fn a_firmware_sim_blocks_1801_preamp_and_adjustment() {
-    let mut drv = open_sim_2001(
-        "keithley2001_afw",
-        WriteGateMode::CalibrationUnlocked {
-            allow_hv_above_42v: false,
-        },
-    );
+    let mut drv = open_sim_2001("keithley2001_afw", WriteGateMode::CalibrationUnlocked);
     let st = drv.identify().expect("identify A-firmware sim");
     assert!(!st.preamp_1801_firmware_supported);
 

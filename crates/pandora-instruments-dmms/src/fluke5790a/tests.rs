@@ -27,9 +27,7 @@ fn format_5790a_range_labels_cover_all_13_ranges() {
 #[test]
 fn dcv_measurement_range_override_cal_spec_fallback_and_600uv_floor_error() {
     let bench = Arc::new(parking_lot::Mutex::new(SimBench::new()));
-    let gate = WriteGateMode::ExtendedStandardOutput {
-        allow_hv_above_42v: true,
-    };
+    let gate = WriteGateMode::ExtendedStandardOutput;
     let mut cal = SimSession::new(
         "fluke5720a",
         EndpointConfig::Simulated {
@@ -124,9 +122,7 @@ fn non_overload_range_clamping_input_ceilings_and_extguard_hv_transition_refresh
     let bench = Arc::new(parking_lot::Mutex::new(SimBench::new()));
     let monitor = BusMonitor::new();
     let rx = monitor.subscribe();
-    let gate = WriteGateMode::ExtendedStandardOutput {
-        allow_hv_above_42v: true,
-    };
+    let gate = WriteGateMode::ExtendedStandardOutput;
     let sess_5790 = SimSession::with_monitor(
         "fluke5790a",
         EndpointConfig::Simulated {
@@ -224,9 +220,7 @@ fn force_reset_and_park_1000v_recovers_desync_drains_16_slot_fifo_and_dfilt_2arg
     let bench = Arc::new(parking_lot::Mutex::new(SimBench::new()));
     let monitor = BusMonitor::new();
     let rx = monitor.subscribe();
-    let gate = WriteGateMode::ExtendedStandardOutput {
-        allow_hv_above_42v: true,
-    };
+    let gate = WriteGateMode::ExtendedStandardOutput;
     let sess_5790 = SimSession::with_monitor(
         "fluke5790a",
         EndpointConfig::Simulated {
@@ -345,9 +339,7 @@ fn force_reset_and_park_1000v_recovers_desync_drains_16_slot_fifo_and_dfilt_2arg
 #[test]
 fn fluke5790a_self_test_and_cal_rpt_active_stored_consts_parse() {
     let bench = Arc::new(parking_lot::Mutex::new(SimBench::new()));
-    let gate = WriteGateMode::ExtendedStandardOutput {
-        allow_hv_above_42v: false,
-    };
+    let gate = WriteGateMode::ExtendedStandardOutput;
     let sess = SimSession::new(
         "fluke5790a",
         EndpointConfig::Simulated {
@@ -630,9 +622,7 @@ fn measure_settled_respects_io_timeout_for_uncert_and_clear_and_resync_invalidat
             profile: "5790A".into(),
             pad: 10,
         },
-        gate: WriteGateMode::ExtendedStandardOutput {
-            allow_hv_above_42v: true,
-        },
+        gate: WriteGateMode::ExtendedStandardOutput,
         desync: false,
         query_timeouts: query_timeouts.clone(),
         clears: clears.clone(),

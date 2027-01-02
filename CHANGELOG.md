@@ -4,6 +4,19 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.48] - 2027-01-02
+
+### Added
+- **Calibrator History Analytics Redesign (`Timeline Audit` & `Stability Audit` + Fleet Health)**:
+  - Redesigned the **Calibrator History Analytics** workspace (`cal_deep_analyzer_ui.rs`) into two primary tabs:
+    - **1. Timeline Audit** (Primary): Interactive multi-year chronological event pin strip with `A ↔ B` cursors (click to set Target `B`, Shift+Click to set Baseline `A`), Same-Instrument Time and Cross-Instrument S/N A/B delta charts & ledgers, plus a **Fleet Health** cross-S/N comparison chart and ranked table identifying the best-performing serial number unit (`Rank 1 BEST`) across all or selected constants.
+    - **2. Stability Audit** (Secondary): Master-detail constant workbench featuring a searchable/filterable **Sparkline Constant Sidebar** with **multi-constant checkbox selection** (`Top 5 Drifters`, `All Filtered`, `Clear`) so multiple constants can be overlaid and compared simultaneously across **Drift Timeline**, **Thermal Correlation**, **Forecast (30/90/180/365d)**, and **Step-Jump Alerts**.
+
+### Removed
+- **Removed Software ±42 V High-Voltage Interlock (`allow_hv_above_42v`) from `WriteGateMode` & GUI**:
+  - Removed the `allow_hv_above_42v` interlock field from `WriteGateMode` (`VerificationOutput`, `ExtendedStandardOutput`, `CalibrationUnlocked`, `InteractiveConsole`), removed the **Unlock High-Voltage Output** checkbox card from **Calibration Parameters**, and removed blocking `ConfirmHighVoltage` popups during Verification, Adjustments, and AC Flatness sweeps.
+  - Preserved all hardware protection envelopes (`ProtectionEnvelope`, HP 3458A input limits, Datron per-range & V*Hz limits, Fluke 5440B range ceilings), NVM/calibration write guards, `FORMAT ALL` ban, mandatory pre-calibration backups, and emergency `STBY` / `O0=` pass-through.
+
 ## [0.8.47] - 2027-01-02
 
 ### Added
