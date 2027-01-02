@@ -722,6 +722,29 @@ impl GridState {
         }
     }
 
+    /// Returns `true` when every row and column of a non-empty table is selected.
+    pub fn is_all_selected(&self, num_rows: usize, num_cols: usize) -> bool {
+        if num_rows == 0 || num_cols == 0 {
+            return false;
+        }
+        match self.mode {
+            Some(SelectionMode::Range) => {
+                if let (Some(start), Some(end)) = (self.range_start, self.range_end) {
+                    let min_r = start.0.min(end.0);
+                    let max_r = start.0.max(end.0);
+                    let min_c = start.1.min(end.1);
+                    let max_c = start.1.max(end.1);
+                    min_r == 0 && max_r + 1 >= num_rows && min_c == 0 && max_c + 1 >= num_cols
+                } else {
+                    false
+                }
+            }
+            Some(SelectionMode::Row) => (0..num_rows).all(|r| self.selected_rows.contains(&r)),
+            Some(SelectionMode::Column) => (0..num_cols).all(|c| self.selected_cols.contains(&c)),
+            None => false,
+        }
+    }
+
     /// Clears any active selection.
     pub fn clear_selection(&mut self) {
         self.focused_cell = None;

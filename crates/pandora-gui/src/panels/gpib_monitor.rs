@@ -1227,7 +1227,7 @@ impl GpibMonitor {
                     .body(|body| {
                         body.rows(24.0, filtered.len(), |mut row| {
                             let r = row.index();
-                            row.set_selected(grid.selected_row(r));
+                            row.set_selected(grid.selected_row(r) || grid.is_all_selected());
                             let ev = &app.bus_events[filtered[r]];
                             let (inst_lbl, gw_lbl, bus_lbl, pad_lbl) = ev.display_address_columns();
                             let payload_up = ev.payload.to_ascii_uppercase();
@@ -2054,7 +2054,7 @@ impl GpibMonitor {
                     .body(|body| {
                         body.rows(24.0, app.activity_log.len(), |mut row| {
                             let r = row.index();
-                            row.set_selected(grid.selected_row(r));
+                            row.set_selected(grid.selected_row(r) || grid.is_all_selected());
                             let (ts, lvl, msg) = &app.activity_log[r];
 
                             let resp0 = grid.column(&mut row, false, |ui| {

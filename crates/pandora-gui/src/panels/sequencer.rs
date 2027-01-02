@@ -307,6 +307,7 @@ struct TestPointContextMenuState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TestPointContextAction {
+    SelectAll,
     AddPointAbove(usize, bool, ProtocolTableGroup),
     AddGateAbove(usize, ProtocolTableGroup),
     AddAcalGateAbove(usize, ProtocolTableGroup),
@@ -369,6 +370,7 @@ fn apply_test_point_context_action(
     };
 
     match action {
+        TestPointContextAction::SelectAll => None,
         TestPointContextAction::AddPointAbove(anchor, is_datron, group) => {
             let insert_at = anchor.min(points.len());
             points.insert(insert_at, group.new_point_for_group(is_datron));
@@ -515,6 +517,12 @@ fn render_test_point_context_menu_popup(
                     })
                     .color(pal.text_secondary),
                 );
+                ui.separator();
+
+                if ui.button("Select All  (Ctrl+A)").clicked() {
+                    chosen = Some(TestPointContextAction::SelectAll);
+                    close = true;
+                }
                 ui.separator();
 
                 if ui.button("Add Point above").clicked() {
@@ -4981,7 +4989,7 @@ impl SequencerPanel {
                             let gi = visible_global_indices[local_r];
                             let row_suite_enabled =
                                 row_suite_enabled_flags.get(local_r).copied().unwrap_or(true);
-                            let is_sel = grid.selected_row(local_r);
+                            let is_sel = grid.selected_row(local_r) || grid.is_all_selected();
                             if is_sel {
                                 last_sel_row = Some(gi);
                             }
@@ -6406,23 +6414,32 @@ impl SequencerPanel {
                     .data_mut(|d| d.remove::<TestPointContextMenuState>(ctx_menu_id));
             }
             if let Some(ctx_action) = chosen_action {
-                let mut clip: Vec<EditableTestPoint> = ui
-                    .ctx()
-                    .data(|d| d.get_temp(clipboard_id))
-                    .unwrap_or_default();
-                let new_sel = apply_test_point_context_action(
-                    &mut app.config.custom_points,
-                    &mut clip,
-                    ctx_action,
-                );
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(clipboard_id, clip);
-                    if let Some(s) = new_sel {
-                        d.insert_temp(sel_row_id, s);
-                    } else {
-                        d.remove::<usize>(sel_row_id);
-                    }
-                });
+                if ctx_action == TestPointContextAction::SelectAll {
+                    grid.select_all();
+                    grid.state.is_focused = true;
+                    ui.ctx().memory_mut(|m| m.request_focus(grid.focus_id));
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(grid.id, grid.state.clone()));
+                    ui.ctx().request_repaint();
+                } else {
+                    let mut clip: Vec<EditableTestPoint> = ui
+                        .ctx()
+                        .data(|d| d.get_temp(clipboard_id))
+                        .unwrap_or_default();
+                    let new_sel = apply_test_point_context_action(
+                        &mut app.config.custom_points,
+                        &mut clip,
+                        ctx_action,
+                    );
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(clipboard_id, clip);
+                        if let Some(s) = new_sel {
+                            d.insert_temp(sel_row_id, s);
+                        } else {
+                            d.remove::<usize>(sel_row_id);
+                        }
+                    });
+                }
             }
         }
 
@@ -7255,7 +7272,9 @@ impl SequencerPanel {
                             .body(|body| {
                                 body.rows(22.0, preview.len(), |mut row| {
                                     let i = row.index();
-                                    row.set_selected(grid.selected_row(i));
+                                    row.set_selected(
+                                        grid.selected_row(i) || grid.is_all_selected(),
+                                    );
                                     let pt = &preview[i];
 
                                     let resp = grid.column(&mut row, false, |ui| {
@@ -9412,7 +9431,7 @@ impl SequencerPanel {
                             .max(1);
                         let row_h = 22.0 + (line_cnt.saturating_sub(1) as f32) * 15.0;
                         body.row(row_h, |mut row| {
-                            row.set_selected(grid.selected_row(r));
+                            row.set_selected(grid.selected_row(r) || grid.is_all_selected());
 
                             let resp = grid.column(&mut row, false, |ui| {
                                 ui.monospace(&cols[0]);

@@ -129,6 +129,12 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
         self.state.selected_rows()
     }
 
+    /// Returns `true` when every row and column in this grid is currently selected.
+    pub fn is_all_selected(&self) -> bool {
+        self.state
+            .is_all_selected(self.ids.len(), self.headers.len())
+    }
+
     /// Disables egui selectable labels inside individual cells to allow uninterrupted
     /// drag selection, row clicks, and custom context menus.
     pub fn column(
@@ -227,6 +233,7 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
             self.state.mode = Some(SelectionMode::Column);
             self.state.selected_cols.insert(c);
         }
+        self.attach_default_context_menu(resp);
     }
     /// Header indicator to append to the title of column `c`: ` ▲`, ` ▼` or nothing.
     pub fn sort_marker(&self, c: usize) -> &'static str {
@@ -253,6 +260,30 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
             self.state.sort = SortSpec::cycle(self.state.sort, c);
             resp.ctx.request_repaint();
         }
+        self.attach_default_context_menu(resp);
+    }
+
+    fn attach_default_context_menu(&mut self, resp: &Response) {
+        resp.context_menu(|ui| {
+            if ui.button("Select All  (Ctrl+A)").clicked() {
+                self.acquire(ui.ctx());
+                self.select_all();
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button("Copy as text").clicked() {
+                let (rows, cols) = self.get_selected_row_col_slices();
+                let include_headers = rows.len() > 1 || cols.len() > 1;
+                self.copy_to_clipboard(ui, include_headers, false);
+                ui.close_menu();
+            }
+            if ui.button("Copy as CSV").clicked() {
+                let (rows, cols) = self.get_selected_row_col_slices();
+                let include_headers = rows.len() > 1 || cols.len() > 1;
+                self.copy_csv_to_clipboard(ui, include_headers);
+                ui.close_menu();
+            }
+        });
     }
 
     fn press(&mut self, r: usize, c: usize, mods: Modifiers) {
@@ -323,25 +354,7 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
             self.press(r, c, Modifiers::NONE);
         }
         if with_default_context_menu {
-            resp.context_menu(|ui| {
-                if ui.button("Select All  (Ctrl+A)").clicked() {
-                    self.select_all();
-                    ui.close_menu();
-                }
-                ui.separator();
-                if ui.button("Copy as text").clicked() {
-                    let (rows, cols) = self.get_selected_row_col_slices();
-                    let include_headers = rows.len() > 1 || cols.len() > 1;
-                    self.copy_to_clipboard(ui, include_headers, false);
-                    ui.close_menu();
-                }
-                if ui.button("Copy as CSV").clicked() {
-                    let (rows, cols) = self.get_selected_row_col_slices();
-                    let include_headers = rows.len() > 1 || cols.len() > 1;
-                    self.copy_csv_to_clipboard(ui, include_headers);
-                    ui.close_menu();
-                }
-            });
+            self.attach_default_context_menu(resp);
         }
         if resp.double_clicked() {
             self.newly_activated = Some(r);
@@ -502,9 +515,17 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
         }
         let other_widget_editing_text =
             ui.ctx().wants_keyboard_input() && ui.memory(|m| m.focused() != Some(self.focus_id));
+        let other_widget_focused =
+            ui.memory(|m| m.focused().is_some_and(|focused| focused != self.focus_id));
+        let pointer_over_grid = ui.input(|i| {
+            i.pointer
+                .hover_pos()
+                .is_some_and(|p| interactive_bounds.contains(p))
+        });
         if !self.state.is_focused
             && self.state.editing_cell.is_none()
             && !other_widget_editing_text
+            && (!other_widget_focused || pointer_over_grid)
             && !self.ids.is_empty()
             && ui.input(|i| i.modifiers.command && i.key_pressed(Key::A))
         {
@@ -1431,6 +1452,185 @@ mod tests {
         assert!(
             copies_after_blur.len() <= 1,
             "At most one focused widget may emit CopyText, got {copies_after_blur:?}"
+        );
+    }
+
+    #[test]
+    fn ctrl_a_selects_all_respecting_focus_across_multiple_grids() {
+        use egui::{Event, Key, Modifiers, PointerButton};
+        use egui_extras::{Column, TableBuilder};
+
+        let ctx = egui::Context::default();
+        let headers = ["#", "Val"];
+        let mut filter_text = String::from("abc");
+
+        let mut run_frame = |time: f64, modifiers: Modifiers, events: Vec<Event>| {
+            let mut a_all = false;
+            let mut b_all = false;
+            let mut b_cell_pos = egui::Pos2::ZERO;
+            let mut filter_rect = egui::Rect::NOTHING;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(600.0, 500.0),
+                )),
+                time: Some(time),
+                modifiers,
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    filter_rect = ui.text_edit_singleline(&mut filter_text).rect;
+
+                    let mut grid_a =
+                        Grid::new(ui, "multi_grid_a", &headers, vec![1, 2, 3], |r, c| {
+                            Cell::text(format!("A{r}_{c}"))
+                        });
+                    let out_a = ui.scope(|ui| {
+                        TableBuilder::new(ui)
+                            .id_salt("multi_tbl_a")
+                            .vscroll(false)
+                            .column(Column::exact(60.0))
+                            .column(Column::exact(100.0))
+                            .body(|body| {
+                                body.rows(20.0, 3, |mut row| {
+                                    let r = row.index();
+                                    for c in 0..2 {
+                                        let resp = grid_a.column(&mut row, false, |ui| {
+                                            ui.label(format!("A{r}_{c}"));
+                                        });
+                                        grid_a.cell(&resp, r, c);
+                                    }
+                                });
+                            });
+                    });
+                    let _ = grid_a.finish(ui, out_a.response.rect);
+                    a_all = grid_a.is_all_selected();
+
+                    ui.add_space(12.0);
+
+                    let mut grid_b =
+                        Grid::new(ui, "multi_grid_b", &headers, vec![10, 20], |r, c| {
+                            Cell::text(format!("B{r}_{c}"))
+                        });
+                    let out_b = ui.scope(|ui| {
+                        TableBuilder::new(ui)
+                            .id_salt("multi_tbl_b")
+                            .vscroll(false)
+                            .column(Column::exact(60.0))
+                            .column(Column::exact(100.0))
+                            .body(|body| {
+                                body.rows(20.0, 2, |mut row| {
+                                    let r = row.index();
+                                    for c in 0..2 {
+                                        let resp = grid_b.column(&mut row, false, |ui| {
+                                            ui.label(format!("B{r}_{c}"));
+                                        });
+                                        if r == 0 && c == 1 {
+                                            b_cell_pos = resp.rect.center();
+                                        }
+                                        grid_b.cell(&resp, r, c);
+                                    }
+                                });
+                            });
+                    });
+                    let _ = grid_b.finish(ui, out_b.response.rect);
+                    b_all = grid_b.is_all_selected();
+                });
+            });
+            (a_all, b_all, b_cell_pos, filter_rect)
+        };
+
+        let _ = run_frame(0.0, Modifiers::NONE, vec![]);
+        let (_, _, b_cell_pos, filter_rect) = run_frame(0.05, Modifiers::NONE, vec![]);
+
+        // Focus Grid B by clicking its cell, then press Ctrl+A -> Grid B selects all, Grid A does NOT steal it.
+        let _ = run_frame(
+            0.10,
+            Modifiers::NONE,
+            vec![
+                Event::PointerMoved(b_cell_pos),
+                Event::PointerButton {
+                    pos: b_cell_pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_frame(
+            0.12,
+            Modifiers::NONE,
+            vec![Event::PointerButton {
+                pos: b_cell_pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        let (a_all, b_all, _, _) = run_frame(
+            0.15,
+            Modifiers::COMMAND,
+            vec![Event::Key {
+                key: Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            }],
+        );
+        assert!(
+            !a_all,
+            "Unfocused Grid A must not steal Ctrl+A when Grid B holds focus"
+        );
+        assert!(b_all, "Focused Grid B must select all rows/cells on Ctrl+A");
+
+        // Clear Grid B with Escape, focus the TextEdit, and press Ctrl+A -> neither grid selects all.
+        let _ = run_frame(
+            0.20,
+            Modifiers::NONE,
+            vec![Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        let _ = run_frame(
+            0.25,
+            Modifiers::NONE,
+            vec![
+                Event::PointerMoved(filter_rect.center()),
+                Event::PointerButton {
+                    pos: filter_rect.center(),
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerButton {
+                    pos: filter_rect.center(),
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let (a_all_txt, b_all_txt, _, _) = run_frame(
+            0.30,
+            Modifiers::COMMAND,
+            vec![Event::Key {
+                key: Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            }],
+        );
+        assert!(
+            !a_all_txt && !b_all_txt,
+            "Ctrl+A inside a focused TextEdit must not select grid cells"
         );
     }
 }

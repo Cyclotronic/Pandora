@@ -3866,22 +3866,155 @@ impl CharacterizationApp {
                 if io_avail_w.is_finite() && io_avail_w > 1.0 {
                     io_scroll = io_scroll.max_width(io_avail_w);
                 }
+                let ppa_sel_all_id = egui::Id::new("ppa_io_stream_select_all");
+                let mut ppa_all_selected: bool =
+                    ui.ctx().data(|d| d.get_temp(ppa_sel_all_id).unwrap_or(false));
+                if matching.is_empty() {
+                    ppa_all_selected = false;
+                }
+                let other_editing = ui.ctx().wants_keyboard_input();
+                if !other_editing && !matching.is_empty() {
+                    if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A)) {
+                        ppa_all_selected = true;
+                        ui.input_mut(|i| {
+                            i.events.retain(|e| {
+                                !matches!(
+                                    e,
+                                    egui::Event::Key {
+                                        key: egui::Key::A,
+                                        pressed: true,
+                                        modifiers,
+                                        ..
+                                    } if modifiers.command
+                                )
+                            });
+                        });
+                    } else if ppa_all_selected && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        ppa_all_selected = false;
+                    } else if ppa_all_selected
+                        && ui.input(|i| {
+                            i.events.iter().any(|e| matches!(e, egui::Event::Copy))
+                                || (i.modifiers.command && i.key_pressed(egui::Key::C))
+                        })
+                    {
+                        let mut tsv = String::from("Seq\tUTC Time\tTarget\tDir\tPayload\n");
+                        for ev in &matching {
+                            tsv.push_str(&format!(
+                                "#{}\t{}\t{}\t{:?}\t{}\n",
+                                ev.seq,
+                                ev.timestamp.format("%H:%M:%S%.3f"),
+                                ev.target,
+                                ev.direction,
+                                ev.payload
+                            ));
+                        }
+                        ui.ctx().copy_text(tsv);
+                    }
+                }
                 let scroll_out = io_scroll.show_rows(ui, row_h, matching.len(), |ui, row_range| {
                     for idx in row_range {
                         if let Some(ev) = matching.get(idx) {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(format!("#{:<5}", ev.seq)).monospace());
-                                ui.label(
-                                    RichText::new(ev.timestamp.format("%H:%M:%S%.3f").to_string())
+                            let row_resp = ui
+                                .horizontal(|ui| {
+                                    ui.label(RichText::new(format!("#{:<5}", ev.seq)).monospace());
+                                    ui.label(
+                                        RichText::new(
+                                            ev.timestamp.format("%H:%M:%S%.3f").to_string(),
+                                        )
                                         .monospace(),
+                                    );
+                                    ui.label(RichText::new(&ev.target).monospace());
+                                    ui.label(
+                                        RichText::new(format!("{:?}", ev.direction)).monospace(),
+                                    );
+                                    ui.label(RichText::new(&ev.payload).monospace());
+                                })
+                                .response;
+                            if ppa_all_selected {
+                                ui.painter().rect_filled(
+                                    row_resp.rect,
+                                    0.0,
+                                    Color32::from_rgba_unmultiplied(65, 130, 225, 40),
                                 );
-                                ui.label(RichText::new(&ev.target).monospace());
-                                ui.label(RichText::new(format!("{:?}", ev.direction)).monospace());
-                                ui.label(RichText::new(&ev.payload).monospace());
+                            }
+                            let row_interact =
+                                row_resp.interact(egui::Sense::click());
+                            if row_interact.clicked() && ppa_all_selected {
+                                ppa_all_selected = false;
+                            }
+                            row_interact.context_menu(|ui| {
+                                if ui.button("Select All  (Ctrl+A)").clicked() {
+                                    ppa_all_selected = true;
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Copy as text").clicked() {
+                                    let mut tsv = String::new();
+                                    if ppa_all_selected {
+                                        tsv.push_str("Seq\tUTC Time\tTarget\tDir\tPayload\n");
+                                        for item in &matching {
+                                            tsv.push_str(&format!(
+                                                "#{}\t{}\t{}\t{:?}\t{}\n",
+                                                item.seq,
+                                                item.timestamp.format("%H:%M:%S%.3f"),
+                                                item.target,
+                                                item.direction,
+                                                item.payload
+                                            ));
+                                        }
+                                    } else {
+                                        tsv.push_str(&format!(
+                                            "#{}\t{}\t{}\t{:?}\t{}",
+                                            ev.seq,
+                                            ev.timestamp.format("%H:%M:%S%.3f"),
+                                            ev.target,
+                                            ev.direction,
+                                            ev.payload
+                                        ));
+                                    }
+                                    ui.ctx().copy_text(tsv);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Copy as CSV").clicked() {
+                                    let esc = |s: &str| {
+                                        if s.contains(',') || s.contains('"') || s.contains('\n') {
+                                            format!("\"{}\"", s.replace('"', "\"\""))
+                                        } else {
+                                            s.to_string()
+                                        }
+                                    };
+                                    let mut csv = String::new();
+                                    if ppa_all_selected {
+                                        csv.push_str("Seq,UTC Time,Target,Dir,Payload\n");
+                                        for item in &matching {
+                                            csv.push_str(&format!(
+                                                "#{},{},{},{:?},{}\n",
+                                                item.seq,
+                                                item.timestamp.format("%H:%M:%S%.3f"),
+                                                esc(&item.target),
+                                                item.direction,
+                                                esc(&item.payload)
+                                            ));
+                                        }
+                                    } else {
+                                        csv.push_str(&format!(
+                                            "#{},{},{},{:?},{}",
+                                            ev.seq,
+                                            ev.timestamp.format("%H:%M:%S%.3f"),
+                                            esc(&ev.target),
+                                            ev.direction,
+                                            esc(&ev.payload)
+                                        ));
+                                    }
+                                    ui.ctx().copy_text(csv);
+                                    ui.close_menu();
+                                }
                             });
                         }
                     }
                 });
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(ppa_sel_all_id, ppa_all_selected));
                 if !did_reset_scroll && !matching.is_empty() {
                     let overflow_h = scroll_out.content_size.y - scroll_out.inner_rect.height();
                     if overflow_h > row_h * 0.5 {

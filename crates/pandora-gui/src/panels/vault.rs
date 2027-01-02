@@ -640,7 +640,7 @@ impl VaultPanel {
                 .body(|body| {
                     body.rows(24.0, rows.len(), |mut row| {
                         let r_idx = row.index();
-                        row.set_selected(grid.selected_row(r_idx));
+                        row.set_selected(grid.selected_row(r_idx) || grid.is_all_selected());
                         let r = &diff.rows[rows[r_idx]];
 
                         let resp0 = grid.column(&mut row, false, |ui| {

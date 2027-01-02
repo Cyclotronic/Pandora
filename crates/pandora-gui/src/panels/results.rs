@@ -1298,7 +1298,7 @@ impl ResultsPanel {
                                 let res = &results_ref[orig_idx];
                                 let stats = stage_stats(res, as_returned);
                                 let is_focused = focused == Some(orig_idx);
-                                row.set_selected(grid.selected_row(r));
+                                row.set_selected(grid.selected_row(r) || grid.is_all_selected());
                                 let measured_stats = if res.is_skipped() { None } else { stats };
 
                                 for (view_c, &orig_c) in visible_cols.iter().enumerate() {
@@ -1670,6 +1670,7 @@ impl ResultsPanel {
             });
             let sel_rows = grid.selected_rows();
             let row_mode_active = grid.state.mode == Some(crate::grid::SelectionMode::Row);
+            let all_selected = grid.is_all_selected();
             let grid_focused = grid.state.is_focused;
             drop(grid);
 
@@ -1691,6 +1692,8 @@ impl ResultsPanel {
                     .iter()
                     .filter_map(|&v| filtered_indices.get(v).copied())
                     .collect();
+            } else if all_selected {
+                app.selected_result_indices = filtered_indices.iter().copied().collect();
             } else if newly_activated.is_some() || grid_focused {
                 app.selected_result_indices.clear();
             }

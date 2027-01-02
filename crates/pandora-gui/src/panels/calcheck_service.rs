@@ -2721,7 +2721,7 @@ impl ServiceFunctionsPanel {
                         .body(|body| {
                             body.rows(22.0, filtered.len(), |mut row| {
                                 let r = row.index();
-                                row.set_selected(grid.selected_row(r));
+                                row.set_selected(grid.selected_row(r) || grid.is_all_selected());
                                 for c in 0..CALCHECK_HISTORY_HEADERS.len() {
                                     let resp = grid.column(&mut row, false, |ui| {
                                         let (_, text) =
@@ -2812,7 +2812,28 @@ impl ServiceFunctionsPanel {
                         );
                     });
             } else {
-                egui::ScrollArea::horizontal()
+                const FAULT_HEADERS: [&str; 4] =
+                    ["Timestamp", "Severity", "Code", "EXPLAIN? Description"];
+                let fault_ids: Vec<u64> = (0..self.fault_queue_log.len() as u64).collect();
+                let fault_log = &self.fault_queue_log;
+                let mut fault_grid = crate::grid::Grid::new(
+                    ui,
+                    "calcheck_fault_queue_grid",
+                    &FAULT_HEADERS,
+                    fault_ids,
+                    |r, c| {
+                        let (ts, code, expl) = &fault_log[r];
+                        let notice =
+                            pandora_instruments::classify_instrument_diagnostic(*code, expl, None);
+                        match c {
+                            0 => crate::grid::Cell::text(ts),
+                            1 => crate::grid::Cell::text(notice.severity.label()),
+                            2 => crate::grid::Cell::number(code.to_string(), *code as f64, ""),
+                            _ => crate::grid::Cell::text(expl),
+                        }
+                    },
+                );
+                let scroll_out = egui::ScrollArea::horizontal()
                     .id_salt("calcheck_fault_queue_hscroll")
                     .drag_to_scroll(false)
                     .auto_shrink([false, true])
@@ -2821,7 +2842,7 @@ impl ServiceFunctionsPanel {
                         egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
                     )
                     .show(ui, |ui| {
-                        TableBuilder::new(ui)
+                        let mut table = TableBuilder::new(ui)
                             .id_salt("calcheck_fault_queue_tbl")
                             .striped(true)
                             .resizable(true)
@@ -2830,17 +2851,26 @@ impl ServiceFunctionsPanel {
                             .column(Column::initial((avail_w * 0.19).max(145.0)))
                             .column(Column::initial(64.0))
                             .column(Column::initial((avail_w * 0.09).max(64.0)))
-                            .column(Column::remainder().at_least(200.0))
+                            .column(Column::remainder().at_least(200.0));
+                        if let Some(target) = fault_grid.scroll_target() {
+                            table = table.scroll_to_row(target, None);
+                        }
+                        table
                             .header(22.0, |mut h| {
-                                for c in ["Timestamp", "Severity", "Code", "EXPLAIN? Description"] {
-                                    h.col(|ui| {
-                                        ui.label(RichText::new(c).strong());
+                                for (c, title) in FAULT_HEADERS.iter().enumerate() {
+                                    let resp = fault_grid.column(&mut h, true, |ui| {
+                                        ui.label(RichText::new(*title).strong());
                                     });
+                                    fault_grid.header(&resp, c);
                                 }
                             })
                             .body(|body| {
-                                body.rows(22.0, self.fault_queue_log.len(), |mut row| {
-                                    let (ts, code, expl) = &self.fault_queue_log[row.index()];
+                                body.rows(22.0, fault_log.len(), |mut row| {
+                                    let r = row.index();
+                                    row.set_selected(
+                                        fault_grid.selected_row(r) || fault_grid.is_all_selected(),
+                                    );
+                                    let (ts, code, expl) = &fault_log[r];
                                     let notice =
                                         pandora_instruments::classify_instrument_diagnostic(
                                             *code, expl, None,
@@ -2850,10 +2880,11 @@ impl ServiceFunctionsPanel {
                                         pandora_instruments::DiagnosticSeverity::Warn => pal.weak,
                                         pandora_instruments::DiagnosticSeverity::Fault => pal.bad,
                                     };
-                                    row.col(|ui| {
+                                    let r0 = fault_grid.column(&mut row, false, |ui| {
                                         ui.monospace(ts);
                                     });
-                                    row.col(|ui| {
+                                    fault_grid.cell(&r0, r, 0);
+                                    let r1 = fault_grid.column(&mut row, false, |ui| {
                                         ui.label(
                                             RichText::new(notice.severity.label())
                                                 .monospace()
@@ -2861,7 +2892,8 @@ impl ServiceFunctionsPanel {
                                                 .color(sev_col),
                                         );
                                     });
-                                    row.col(|ui| {
+                                    fault_grid.cell(&r1, r, 1);
+                                    let r2 = fault_grid.column(&mut row, false, |ui| {
                                         ui.label(
                                             RichText::new(code.to_string())
                                                 .monospace()
@@ -2869,12 +2901,15 @@ impl ServiceFunctionsPanel {
                                                 .color(sev_col),
                                         );
                                     });
-                                    row.col(|ui| {
+                                    fault_grid.cell(&r2, r, 2);
+                                    let r3 = fault_grid.column(&mut row, false, |ui| {
                                         ui.label(expl);
                                     });
+                                    fault_grid.cell(&r3, r, 3);
                                 });
                             });
                     });
+                let _ = fault_grid.finish(ui, scroll_out.inner_rect);
             }
             crate::theme::resizable_chart_handle(
                 ui,
@@ -5335,7 +5370,7 @@ impl LinearitySweepPanel {
                 .body(|body| {
                     body.rows(22.0, records.len(), |mut row| {
                         let r = row.index();
-                        row.set_selected(grid.selected_row(r));
+                        row.set_selected(grid.selected_row(r) || grid.is_all_selected());
                         for c in 0..LINEARITY_HEADERS.len() {
                             let resp = grid.column(&mut row, false, |ui| {
                                 let (_, text) = Self::build_linearity_cell(&records[r], c);

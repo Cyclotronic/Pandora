@@ -2384,7 +2384,7 @@ impl AcFlatnessPanel {
                         .body(|body| {
                             body.rows(22.0, records.len(), |mut row| {
                                 let r = row.index();
-                                row.set_selected(grid.selected_row(r));
+                                row.set_selected(grid.selected_row(r) || grid.is_all_selected());
                                 for c in 0..AC_FLATNESS_HEADERS.len() {
                                     let resp = grid.column(&mut row, false, |ui| {
                                         let (_, text) = Self::build_cell(&records[r], c);

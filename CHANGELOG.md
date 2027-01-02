@@ -4,6 +4,20 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.58] - 2027-01-02
+
+### Added
+- **Universal `Ctrl+A` & Right-Click "Select All" Across All Data Tables (`pandora-datavisualization`, `pandora-ui-common`, `pandora-gui`)**:
+  - Added `GridState::is_all_selected()` (`pandora-datavisualization`) and `Grid::is_all_selected()` (`pandora-ui-common`) so every `Grid`-backed table consistently highlights all rows when `Ctrl+A` or right-click **Select All  (Ctrl+A)** is invoked.
+  - Attached the default **Select All  (Ctrl+A)** / **Copy as text** / **Copy as CSV** context menu to column headers (`Grid::header` and `Grid::sort_header`) in addition to data cells across **Results & Plots**, **Linearity**, **AC Flatness / WBV**, **CalCheck**, **I/O Stream Log**, **Activity Log**, and **Vault**.
+  - Added **Select All  (Ctrl+A)** to the **Test Points Editor** right-click row context menu (`sequencer.rs`) and wired full-row highlighting so multi-row actions (**Disable**, **Enable**, **Cut**, **Copy**, **Delete**) immediately target all visible rows after `Ctrl+A` or **Select All**.
+  - Synced `Select All` in **Results & Plots** (`results.rs`) directly into `selected_result_indices` so selecting all rows never clears the active multi-row result selection.
+  - Upgraded the **CalCheck Fault Queue** table (`calcheck_service.rs`) to `Grid` and wired `Ctrl+A`, `Ctrl+C`, `Escape`, and right-click **Select All  (Ctrl+A)** / **Copy as text** / **Copy as CSV** into the **PPA I/O Stream Log** (`characterization/mod.rs`).
+
+### Fixed
+- **Multi-Grid `Ctrl+A` Focus Routing (`pandora-ui-common/src/grid.rs`)**:
+  - Fixed an issue where an unfocused `Grid` rendered earlier in a panel could intercept `Ctrl+A` before a focused `Grid` rendered later in the same frame; `Ctrl+A` now respects active widget focus and pointer hover while never interfering with focused text inputs.
+
 ## [0.8.57] - 2027-01-02
 
 ### Changed
