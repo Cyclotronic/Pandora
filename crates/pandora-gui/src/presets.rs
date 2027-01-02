@@ -244,6 +244,8 @@ pub struct LastSessionSnapshot {
     #[serde(default)]
     pub cal72_monitor: Option<Cal72MonitorConfig>,
     #[serde(default)]
+    pub service_schedule: pandora_core::ServiceScheduleConfig,
+    #[serde(default)]
     pub web_security: WebSecurityConfig,
     /// Explicitly records that the operator opted into web server auto-start in Options,
     /// so legacy pre-v0.6.12 local configs (which persisted `enabled: true` by default)

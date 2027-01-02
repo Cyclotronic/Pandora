@@ -2757,6 +2757,7 @@ impl Cal5700App {
             output_dir_text: self.output_dir_text.clone(),
             cal72_log_dir_text: self.cal72_log_dir_text.clone(),
             cal72_monitor: Some(self.build_cal72_config()),
+            service_schedule: self.service_linearity_ws.service.schedule_config.clone(),
             web_security: {
                 let mut ws = self.web_security.clone();
                 if self.cli_web_ephemeral {
@@ -3254,6 +3255,7 @@ impl Cal5700App {
             self.config.cal_spec_interval = snap.cal_spec_interval;
             self.config.ref_spec_interval = snap.ref_spec_interval;
             self.output_dir_text = snap.output_dir_text.clone();
+            self.service_linearity_ws.service.schedule_config = snap.service_schedule.clone();
             if !snap.cal72_log_dir_text.trim().is_empty() {
                 self.cal72_log_dir_text = snap.cal72_log_dir_text.clone();
             }
@@ -8721,6 +8723,11 @@ impl Cal5700App {
                         Some((false, format!("5790A/B Self-Test failed: {e}"), None));
                 }
             },
+            EngineEvent::ServiceScheduleStatus(status) => {
+                self.service_linearity_ws
+                    .service
+                    .on_service_schedule_status(status);
+            }
             EngineEvent::Fluke5790ACalReportDone(res) => match res {
                 Ok(r) => {
                     let msg = format!(

@@ -182,6 +182,8 @@ pub struct ServiceFunctionsPanel {
     pub last_5790_self_test: Option<pandora_instruments::Fluke5790ASelfTestResult>,
     pub last_5790_cal_report: Option<pandora_instruments::Fluke5790ACalReport>,
     pub last_5790_dc_zero: Option<pandora_instruments::Fluke5790ADcZeroResult>,
+    pub schedule_config: pandora_core::ServiceScheduleConfig,
+    pub schedule_status: pandora_core::ServiceScheduleStatus,
 }
 
 impl Default for ServiceFunctionsPanel {
@@ -206,6 +208,8 @@ impl Default for ServiceFunctionsPanel {
             last_5790_self_test: None,
             last_5790_cal_report: None,
             last_5790_dc_zero: None,
+            schedule_config: pandora_core::ServiceScheduleConfig::default(),
+            schedule_status: pandora_core::ServiceScheduleStatus::default(),
         }
     }
 }
@@ -221,6 +225,336 @@ pub(crate) fn sanitize_calcheck_history_rows(
 }
 
 impl ServiceFunctionsPanel {
+    /// Updates live status from `EngineEvent::ServiceScheduleStatus`.
+    pub fn on_service_schedule_status(&mut self, status: pandora_core::ServiceScheduleStatus) {
+        self.schedule_status = status;
+    }
+
+    /// Renders the Auto-Scheduled `CAL_CHK` & Self-Diagnostics card (modeled on `Pandora-3458A`
+    /// stability scheduling), strictly gated to active Fluke 57xx calibrators and/or Fluke 5790A/B voltmeters.
+    fn show_auto_schedule_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        config: &RunConfiguration,
+        channels: &EngineChannels,
+        is_busy: bool,
+    ) {
+        let has_57xx = config.calibrator_family.is_fluke();
+        let has_5790 = config.meter_5790a_endpoint.is_some();
+        if !has_57xx && !has_5790 {
+            return;
+        }
+        if self.schedule_status.active {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+        }
+
+        ui.add_space(8.0);
+        card_frame(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let active = self.schedule_status.active;
+            let in_progress = self.schedule_status.cycle_in_progress;
+
+            // Header & live status pills
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Auto-Scheduled CAL_CHK & Self-Diagnostics")
+                        .size(15.0)
+                        .strong(),
+                );
+                if in_progress {
+                    draw_pill(ui, "CYCLE RUNNING", Color32::WHITE, pal.accent);
+                } else if active {
+                    draw_pill(ui, "SCHEDULE ACTIVE", Color32::WHITE, pal.good);
+                } else {
+                    draw_pill(ui, "IDLE", pal.text_secondary, pal.card_alt_bg);
+                }
+                if self.schedule_status.cycles_completed > 0 {
+                    draw_pill(
+                        ui,
+                        &format!("Cycles: {}", self.schedule_status.cycles_completed),
+                        pal.accent_fg(),
+                        pal.accent_soft_bg,
+                    );
+                }
+                if let Some(passed) = self.schedule_status.last_cycle_passed {
+                    draw_pill(
+                        ui,
+                        if passed { "Last: PASS" } else { "Last: FAULT" },
+                        Color32::WHITE,
+                        if passed { pal.good } else { pal.hv_danger },
+                    );
+                }
+                if active {
+                    if let Some(next_due) = self.schedule_status.next_due_utc {
+                        let rem = (next_due - Utc::now()).num_seconds().max(0);
+                        let h = rem / 3600;
+                        let m = (rem % 3600) / 60;
+                        let s = rem % 60;
+                        draw_pill(
+                            ui,
+                            &format!("Next run in {h:02}:{m:02}:{s:02}"),
+                            pal.text_primary,
+                            pal.card_alt_bg,
+                        );
+                    }
+                }
+            });
+
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Periodically runs selected non-invasive STBY checks and archives results to CAL_CHK / service_schedule_history.csv.",
+                )
+                .size(12.0)
+                .color(pal.text_secondary),
+            );
+            ui.add_space(6.0);
+
+            // Task selection (strictly gated by active IAL instrument presence)
+            let mut schedule_changed = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Scheduled Tasks:").strong());
+                if has_57xx {
+                    let cal_lbl = config.calibrator_family.short_label();
+                    if ui
+                        .checkbox(
+                            &mut self.schedule_config.run_57xx_cal_chk,
+                            format!("{cal_lbl} CAL_CHK"),
+                        )
+                        .on_hover_text(
+                            "Run internal CAL_CHK in STBY and append shift history CSV on each scheduled cycle",
+                        )
+                        .changed()
+                    {
+                        schedule_changed = true;
+                    }
+                    if ui
+                        .checkbox(
+                            &mut self.schedule_config.run_57xx_diag,
+                            format!("{cal_lbl} Full Diagnostics (*TST? + DIAG)"),
+                        )
+                        .on_hover_text(
+                            "Run digital *TST? and analog DIAG (DIAGFLT CONT) in STBY on each scheduled cycle",
+                        )
+                        .changed()
+                    {
+                        schedule_changed = true;
+                    }
+                }
+                if has_5790 {
+                    let m5790_lbl = config.fluke_5790_model.display_name();
+                    if ui
+                        .checkbox(
+                            &mut self.schedule_config.run_5790a_self_test,
+                            format!("{m5790_lbl} Self-Test (*TST?)"),
+                        )
+                        .on_hover_text("Run *TST? and drain ERR? on Fluke 5790A/5790B")
+                        .changed()
+                    {
+                        schedule_changed = true;
+                    }
+                    if ui
+                        .checkbox(
+                            &mut self.schedule_config.run_5790a_full_diag,
+                            format!("{m5790_lbl} Full Diagnostics (DIAG ALL)"),
+                        )
+                        .on_hover_text(
+                            "Run *TST? + DIAGFLT CONT + DIAG ALL on Fluke 5790A/5790B (subsumes standalone *TST?)",
+                        )
+                        .changed()
+                    {
+                        schedule_changed = true;
+                    }
+                }
+            });
+
+            ui.add_space(4.0);
+            // Interval presets & custom DragValue (matching Pandora-3458A stability scheduling)
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Interval:").strong());
+                for &(mins, lbl) in &[
+                    (60u32, "1h"),
+                    (240, "4h"),
+                    (360, "6h"),
+                    (720, "12h"),
+                    (1440, "24h"),
+                    (10080, "7d"),
+                ] {
+                    let is_sel = self.schedule_config.interval_minutes == mins;
+                    if ui.selectable_label(is_sel, lbl).clicked()
+                        && self.schedule_config.interval_minutes != mins
+                    {
+                        self.schedule_config.interval_minutes = mins;
+                        schedule_changed = true;
+                    }
+                }
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut self.schedule_config.interval_minutes)
+                            .range(1..=43_200)
+                            .suffix(" min"),
+                    )
+                    .changed()
+                {
+                    schedule_changed = true;
+                }
+
+                if self.schedule_config.all_selected_are_simulated(config) {
+                    ui.separator();
+                    ui.label("Sim Tick:");
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut self.schedule_config.sim_accelerated_secs)
+                                .range(0..=3600)
+                                .suffix(" s"),
+                        )
+                        .on_hover_text(
+                            "Accelerated wall-clock cycle interval when all selected targets are Simulated (0 = use real minutes interval)",
+                        )
+                        .changed()
+                    {
+                        schedule_changed = true;
+                    }
+                }
+
+                ui.separator();
+                ui.checkbox(
+                    &mut self.schedule_config.run_immediately,
+                    "Run immediately on Start",
+                );
+            });
+
+            if schedule_changed && active {
+                let _ = channels.cmd_tx.send(EngineCommand::UpdateServiceSchedule {
+                    schedule: self.schedule_config.clone(),
+                });
+            }
+
+            ui.add_space(6.0);
+            let can_run = self.schedule_config.any_effective_task_for(config);
+            ui.horizontal_wrapped(|ui| {
+                let start_btn = egui::Button::new(
+                    RichText::new("Start Schedule")
+                        .size(13.2)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.good)
+                .min_size(egui::vec2(140.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
+                if ui
+                    .add_enabled(!active && !is_busy && can_run, start_btn)
+                    .on_disabled_hover_text(if active {
+                        "Auto-schedule is already running"
+                    } else if !can_run {
+                        "Select at least one applicable task above"
+                    } else {
+                        "Wait for the active operation to complete"
+                    })
+                    .clicked()
+                {
+                    let _ = channels.cmd_tx.send(EngineCommand::StartServiceSchedule {
+                        config: config.clone(),
+                        schedule: self.schedule_config.clone(),
+                    });
+                }
+
+                let stop_btn = egui::Button::new(
+                    RichText::new("Stop Schedule")
+                        .size(13.2)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(pal.hv_danger)
+                .min_size(egui::vec2(135.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
+                if ui.add_enabled(active, stop_btn).clicked() {
+                    let _ = channels.cmd_tx.send(EngineCommand::StopServiceSchedule);
+                }
+
+                let now_btn = egui::Button::new(
+                    RichText::new("Run Cycle Now").size(13.0).strong(),
+                )
+                .min_size(egui::vec2(135.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
+                if ui
+                    .add_enabled(!is_busy && !in_progress && can_run, now_btn)
+                    .on_hover_text(
+                        "Execute one scheduled diagnostic cycle immediately without waiting for the next timer tick",
+                    )
+                    .clicked()
+                {
+                    let _ = channels
+                        .cmd_tx
+                        .send(EngineCommand::TriggerServiceScheduleNow {
+                            config: config.clone(),
+                            schedule: self.schedule_config.clone(),
+                        });
+                }
+
+                if let Some(ref csv_path) = self.schedule_status.history_csv_path {
+                    if ui
+                        .button("Open Schedule CSV")
+                        .on_hover_text(csv_path.display().to_string())
+                        .clicked()
+                    {
+                        open_file_in_os(csv_path);
+                    }
+                }
+            });
+
+            if !self.schedule_status.status_text.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(&self.schedule_status.status_text)
+                        .size(12.0)
+                        .color(pal.text_secondary),
+                );
+            }
+
+            if !self.schedule_status.recent_cycles.is_empty() {
+                ui.add_space(6.0);
+                egui::CollapsingHeader::new(
+                    RichText::new(format!(
+                        "Scheduled Run History ({} cycle(s))",
+                        self.schedule_status.recent_cycles.len()
+                    ))
+                    .strong(),
+                )
+                .id_salt("svc_auto_schedule_history")
+                .default_open(false)
+                .show(ui, |ui| {
+                    for rec in self.schedule_status.recent_cycles.iter().rev().take(15) {
+                        let col = if rec.passed { pal.good } else { pal.hv_danger };
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "#{} [{}] {}",
+                                    rec.cycle_number,
+                                    rec.completed_at_utc.format("%Y-%m-%d %H:%M:%S UTC"),
+                                    if rec.passed { "PASS" } else { "FAULT" }
+                                ))
+                                .monospace()
+                                .size(11.8)
+                                .strong()
+                                .color(col),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} ({:.1}s) — {}",
+                                    rec.tasks_run.join(" + "),
+                                    rec.elapsed_secs,
+                                    rec.summary
+                                ))
+                                .size(11.8)
+                                .color(pal.text_primary),
+                            );
+                        });
+                    }
+                });
+            }
+        });
+    }
+
     /// Ingests an `EngineEvent::CalCheckCompleted` event (`CAL_CHK`, `CAL_RPT? CHECK`, or `CAL_RPT? CAL`)
     /// and refreshes the corresponding CSV drift history and structured parsed report.
     pub fn on_calcheck_completed(&mut self, mut summary: CalCheckSummary, output_dir: &Path) {
@@ -794,6 +1128,7 @@ impl ServiceFunctionsPanel {
                     }
                 }
             });
+            self.show_auto_schedule_card(ui, pal, config, channels, is_busy);
             return;
         }
 
@@ -906,10 +1241,13 @@ impl ServiceFunctionsPanel {
                     }
                 }
             });
+            self.show_auto_schedule_card(ui, pal, config, channels, is_busy);
             return;
         }
 
         // 1. Service Action Controls & KPI Strip
+        self.show_auto_schedule_card(ui, pal, config, channels, is_busy);
+        ui.add_space(8.0);
         card_frame(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {

@@ -24,6 +24,7 @@ pub mod raw_data;
 pub mod record_journal;
 pub mod report;
 pub mod resolved_plan;
+pub mod service_scheduler;
 pub mod settling;
 #[cfg(feature = "smu")]
 pub mod thermal_sweep;
@@ -56,6 +57,7 @@ pub use report::{
     flatness_ramp_u_to_ppm, flatness_symmetric_bound_ppm,
 };
 pub use resolved_plan::*;
+pub use service_scheduler::*;
 pub use settling::*;
 pub use time_axis::*;
 

@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.51] - 2027-01-02
+
+### Added
+- **Auto-Scheduled `CAL_CHK` & Self-Diagnostics for Fluke 57xx Calibrators and Fluke 5790A/5790B Voltmeters**:
+  - Added `ServiceScheduleConfig`, `ServiceScheduleCycleRecord`, `ServiceScheduleStatus`, and crash-safe CSV logging (`service_schedule_history.csv`) in `pandora-core` (`service_scheduler.rs`).
+  - Added `EngineCommand::{StartServiceSchedule, StopServiceSchedule, UpdateServiceSchedule, TriggerServiceScheduleNow}` and `EngineEvent::ServiceScheduleStatus` with background timer execution in `EngineWorker` (`engine.rs`), reusing verified non-invasive `STBY` `CAL_CHK`, `*TST? + DIAG` (`DIAGFLT CONT`), and Fluke 5790A/5790B `*TST?` / `DIAG ALL` routines while stopping cleanly on `Reset All (Esc)` / `EmergencyStandby`.
+  - Added the **Auto-Scheduled CAL_CHK & Self-Diagnostics** card in the **Service & CalCheck** panel (`calcheck_service.rs`) with IAL-gated task checkboxes (`57xx CAL_CHK`, `57xx Full Diagnostics`, `5790A/B Self-Test`, `5790A/B Full Diagnostics`), interval presets (`1h`, `4h`, `6h`, `12h`, `24h`, `7d`) plus custom minutes (`1..=43200 min`), simulated accelerated tick support, live next-run countdown, `Start Schedule` / `Stop Schedule` / `Run Cycle Now` controls, collapsible recent run history, and session persistence in `LastSessionSnapshot` (`presets.rs`).
+
 ## [0.8.50] - 2027-01-02
 
 ### Added

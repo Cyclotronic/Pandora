@@ -8184,6 +8184,22 @@ pub enum EngineCommand {
         config: RunConfiguration,
         include_full_diag: bool,
     },
+    /// Start periodic auto-scheduled `CAL_CHK` and/or self-diagnostics for Fluke 57xx and 5790A/5790B.
+    StartServiceSchedule {
+        config: RunConfiguration,
+        schedule: crate::service_scheduler::ServiceScheduleConfig,
+    },
+    /// Stop active periodic `CAL_CHK` / self-diagnostics auto-schedule.
+    StopServiceSchedule,
+    /// Live-update interval, sim tick, or task selection of an active service auto-schedule.
+    UpdateServiceSchedule {
+        schedule: crate::service_scheduler::ServiceScheduleConfig,
+    },
+    /// Run one service auto-schedule cycle immediately on demand.
+    TriggerServiceScheduleNow {
+        config: RunConfiguration,
+        schedule: crate::service_scheduler::ServiceScheduleConfig,
+    },
     /// Execute built-in self-test on the active Primary Reference DMM (`TEST` on HP 3458A,
     /// `*TST?` on Datron 1281/1271/4950, Fluke 8508A, Keithley 2001/2002/2182, HP 34420A, SDM3065X).
     RunDmmSelfTest {
@@ -8563,6 +8579,7 @@ pub enum EngineEvent {
         message: String,
     },
     Fluke5790ASelfTestDone(Result<pandora_instruments::Fluke5790ASelfTestResult, String>),
+    ServiceScheduleStatus(crate::service_scheduler::ServiceScheduleStatus),
     DmmSelfTestDone {
         dmm_label: String,
         passed: bool,

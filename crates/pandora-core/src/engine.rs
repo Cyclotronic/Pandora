@@ -929,6 +929,8 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
                     | EngineCommand::StartLinearitySweep { ref config, .. }
                     | EngineCommand::StartAcFlatnessSweep { ref config, .. }
                     | EngineCommand::Run5790ASelfTest { ref config, .. }
+                    | EngineCommand::StartServiceSchedule { ref config, .. }
+                    | EngineCommand::TriggerServiceScheduleNow { ref config, .. }
                     | EngineCommand::Read5790ACalReport { ref config, .. }
                     | EngineCommand::Run5790ADcZero { ref config } => {
                         if !matches!(cmd, EngineCommand::ConnectAndPoll { .. }) {
@@ -1035,6 +1037,15 @@ pub fn spawn_engine_with_hub(hub: TransportHub) -> EngineChannels {
         deferred_cmds: std::collections::VecDeque::new(),
         bench_coordinator: crate::bench_coordinator::BenchCoordinator::default(),
         network_recovery: network_recovery.clone(),
+        service_schedule_active: false,
+        service_schedule_cfg: crate::service_scheduler::ServiceScheduleConfig::default(),
+        service_schedule_run_cfg: None,
+        service_schedule_cycles: 0,
+        service_schedule_last_utc: None,
+        service_schedule_next_due_utc: None,
+        service_schedule_last_passed: None,
+        service_schedule_history_csv: None,
+        service_schedule_recent: Vec::new(),
     };
 
     thread::Builder::new()
@@ -1166,6 +1177,16 @@ struct EngineWorker {
     /// Multi-instrument (1..8+) IAL bench coordinator active for the current campaign.
     bench_coordinator: crate::bench_coordinator::BenchCoordinator,
     network_recovery: crate::protocol::NetworkRecoverySlot,
+    /// Auto-scheduler state for periodic Fluke 57xx `CAL_CHK` / `DIAG` and 5790A/5790B diagnostics.
+    service_schedule_active: bool,
+    service_schedule_cfg: crate::service_scheduler::ServiceScheduleConfig,
+    service_schedule_run_cfg: Option<RunConfiguration>,
+    service_schedule_cycles: u64,
+    service_schedule_last_utc: Option<chrono::DateTime<Utc>>,
+    service_schedule_next_due_utc: Option<chrono::DateTime<Utc>>,
+    service_schedule_last_passed: Option<bool>,
+    service_schedule_history_csv: Option<PathBuf>,
+    service_schedule_recent: Vec<crate::service_scheduler::ServiceScheduleCycleRecord>,
 }
 
 /// Maximum number of `Cal72Sample` entries held in RAM per 3458A stability slot.
@@ -1493,12 +1514,30 @@ impl EngineWorker {
     fn run(mut self) {
         loop {
             let cmd = if let Some(deferred) = self.deferred_cmds.pop_front() {
-                deferred
+                Some(deferred)
+            } else if self.service_schedule_active {
+                match self.cmd_rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(cmd) => Some(cmd),
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => None,
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                }
             } else {
                 match self.cmd_rx.recv() {
-                    Ok(cmd) => cmd,
+                    Ok(cmd) => Some(cmd),
                     Err(_) => break,
                 }
+            };
+            let Some(cmd) = cmd else {
+                if self.service_schedule_active
+                    && self
+                        .service_schedule_next_due_utc
+                        .map_or(true, |due| Utc::now() >= due)
+                {
+                    self.active_epoch = self.reset_epoch.load(Ordering::SeqCst);
+                    self.emergency_stop.store(false, Ordering::SeqCst);
+                    self.execute_service_schedule_cycle();
+                }
+                continue;
             };
             if matches!(cmd, EngineCommand::Shutdown) {
                 self.deferred_cmds.clear();
@@ -3377,117 +3416,7 @@ impl EngineWorker {
                 }
             }
             EngineCommand::RunCalCheck { config } => {
-                self.last_config = config.clone();
-                let tmo = config.io_timeout();
-                let cal_tgt = config
-                    .calibrator_endpoint
-                    .format_bus_target("Fluke 57xx", false);
-                self.emit_phase(
-                    None,
-                    "Running internal CAL_CHK (CalCheck) in STANDBY...",
-                    0.35,
-                    true,
-                );
-                match self.hub.open_session_with_timeout(
-                    &cal_tgt,
-                    config.calibrator_endpoint.clone(),
-                    WriteGateMode::VerificationOutput,
-                    tmo,
-                ) {
-                    Ok(sess) => {
-                        let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
-                        let ev_tx = self.ev_tx.clone();
-                        let stop = self.emergency_stop.clone();
-                        match fluke.execute_cal_check_monitored(
-                            config.current_post == crate::protocol::CurrentPostChoice::Boost5725A,
-                            move || stop.load(Ordering::SeqCst),
-                            move |elapsed, total| {
-                                let _ = ev_tx.send(EngineEvent::ServiceOperationProgress {
-                                    operation: "CalCheck (CAL_CHK)".to_string(),
-                                    elapsed_secs: elapsed,
-                                    estimated_total_secs: total,
-                                    active: true,
-                                });
-                            },
-                        ) {
-                            Ok(exec) => {
-                                let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
-                                    operation: "CalCheck (CAL_CHK)".to_string(),
-                                    elapsed_secs: 0,
-                                    estimated_total_secs: 0,
-                                    active: false,
-                                });
-                                let csv_opt = match append_calcheck_csv(&config.output_dir, &exec) {
-                                    Ok(p) => Some(p),
-                                    Err(e) => {
-                                        let msg =
-                                            format!("Failed to save CAL_CHK history CSV: {e}");
-                                        self.log(LogLevel::Error, msg.clone());
-                                        let _ = self.ev_tx.send(EngineEvent::StorageFault {
-                                            source: "CalCheck CSV".to_string(),
-                                            message: Some(msg),
-                                        });
-                                        None
-                                    }
-                                };
-                                let mut summary = CalCheckSummary::from(exec);
-                                summary.history_csv_path = csv_opt.clone();
-                                let mut real_fault_count = 0usize;
-                                let mut info_count = 0usize;
-                                for (fc, fm) in &summary.faults {
-                                    let notice =
-                                        pandora_instruments::classify_instrument_diagnostic(
-                                            *fc, fm, None,
-                                        );
-                                    if notice.severity.is_info() {
-                                        info_count += 1;
-                                        self.log(
-                                            LogLevel::Info,
-                                            format!("CAL_CHK INFO {fc}: {fm}"),
-                                        );
-                                    } else {
-                                        real_fault_count += 1;
-                                        self.log(
-                                            LogLevel::Warn,
-                                            format!("CAL_CHK fault {fc}: {fm}"),
-                                        );
-                                    }
-                                }
-                                let info_suffix = if info_count > 0 {
-                                    format!(", {info_count} INFO")
-                                } else {
-                                    String::new()
-                                };
-                                self.log(
-                                    if real_fault_count == 0 {
-                                        LogLevel::Success
-                                    } else {
-                                        LogLevel::Warn
-                                    },
-                                    format!(
-                                        "Completed CAL_CHK on {} SN {} ({} shift entries, {real_fault_count} faults{info_suffix}; CSV: {:?})",
-                                        summary.model,
-                                        summary.serial,
-                                        summary.shifts.len(),
-                                        csv_opt
-                                    ),
-                                );
-                                let _ = self.ev_tx.send(EngineEvent::CalCheckCompleted(summary));
-                            }
-                            Err(e) => {
-                                let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
-                                    operation: "CalCheck (CAL_CHK)".to_string(),
-                                    elapsed_secs: 0,
-                                    estimated_total_secs: 0,
-                                    active: false,
-                                });
-                                self.emit_error("CAL_CHK", e.to_string());
-                            }
-                        }
-                    }
-                    Err(e) => self.emit_error("Calibrator open for CAL_CHK", e.to_string()),
-                }
-                self.emit_phase(None, "Idle", 1.0, false);
+                let _ = self.run_cal_check_internal(&config);
             }
             EngineCommand::ReadCalReport { config, check_set } => {
                 self.last_config = config.clone();
@@ -3804,38 +3733,74 @@ impl EngineWorker {
                 config,
                 include_full_diag,
             } => {
-                self.emergency_stop.store(false, Ordering::SeqCst);
-                self.last_config = config.clone();
-                let label = config.fluke_5790_model.display_name();
-                self.emit_phase(None, &format!("Running {label} Self-Test..."), 0.15, true);
-                let gate = WriteGateMode::ExtendedStandardOutput;
-                let res = self
-                    .open_and_init_5790a(&config, None, gate)
-                    .and_then(|mut drv| {
-                        drv.run_self_test(include_full_diag, &self.emergency_stop)
-                            .map_err(|e| e.to_string())
-                    });
-                match &res {
-                    Ok(r) => self.log(
-                        if r.passed {
-                            LogLevel::Info
-                        } else {
-                            LogLevel::Warn
-                        },
-                        format!(
-                            "{} Self-Test {}: *TST?={}, diag={}, faults={}, elapsed={:.1}s",
-                            r.model,
-                            if r.passed { "PASSED" } else { "FAILED" },
-                            r.tst_code,
-                            r.diag_ran,
-                            r.faults.len(),
-                            r.elapsed_secs
-                        ),
-                    ),
-                    Err(e) => self.log(LogLevel::Warn, format!("{label} Self-Test error: {e}")),
+                let _ = self.run_5790a_self_test_internal(&config, include_full_diag);
+            }
+            EngineCommand::StartServiceSchedule { config, schedule } => {
+                if let Err(reason) = schedule.validate_for_config(&config) {
+                    self.emit_error("Service Auto-Schedule", reason.clone());
+                    self.emit_service_schedule_status(false, &reason);
+                    return;
                 }
-                let _ = self.ev_tx.send(EngineEvent::Fluke5790ASelfTestDone(res));
-                self.emit_phase(None, "Idle", 1.0, false);
+                self.last_config = config.clone();
+                self.service_schedule_active = true;
+                self.service_schedule_cfg = schedule.clone();
+                self.service_schedule_run_cfg = Some(config.clone());
+                let tasks_desc = schedule.active_task_labels(&config).join(" + ");
+                let interval_secs = schedule.effective_interval_secs(&config);
+                self.log(
+                    LogLevel::Info,
+                    format!(
+                        "Started Service Auto-Schedule ({tasks_desc}, interval {interval_secs}s, run_immediately={})",
+                        schedule.run_immediately
+                    ),
+                );
+                if schedule.run_immediately {
+                    self.service_schedule_next_due_utc = Some(Utc::now());
+                    self.execute_service_schedule_cycle();
+                } else {
+                    self.service_schedule_next_due_utc =
+                        Some(Utc::now() + chrono::Duration::seconds(interval_secs as i64));
+                    self.emit_service_schedule_status(
+                        false,
+                        &format!("Auto-schedule armed ({tasks_desc}) — waiting for first interval"),
+                    );
+                }
+            }
+            EngineCommand::StopServiceSchedule => {
+                self.service_schedule_active = false;
+                self.service_schedule_next_due_utc = None;
+                self.log(
+                    LogLevel::Info,
+                    "Stopped Service Diagnostics Auto-Schedule.".to_string(),
+                );
+                self.emit_service_schedule_status(false, "Auto-schedule stopped");
+            }
+            EngineCommand::UpdateServiceSchedule { schedule } => {
+                self.service_schedule_cfg = schedule.clone();
+                if self.service_schedule_active {
+                    if let Some(ref cfg) = self.service_schedule_run_cfg {
+                        let interval_secs = schedule.effective_interval_secs(cfg);
+                        let anchor = self.service_schedule_last_utc.unwrap_or_else(Utc::now);
+                        let next_due = anchor + chrono::Duration::seconds(interval_secs as i64);
+                        self.service_schedule_next_due_utc = Some(next_due.max(Utc::now()));
+                        let tasks_desc = schedule.active_task_labels(cfg).join(" + ");
+                        self.emit_service_schedule_status(
+                            false,
+                            &format!("Schedule updated ({tasks_desc}, every {interval_secs}s)"),
+                        );
+                    }
+                }
+            }
+            EngineCommand::TriggerServiceScheduleNow { config, schedule } => {
+                if let Err(reason) = schedule.validate_for_config(&config) {
+                    self.emit_error("Service Auto-Schedule", reason.clone());
+                    self.emit_service_schedule_status(false, &reason);
+                    return;
+                }
+                self.last_config = config.clone();
+                self.service_schedule_cfg = schedule;
+                self.service_schedule_run_cfg = Some(config);
+                self.execute_service_schedule_cycle();
             }
             EngineCommand::RunDmmSelfTest { config } => {
                 self.emergency_stop.store(false, Ordering::SeqCst);
@@ -4073,6 +4038,14 @@ impl EngineWorker {
                 self.skipped_wiring_group = None;
                 self.hv_continuity_verified_for_wiring = false;
                 self.shunt_continuity_verified_for_wiring = false;
+                if self.service_schedule_active {
+                    self.service_schedule_active = false;
+                    self.service_schedule_next_due_utc = None;
+                    self.emit_service_schedule_status(
+                        false,
+                        "Stopped by Reset All (Emergency Standby)",
+                    );
+                }
                 self.emit_phase(None, "Reset All completed — Idle", 0.0, false);
             }
             EngineCommand::ClearBusInterfaces {
@@ -4987,6 +4960,380 @@ impl EngineWorker {
         }
 
         Ok(drv5790)
+    }
+
+    /// Executes internal `CAL_CHK` (`CalCheck`) on a Fluke 57xx calibrator in `STBY`,
+    /// appends `<model>_<serial>_calcheck_history.csv`, and emits `EngineEvent::CalCheckCompleted`.
+    /// Returns `Ok((passed, real_fault_count, summary_text))` or `Err(reason)`.
+    fn run_cal_check_internal(
+        &mut self,
+        config: &RunConfiguration,
+    ) -> Result<(bool, usize, String), String> {
+        self.last_config = config.clone();
+        let tmo = config.io_timeout();
+        let cal_tgt = config
+            .calibrator_endpoint
+            .format_bus_target("Fluke 57xx", false);
+        self.emit_phase(
+            None,
+            "Running internal CAL_CHK (CalCheck) in STANDBY...",
+            0.35,
+            true,
+        );
+        let outcome = match self.hub.open_session_with_timeout(
+            &cal_tgt,
+            config.calibrator_endpoint.clone(),
+            WriteGateMode::VerificationOutput,
+            tmo,
+        ) {
+            Ok(sess) => {
+                let mut fluke = Fluke5700Driver::new(sess).with_io_timeout(tmo);
+                let ev_tx = self.ev_tx.clone();
+                let stop = self.emergency_stop.clone();
+                match fluke.execute_cal_check_monitored(
+                    config.current_post == crate::protocol::CurrentPostChoice::Boost5725A,
+                    move || stop.load(Ordering::SeqCst),
+                    move |elapsed, total| {
+                        let _ = ev_tx.send(EngineEvent::ServiceOperationProgress {
+                            operation: "CalCheck (CAL_CHK)".to_string(),
+                            elapsed_secs: elapsed,
+                            estimated_total_secs: total,
+                            active: true,
+                        });
+                    },
+                ) {
+                    Ok(exec) => {
+                        let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
+                            operation: "CalCheck (CAL_CHK)".to_string(),
+                            elapsed_secs: 0,
+                            estimated_total_secs: 0,
+                            active: false,
+                        });
+                        let csv_opt = match append_calcheck_csv(&config.output_dir, &exec) {
+                            Ok(p) => Some(p),
+                            Err(e) => {
+                                let msg = format!("Failed to save CAL_CHK history CSV: {e}");
+                                self.log(LogLevel::Error, msg.clone());
+                                let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                                    source: "CalCheck CSV".to_string(),
+                                    message: Some(msg),
+                                });
+                                None
+                            }
+                        };
+                        let mut summary = CalCheckSummary::from(exec);
+                        summary.history_csv_path = csv_opt.clone();
+                        let mut real_fault_count = 0usize;
+                        let mut info_count = 0usize;
+                        for (fc, fm) in &summary.faults {
+                            let notice =
+                                pandora_instruments::classify_instrument_diagnostic(*fc, fm, None);
+                            if notice.severity.is_info() {
+                                info_count += 1;
+                                self.log(LogLevel::Info, format!("CAL_CHK INFO {fc}: {fm}"));
+                            } else {
+                                real_fault_count += 1;
+                                self.log(LogLevel::Warn, format!("CAL_CHK fault {fc}: {fm}"));
+                            }
+                        }
+                        let info_suffix = if info_count > 0 {
+                            format!(", {info_count} INFO")
+                        } else {
+                            String::new()
+                        };
+                        let msg = format!(
+                            "CAL_CHK {} ({} shifts, {real_fault_count} faults{info_suffix})",
+                            summary.model,
+                            summary.shifts.len(),
+                        );
+                        self.log(
+                            if real_fault_count == 0 {
+                                LogLevel::Success
+                            } else {
+                                LogLevel::Warn
+                            },
+                            format!(
+                                "Completed CAL_CHK on {} SN {} ({} shift entries, {real_fault_count} faults{info_suffix}; CSV: {:?})",
+                                summary.model,
+                                summary.serial,
+                                summary.shifts.len(),
+                                csv_opt
+                            ),
+                        );
+                        let _ = self.ev_tx.send(EngineEvent::CalCheckCompleted(summary));
+                        Ok((real_fault_count == 0, real_fault_count, msg))
+                    }
+                    Err(e) => {
+                        let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
+                            operation: "CalCheck (CAL_CHK)".to_string(),
+                            elapsed_secs: 0,
+                            estimated_total_secs: 0,
+                            active: false,
+                        });
+                        let err_str = e.to_string();
+                        self.emit_error("CAL_CHK", err_str.clone());
+                        Err(err_str)
+                    }
+                }
+            }
+            Err(e) => {
+                let err_str = e.to_string();
+                self.emit_error("Calibrator open for CAL_CHK", err_str.clone());
+                Err(err_str)
+            }
+        };
+        self.emit_phase(None, "Idle", 1.0, false);
+        outcome
+    }
+
+    /// Executes Fluke 5790A / 5790B built-in self-test (`*TST?`) and optional full diagnostics
+    /// (`DIAGFLT CONT` + `DIAG ALL`), emitting `EngineEvent::Fluke5790ASelfTestDone`.
+    fn run_5790a_self_test_internal(
+        &mut self,
+        config: &RunConfiguration,
+        include_full_diag: bool,
+    ) -> Result<(bool, usize, String), String> {
+        self.emergency_stop.store(false, Ordering::SeqCst);
+        self.last_config = config.clone();
+        let label = config.fluke_5790_model.display_name();
+        self.emit_phase(None, &format!("Running {label} Self-Test..."), 0.15, true);
+        let gate = WriteGateMode::ExtendedStandardOutput;
+        let res = self
+            .open_and_init_5790a(config, None, gate)
+            .and_then(|mut drv| {
+                drv.run_self_test(include_full_diag, &self.emergency_stop)
+                    .map_err(|e| e.to_string())
+            });
+        let outcome = match &res {
+            Ok(r) => {
+                let msg = format!(
+                    "{} {}: *TST?={}, diag={}, faults={}",
+                    r.model,
+                    if r.passed { "PASS" } else { "FAIL" },
+                    r.tst_code,
+                    r.diag_ran,
+                    r.faults.len(),
+                );
+                self.log(
+                    if r.passed {
+                        LogLevel::Info
+                    } else {
+                        LogLevel::Warn
+                    },
+                    format!(
+                        "{} Self-Test {}: *TST?={}, diag={}, faults={}, elapsed={:.1}s",
+                        r.model,
+                        if r.passed { "PASSED" } else { "FAILED" },
+                        r.tst_code,
+                        r.diag_ran,
+                        r.faults.len(),
+                        r.elapsed_secs
+                    ),
+                );
+                Ok((r.passed, r.faults.len(), msg))
+            }
+            Err(e) => {
+                self.log(LogLevel::Warn, format!("{label} Self-Test error: {e}"));
+                Err(e.clone())
+            }
+        };
+        let _ = self.ev_tx.send(EngineEvent::Fluke5790ASelfTestDone(res));
+        self.emit_phase(None, "Idle", 1.0, false);
+        outcome
+    }
+
+    fn emit_service_schedule_status(&self, cycle_in_progress: bool, status_text: &str) {
+        let _ = self.ev_tx.send(EngineEvent::ServiceScheduleStatus(
+            crate::service_scheduler::ServiceScheduleStatus {
+                active: self.service_schedule_active,
+                cycle_in_progress,
+                cycles_completed: self.service_schedule_cycles,
+                last_cycle_utc: self.service_schedule_last_utc,
+                next_due_utc: self.service_schedule_next_due_utc,
+                last_cycle_passed: self.service_schedule_last_passed,
+                status_text: status_text.to_string(),
+                history_csv_path: self.service_schedule_history_csv.clone(),
+                recent_cycles: self.service_schedule_recent.clone(),
+            },
+        ));
+    }
+
+    fn execute_service_schedule_cycle(&mut self) {
+        let Some(cfg) = self.service_schedule_run_cfg.clone() else {
+            return;
+        };
+        let sched = self.service_schedule_cfg.clone();
+        let tasks_planned = sched.active_task_labels(&cfg);
+        if tasks_planned.is_empty() {
+            self.service_schedule_active = false;
+            self.service_schedule_next_due_utc = None;
+            self.emit_service_schedule_status(
+                false,
+                "Auto-schedule stopped: no applicable tasks for active bench configuration",
+            );
+            return;
+        }
+
+        let cycle_num = self.service_schedule_cycles + 1;
+        let t0 = Instant::now();
+        self.emit_service_schedule_status(
+            true,
+            &format!(
+                "Running scheduled cycle #{cycle_num}: {}...",
+                tasks_planned.join(" + ")
+            ),
+        );
+
+        let mut tasks_run = Vec::new();
+        let mut summaries = Vec::new();
+        let mut total_faults = 0usize;
+        let mut all_passed = true;
+
+        // 1. Fluke 57xx CAL_CHK
+        if cfg.calibrator_family.is_fluke()
+            && sched.run_57xx_cal_chk
+            && !self.emergency_stop.load(Ordering::SeqCst)
+        {
+            tasks_run.push(format!("{} CAL_CHK", cfg.calibrator_family.short_label()));
+            match self.run_cal_check_internal(&cfg) {
+                Ok((ok, faults, msg)) => {
+                    if !ok {
+                        all_passed = false;
+                    }
+                    total_faults += faults;
+                    summaries.push(msg);
+                }
+                Err(e) => {
+                    all_passed = false;
+                    total_faults += 1;
+                    summaries.push(format!("57xx CAL_CHK error: {e}"));
+                }
+            }
+        }
+
+        // 2. Fluke 57xx Full Self-Diagnostics (*TST? + DIAG)
+        if cfg.calibrator_family.is_fluke()
+            && sched.run_57xx_diag
+            && !self.emergency_stop.load(Ordering::SeqCst)
+        {
+            tasks_run.push(format!("{} DIAG", cfg.calibrator_family.short_label()));
+            self.run_self_diagnostics_cmd(cfg.clone(), None);
+            summaries.push(format!(
+                "{} DIAG completed",
+                cfg.calibrator_family.short_label()
+            ));
+        }
+
+        // 3. Fluke 5790A / 5790B Self-Test (*TST?) or Full Diagnostics (DIAG ALL)
+        if cfg.meter_5790a_endpoint.is_some()
+            && (sched.run_5790a_full_diag || sched.run_5790a_self_test)
+            && !self.emergency_stop.load(Ordering::SeqCst)
+        {
+            let full = sched.run_5790a_full_diag;
+            let lbl = cfg.fluke_5790_model.display_name();
+            tasks_run.push(if full {
+                format!("{lbl} DIAG ALL")
+            } else {
+                format!("{lbl} *TST?")
+            });
+            match self.run_5790a_self_test_internal(&cfg, full) {
+                Ok((ok, faults, msg)) => {
+                    if !ok {
+                        all_passed = false;
+                    }
+                    total_faults += faults;
+                    summaries.push(msg);
+                }
+                Err(e) => {
+                    all_passed = false;
+                    total_faults += 1;
+                    summaries.push(format!("{lbl} error: {e}"));
+                }
+            }
+        }
+
+        let elapsed_secs = t0.elapsed().as_secs_f64();
+        let completed_at = Utc::now();
+        let summary_text = if summaries.is_empty() {
+            "Aborted before tasks completed".to_string()
+        } else {
+            summaries.join(" | ")
+        };
+
+        let record = crate::service_scheduler::ServiceScheduleCycleRecord {
+            cycle_number: cycle_num,
+            completed_at_utc: completed_at,
+            tasks_run,
+            passed: all_passed,
+            fault_count: total_faults,
+            elapsed_secs,
+            summary: summary_text.clone(),
+        };
+
+        match crate::service_scheduler::append_service_schedule_csv(&cfg.output_dir, &record) {
+            Ok(path) => {
+                self.service_schedule_history_csv = Some(path);
+            }
+            Err(e) => {
+                let msg = format!("Failed to append service_schedule_history.csv: {e}");
+                self.log(LogLevel::Error, msg.clone());
+                let _ = self.ev_tx.send(EngineEvent::StorageFault {
+                    source: "Service Schedule CSV".to_string(),
+                    message: Some(msg),
+                });
+            }
+        }
+
+        self.service_schedule_cycles = cycle_num;
+        self.service_schedule_last_utc = Some(completed_at);
+        self.service_schedule_last_passed = Some(all_passed);
+        self.service_schedule_recent.push(record);
+        const MAX_RECENT_SCHEDULE_RECORDS: usize = 50;
+        if self.service_schedule_recent.len() > MAX_RECENT_SCHEDULE_RECORDS {
+            let excess = self.service_schedule_recent.len() - MAX_RECENT_SCHEDULE_RECORDS;
+            self.service_schedule_recent.drain(..excess);
+        }
+
+        if self.emergency_stop.load(Ordering::SeqCst) {
+            self.service_schedule_active = false;
+            self.service_schedule_next_due_utc = None;
+            self.emit_service_schedule_status(
+                false,
+                &format!("Cycle #{cycle_num} aborted by Emergency Stop"),
+            );
+            return;
+        }
+
+        if self.service_schedule_active {
+            let interval_secs = sched.effective_interval_secs(&cfg);
+            self.service_schedule_next_due_utc =
+                Some(completed_at + chrono::Duration::seconds(interval_secs as i64));
+        } else {
+            self.service_schedule_next_due_utc = None;
+        }
+
+        self.log(
+            if all_passed {
+                LogLevel::Success
+            } else {
+                LogLevel::Warn
+            },
+            format!(
+                "Service Auto-Schedule cycle #{cycle_num} {}: {summary_text} ({elapsed_secs:.1}s)",
+                if all_passed {
+                    "PASSED"
+                } else {
+                    "COMPLETED WITH FAULTS"
+                }
+            ),
+        );
+        self.emit_service_schedule_status(
+            false,
+            &format!(
+                "Cycle #{cycle_num} {} — {summary_text}",
+                if all_passed { "PASS" } else { "FAULT" }
+            ),
+        );
     }
 
     fn run_self_diagnostics_cmd(
@@ -28375,6 +28722,15 @@ mod tests {
             deferred_cmds: std::collections::VecDeque::new(),
             bench_coordinator: crate::bench_coordinator::BenchCoordinator::default(),
             network_recovery: Arc::new((std::sync::Mutex::new(None), std::sync::Condvar::new())),
+            service_schedule_active: false,
+            service_schedule_cfg: crate::service_scheduler::ServiceScheduleConfig::default(),
+            service_schedule_run_cfg: None,
+            service_schedule_cycles: 0,
+            service_schedule_last_utc: None,
+            service_schedule_next_due_utc: None,
+            service_schedule_last_passed: None,
+            service_schedule_history_csv: None,
+            service_schedule_recent: Vec::new(),
         };
 
         let make_pt = |index: usize, nominal: f64| RangePointResult {
@@ -31160,5 +31516,87 @@ mod tests {
             err_logs.iter().any(|m| m.contains("2.2 V")),
             "Error log should explain ±2.2 V hardware divider limit, got: {err_logs:?}"
         );
+    }
+
+    #[test]
+    fn service_schedule_runs_simulated_5720a_cal_chk_and_5790a_self_test_cycles() {
+        let ch = spawn_engine();
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pandora_svc_sched_test_{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let config = RunConfiguration {
+            calibrator_family: CalibratorFamily::Fluke5720A,
+            calibrator_endpoint: EndpointConfig::Simulated {
+                profile: "fluke5720a".to_string(),
+                pad: 1,
+            },
+            meter_5790a_endpoint: Some(EndpointConfig::Simulated {
+                profile: "fluke5790a".to_string(),
+                pad: 6,
+            }),
+            output_dir: tmp_dir.clone(),
+            ..Default::default()
+        };
+
+        let schedule = crate::service_scheduler::ServiceScheduleConfig {
+            run_57xx_cal_chk: true,
+            run_57xx_diag: false,
+            run_5790a_self_test: true,
+            run_5790a_full_diag: false,
+            interval_minutes: 60,
+            sim_accelerated_secs: 1,
+            run_immediately: true,
+        };
+
+        ch.cmd_tx
+            .send(EngineCommand::StartServiceSchedule { config, schedule })
+            .unwrap();
+
+        let mut saw_cal_chk = 0usize;
+        let mut saw_5790_st = 0usize;
+        let mut max_cycles = 0u64;
+        let mut csv_path: Option<PathBuf> = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while std::time::Instant::now() < deadline {
+            match ch
+                .event_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+            {
+                Ok(EngineEvent::CalCheckCompleted(_)) => saw_cal_chk += 1,
+                Ok(EngineEvent::Fluke5790ASelfTestDone(Ok(r))) => {
+                    assert!(r.passed, "Simulated 5790A *TST? should pass");
+                    saw_5790_st += 1;
+                }
+                Ok(EngineEvent::ServiceScheduleStatus(st)) => {
+                    max_cycles = max_cycles.max(st.cycles_completed);
+                    if st.history_csv_path.is_some() {
+                        csv_path = st.history_csv_path.clone();
+                    }
+                    if max_cycles >= 2 && !st.cycle_in_progress {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let _ = ch.cmd_tx.send(EngineCommand::StopServiceSchedule);
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+
+        assert!(
+            max_cycles >= 2,
+            "Expected at least 2 scheduled cycles under 1s sim tick, got {max_cycles}"
+        );
+        assert!(
+            saw_cal_chk >= 2,
+            "Expected >= 2 CalCheckCompleted events, got {saw_cal_chk}"
+        );
+        assert!(
+            saw_5790_st >= 2,
+            "Expected >= 2 Fluke5790ASelfTestDone events, got {saw_5790_st}"
+        );
+        let csv = csv_path.expect("Expected service_schedule_history.csv path");
+        assert!(csv.exists(), "Expected CSV log at {}", csv.display());
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
