@@ -6710,6 +6710,11 @@ impl Cal5700App {
                 })
                 .clicked()
             {
+                self.service_linearity_ws.linearity.running = false;
+                self.ac_flatness_ws.running = false;
+                self.wbv_test_ws.running = false;
+                self.campaign_paused = false;
+                self.channels.set_paused(false);
                 self.channels.trigger_emergency_standby();
             }
         });

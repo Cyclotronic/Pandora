@@ -17,8 +17,7 @@ use pandora_core::{
     flatness_ramp_u_to_ppm, flatness_symmetric_bound_ppm, model_display_str,
     protocol::{AcFlatnessColorScale, AcFlatnessFreqScale, Meter5790AInputChoice},
     recompute_ac_flatness_relative_metrics, AcFlatnessPointRecord, AcFlatnessSweepConfig,
-    EngineChannels, EngineCommand, LinearityPreAcal, LinearityRefMeter, RangePointResult,
-    RunConfiguration,
+    EngineChannels, LinearityPreAcal, LinearityRefMeter, RangePointResult, RunConfiguration,
 };
 use pandora_datavisualization::{row_key, separate_repeated_keys, RecordKey, RowLink};
 use pandora_instruments::{
@@ -437,7 +436,7 @@ impl AcFlatnessPanel {
         ui: &mut egui::Ui,
         pal: &Palette,
         config: &RunConfiguration,
-        channels: &EngineChannels,
+        _channels: &EngineChannels,
         calibrator_state: Option<&CalibratorLiveState>,
         meter_state: Option<&Meter3458ALiveState>,
         meter_5790a_state: Option<&Fluke5790ALiveState>,
@@ -1133,106 +1132,7 @@ impl AcFlatnessPanel {
 
                 ui.separator();
                 }
-                let start_btn = egui::Button::new(
-                    RichText::new(if is_wbv {
-                        "Start WBV Flatness Sweep"
-                    } else {
-                        "Start AC Flatness Sweep"
-                    })
-                    .size(14.0)
-                    .strong()
-                    .color(Color32::WHITE),
-                )
-                .fill(pal.good)
-                .min_size(egui::vec2(215.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
-                let start_resp = ui.add_enabled(!is_busy && !self.running, start_btn);
-                crate::theme::novice_datatip(
-                    &start_resp,
-                    self.novice_mode,
-                    "Start AC / WBV Flatness Sweep",
-                    "Begins an automated 2D amplitude-and-frequency AC flatness sweep and plots deviation relative to the reference point.",
-                );
-                if start_resp.clicked() {
-                    if let Some(warn) = validate_ac_flatness_freq_bounds(&self.sweep, is_datron) {
-                        self.status_banner = Some((false, warn, None));
-                    } else {
-                        if self.sweep.keep_data_on_reruns {
-                            self.rerun_base_len = self.records.len();
-                        } else {
-                            self.records.clear();
-                            self.rerun_base_len = 0;
-                        }
-                        self.link.follow_live();
-                        self.sync_link();
-                        self.running = true;
-                        let _ = channels.cmd_tx.send(EngineCommand::StartAcFlatnessSweep {
-                            config: config.clone(),
-                            sweep: self.sweep.clone(),
-                        });
-                    }
-                }
-
-                let can_pause = is_busy || self.running || campaign_paused;
-                let pause_lbl = if campaign_paused {
-                    "▶ Resume"
-                } else {
-                    "⏸ Pause"
-                };
-                let pause_fill = if campaign_paused {
-                    pal.weak
-                } else if can_pause {
-                    Color32::from_rgb(180, 83, 9)
-                } else {
-                    pal.card_alt_bg
-                };
-                let pause_fg = if can_pause {
-                    Color32::WHITE
-                } else {
-                    pal.text_muted
-                };
-                let pause_btn = egui::Button::new(
-                    RichText::new(pause_lbl)
-                        .size(14.0)
-                        .strong()
-                        .color(pause_fg),
-                )
-                .fill(pause_fill)
-                .min_size(egui::vec2(148.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
-                if ui
-                    .add_enabled(can_pause, pause_btn)
-                    .on_hover_text(
-                        "Finishes the current (Amplitude, Frequency) point cleanly and pauses until Resume is clicked",
-                    )
-                    .clicked()
-                {
-                    channels.set_paused(!campaign_paused);
-                }
-
                 let is_sweep_running = is_busy || self.running || campaign_paused;
-                let stby_btn = egui::Button::new(
-                    RichText::new("Stop & Standby")
-                        .size(14.0)
-                        .strong()
-                        .color(if is_sweep_running {
-                            Color32::WHITE
-                        } else {
-                            pal.text_muted
-                        }),
-                )
-                .fill(if is_sweep_running {
-                    pal.hv_danger
-                } else {
-                    pal.card_alt_bg
-                })
-                .min_size(egui::vec2(160.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
-                if ui
-                    .add_enabled(is_sweep_running, stby_btn)
-                    .on_hover_text("Aborts the active AC flatness sweep and places the calibrator in Standby")
-                    .clicked()
-                {
-                    self.running = false;
-                    channels.trigger_emergency_standby();
-                }
 
                 if ui
                     .add_enabled(

@@ -4,6 +4,13 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.45] - 2027-01-02
+
+### Changed
+- **Context-Aware Left-Rail Start / Pause / Stop Across Linearity, AC Flatness & WBV Sweeps**:
+  - Removed the remaining duplicate inline **Start Linearity Sweep**, **Start AC Flatness Sweep**, **Start WBV Flatness Sweep**, **Pause**, and **Stop & Standby** buttons from the **Linearity** and **AC Flatness / WBV** panels so all automated sweeps and main calibration sequences are controlled exclusively by the single persistent context-aware **▶ Start / ⏸ Pause / ⏹ Stop** bar in the left navigation rail above **Reset All (Esc)** (while preserving local buttons on **Adjustments** and **Service & Backups**).
+  - Updated the left-rail **⏹ Stop** button to immediately clear active Linearity, AC Flatness, and WBV sweep running/paused flags alongside triggering emergency standby so all sweep toolbars reflect idle state right away.
+
 ## [0.8.44] - 2027-01-02
 
 ### Added

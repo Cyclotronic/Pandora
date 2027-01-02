@@ -2966,7 +2966,7 @@ impl LinearitySweepPanel {
         ui: &mut egui::Ui,
         pal: &Palette,
         config: &RunConfiguration,
-        channels: &EngineChannels,
+        _channels: &EngineChannels,
         calibrator_state: Option<&CalibratorLiveState>,
         meter_state: Option<&Meter3458ALiveState>,
         meter_5790a_state: Option<&Fluke5790ALiveState>,
@@ -3603,129 +3603,7 @@ impl LinearitySweepPanel {
                 ui.separator();
                 }
 
-                let start_btn = egui::Button::new(
-                    RichText::new("Start Linearity Sweep")
-                        .size(14.0)
-                        .strong()
-                        .color(Color32::WHITE),
-                )
-                .fill(pal.good)
-                .min_size(egui::vec2(178.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
-                let start_resp = ui.add_enabled(!is_busy && !self.running, start_btn);
-                crate::theme::novice_datatip(
-                    &start_resp,
-                    self.novice_mode,
-                    "Start Linearity Sweep",
-                    "Begins an automated integral non-linearity (INL) sweep across the selected function and range using the active calibrator and reference meter.",
-                );
-                if start_resp.clicked() {
-                    for (m, form) in self.sweep.aux_meters.iter_mut().zip(self.aux_forms.iter()) {
-                        m.endpoint = form.to_endpoint();
-                    }
-                    if self.sweep.keep_data_on_reruns {
-                        self.rerun_base_len = self.records.len();
-                    } else {
-                        self.records.clear();
-                        self.rerun_base_len = 0;
-                        self.suncal_reports.clear();
-                        self.suncal_pending = None;
-                    }
-                    self.link.follow_live();
-                    self.sync_link();
-                    self.running = true;
-                    channels.set_paused(false);
-                    let _ = channels.cmd_tx.send(EngineCommand::StartLinearitySweep {
-                        config: config.clone(),
-                        sweep: self.sweep.clone(),
-                    });
-                }
-
-                let can_pause_or_resume = is_busy || self.running || campaign_paused;
-                let pause_lbl = if campaign_paused {
-                    "▶ Resume"
-                } else {
-                    "⏸ Pause"
-                };
-                let (p_fg, p_fill, p_stroke) = if campaign_paused {
-                    (
-                        Color32::WHITE,
-                        Color32::from_rgb(217, 119, 6),
-                        Stroke::new(1.5_f32, Color32::from_rgb(251, 191, 36)),
-                    )
-                } else if is_busy || self.running {
-                    (
-                        if pal.is_dark {
-                            Color32::from_rgb(254, 243, 199)
-                        } else {
-                            Color32::from_rgb(120, 53, 15)
-                        },
-                        if pal.is_dark {
-                            Color32::from_rgb(78, 42, 14)
-                        } else {
-                            Color32::from_rgb(254, 243, 199)
-                        },
-                        Stroke::new(1.2_f32, pal.weak),
-                    )
-                } else {
-                    (
-                        pal.text_muted,
-                        pal.card_alt_bg,
-                        Stroke::new(1.0_f32, pal.border),
-                    )
-                };
-                let pause_btn = egui::Button::new(
-                    RichText::new(pause_lbl).size(14.0).strong().color(p_fg),
-                )
-                .fill(p_fill)
-                .stroke(p_stroke)
-                .min_size(egui::vec2(148.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
-                let pause_resp = ui
-                    .add_enabled(can_pause_or_resume, pause_btn)
-                    .on_hover_text(
-                        "Finishes the active sweep step cleanly and pauses until you click Resume",
-                    );
-                crate::theme::novice_datatip(
-                    &pause_resp,
-                    self.novice_mode,
-                    "Pause / Resume Sweep",
-                    "Finishes the current measurement step cleanly and pauses the sweep without losing collected points until you click Resume.",
-                );
-                if pause_resp.clicked() {
-                    channels.set_paused(!campaign_paused);
-                }
-
                 let is_sweep_running = is_busy || self.running || campaign_paused;
-                let stby_btn = egui::Button::new(
-                    RichText::new("Stop & Standby")
-                        .size(14.0)
-                        .strong()
-                        .color(if is_sweep_running {
-                            Color32::WHITE
-                        } else {
-                            pal.text_muted
-                        }),
-                )
-                .fill(if is_sweep_running {
-                    pal.hv_danger
-                } else {
-                    pal.card_alt_bg
-                })
-                .min_size(egui::vec2(160.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
-                let stby_resp = ui
-                    .add_enabled(is_sweep_running, stby_btn)
-                    .on_hover_text("Aborts the active linearity sweep and places the calibrator in Standby");
-                crate::theme::novice_datatip(
-                    &stby_resp,
-                    self.novice_mode,
-                    "Stop & Standby",
-                    "Immediately stops the active linearity sweep and places the calibrator safely into STANDBY.",
-                );
-                if stby_resp.clicked() {
-                    self.running = false;
-                    channels.trigger_emergency_standby();
-                }
-
-                ui.separator();
 
                 if ui
                     .add_enabled(
