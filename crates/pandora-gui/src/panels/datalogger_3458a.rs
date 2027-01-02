@@ -991,6 +991,10 @@ impl Datalogger3458aPanel {
                     plot = plot.allow_boxed_zoom(false);
                 }
                 let plot_resp = plot.show(ui, |plot_ui| {
+                    crate::theme::apply_standalone_axis_locks(
+                        plot_ui,
+                        "datalog_combined_summary_plot",
+                    );
                     let mut hover_pts = Vec::new();
                     for (idx, cfg, samples) in &active_series {
                         let color = METER_COLORS[*idx % METER_COLORS.len()];
@@ -1253,6 +1257,10 @@ impl Datalogger3458aPanel {
                             None,
                         )
                         .show(ui, |plot_ui| {
+                                crate::theme::apply_standalone_axis_locks(
+                                    plot_ui,
+                                    "datalog_ts_plot",
+                                );
                                 if !samples.is_empty() {
                                     let t0 = samples.first().map(sample_x).unwrap_or(0.0);
                                     let t1 = samples
@@ -1322,12 +1330,16 @@ impl Datalogger3458aPanel {
                     with_subtle_plot_grid(&mut cols[1], pal, |ui| {
                         let gum_resp = interactive_plot("datalog_gum_plot", 0)
                             .height(chart_h)
-                            .x_axis_label(format!("Measured Value ({})", unit))
-                            .y_axis_label("Probability Density")
+                            .x_axis_label(format!("Measured Value [{unit}]"))
+                            .y_axis_label(format!("Probability Density [1/{unit}]"))
                             .y_grid_spacer(bounded_dynamic_y_grid_spacer(chart_h, None))
                             .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
                             .legend(Legend::default())
                             .show(ui, |plot_ui| {
+                                crate::theme::apply_standalone_axis_locks(
+                                    plot_ui,
+                                    "datalog_gum_plot",
+                                );
                                 if stats.count >= 2 && !stats.bin_centers.is_empty() {
                                     let bars: Vec<Bar> = stats
                                         .bin_centers
@@ -1457,6 +1469,10 @@ impl Datalogger3458aPanel {
                                 None,
                             )
                             .show(ui, |plot_ui| {
+                                    crate::theme::apply_standalone_axis_locks(
+                                        plot_ui,
+                                        "datalog_env_plot",
+                                    );
                                     let t_pts: Vec<[f64; 2]> = samples
                                         .iter()
                                         .filter_map(|s| s.env_temp_c.map(|v| [sample_x(s), v]))
@@ -1506,6 +1522,10 @@ impl Datalogger3458aPanel {
                                 .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
                                 .legend(Legend::default())
                                 .show(ui, |plot_ui| {
+                                    crate::theme::apply_standalone_axis_locks(
+                                        plot_ui,
+                                        "datalog_tempco_plot",
+                                    );
                                     if let Some(ref tc) = tempco {
                                         let scatter: Vec<[f64; 2]> = samples
                                             .iter()

@@ -2444,6 +2444,10 @@ impl Cal72AnalyzerPanel {
                                     .show_grid(true);
                                 let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
                                     plt.show(ui, |plot_ui| {
+                                        crate::theme::apply_standalone_axis_locks(
+                                            plot_ui,
+                                            "xdevs_2x2_br_thp",
+                                        );
                                         plot_ui.points(
                                             Points::new(PlotPoints::from(pts.clone()))
                                                 .name("THP Stability")

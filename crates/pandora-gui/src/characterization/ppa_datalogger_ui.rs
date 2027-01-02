@@ -428,11 +428,11 @@ impl PpaDataloggerUiState {
                     theme::interactive_plot("ppa_datalog_summary_plot", 0)
                         .height(summary_h)
                         .legend(Legend::default())
-                        .x_axis_label("Elapsed Time (s)")
+                        .x_axis_label("Elapsed Time [s]")
                         .y_axis_label(if self.plot_ppm_mode {
-                            "Deviation from Mean (ppm)"
+                            "Deviation from Mean [ppm]"
                         } else {
-                            "Measured Value"
+                            "Measured Value [native unit]"
                         })
                         .y_grid_spacer(theme::bounded_dynamic_y_grid_spacer(summary_h, None))
                         .y_axis_formatter(theme::bounded_dynamic_y_axis_formatter(None))
@@ -562,17 +562,14 @@ impl PpaDataloggerUiState {
                                 );
                                 let (det_x, det_y) =
                                     compute_auto_bounds(&detail_pts, (0.0, 60.0), (-1.0, 1.0));
+                                let detail_unit =
+                                    raw_samples.first().map(|s| s.unit.as_str()).unwrap_or("V");
                                 let det_resp = theme::with_subtle_plot_grid(ui, pal, |ui| {
                                     theme::interactive_plot("ppa_datalog_detail_plot", 0)
                                         .height(detail_h)
                                         .legend(Legend::default())
-                                        .x_axis_label("Elapsed Time (s)")
-                                        .y_axis_label(
-                                            raw_samples
-                                                .first()
-                                                .map(|s| s.unit.as_str())
-                                                .unwrap_or("V"),
-                                        )
+                                        .x_axis_label("Elapsed Time [s]")
+                                        .y_axis_label(format!("Measured Value [{detail_unit}]"))
                                         .y_grid_spacer(theme::bounded_dynamic_y_grid_spacer(
                                             detail_h, None,
                                         ))
@@ -654,16 +651,13 @@ impl PpaDataloggerUiState {
                                 );
                                 let hist_x = (stats.min - bw * 0.5, stats.max + bw * 0.5);
                                 let hist_y = (0.0, (max_cnt * 1.15).max(1.0));
+                                let hist_unit =
+                                    raw_samples.first().map(|s| s.unit.as_str()).unwrap_or("V");
                                 let hist_resp = theme::with_subtle_plot_grid(ui, pal, |ui| {
                                     theme::interactive_plot("ppa_datalog_hist_plot", 0)
                                         .height(hist_h)
-                                        .x_axis_label(
-                                            raw_samples
-                                                .first()
-                                                .map(|s| s.unit.as_str())
-                                                .unwrap_or("V"),
-                                        )
-                                        .y_axis_label("Count")
+                                        .x_axis_label(format!("Measured Value [{hist_unit}]"))
+                                        .y_axis_label("Sample Count [#]")
                                         .show(ui, |plot_ui| {
                                             theme::apply_plot_zoom_and_preset_bounds(
                                                 plot_ui,

@@ -658,10 +658,16 @@ impl GpibMonitor {
     }
 
     fn show_bus_trace(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let lock_seq_id = egui::Id::new("gpib_bus_trace_scroll_lock_max_seq");
+        let reset_scroll_id = egui::Id::new("gpib_bus_trace_reset_scroll");
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut app.gpib_paused, "Pause Capture");
             if ui.button("Clear Trace").clicked() {
                 app.bus_events.clear();
+                ui.ctx().data_mut(|d| {
+                    d.remove::<u64>(lock_seq_id);
+                    d.insert_temp(reset_scroll_id, true);
+                });
             }
 
             ui.separator();
@@ -724,6 +730,10 @@ impl GpibMonitor {
                     Ok(events) => {
                         app.gpib_paused = true;
                         app.bus_events.clear();
+                        ui.ctx().data_mut(|d| {
+                            d.remove::<u64>(lock_seq_id);
+                            d.insert_temp(reset_scroll_id, true);
+                        });
                         for ev in events.into_iter().rev() {
                             app.bus_events.push_back(ev);
                         }
@@ -850,8 +860,50 @@ impl GpibMonitor {
             None
         };
 
-        let is_filtered =
-            !needle.is_empty() || app.gpib_target_filter != 0 || app.gpib_dir_filter != 0;
+        let mut locked_max_seq: Option<u64> = ui.ctx().data(|d| d.get_temp(lock_seq_id));
+        if app.bus_events.is_empty() {
+            locked_max_seq = None;
+            ui.ctx().data_mut(|d| d.remove::<u64>(lock_seq_id));
+        }
+        let pending_new_cnt: usize = locked_max_seq.map_or(0, |max_s| {
+            app.bus_events
+                .iter()
+                .take_while(|ev| ev.seq > max_s)
+                .count()
+        });
+        if locked_max_seq.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                crate::theme::draw_pill(
+                    ui,
+                    &format!("SCROLL LOCKED (+{pending_new_cnt} new)"),
+                    Color32::WHITE,
+                    pal.weak,
+                );
+                if ui
+                    .button("Jump to Latest (Resume Autoscroll)")
+                    .clicked()
+                {
+                    locked_max_seq = None;
+                    ui.ctx().data_mut(|d| {
+                        d.remove::<u64>(lock_seq_id);
+                        d.insert_temp(reset_scroll_id, true);
+                    });
+                }
+                ui.label(
+                    RichText::new(
+                        "View is frozen at your scroll position while live capture continues in background. Scroll to top or click Clear Trace to resume live autoscroll.",
+                    )
+                    .size(11.5)
+                    .color(pal.text_secondary),
+                );
+            });
+            ui.add_space(4.0);
+        }
+
+        let is_filtered = !needle.is_empty()
+            || app.gpib_target_filter != 0
+            || app.gpib_dir_filter != 0
+            || locked_max_seq.is_some();
 
         let filter_cache_key = egui::Id::new((
             app.bus_events.len(),
@@ -862,6 +914,7 @@ impl GpibMonitor {
             app.gpib_dir_filter,
             &needle,
             &slot_filter_lbl,
+            locked_max_seq,
         ))
         .value();
         let cache_id = egui::Id::new("gpib_bus_trace_filter_cache");
@@ -878,6 +931,11 @@ impl GpibMonitor {
                     .iter()
                     .enumerate()
                     .filter(|(_, ev)| {
+                        if let Some(max_s) = locked_max_seq {
+                            if ev.seq > max_s {
+                                return false;
+                            }
+                        }
                         let (inst_lbl, gw_lbl, bus_lbl, pad_lbl) = ev.display_address_columns();
                         let tgt_ok = match app.flavor {
                             AppFlavor::Study3458a => match &slot_filter_lbl {
@@ -973,6 +1031,14 @@ impl GpibMonitor {
 
         grid.toolbar(ui);
 
+        let did_reset_scroll = ui.ctx().data_mut(|d| {
+            let v = d.get_temp::<bool>(reset_scroll_id).unwrap_or(false);
+            if v {
+                d.remove::<bool>(reset_scroll_id);
+            }
+            v
+        });
+
         let scroll_out = crate::theme::show_bidirectional_table(
             ui,
             "gpib_bus_trace_hscroll",
@@ -988,7 +1054,9 @@ impl GpibMonitor {
                     .max_scroll_height(trace_tbl_h)
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
 
-                if let Some(target) = grid.scroll_target() {
+                if did_reset_scroll {
+                    table = table.vertical_scroll_offset(0.0);
+                } else if let Some(target) = grid.scroll_target() {
                     table = table.scroll_to_row(target, None);
                 }
 
@@ -1168,6 +1236,22 @@ impl GpibMonitor {
                     })
             },
         );
+
+        // Update scroll-lock state: if the user scrolled away from row 0 (even 1 line manually),
+        // freeze the view's max sequence number so background frames don't shift visible rows.
+        // Clearing the trace or scrolling back to row 0 automatically restores live autoscroll.
+        if !did_reset_scroll && !filtered.is_empty() && grid.visible_min_row != usize::MAX {
+            if grid.visible_min_row > 0 {
+                if locked_max_seq.is_none() {
+                    if let Some(top_ev) = app.bus_events.front() {
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(lock_seq_id, top_ev.seq));
+                    }
+                }
+            } else if locked_max_seq.is_some() {
+                ui.ctx().data_mut(|d| d.remove::<u64>(lock_seq_id));
+            }
+        }
 
         let _ = crate::theme::finish_bidirectional_table_grid(ui, &mut grid, &scroll_out);
     }
@@ -1644,6 +1728,7 @@ impl GpibMonitor {
     }
 
     fn show_activity_log(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let act_reset_scroll_id = egui::Id::new("gpib_activity_log_reset_scroll");
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Session Activity, Backup & Fault History")
@@ -1655,6 +1740,8 @@ impl GpibMonitor {
             }
             if ui.button("Clear Log").clicked() {
                 app.activity_log.clear();
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(act_reset_scroll_id, true));
             }
         });
         ui.add_space(6.0);
@@ -1711,6 +1798,14 @@ impl GpibMonitor {
 
         grid.toolbar(ui);
 
+        let act_did_reset_scroll = ui.ctx().data_mut(|d| {
+            let v = d.get_temp::<bool>(act_reset_scroll_id).unwrap_or(false);
+            if v {
+                d.remove::<bool>(act_reset_scroll_id);
+            }
+            v
+        });
+
         let scroll_out = crate::theme::show_bidirectional_table(
             ui,
             "gpib_activity_log_hscroll",
@@ -1726,7 +1821,9 @@ impl GpibMonitor {
                     .max_scroll_height(trace_tbl_h)
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
 
-                if let Some(target) = grid.scroll_target() {
+                if act_did_reset_scroll {
+                    table = table.vertical_scroll_offset(0.0);
+                } else if let Some(target) = grid.scroll_target() {
                     table = table.scroll_to_row(target, None);
                 }
 

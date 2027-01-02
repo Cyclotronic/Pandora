@@ -206,6 +206,7 @@ pub struct GatewayWorkbenchApp {
     pub config: GatewayWorkbenchConfig,
     pub workspace: GatewayWorkspace,
     pub theme_mode: ThemeMode,
+    pub button_affordance: theme::ButtonAffordanceStyle,
     pub channels: GatewayChannels,
     pub overview: GatewayConnectionOverview,
     pub discovered: Vec<DiscoveredGpibDevice>,
@@ -272,6 +273,7 @@ impl GatewayWorkbenchApp {
             } else {
                 ThemeMode::Light
             },
+            button_affordance: theme::ButtonAffordanceStyle::default(),
             config,
             workspace: GatewayWorkspace::ConnectOverview,
             channels,
@@ -430,7 +432,37 @@ impl GatewayWorkbenchApp {
                             ThemeMode::Light => ThemeMode::Dark,
                         };
                         self.config.dark_theme = matches!(self.theme_mode, ThemeMode::Dark);
-                        theme::apply_theme(ctx, self.theme_mode, self.config.ui_zoom);
+                        theme::apply_theme_with_options(
+                            ctx,
+                            self.theme_mode,
+                            self.config.ui_zoom,
+                            self.button_affordance,
+                        );
+                    }
+                    if ui
+                        .button(format!("Buttons: {}", self.button_affordance.label()))
+                        .on_hover_text(
+                            "Cycle clickable button affordance style (Subtle Border / Tinted Text / Border + Tint)",
+                        )
+                        .clicked()
+                    {
+                        self.button_affordance = match self.button_affordance {
+                            theme::ButtonAffordanceStyle::SubtleBorder => {
+                                theme::ButtonAffordanceStyle::TintedLabel
+                            }
+                            theme::ButtonAffordanceStyle::TintedLabel => {
+                                theme::ButtonAffordanceStyle::BorderAndTint
+                            }
+                            theme::ButtonAffordanceStyle::BorderAndTint => {
+                                theme::ButtonAffordanceStyle::SubtleBorder
+                            }
+                        };
+                        theme::apply_theme_with_options(
+                            ctx,
+                            self.theme_mode,
+                            self.config.ui_zoom,
+                            self.button_affordance,
+                        );
                     }
                     if ui.button("Save Profiles").clicked() {
                         match save_gateway_config(&self.config, None) {
@@ -1170,9 +1202,10 @@ impl GatewayWorkbenchApp {
                 crate::theme::resizable_chart_height(ui, "gateway_health_h", 170.0, 110.0, 600.0);
             Plot::new("gateway_health_plot")
                 .height(gw_h)
-                .x_axis_label("Elapsed (s)")
-                .y_axis_label("Temp (C)")
+                .x_axis_label("Elapsed Time [s]")
+                .y_axis_label("Temperature [°C]")
                 .show(ui, |plot_ui| {
+                    crate::theme::apply_standalone_axis_locks(plot_ui, "gateway_health_plot");
                     plot_ui.line(Line::new(PlotPoints::from(pts)).name("Temperature (C)"));
                     if !gap_pts.is_empty() {
                         plot_ui.points(

@@ -13,7 +13,7 @@ use crate::presets::{
     LastSessionSnapshot, SavedBenchPreset, SavedWorkflowPreset, UserProfilesStore,
 };
 use crate::service_manager::{detect_primary_lan_ipv4, OsServiceAsyncResult, OsServiceState};
-use crate::theme::{apply_theme, draw_pill, DisplayTheme, Palette, ThemeMode};
+use crate::theme::{draw_pill, DisplayTheme, Palette, ThemeMode};
 use crate::updater::{UpdateUiState, APP_GIT_HASH, APP_VERSION_TAG};
 use crate::web_server::{
     spawn_web_server_with_port_fallback, SharedWebSnapshot, WebServerHandle, WebSlotView,
@@ -538,6 +538,7 @@ pub struct Cal5700App {
     pub start_fullscreen: bool,
     pub fullscreen_sync_frames_skip: u8,
     pub ui_zoom: f32,
+    pub button_affordance: crate::theme::ButtonAffordanceStyle,
     pub raw_scientific_readout: bool,
     pub graph_time_axis_mode: pandora_core::GraphTimeAxisMode,
     pub style_dirty: bool,
@@ -1182,6 +1183,7 @@ impl Cal5700App {
             start_fullscreen: false,
             fullscreen_sync_frames_skip: 0,
             ui_zoom: 1.0,
+            button_affordance: crate::theme::ButtonAffordanceStyle::default(),
             raw_scientific_readout: false,
             graph_time_axis_mode: pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch,
             style_dirty: true,
@@ -1966,6 +1968,7 @@ impl Cal5700App {
             display_theme: self.display_theme,
             start_fullscreen: self.start_fullscreen,
             ui_zoom: self.ui_zoom,
+            button_affordance: self.button_affordance,
             raw_scientific_readout: self.raw_scientific_readout,
             graph_time_axis_mode: self.graph_time_axis_mode,
             left_panel_collapsed: self.left_panel_collapsed,
@@ -2302,6 +2305,7 @@ impl Cal5700App {
             self.display_theme = snap.display_theme;
             self.start_fullscreen = snap.start_fullscreen;
             self.ui_zoom = snap.ui_zoom.clamp(0.75, 2.25);
+            self.button_affordance = snap.button_affordance;
             self.raw_scientific_readout = snap.raw_scientific_readout;
             self.graph_time_axis_mode = snap.graph_time_axis_mode;
             self.left_panel_collapsed = snap.left_panel_collapsed;
@@ -5788,7 +5792,12 @@ impl Cal5700App {
         }
 
         if self.style_dirty {
-            apply_theme(ctx, self.theme_mode, self.ui_zoom);
+            crate::theme::apply_theme_with_options(
+                ctx,
+                self.theme_mode,
+                self.ui_zoom,
+                self.button_affordance,
+            );
             self.style_dirty = false;
         }
 

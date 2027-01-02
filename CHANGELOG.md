@@ -4,6 +4,22 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.160] - 2027-01-02
+
+### Added
+- **Universal Extreme Tick-Mark Axis Locking & Explicit Unit Titles Across All Charts (`pandora-gui`)**:
+  - Added interactive axis boundary locking (`AxisExtreme`, `AxisBoundLocks`, `show_axis_extreme_lock_overlay`, `apply_standalone_axis_locks`) across every chart in `Pandora-3458A`, `Pandora-PPA`, and `Pandora-Gateway` (both shared `interactive_plot` zoom charts and standalone `egui_plot::Plot` charts).
+  - Right-click (mouse) or double-tap (touch) on any axis extreme tick zone (`X Min`, `X Max`, `Y Min`, `Y Max`) opens an inline editor anchored to that tick: entering a finite floating-point number locks that bound with a subtle amber lock indicator, while clearing the field to blank (or clicking **Unlock**) restores normal automatic rescaling.
+  - Updated chart axis titles to include explicit units across datalogger, histogram, live sequence, and gateway health plots (`[s]`, `[ppm]`, `[°C]`, `[#]`, `[1/unit]`).
+- **Configurable Clickable Button Visual Affordance (`pandora-gui`)**:
+  - Added `ButtonAffordanceStyle` (`Subtle Border` [default], `Tinted Text`, `Border + Tint`) via `theme::apply_theme_with_options` so clickable buttons remain visually distinct from static labels across both dark and light themes.
+  - Exposed **Button Style** in **Options** (`options_drawer.rs` for `Pandora-3458A`, the PPA Options drawer, and the `Pandora-Gateway` top bar) and persisted the selection in `LastSessionSnapshot`.
+
+### Fixed
+- **I/O Stream Log Manual Scroll-Lock & Clear Log Auto-Scroll Reset (`pandora-gui`)**:
+  - Added manual scroll-lock tracking to the Live I/O Stream in `gpib_monitor.rs` (`Pandora-3458A`) and `characterization/mod.rs` (`Pandora-PPA`) so scrolling away from the latest row by even 1 line freezes the viewport at the scrolled position while live capture continues in the background.
+  - Clicking **Clear Trace** / **Clear Log** (or **Jump to Latest**) now clears the persisted scroll-lock sequence marker and resets the vertical scroll offset back to automatic, preventing cleared logs from hiding newly captured frames.
+
 ## [0.6.159] - 2027-01-01
 
 ### Changed

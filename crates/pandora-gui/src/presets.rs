@@ -127,6 +127,8 @@ pub struct LastSessionSnapshot {
     #[serde(default = "default_ui_zoom")]
     pub ui_zoom: f32,
     #[serde(default)]
+    pub button_affordance: crate::theme::ButtonAffordanceStyle,
+    #[serde(default)]
     pub raw_scientific_readout: bool,
     #[serde(default)]
     pub graph_time_axis_mode: GraphTimeAxisMode,
