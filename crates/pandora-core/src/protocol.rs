@@ -6705,6 +6705,10 @@ pub struct LinearityAuxMeter {
     pub meter_kind: PrimaryReferenceDmm,
     pub endpoint: EndpointConfig,
     pub nplc: f64,
+    /// Optional per-meter resolution label override (e.g. `"7.5d"`, `"8.5d"`, `"6.5d"`)
+    /// used by resolution-based DMMs (`Fluke 8508A`, `Datron 1281/1271/4950`, `Keithley 182`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_override: Option<String>,
     pub range_override: Option<f64>,
     #[serde(default)]
     pub pre_acal: LinearityPreAcal,

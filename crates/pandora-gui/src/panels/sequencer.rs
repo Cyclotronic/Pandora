@@ -2720,157 +2720,186 @@ impl SequencerPanel {
                                         });
                                     ui.end_row();
                                 }
-                                let nplc_bounds = pandora_core::dmm_nplc_bounds(dmm_kind);
-                                let nplc_applicable = app.config.has_reference_dmm()
+                                let has_ref_dmm = app.config.has_reference_dmm();
+                                let has_mil6010b = app.config.has_dcc_bridge();
+                                let bridge_only_bench = !has_ref_dmm && has_mil6010b;
+                                let dmm_int_kind = pandora_core::dmm_integration_kind(dmm_kind);
+                                let nplc_applicable = has_ref_dmm
                                     && app.config.point_profile
                                         != VerificationPointProfile::Fluke5790AAcv
-                                    && nplc_bounds.is_some();
-                                if let Some((nplc_min, nplc_max, _)) = nplc_bounds {
-                                    ui.label(
-                                        RichText::new(format!("{dmm_lbl} Integration:"))
-                                            .color(if nplc_applicable {
-                                                pal.text_primary
-                                            } else {
-                                                pal.text_muted
-                                            }),
+                                    && matches!(
+                                        dmm_int_kind,
+                                        pandora_core::DmmIntegrationKind::Nplc { .. }
                                     );
-                                    ui.add_enabled_ui(nplc_applicable, |ui| {
-                                        ui.horizontal_wrapped(|ui| {
-                                            let nplc_ref: &mut f64 = match dmm_kind {
-                                                PrimaryReferenceDmm::Keithley2002 => {
-                                                    &mut app.config.keithley2002_nplc
-                                                }
-                                                PrimaryReferenceDmm::Keithley2001 => {
-                                                    &mut app.config.keithley2001_nplc
-                                                }
-                                                PrimaryReferenceDmm::Hp34420a => {
-                                                    &mut app.config.hp34420a_nplc
-                                                }
-                                                PrimaryReferenceDmm::SiglentSdm3065x => {
-                                                    &mut app.config.siglent_sdm3065x_nplc
-                                                }
-                                                _ => &mut app.config.nplc,
-                                            };
-                                            *nplc_ref = nplc_ref.clamp(nplc_min, nplc_max);
-                                            ui.add(
-                                                egui::DragValue::new(nplc_ref)
-                                                    .speed(0.5)
-                                                    .range(nplc_min..=nplc_max)
-                                                    .fixed_decimals(3)
-                                                    .suffix(" NPLC"),
+                                if !bridge_only_bench {
+                                    match dmm_int_kind {
+                                        pandora_core::DmmIntegrationKind::Nplc {
+                                            min: nplc_min,
+                                            max: nplc_max,
+                                            presets,
+                                            ..
+                                        } => {
+                                            ui.label(
+                                                RichText::new(format!("{dmm_lbl} Integration:"))
+                                                    .color(if nplc_applicable {
+                                                        pal.text_primary
+                                                    } else {
+                                                        pal.text_muted
+                                                    }),
                                             );
-                                            let presets: &[(f64, &str)] = match dmm_kind {
-                                                PrimaryReferenceDmm::Keithley2002
-                                                | PrimaryReferenceDmm::Keithley2182 => &[
-                                                    (0.1, "0.1"),
-                                                    (1.0, "1"),
-                                                    (10.0, "10"),
-                                                    (50.0, "50"),
-                                                ],
-                                                PrimaryReferenceDmm::Keithley2001 => &[
-                                                    (0.1, "0.1"),
-                                                    (1.0, "1"),
-                                                    (5.0, "5"),
-                                                    (10.0, "10"),
-                                                ],
-                                                PrimaryReferenceDmm::SiglentSdm3065x => &[
-                                                    (0.05, "0.05"),
-                                                    (0.5, "0.5"),
-                                                    (1.0, "1"),
-                                                    (10.0, "10"),
-                                                    (100.0, "100"),
-                                                ],
-                                                PrimaryReferenceDmm::Hp34420a => &[
-                                                    (1.0, "1"),
-                                                    (10.0, "10"),
-                                                    (20.0, "20"),
-                                                    (100.0, "100"),
-                                                ],
-                                                _ => &[
-                                                    (0.1, "0.1"),
-                                                    (1.0, "1"),
-                                                    (10.0, "10"),
-                                                    (100.0, "100"),
-                                                ],
-                                            };
-                                            for &(preset, lbl) in presets {
-                                                let active = (*nplc_ref - preset).abs() < 1e-4;
-                                                if ui.selectable_label(active, lbl).clicked() {
-                                                    *nplc_ref = preset;
-                                                }
-                                            }
-                                            if dmm_kind != PrimaryReferenceDmm::Hp3458A {
-                                                app.config.nplc = *nplc_ref;
-                                            }
-                                        });
-                                    })
-                                    .response
-                                    .on_disabled_hover_text(
-                                        "NPLC applies to NPLC-based Reference DMMs (not used by Fluke 5790A / 5790B)",
-                                    );
-                                    ui.end_row();
-                                } else {
+                                            ui.add_enabled_ui(nplc_applicable, |ui| {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    let nplc_ref: &mut f64 = match dmm_kind {
+                                                        PrimaryReferenceDmm::Keithley2002 => {
+                                                            &mut app.config.keithley2002_nplc
+                                                        }
+                                                        PrimaryReferenceDmm::Keithley2001 => {
+                                                            &mut app.config.keithley2001_nplc
+                                                        }
+                                                        PrimaryReferenceDmm::Hp34420a => {
+                                                            &mut app.config.hp34420a_nplc
+                                                        }
+                                                        PrimaryReferenceDmm::SiglentSdm3065x => {
+                                                            &mut app.config.siglent_sdm3065x_nplc
+                                                        }
+                                                        _ => &mut app.config.nplc,
+                                                    };
+                                                    *nplc_ref = nplc_ref.clamp(nplc_min, nplc_max);
+                                                    ui.add(
+                                                        egui::DragValue::new(nplc_ref)
+                                                            .speed(0.5)
+                                                            .range(nplc_min..=nplc_max)
+                                                            .fixed_decimals(3)
+                                                            .suffix(" NPLC"),
+                                                    );
+                                                    for &(preset, lbl) in presets {
+                                                        let active =
+                                                            (*nplc_ref - preset).abs() < 1e-4;
+                                                        if ui
+                                                            .selectable_label(active, lbl)
+                                                            .clicked()
+                                                        {
+                                                            *nplc_ref = preset;
+                                                        }
+                                                    }
+                                                    if dmm_kind != PrimaryReferenceDmm::Hp3458A {
+                                                        app.config.nplc = *nplc_ref;
+                                                    }
+                                                });
+                                            })
+                                            .response
+                                            .on_disabled_hover_text(
+                                                "NPLC applies to NPLC-based Reference DMMs (not used by Fluke 5790A / 5790B)",
+                                            );
+                                            ui.end_row();
+                                        }
+                                        pandora_core::DmmIntegrationKind::Resolution { .. } => {
+                                            ui.label(
+                                                RichText::new(format!("{dmm_lbl} Resolution:"))
+                                                    .color(if has_ref_dmm {
+                                                        pal.text_primary
+                                                    } else {
+                                                        pal.text_muted
+                                                    }),
+                                            );
+                                            ui.add_enabled_ui(has_ref_dmm, |ui| {
+                                                ui.horizontal_wrapped(|ui| match dmm_kind {
+                                                    PrimaryReferenceDmm::Fluke8508a => {
+                                                        for r in pandora_instruments::Fluke8508aResolution::ALL {
+                                                            ui.selectable_value(
+                                                                &mut app.config.fluke8508a_resolution,
+                                                                r,
+                                                                r.short_label(),
+                                                            );
+                                                        }
+                                                    }
+                                                    PrimaryReferenceDmm::Datron1281 => {
+                                                        for r in pandora_instruments::Datron1281Resolution::ALL {
+                                                            ui.selectable_value(
+                                                                &mut app.config.datron1281_resolution,
+                                                                r,
+                                                                r.short_label(),
+                                                            );
+                                                        }
+                                                    }
+                                                    PrimaryReferenceDmm::Datron1271 => {
+                                                        for r in pandora_instruments::Datron1271Resolution::ALL {
+                                                            ui.selectable_value(
+                                                                &mut app.config.datron1271_resolution,
+                                                                r,
+                                                                r.short_label(),
+                                                            );
+                                                        }
+                                                    }
+                                                    PrimaryReferenceDmm::Datron4950 => {
+                                                        for r in pandora_instruments::Datron4950Resolution::ALL {
+                                                            ui.selectable_value(
+                                                                &mut app.config.datron4950_resolution,
+                                                                r,
+                                                                r.short_label(),
+                                                            );
+                                                        }
+                                                    }
+                                                    PrimaryReferenceDmm::Keithley182 => {
+                                                        ui.selectable_value(
+                                                            &mut app.config.keithley182_resolution,
+                                                            pandora_instruments::Keithley182Resolution::Digits5_5,
+                                                            "5.5d",
+                                                        );
+                                                        ui.selectable_value(
+                                                            &mut app.config.keithley182_resolution,
+                                                            pandora_instruments::Keithley182Resolution::Digits6_5,
+                                                            "6.5d",
+                                                        );
+                                                    }
+                                                    _ => {}
+                                                });
+                                            });
+                                            ui.end_row();
+                                        }
+                                    }
+                                }
+                                if has_mil6010b {
                                     ui.label(
-                                        RichText::new(format!("{dmm_lbl} Resolution:")).color(
-                                            if app.config.has_reference_dmm() {
-                                                pal.text_primary
-                                            } else {
-                                                pal.text_muted
-                                            },
-                                        ),
+                                        RichText::new("MIL 6010B Sampling Period:")
+                                            .color(pal.text_primary),
                                     );
-                                    ui.add_enabled_ui(app.config.has_reference_dmm(), |ui| {
-                                        ui.horizontal_wrapped(|ui| match dmm_kind {
-                                            PrimaryReferenceDmm::Fluke8508a => {
-                                                for r in pandora_instruments::Fluke8508aResolution::ALL {
-                                                    ui.selectable_value(
-                                                        &mut app.config.fluke8508a_resolution,
-                                                        r,
-                                                        r.short_label(),
-                                                    );
-                                                }
+                                    ui.horizontal_wrapped(|ui| {
+                                        app.config.mil6010b_config.reversal_time_secs = app
+                                            .config
+                                            .mil6010b_config
+                                            .reversal_time_secs
+                                            .clamp(
+                                                pandora_core::MIL6010B_REVERSAL_MIN_SECS,
+                                                pandora_core::MIL6010B_REVERSAL_MAX_SECS,
+                                            );
+                                        ui.add(
+                                            egui::DragValue::new(
+                                                &mut app.config.mil6010b_config.reversal_time_secs,
+                                            )
+                                            .range(
+                                                pandora_core::MIL6010B_REVERSAL_MIN_SECS
+                                                    ..=pandora_core::MIL6010B_REVERSAL_MAX_SECS,
+                                            )
+                                            .prefix("T=")
+                                            .suffix(" s"),
+                                        )
+                                        .on_hover_text(
+                                            "MIL 6010B current-reversal sampling period T in seconds (T2..T999; replaces NPLC for DCC bridge measurements).",
+                                        );
+                                        for &(preset, lbl) in
+                                            pandora_core::MIL6010B_REVERSAL_PRESETS
+                                        {
+                                            let active = app
+                                                .config
+                                                .mil6010b_config
+                                                .reversal_time_secs
+                                                == preset;
+                                            if ui.selectable_label(active, lbl).clicked() {
+                                                app.config.mil6010b_config.reversal_time_secs =
+                                                    preset;
                                             }
-                                            PrimaryReferenceDmm::Datron1281 => {
-                                                for r in pandora_instruments::Datron1281Resolution::ALL {
-                                                    ui.selectable_value(
-                                                        &mut app.config.datron1281_resolution,
-                                                        r,
-                                                        r.short_label(),
-                                                    );
-                                                }
-                                            }
-                                            PrimaryReferenceDmm::Datron1271 => {
-                                                for r in pandora_instruments::Datron1271Resolution::ALL {
-                                                    ui.selectable_value(
-                                                        &mut app.config.datron1271_resolution,
-                                                        r,
-                                                        r.short_label(),
-                                                    );
-                                                }
-                                            }
-                                            PrimaryReferenceDmm::Datron4950 => {
-                                                for r in pandora_instruments::Datron4950Resolution::ALL {
-                                                    ui.selectable_value(
-                                                        &mut app.config.datron4950_resolution,
-                                                        r,
-                                                        r.short_label(),
-                                                    );
-                                                }
-                                            }
-                                            PrimaryReferenceDmm::Keithley182 => {
-                                                ui.selectable_value(
-                                                    &mut app.config.keithley182_resolution,
-                                                    pandora_instruments::Keithley182Resolution::Digits5_5,
-                                                    "5.5d",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut app.config.keithley182_resolution,
-                                                    pandora_instruments::Keithley182Resolution::Digits6_5,
-                                                    "6.5d",
-                                                );
-                                            }
-                                            _ => {}
-                                        });
+                                        }
                                     });
                                     ui.end_row();
                                 }
@@ -3054,16 +3083,35 @@ impl SequencerPanel {
                                             !app.phase_status.3,
                                         );
                                     });
-                                    let ap_ms = app.config.nplc * 1000.0 / 60.0;
-                                    let rate = if ap_ms > 0.0 { 1000.0 / ap_ms } else { 0.0 };
-                                    let nmrr = if app.config.nplc >= 1.0 { ">= 60 dB" } else { "0 dB" };
-                                    ui.label(
-                                        RichText::new(format!(
+                                    let integration_summary = if bridge_only_bench {
+                                        let rev_t = app.config.mil6010b_config.reversal_time_secs;
+                                        format!(
+                                            "MIL 6010B Sampling Period: T = {} s • Full reversal cycle ≈ {} s",
+                                            rev_t,
+                                            rev_t.saturating_mul(2)
+                                        )
+                                    } else if let Some(res_lbl) =
+                                        pandora_core::active_dmm_resolution_short_label(&app.config)
+                                    {
+                                        format!(
+                                            "Integration: {} (Resolution-controlled by {} driver)",
+                                            res_lbl, dmm_lbl
+                                        )
+                                    } else {
+                                        let eff_nplc = pandora_core::active_dmm_nplc(&app.config)
+                                            .unwrap_or(app.config.nplc);
+                                        let ap_ms = eff_nplc * 1000.0 / 60.0;
+                                        let rate = if ap_ms > 0.0 { 1000.0 / ap_ms } else { 0.0 };
+                                        let nmrr = if eff_nplc >= 1.0 { ">= 60 dB" } else { "0 dB" };
+                                        format!(
                                             "Aperture: {:.2} ms (@60 Hz) • Rate: {:.2} Sa/s • NMRR: {}",
                                             ap_ms, rate, nmrr
-                                        ))
-                                        .size(11.5)
-                                        .color(pal.text_muted),
+                                        )
+                                    };
+                                    ui.label(
+                                        RichText::new(integration_summary)
+                                            .size(11.5)
+                                            .color(pal.text_muted),
                                     );
                                 });
                                 ui.end_row();
@@ -4172,7 +4220,12 @@ impl SequencerPanel {
         }
 
         impl ProtocolCol {
-            const fn header(self, group: ProtocolTableGroup) -> &'static str {
+            const fn header(
+                self,
+                group: ProtocolTableGroup,
+                dmm: PrimaryReferenceDmm,
+                bridge_only: bool,
+            ) -> &'static str {
                 match self {
                     Self::On => "On",
                     Self::Func => "Func",
@@ -4184,14 +4237,12 @@ impl SequencerPanel {
                     Self::Source => "Source",
                     Self::ZeroNull => "Zero NULL",
                     Self::Sense => "Sense",
-                    Self::NplcAper => match group {
-                        ProtocolTableGroup::Acv | ProtocolTableGroup::Aci => "APER (s)",
-                        ProtocolTableGroup::Dcv
-                        | ProtocolTableGroup::Ohm
-                        | ProtocolTableGroup::Ohm2w
-                        | ProtocolTableGroup::Dci => "NPLC",
-                        _ => "NPLC / APER(s)",
-                    },
+                    Self::NplcAper => pandora_core::dmm_integration_column_header(
+                        dmm,
+                        matches!(group, ProtocolTableGroup::Acv | ProtocolTableGroup::Aci),
+                        matches!(group, ProtocolTableGroup::All),
+                        bridge_only,
+                    ),
                     Self::DccRxType => "RX Type",
                     Self::DccRxSource => "RX Source",
                     Self::DccRxValue => "RX Value",
@@ -4528,11 +4579,14 @@ impl SequencerPanel {
 
         let mut remove_global_idx: Option<usize> = None;
         let cal_family = app.config.calibrator_family;
-        let global_nplc = app.config.nplc;
+        let global_nplc = pandora_core::active_dmm_nplc(&app.config).unwrap_or(app.config.nplc);
         let global_aper = app.config.ac_aperture_secs;
         let global_reads = app.config.readings_per_point;
         let global_reject = app.config.discard_first_readings;
         let active_primary_dmm = app.config.primary_dmm;
+        let active_dmm_int_kind = pandora_core::dmm_integration_kind(active_primary_dmm);
+        let active_res_label = pandora_core::active_dmm_resolution_short_label(&app.config);
+        let bridge_only_bench = !app.config.has_reference_dmm() && app.config.has_dcc_bridge();
         let default_6010b_cfg = app.config.mil6010b_config.clone();
         let cal_interval = app.config.cal_spec_interval;
         let dut_driver_id: String = app
@@ -4610,7 +4664,10 @@ impl SequencerPanel {
         });
         let table_h = (crate::theme::remaining_viewport_height(ui) - 44.0).max(300.0);
 
-        let headers: Vec<&'static str> = cols.iter().map(|c| c.header(active_group)).collect();
+        let headers: Vec<&'static str> = cols
+            .iter()
+            .map(|c| c.header(active_group, active_primary_dmm, bridge_only_bench))
+            .collect();
         let points_snapshot = app.config.custom_points.clone();
         let ids: Vec<u64> = visible_global_indices
             .iter()
@@ -4668,7 +4725,27 @@ impl SequencerPanel {
                 ProtocolCol::NplcAper => {
                     if pt.is_gate_row() {
                         crate::grid::Cell::empty("")
-                    } else if pt.is_ac_function() {
+                    } else if pt.detector_override == PointDetectorChoice::Mil6010bDcc
+                        || pt.function.eq_ignore_ascii_case("OHM-DCC")
+                    {
+                        let t = pt
+                            .mil6010b_override
+                            .as_ref()
+                            .map_or(default_6010b_cfg.reversal_time_secs, |c| {
+                                c.reversal_time_secs
+                            });
+                        crate::grid::Cell::number(format!("{t} s"), t as f64, "s")
+                    } else if let Some(res_lbl) = active_res_label {
+                        crate::grid::Cell::text(res_lbl)
+                    } else if pt.is_ac_function()
+                        && matches!(
+                            active_dmm_int_kind,
+                            pandora_core::DmmIntegrationKind::Nplc {
+                                supports_ac_aper: true,
+                                ..
+                            }
+                        )
+                    {
                         let a = pt.aper_override.unwrap_or(global_aper);
                         crate::grid::Cell::number(format!("{a} s"), a, "s")
                     } else {
@@ -5241,71 +5318,141 @@ impl SequencerPanel {
                                             });
                                     }
                                     ProtocolCol::NplcAper => {
-                                        let pt_dmm_applicable = ref_dmm_active
-                                            && !matches!(
-                                                pt.detector_override,
-                                                PointDetectorChoice::Fluke5790A
-                                                    | PointDetectorChoice::Mil6010bDcc
+                                        let is_bridge_row = pt.detector_override
+                                            == PointDetectorChoice::Mil6010bDcc
+                                            || pt.function.eq_ignore_ascii_case("OHM-DCC");
+                                        if is_bridge_row {
+                                            let pt_val = pt.value;
+                                            let cfg =
+                                                pt.mil6010b_override.get_or_insert_with(|| {
+                                                    let mut c = default_6010b_cfg.clone();
+                                                    if pt_val > 0.0 {
+                                                        c.rx_nominal_ohms = pt_val;
+                                                    }
+                                                    c
+                                                });
+                                            ui.add(
+                                                egui::DragValue::new(&mut cfg.reversal_time_secs)
+                                                    .range(
+                                                        pandora_core::MIL6010B_REVERSAL_MIN_SECS
+                                                            ..=pandora_core::MIL6010B_REVERSAL_MAX_SECS,
+                                                    )
+                                                    .prefix("T=")
+                                                    .suffix(" s"),
+                                            )
+                                            .on_hover_text(
+                                                "MIL 6010B current-reversal sampling period T in seconds (T2..T999)",
                                             );
-                                        if pt.is_ac_function() {
-                                            let mut has_aper = pt.aper_override.is_some();
-                                            ui.add_enabled_ui(pt_dmm_applicable, |ui| {
-                                                ui.horizontal(|ui| {
-                                                    if ui.checkbox(&mut has_aper, "").changed() {
-                                                        pt.aper_override = if has_aper {
-                                                            Some(global_aper)
-                                                        } else {
-                                                            None
-                                                        };
-                                                    }
-                                                    if let Some(ref mut aper_v) = pt.aper_override {
-                                                        ui.add(
-                                                            egui::DragValue::new(aper_v)
-                                                                .speed(0.001)
-                                                                .range(5.0e-7..=1.0)
-                                                                .max_decimals(6)
-                                                                .suffix(" s"),
-                                                        );
-                                                    } else {
-                                                        ui.weak(format!(
-                                                            "{} s",
-                                                            pandora_instruments::units::format_trimmed_value(
-                                                                global_aper, 6,
-                                                            )
-                                                        ));
-                                                    }
-                                                });
-                                            });
                                         } else {
-                                            let mut has_nplc = pt.nplc_override.is_some();
-                                            ui.add_enabled_ui(pt_dmm_applicable, |ui| {
-                                                ui.horizontal(|ui| {
-                                                    if ui.checkbox(&mut has_nplc, "").changed() {
-                                                        pt.nplc_override = if has_nplc {
-                                                            Some(global_nplc)
-                                                        } else {
-                                                            None
-                                                        };
-                                                    }
-                                                    if let Some(ref mut nplc_v) = pt.nplc_override {
-                                                        ui.add(
-                                                            egui::DragValue::new(nplc_v)
-                                                                .speed(0.5)
-                                                                .range(
-                                                                    crate::limits::NPLC_MIN
-                                                                        ..=crate::limits::NPLC_MAX,
-                                                                )
-                                                                .max_decimals(3),
-                                                        );
+                                            let pt_dmm_applicable = ref_dmm_active
+                                                && !matches!(
+                                                    pt.detector_override,
+                                                    PointDetectorChoice::Fluke5790A
+                                                );
+                                            match active_dmm_int_kind {
+                                                pandora_core::DmmIntegrationKind::Resolution {
+                                                    ..
+                                                } => {
+                                                    let res_lbl =
+                                                        active_res_label.unwrap_or("Driver");
+                                                    ui.add_enabled_ui(pt_dmm_applicable, |ui| {
+                                                        ui.monospace(res_lbl).on_hover_text(format!(
+                                                            "{} configures integration via Resolution ({}) in Calibration Parameters rather than NPLC.",
+                                                            active_primary_dmm.short_label(),
+                                                            res_lbl
+                                                        ));
+                                                    });
+                                                }
+                                                pandora_core::DmmIntegrationKind::Nplc {
+                                                    min: nplc_min,
+                                                    max: nplc_max,
+                                                    supports_ac_aper,
+                                                    ..
+                                                } => {
+                                                    if pt.is_ac_function() && supports_ac_aper {
+                                                        let mut has_aper =
+                                                            pt.aper_override.is_some();
+                                                        ui.add_enabled_ui(pt_dmm_applicable, |ui| {
+                                                            ui.horizontal(|ui| {
+                                                                if ui
+                                                                    .checkbox(&mut has_aper, "")
+                                                                    .changed()
+                                                                {
+                                                                    pt.aper_override = if has_aper {
+                                                                        Some(global_aper)
+                                                                    } else {
+                                                                        None
+                                                                    };
+                                                                }
+                                                                if let Some(ref mut aper_v) =
+                                                                    pt.aper_override
+                                                                {
+                                                                    ui.add(
+                                                                        egui::DragValue::new(
+                                                                            aper_v,
+                                                                        )
+                                                                        .speed(0.001)
+                                                                        .range(5.0e-7..=1.0)
+                                                                        .max_decimals(6)
+                                                                        .suffix(" s"),
+                                                                    );
+                                                                } else {
+                                                                    ui.weak(format!(
+                                                                        "{} s",
+                                                                        pandora_instruments::units::format_trimmed_value(
+                                                                            global_aper, 6,
+                                                                        )
+                                                                    ));
+                                                                }
+                                                            });
+                                                        });
                                                     } else {
-                                                        ui.weak(
-                                                            pandora_instruments::units::format_trimmed_value(
-                                                                global_nplc, 3,
-                                                            ),
-                                                        );
+                                                        let mut has_nplc =
+                                                            pt.nplc_override.is_some();
+                                                        ui.add_enabled_ui(pt_dmm_applicable, |ui| {
+                                                            ui.horizontal(|ui| {
+                                                                if ui
+                                                                    .checkbox(&mut has_nplc, "")
+                                                                    .changed()
+                                                                {
+                                                                    pt.nplc_override = if has_nplc {
+                                                                        Some(global_nplc.clamp(
+                                                                            nplc_min, nplc_max,
+                                                                        ))
+                                                                    } else {
+                                                                        None
+                                                                    };
+                                                                }
+                                                                if let Some(ref mut nplc_v) =
+                                                                    pt.nplc_override
+                                                                {
+                                                                    *nplc_v = nplc_v
+                                                                        .clamp(nplc_min, nplc_max);
+                                                                    ui.add(
+                                                                        egui::DragValue::new(
+                                                                            nplc_v,
+                                                                        )
+                                                                        .speed(0.5)
+                                                                        .range(nplc_min..=nplc_max)
+                                                                        .max_decimals(3),
+                                                                    )
+                                                                    .on_hover_text(format!(
+                                                                        "{} NPLC bounds: {nplc_min}..={nplc_max}",
+                                                                        active_primary_dmm
+                                                                            .short_label()
+                                                                    ));
+                                                                } else {
+                                                                    ui.weak(
+                                                                        pandora_instruments::units::format_trimmed_value(
+                                                                            global_nplc, 3,
+                                                                        ),
+                                                                    );
+                                                                }
+                                                            });
+                                                        });
                                                     }
-                                                });
-                                            });
+                                                }
+                                            }
                                         }
                                     }
                                     ProtocolCol::DccRxType => {
@@ -6892,9 +7039,17 @@ impl SequencerPanel {
                         ui.add_space(6.0);
 
                         let cal_family = app.config.calibrator_family;
-                        let global_nplc = app.config.nplc;
+                        let global_nplc =
+                            pandora_core::active_dmm_nplc(&app.config).unwrap_or(app.config.nplc);
                         let global_aper = app.config.ac_aperture_secs;
                         let global_soak = app.config.global_soak_delay_secs;
+                        let preview_dmm = app.config.primary_dmm;
+                        let preview_int_kind = pandora_core::dmm_integration_kind(preview_dmm);
+                        let preview_res_lbl =
+                            pandora_core::active_dmm_resolution_short_label(&app.config);
+                        let preview_bridge_only =
+                            !app.config.has_reference_dmm() && app.config.has_dcc_bridge();
+                        let preview_rev_t = app.config.mil6010b_config.reversal_time_secs;
                         let table_h =
                             (crate::theme::remaining_viewport_height(ui) - 40.0).max(320.0);
 
@@ -6915,7 +7070,13 @@ impl SequencerPanel {
                                 .value()
                             })
                             .collect();
-                        const PREVIEW_HEADERS: &[&str] = &[
+                        let int_col_hdr = pandora_core::dmm_integration_column_header(
+                            preview_dmm,
+                            false,
+                            true,
+                            preview_bridge_only,
+                        );
+                        let preview_headers: [&str; 9] = [
                             "#",
                             "Func",
                             "Range",
@@ -6923,7 +7084,7 @@ impl SequencerPanel {
                             "Unit",
                             "Freq (Hz)",
                             "Detector",
-                            "NPLC / APER(s)",
+                            int_col_hdr,
                             "Soak (s)",
                         ];
                         let cell_at = |r: usize, c: usize| -> crate::grid::Cell {
@@ -6980,7 +7141,26 @@ impl SequencerPanel {
                                 7 => {
                                     if pt.is_gate_row() {
                                         crate::grid::Cell::empty("")
-                                    } else if pt.is_ac_function() {
+                                    } else if pt.detector_override
+                                        == PointDetectorChoice::Mil6010bDcc
+                                        || pt.function.eq_ignore_ascii_case("OHM-DCC")
+                                    {
+                                        let t = pt
+                                            .mil6010b_override
+                                            .as_ref()
+                                            .map_or(preview_rev_t, |c| c.reversal_time_secs);
+                                        crate::grid::Cell::number(format!("{t} s"), t as f64, "s")
+                                    } else if let Some(res_lbl) = preview_res_lbl {
+                                        crate::grid::Cell::text(res_lbl)
+                                    } else if pt.is_ac_function()
+                                        && matches!(
+                                            preview_int_kind,
+                                            pandora_core::DmmIntegrationKind::Nplc {
+                                                supports_ac_aper: true,
+                                                ..
+                                            }
+                                        )
+                                    {
                                         let aper = pt.aper_override.unwrap_or(global_aper);
                                         let txt = format!(
                                             "{} s",
@@ -7017,7 +7197,7 @@ impl SequencerPanel {
                         let mut grid = crate::grid::Grid::new(
                             ui,
                             "proto_preview_tbl",
-                            PREVIEW_HEADERS,
+                            &preview_headers,
                             ids,
                             cell_at,
                         );
@@ -7065,7 +7245,7 @@ impl SequencerPanel {
 
                                 builder
                             .header(22.0, |mut h| {
-                                for (c, col_lbl) in PREVIEW_HEADERS.iter().enumerate() {
+                                for (c, col_lbl) in preview_headers.iter().enumerate() {
                                     let resp = grid.column(&mut h, true, |ui| {
                                         ui.label(RichText::new(*col_lbl).strong());
                                     });
@@ -7160,7 +7340,26 @@ impl SequencerPanel {
                                     let resp = grid.column(&mut row, false, |ui| {
                                         if pt.is_gate_row() {
                                             ui.weak("—");
-                                        } else if pt.is_ac_function() {
+                                        } else if pt.detector_override
+                                            == PointDetectorChoice::Mil6010bDcc
+                                            || pt.function.eq_ignore_ascii_case("OHM-DCC")
+                                        {
+                                            let t = pt
+                                                .mil6010b_override
+                                                .as_ref()
+                                                .map_or(preview_rev_t, |c| c.reversal_time_secs);
+                                            ui.monospace(format!("T={t} s"));
+                                        } else if let Some(res_lbl) = preview_res_lbl {
+                                            ui.monospace(res_lbl);
+                                        } else if pt.is_ac_function()
+                                            && matches!(
+                                                preview_int_kind,
+                                                pandora_core::DmmIntegrationKind::Nplc {
+                                                    supports_ac_aper: true,
+                                                    ..
+                                                }
+                                            )
+                                        {
                                             let aper = pt.aper_override.unwrap_or(global_aper);
                                             ui.monospace(format!(
                                                 "{} s",

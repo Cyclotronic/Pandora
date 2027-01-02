@@ -435,7 +435,7 @@ impl AcFlatnessPanel {
         &mut self,
         ui: &mut egui::Ui,
         pal: &Palette,
-        config: &RunConfiguration,
+        config: &mut RunConfiguration,
         _channels: &EngineChannels,
         calibrator_state: Option<&CalibratorLiveState>,
         meter_state: Option<&Meter3458ALiveState>,
@@ -1086,26 +1086,80 @@ impl AcFlatnessPanel {
                     &mut self.sweep.samples_to_settle,
                     !is_busy && !self.running,
                 );
-                let flat_aper_enabled = self.sweep.ref_meter == LinearityRefMeter::Hp3458A;
-                ui.label(RichText::new("APER:").color(if flat_aper_enabled {
-                    pal.text_primary
-                } else {
-                    pal.text_muted
-                }));
-                ui.add_enabled(
-                    flat_aper_enabled,
-                    egui::DragValue::new(&mut self.sweep.ac_aperture_secs)
-                        .speed(0.001)
-                        .range(5.0e-7..=1.0)
-                        .max_decimals(6)
-                        .suffix(" s"),
-                )
-                .on_hover_text(
-                    "HP 3458A ACV/ACI aperture integration time (APER command: 5e-7 ..= 1.0 s, default 0.01 s).",
-                )
-                .on_disabled_hover_text(
-                    "APER applies to HP 3458A ACV/ACI only (not used by Fluke 5790A / 5790B)",
-                );
+                if self.sweep.ref_meter != LinearityRefMeter::Fluke5790A {
+                    match pandora_core::dmm_integration_kind(config.primary_dmm) {
+                        pandora_core::DmmIntegrationKind::Nplc {
+                            supports_ac_aper: true,
+                            ..
+                        } => {
+                            ui.label(RichText::new("APER:").color(pal.text_primary));
+                            ui.add(
+                                egui::DragValue::new(&mut self.sweep.ac_aperture_secs)
+                                    .speed(0.001)
+                                    .range(5.0e-7..=1.0)
+                                    .max_decimals(6)
+                                    .suffix(" s"),
+                            )
+                            .on_hover_text(
+                                "HP 3458A ACV/ACI aperture integration time (APER command: 5e-7 ..= 1.0 s, default 0.01 s).",
+                            );
+                        }
+                        pandora_core::DmmIntegrationKind::Nplc { min, max, .. } => {
+                            let nplc_ref: &mut f64 = match config.primary_dmm {
+                                pandora_core::PrimaryReferenceDmm::Keithley2002 => {
+                                    &mut config.keithley2002_nplc
+                                }
+                                pandora_core::PrimaryReferenceDmm::Keithley2001 => {
+                                    &mut config.keithley2001_nplc
+                                }
+                                pandora_core::PrimaryReferenceDmm::Hp34420a => {
+                                    &mut config.hp34420a_nplc
+                                }
+                                pandora_core::PrimaryReferenceDmm::SiglentSdm3065x => {
+                                    &mut config.siglent_sdm3065x_nplc
+                                }
+                                _ => &mut config.nplc,
+                            };
+                            *nplc_ref = nplc_ref.clamp(min, max);
+                            ui.label(RichText::new("NPLC:").color(pal.text_primary));
+                            ui.add(
+                                egui::DragValue::new(nplc_ref)
+                                    .speed(0.5)
+                                    .range(min..=max)
+                                    .fixed_decimals(2),
+                            )
+                            .on_hover_text(format!(
+                                "{} NPLC bounds: {min}..={max}",
+                                config.primary_dmm.short_label()
+                            ));
+                        }
+                        pandora_core::DmmIntegrationKind::Resolution { choices, .. } => {
+                            let cur_res = pandora_core::active_dmm_resolution_short_label(config)
+                                .unwrap_or(choices[0]);
+                            ui.label(RichText::new("Resolution:").color(pal.text_primary));
+                            crate::theme::combo_box("ac_flat_primary_dmm_res")
+                                .selected_text(cur_res)
+                                .width(68.0)
+                                .show_ui(ui, |ui| {
+                                    for &choice in choices {
+                                        if ui.selectable_label(cur_res == choice, choice).clicked()
+                                        {
+                                            let _ = pandora_core::apply_resolution_label_to_config(
+                                                config,
+                                                config.primary_dmm,
+                                                choice,
+                                            );
+                                        }
+                                    }
+                                })
+                                .response
+                                .on_hover_text(format!(
+                                    "{} configures integration via Resolution rather than APER/NPLC.",
+                                    config.primary_dmm.short_label()
+                                ));
+                        }
+                    }
+                }
 
                 ui.separator();
                 ui.checkbox(&mut self.sweep.keep_source_live, "Keep source live")
@@ -2655,11 +2709,21 @@ mod tests {
 
     fn run_panel<'a>(panel: &'a mut AcFlatnessPanel) -> impl FnMut(&egui::Context) + 'a {
         let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
-        let config = RunConfiguration::default();
+        let mut config = RunConfiguration::default();
         let pal = Palette::for_mode(crate::theme::ThemeMode::Dark);
         move |ctx: &egui::Context| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                panel.show(ui, &pal, &config, &channels, None, None, None, false, false);
+                panel.show(
+                    ui,
+                    &pal,
+                    &mut config,
+                    &channels,
+                    None,
+                    None,
+                    None,
+                    false,
+                    false,
+                );
             });
         }
     }
@@ -2810,6 +2874,7 @@ mod tests {
             ));
 
             let run_frame = |panel: &mut AcFlatnessPanel, events: Vec<egui::Event>| {
+                let mut frame_cfg = cfg.clone();
                 let _ = ctx.run(
                     egui::RawInput {
                         screen_rect: screen,
@@ -2818,7 +2883,17 @@ mod tests {
                     },
                     |ctx| {
                         egui::CentralPanel::default().show(ctx, |ui| {
-                            panel.show(ui, &pal, &cfg, &channels, None, None, None, false, false);
+                            panel.show(
+                                ui,
+                                &pal,
+                                &mut frame_cfg,
+                                &channels,
+                                None,
+                                None,
+                                None,
+                                false,
+                                false,
+                            );
                         });
                     },
                 );

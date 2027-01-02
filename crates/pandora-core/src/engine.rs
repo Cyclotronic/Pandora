@@ -16496,8 +16496,21 @@ impl EngineWorker {
             let mut aux_run_cfg = config.clone();
             aux_run_cfg.primary_dmm = aux_cfg.meter_kind;
             aux_run_cfg.meter_endpoint = aux_cfg.endpoint.clone();
+            if let Some(ref res_lbl) = aux_cfg.resolution_override {
+                let _ = crate::primary_dmm::apply_resolution_label_to_config(
+                    &mut aux_run_cfg,
+                    aux_cfg.meter_kind,
+                    res_lbl,
+                );
+            }
             let mut aux_dmm = PrimaryDmmSession::new(aux_sess, &aux_run_cfg, tmo);
-            let aux_nplc = aux_cfg.nplc.clamp(0.01, 1000.0);
+            let aux_nplc = if let Some((lo, hi, _)) =
+                crate::primary_dmm::dmm_nplc_bounds(aux_cfg.meter_kind)
+            {
+                aux_cfg.nplc.clamp(lo, hi)
+            } else {
+                aux_cfg.nplc.clamp(0.01, 1000.0)
+            };
             aux_dmm.initialize_for_metrology(aux_nplc).map_err(|e| {
                 (
                     Vec::new(),

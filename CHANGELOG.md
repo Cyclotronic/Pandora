@@ -4,6 +4,20 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.54] - 2027-01-02
+
+### Added
+- **Per-Driver Integration Capability API (`pandora-core/src/primary_dmm.rs`)**:
+  - Added `DmmIntegrationKind` (`Nplc { min, max, default, presets, supports_ac_aper }` vs. `Resolution { choices, default_label }`), `dmm_integration_kind()`, `active_dmm_nplc()`, `active_dmm_resolution_short_label()`, `apply_resolution_label_to_config()`, `dmm_integration_column_header()`, and `MIL6010B_REVERSAL_{MIN,MAX}_SECS` / `MIL6010B_REVERSAL_PRESETS` so every UI panel queries exact per-driver integration capabilities instead of hardcoding NPLC/APER assumptions.
+  - Added `LinearityAuxMeter::resolution_override` (`protocol.rs`, `engine.rs`) so auxiliary resolution-based DMMs in multi-meter Linearity sweeps accept per-meter resolution overrides (`4.5d`–`8.5d`) alongside per-driver NPLC clamping for NPLC-based auxiliary meters.
+  - Added a dedicated **MIL 6010B Sampling Period (`T = 2..=999 s` + `4 s / 8 s / 16 s / 32 s` presets)** row in **Calibration Parameters** whenever a MIL 6010B DCC bridge is configured, cleanly replacing the DMM NPLC row on bridge-only benches.
+
+### Changed
+- **Test Points Editor, Linearity, and AC Flatness Integration Controls (`sequencer.rs`, `calcheck_service.rs`, `ac_flatness.rs`)**:
+  - Updated **Test Points Editor** (both Custom Editable Table and Factory Profile Preview) column headers, cell editors, and CSV/clipboard cells to dynamically display `Resolution` for resolution-based DMMs (`Datron 1281`, `Datron 1271`, `Datron 4950`, `Fluke 8508A`, `Keithley 182`), `Rev T [s]` (`T=<secs> s`, `2..=999 s`) for MIL 6010B bridge rows, `APER [s]` strictly for HP 3458A ACV/ACI, and per-driver clamped `NPLC` bounds for all NPLC-based DMMs.
+  - Updated the **Calibration Parameters** integration summary caption to show MIL 6010B reversal/cycle timing on bridge-only benches and resolution-driver status on resolution-based DMMs instead of NPLC aperture/rate/NMRR calculations.
+  - Replaced read-only resolution labels in **Linearity** (primary & auxiliary meters) and hardcoded HP 3458A `APER` controls in **AC Flatness / WBV** with interactive per-driver `Resolution`, `NPLC` (clamped to driver bounds), or `APER` controls matching the active Reference DMM.
+
 ## [0.8.53] - 2027-01-02
 
 ### Added

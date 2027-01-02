@@ -7907,7 +7907,7 @@ impl Cal5700App {
                                 self.service_linearity_ws.show_linearity_only(
                                     ui,
                                     &pal,
-                                    &self.config,
+                                    &mut self.config,
                                     &self.channels,
                                     self.calibrator_state.as_ref(),
                                     self.meter_state.as_ref(),
@@ -7924,7 +7924,7 @@ impl Cal5700App {
                                 self.ac_flatness_ws.show(
                                     ui,
                                     &pal,
-                                    &self.config,
+                                    &mut self.config,
                                     &self.channels,
                                     self.calibrator_state.as_ref(),
                                     self.meter_state.as_ref(),
@@ -7941,7 +7941,7 @@ impl Cal5700App {
                                 self.wbv_test_ws.show(
                                     ui,
                                     &pal,
-                                    &self.config,
+                                    &mut self.config,
                                     &self.channels,
                                     self.calibrator_state.as_ref(),
                                     self.meter_state.as_ref(),

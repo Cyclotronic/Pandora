@@ -1914,21 +1914,249 @@ impl PrimaryDmmSession {
     }
 }
 
+/// Describes the native integration / aperture control exposed by a Reference DMM driver.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DmmIntegrationKind {
+    /// NPLC-based integration (power-line cycles), with exact per-driver min/max/default
+    /// bounds, recommended presets, and whether the driver uses `APER` (seconds) for ACV/ACI.
+    Nplc {
+        min: f64,
+        max: f64,
+        default: f64,
+        presets: &'static [(f64, &'static str)],
+        supports_ac_aper: bool,
+    },
+    /// Resolution-based integration (digits), where the driver exposes discrete digit
+    /// settings rather than NPLC (`Fluke 8508A`, `Datron 1281/1271/4950`, `Keithley 182`).
+    Resolution {
+        choices: &'static [&'static str],
+        default_label: &'static str,
+    },
+}
+
+/// Minimum MIL 6010B current-reversal sampling period `T` in seconds (`T2`..`T999`).
+pub const MIL6010B_REVERSAL_MIN_SECS: u32 = 2;
+/// Maximum MIL 6010B current-reversal sampling period `T` in seconds (`T2`..`T999`).
+pub const MIL6010B_REVERSAL_MAX_SECS: u32 = 999;
+/// Recommended MIL 6010B current-reversal sampling period presets (`T` in seconds).
+pub const MIL6010B_REVERSAL_PRESETS: &[(u32, &str)] =
+    &[(4, "4 s"), (8, "8 s"), (16, "16 s"), (32, "32 s")];
+
+/// Returns the native per-driver integration capability (`Nplc` with exact driver bounds
+/// & presets, or `Resolution` with discrete digit choices) for `dmm`.
+pub const fn dmm_integration_kind(dmm: PrimaryReferenceDmm) -> DmmIntegrationKind {
+    match dmm {
+        PrimaryReferenceDmm::Hp3458A => DmmIntegrationKind::Nplc {
+            min: 0.001,
+            max: 1000.0,
+            default: 10.0,
+            presets: &[(0.1, "0.1"), (1.0, "1"), (10.0, "10"), (100.0, "100")],
+            supports_ac_aper: true,
+        },
+        PrimaryReferenceDmm::Keithley2002 => DmmIntegrationKind::Nplc {
+            min: 0.01,
+            max: 50.0,
+            default: 10.0,
+            presets: &[(0.1, "0.1"), (1.0, "1"), (10.0, "10"), (50.0, "50")],
+            supports_ac_aper: false,
+        },
+        PrimaryReferenceDmm::Keithley2001 => DmmIntegrationKind::Nplc {
+            min: 0.01,
+            max: 10.0,
+            default: 10.0,
+            presets: &[(0.1, "0.1"), (1.0, "1"), (5.0, "5"), (10.0, "10")],
+            supports_ac_aper: false,
+        },
+        PrimaryReferenceDmm::Hp34420a => DmmIntegrationKind::Nplc {
+            min: 0.02,
+            max: 200.0,
+            default: 10.0,
+            presets: &[(1.0, "1"), (10.0, "10"), (20.0, "20"), (100.0, "100")],
+            supports_ac_aper: false,
+        },
+        PrimaryReferenceDmm::Keithley2182 => DmmIntegrationKind::Nplc {
+            min: 0.01,
+            max: 50.0,
+            default: 5.0,
+            presets: &[(0.1, "0.1"), (1.0, "1"), (5.0, "5"), (50.0, "50")],
+            supports_ac_aper: false,
+        },
+        PrimaryReferenceDmm::SiglentSdm3065x => DmmIntegrationKind::Nplc {
+            min: 0.005,
+            max: 100.0,
+            default: 10.0,
+            presets: &[
+                (0.05, "0.05"),
+                (0.5, "0.5"),
+                (1.0, "1"),
+                (10.0, "10"),
+                (100.0, "100"),
+            ],
+            supports_ac_aper: false,
+        },
+        PrimaryReferenceDmm::Fluke8508a => DmmIntegrationKind::Resolution {
+            choices: &["5.5d", "6.5d", "7.5d", "8.5d"],
+            default_label: "8.5d",
+        },
+        PrimaryReferenceDmm::Datron1281
+        | PrimaryReferenceDmm::Datron1271
+        | PrimaryReferenceDmm::Datron4950 => DmmIntegrationKind::Resolution {
+            choices: &["4.5d", "5.5d", "6.5d", "7.5d", "8.5d"],
+            default_label: "8.5d",
+        },
+        PrimaryReferenceDmm::Keithley182 => DmmIntegrationKind::Resolution {
+            choices: &["5.5d", "6.5d"],
+            default_label: "6.5d",
+        },
+    }
+}
+
 /// Returns `(min_nplc, max_nplc, default_nplc)` for NPLC-based Reference DMMs, or `None`
 /// for resolution-based DMMs (`Fluke 8508A`, `Datron 1281/1271/4950`, `Keithley 182`).
 pub const fn dmm_nplc_bounds(dmm: PrimaryReferenceDmm) -> Option<(f64, f64, f64)> {
+    match dmm_integration_kind(dmm) {
+        DmmIntegrationKind::Nplc {
+            min, max, default, ..
+        } => Some((min, max, default)),
+        DmmIntegrationKind::Resolution { .. } => None,
+    }
+}
+
+/// Returns the clamped active NPLC for NPLC-based Reference DMMs from `config`,
+/// or `None` when the active Reference DMM uses Resolution instead of NPLC.
+pub fn active_dmm_nplc(config: &RunConfiguration) -> Option<f64> {
+    let (lo, hi, def) = dmm_nplc_bounds(config.primary_dmm)?;
+    let raw = match config.primary_dmm {
+        PrimaryReferenceDmm::Keithley2002 => config.keithley2002_nplc,
+        PrimaryReferenceDmm::Keithley2001 => config.keithley2001_nplc,
+        PrimaryReferenceDmm::Hp34420a => config.hp34420a_nplc,
+        PrimaryReferenceDmm::SiglentSdm3065x => config.siglent_sdm3065x_nplc,
+        _ => config.nplc,
+    };
+    Some(if raw.is_finite() {
+        raw.clamp(lo, hi)
+    } else {
+        def
+    })
+}
+
+/// Returns the short resolution label (e.g. `"8.5d"`, `"6.5d"`) for resolution-based
+/// Reference DMMs from `config`, or `None` when `config.primary_dmm` is NPLC-based.
+pub fn active_dmm_resolution_short_label(config: &RunConfiguration) -> Option<&'static str> {
+    match config.primary_dmm {
+        PrimaryReferenceDmm::Fluke8508a => Some(config.fluke8508a_resolution.short_label()),
+        PrimaryReferenceDmm::Datron1281 => Some(config.datron1281_resolution.short_label()),
+        PrimaryReferenceDmm::Datron1271 => Some(config.datron1271_resolution.short_label()),
+        PrimaryReferenceDmm::Datron4950 => Some(config.datron4950_resolution.short_label()),
+        PrimaryReferenceDmm::Keithley182 => Some(match config.keithley182_resolution {
+            pandora_instruments::Keithley182Resolution::Digits5_5 => "5.5d",
+            pandora_instruments::Keithley182Resolution::Digits6_5 => "6.5d",
+        }),
+        _ => None,
+    }
+}
+
+/// Applies a short resolution label (e.g. `"5.5d"`..`"8.5d"`) to the concrete driver field
+/// in `config` for `dmm`. Returns `true` if `label` matched a valid resolution for `dmm`.
+pub fn apply_resolution_label_to_config(
+    config: &mut RunConfiguration,
+    dmm: PrimaryReferenceDmm,
+    label: &str,
+) -> bool {
+    let norm = label.trim().to_ascii_lowercase();
     match dmm {
-        PrimaryReferenceDmm::Hp3458A => Some((0.001, 1000.0, 10.0)),
-        PrimaryReferenceDmm::Keithley2002 => Some((0.01, 50.0, 10.0)),
-        PrimaryReferenceDmm::Keithley2001 => Some((0.01, 10.0, 10.0)),
-        PrimaryReferenceDmm::Hp34420a => Some((0.02, 200.0, 10.0)),
-        PrimaryReferenceDmm::Keithley2182 => Some((0.01, 50.0, 5.0)),
-        PrimaryReferenceDmm::SiglentSdm3065x => Some((0.005, 100.0, 10.0)),
-        PrimaryReferenceDmm::Fluke8508a
-        | PrimaryReferenceDmm::Datron1281
-        | PrimaryReferenceDmm::Datron1271
-        | PrimaryReferenceDmm::Datron4950
-        | PrimaryReferenceDmm::Keithley182 => None,
+        PrimaryReferenceDmm::Fluke8508a => {
+            if let Some(r) = pandora_instruments::Fluke8508aResolution::ALL
+                .into_iter()
+                .find(|r| r.short_label().eq_ignore_ascii_case(&norm))
+            {
+                config.fluke8508a_resolution = r;
+                return true;
+            }
+            false
+        }
+        PrimaryReferenceDmm::Datron1281 => {
+            if let Some(r) = pandora_instruments::Datron1281Resolution::ALL
+                .into_iter()
+                .find(|r| r.short_label().eq_ignore_ascii_case(&norm))
+            {
+                config.datron1281_resolution = r;
+                return true;
+            }
+            false
+        }
+        PrimaryReferenceDmm::Datron1271 => {
+            if let Some(r) = pandora_instruments::Datron1271Resolution::ALL
+                .into_iter()
+                .find(|r| r.short_label().eq_ignore_ascii_case(&norm))
+            {
+                config.datron1271_resolution = r;
+                return true;
+            }
+            false
+        }
+        PrimaryReferenceDmm::Datron4950 => {
+            if let Some(r) = pandora_instruments::Datron4950Resolution::ALL
+                .into_iter()
+                .find(|r| r.short_label().eq_ignore_ascii_case(&norm))
+            {
+                config.datron4950_resolution = r;
+                return true;
+            }
+            false
+        }
+        PrimaryReferenceDmm::Keithley182 => match norm.as_str() {
+            "5.5d" => {
+                config.keithley182_resolution =
+                    pandora_instruments::Keithley182Resolution::Digits5_5;
+                true
+            }
+            "6.5d" => {
+                config.keithley182_resolution =
+                    pandora_instruments::Keithley182Resolution::Digits6_5;
+                true
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Returns the Test Points Editor integration column header appropriate for the active
+/// Reference DMM and/or MIL 6010B bridge configuration.
+pub const fn dmm_integration_column_header(
+    dmm: PrimaryReferenceDmm,
+    is_ac_group: bool,
+    is_all_group: bool,
+    bridge_only: bool,
+) -> &'static str {
+    if bridge_only {
+        return "Rev T [s]";
+    }
+    match dmm_integration_kind(dmm) {
+        DmmIntegrationKind::Resolution { .. } => {
+            if is_all_group {
+                "Resolution / Rev T"
+            } else {
+                "Resolution"
+            }
+        }
+        DmmIntegrationKind::Nplc {
+            supports_ac_aper: true,
+            ..
+        } => {
+            if is_ac_group {
+                "APER [s]"
+            } else if is_all_group {
+                "NPLC / APER [s]"
+            } else {
+                "NPLC"
+            }
+        }
+        DmmIntegrationKind::Nplc {
+            supports_ac_aper: false,
+            ..
+        } => "NPLC",
     }
 }
 
@@ -3228,5 +3456,90 @@ mod primary_dmm_uncertainty_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn per_driver_integration_kind_and_column_headers_match_driver_capabilities() {
+        // NPLC-based DMMs expose exact per-driver bounds and presets.
+        assert!(matches!(
+            dmm_integration_kind(PrimaryReferenceDmm::Hp3458A),
+            DmmIntegrationKind::Nplc {
+                min,
+                max,
+                supports_ac_aper: true,
+                ..
+            } if (min - 0.001).abs() < 1e-9 && (max - 1000.0).abs() < 1e-9
+        ));
+        assert!(matches!(
+            dmm_integration_kind(PrimaryReferenceDmm::Keithley2001),
+            DmmIntegrationKind::Nplc {
+                min,
+                max,
+                supports_ac_aper: false,
+                ..
+            } if (min - 0.01).abs() < 1e-9 && (max - 10.0).abs() < 1e-9
+        ));
+        assert_eq!(
+            dmm_integration_column_header(PrimaryReferenceDmm::Hp3458A, true, false, false),
+            "APER [s]"
+        );
+        assert_eq!(
+            dmm_integration_column_header(PrimaryReferenceDmm::Keithley2002, true, false, false),
+            "NPLC"
+        );
+
+        // Resolution-based DMMs never expose NPLC bounds and advertise Resolution headers.
+        for dmm in [
+            PrimaryReferenceDmm::Fluke8508a,
+            PrimaryReferenceDmm::Datron1281,
+            PrimaryReferenceDmm::Datron1271,
+            PrimaryReferenceDmm::Datron4950,
+            PrimaryReferenceDmm::Keithley182,
+        ] {
+            assert!(dmm_nplc_bounds(dmm).is_none());
+            assert!(matches!(
+                dmm_integration_kind(dmm),
+                DmmIntegrationKind::Resolution { choices, .. } if !choices.is_empty()
+            ));
+            assert_eq!(
+                dmm_integration_column_header(dmm, false, false, false),
+                "Resolution"
+            );
+            assert_eq!(
+                dmm_integration_column_header(dmm, false, true, false),
+                "Resolution / Rev T"
+            );
+        }
+
+        // Bridge-only benches always advertise Rev T [s].
+        assert_eq!(
+            dmm_integration_column_header(PrimaryReferenceDmm::Hp3458A, false, false, true),
+            "Rev T [s]"
+        );
+
+        // Resolution label round-trip updates concrete RunConfiguration fields.
+        let mut cfg = RunConfiguration {
+            primary_dmm: PrimaryReferenceDmm::Datron1281,
+            ..RunConfiguration::default()
+        };
+        assert!(apply_resolution_label_to_config(
+            &mut cfg,
+            PrimaryReferenceDmm::Datron1281,
+            "6.5d"
+        ));
+        assert_eq!(active_dmm_resolution_short_label(&cfg), Some("6.5d"));
+        assert!(active_dmm_nplc(&cfg).is_none());
+        assert!(!apply_resolution_label_to_config(
+            &mut cfg,
+            PrimaryReferenceDmm::Keithley182,
+            "8.5d"
+        ));
+        assert!(apply_resolution_label_to_config(
+            &mut cfg,
+            PrimaryReferenceDmm::Keithley182,
+            "5.5d"
+        ));
+        cfg.primary_dmm = PrimaryReferenceDmm::Keithley182;
+        assert_eq!(active_dmm_resolution_short_label(&cfg), Some("5.5d"));
     }
 }

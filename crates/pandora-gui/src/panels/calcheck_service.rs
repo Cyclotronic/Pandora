@@ -3332,7 +3332,7 @@ impl LinearitySweepPanel {
         &mut self,
         ui: &mut egui::Ui,
         pal: &Palette,
-        config: &RunConfiguration,
+        config: &mut RunConfiguration,
         channels: &EngineChannels,
         calibrator_state: Option<&CalibratorLiveState>,
         meter_state: Option<&Meter3458ALiveState>,
@@ -3358,7 +3358,7 @@ impl LinearitySweepPanel {
         &mut self,
         ui: &mut egui::Ui,
         pal: &Palette,
-        config: &RunConfiguration,
+        config: &mut RunConfiguration,
         _channels: &EngineChannels,
         calibrator_state: Option<&CalibratorLiveState>,
         meter_state: Option<&Meter3458ALiveState>,
@@ -3864,45 +3864,52 @@ impl LinearitySweepPanel {
                         .fixed_decimals(1)
                         .suffix(" s"),
                 );
-                let nplc_bounds = pandora_core::dmm_nplc_bounds(config.primary_dmm);
-                let lin_nplc_enabled =
-                    self.sweep.ref_meter != LinearityRefMeter::Fluke5790A && nplc_bounds.is_some();
-                if lin_nplc_enabled {
-                    let (nplc_lo, nplc_hi) = nplc_bounds
-                        .map(|(a, b, _)| (a, b))
-                        .unwrap_or((0.01, 100.0));
-                    self.sweep.nplc = self.sweep.nplc.clamp(nplc_lo, nplc_hi);
-                    ui.label(RichText::new("NPLC:").color(pal.text_primary));
-                    ui.add(
-                        egui::DragValue::new(&mut self.sweep.nplc)
-                            .speed(0.5)
-                            .range(nplc_lo..=nplc_hi)
-                            .fixed_decimals(2),
-                    )
-                    .on_hover_text(format!(
-                        "{} NPLC bounds: {nplc_lo}..={nplc_hi}",
-                        config.primary_dmm.short_label()
-                    ));
-                } else if self.sweep.ref_meter != LinearityRefMeter::Fluke5790A {
-                    let res_lbl = match config.primary_dmm {
-                        pandora_core::PrimaryReferenceDmm::Datron1281 => {
-                            format!("Resolution: {}", config.datron1281_resolution.label())
+                if self.sweep.ref_meter != LinearityRefMeter::Fluke5790A {
+                    match pandora_core::dmm_integration_kind(config.primary_dmm) {
+                        pandora_core::DmmIntegrationKind::Nplc {
+                            min: nplc_lo,
+                            max: nplc_hi,
+                            ..
+                        } => {
+                            self.sweep.nplc = self.sweep.nplc.clamp(nplc_lo, nplc_hi);
+                            ui.label(RichText::new("NPLC:").color(pal.text_primary));
+                            ui.add(
+                                egui::DragValue::new(&mut self.sweep.nplc)
+                                    .speed(0.5)
+                                    .range(nplc_lo..=nplc_hi)
+                                    .fixed_decimals(2),
+                            )
+                            .on_hover_text(format!(
+                                "{} NPLC bounds: {nplc_lo}..={nplc_hi}",
+                                config.primary_dmm.short_label()
+                            ));
                         }
-                        pandora_core::PrimaryReferenceDmm::Datron1271 => {
-                            format!("Resolution: {}", config.datron1271_resolution.label())
+                        pandora_core::DmmIntegrationKind::Resolution { choices, .. } => {
+                            let cur_res = pandora_core::active_dmm_resolution_short_label(config)
+                                .unwrap_or(choices[0]);
+                            ui.label(RichText::new("Resolution:").color(pal.text_primary));
+                            crate::theme::combo_box("lin_primary_dmm_res")
+                                .selected_text(cur_res)
+                                .width(68.0)
+                                .show_ui(ui, |ui| {
+                                    for &choice in choices {
+                                        if ui.selectable_label(cur_res == choice, choice).clicked()
+                                        {
+                                            let _ = pandora_core::apply_resolution_label_to_config(
+                                                config,
+                                                config.primary_dmm,
+                                                choice,
+                                            );
+                                        }
+                                    }
+                                })
+                                .response
+                                .on_hover_text(format!(
+                                    "{} configures integration via Resolution rather than NPLC.",
+                                    config.primary_dmm.short_label()
+                                ));
                         }
-                        pandora_core::PrimaryReferenceDmm::Fluke8508a => {
-                            format!("Resolution: {}", config.fluke8508a_resolution.label())
-                        }
-                        pandora_core::PrimaryReferenceDmm::Datron4950 => {
-                            format!("Resolution: {}", config.datron4950_resolution.label())
-                        }
-                        _ => "Resolution: Driver Default".to_string(),
-                    };
-                    ui.label(RichText::new(res_lbl).size(12.0).color(pal.text_secondary))
-                        .on_hover_text(
-                            "This instrument configures integration via Resolution in Calibration Parameters rather than NPLC.",
-                        );
+                    }
                 }
                 ui.label("Samples:");
                 let samples_resp = ui.add(
@@ -3988,6 +3995,7 @@ impl LinearitySweepPanel {
                         meter_kind: default_kind,
                         endpoint: ep,
                         nplc: self.sweep.nplc,
+                        resolution_override: None,
                         range_override: None,
                         pre_acal: self.sweep.pre_acal,
                     });
@@ -4323,6 +4331,7 @@ impl LinearitySweepPanel {
                             meter_kind: default_kind,
                             endpoint: ep,
                             nplc: self.sweep.nplc,
+                            resolution_override: None,
                             range_override: None,
                             pre_acal: self.sweep.pre_acal,
                         });
@@ -4393,17 +4402,41 @@ impl LinearitySweepPanel {
                                 ui.weak(format!("Sim {}", m.meter_kind.short_label()));
                             }
                         }
-                        if let Some((lo, hi, _)) = pandora_core::dmm_nplc_bounds(m.meter_kind) {
-                            m.nplc = m.nplc.clamp(lo, hi);
-                            ui.label("NPLC:");
-                            ui.add(
-                                egui::DragValue::new(&mut m.nplc)
-                                    .speed(0.5)
-                                    .range(lo..=hi)
-                                    .fixed_decimals(2),
-                            );
-                        } else {
-                            ui.weak("Res-based");
+                        match pandora_core::dmm_integration_kind(m.meter_kind) {
+                            pandora_core::DmmIntegrationKind::Nplc { min: lo, max: hi, .. } => {
+                                m.nplc = m.nplc.clamp(lo, hi);
+                                ui.label("NPLC:");
+                                ui.add(
+                                    egui::DragValue::new(&mut m.nplc)
+                                        .speed(0.5)
+                                        .range(lo..=hi)
+                                        .fixed_decimals(2),
+                                );
+                            }
+                            pandora_core::DmmIntegrationKind::Resolution {
+                                choices,
+                                default_label,
+                            } => {
+                                let cur_res: &str = choices
+                                    .iter()
+                                    .copied()
+                                    .find(|c| m.resolution_override.as_deref() == Some(*c))
+                                    .unwrap_or(default_label);
+                                ui.label("Res:");
+                                crate::theme::combo_box(format!("aux_m_res_{i}"))
+                                    .selected_text(cur_res)
+                                    .width(64.0)
+                                    .show_ui(ui, |ui| {
+                                        for &choice in choices {
+                                            if ui
+                                                .selectable_label(cur_res == choice, choice)
+                                                .clicked()
+                                            {
+                                                m.resolution_override = Some(choice.to_string());
+                                            }
+                                        }
+                                    });
+                            }
                         }
                         if m.meter_kind == pandora_core::PrimaryReferenceDmm::Hp3458A {
                             if m.pre_acal == LinearityPreAcal::Selfcal {
@@ -5472,7 +5505,7 @@ impl CalCheckAndLinearityWorkspace {
         &mut self,
         ui: &mut egui::Ui,
         pal: &Palette,
-        config: &RunConfiguration,
+        config: &mut RunConfiguration,
         channels: &EngineChannels,
         calibrator_state: Option<&CalibratorLiveState>,
         meter_state: Option<&Meter3458ALiveState>,
@@ -5549,7 +5582,7 @@ impl CalCheckAndLinearityWorkspace {
         &mut self,
         ui: &mut egui::Ui,
         pal: &Palette,
-        config: &RunConfiguration,
+        config: &mut RunConfiguration,
         channels: &EngineChannels,
         calibrator_state: Option<&CalibratorLiveState>,
         meter_state: Option<&Meter3458ALiveState>,
@@ -5721,11 +5754,21 @@ mod tests {
 
     fn run_lin<'a>(panel: &'a mut LinearitySweepPanel) -> impl FnMut(&egui::Context) + 'a {
         let (channels, _cmd_rx, _ev_tx) = EngineChannels::dummy();
-        let config = RunConfiguration::default();
+        let mut config = RunConfiguration::default();
         let pal = Palette::for_mode(crate::theme::ThemeMode::Dark);
         move |ctx: &egui::Context| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                panel.show(ui, &pal, &config, &channels, None, None, None, false, false);
+                panel.show(
+                    ui,
+                    &pal,
+                    &mut config,
+                    &channels,
+                    None,
+                    None,
+                    None,
+                    false,
+                    false,
+                );
             });
         }
     }
@@ -6151,6 +6194,7 @@ mod linearity_grid_regression_tests {
             ));
 
             let run_frame = |panel: &mut LinearitySweepPanel, events: Vec<egui::Event>| {
+                let mut frame_cfg = cfg.clone();
                 let _ = ctx.run(
                     egui::RawInput {
                         screen_rect: screen,
@@ -6159,7 +6203,17 @@ mod linearity_grid_regression_tests {
                     },
                     |ctx| {
                         egui::CentralPanel::default().show(ctx, |ui| {
-                            panel.show(ui, &pal, &cfg, &channels, None, None, None, false, false);
+                            panel.show(
+                                ui,
+                                &pal,
+                                &mut frame_cfg,
+                                &channels,
+                                None,
+                                None,
+                                None,
+                                false,
+                                false,
+                            );
                         });
                     },
                 );

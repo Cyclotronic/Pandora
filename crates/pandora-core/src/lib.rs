@@ -47,8 +47,11 @@ pub use netlist::*;
 pub use pps::{export_pps_spell, parse_pps_spell, ParsedPpsSpell};
 pub use pps_v2::*;
 pub use primary_dmm::{
-    dmm_max_direct_amps, dmm_nplc_bounds, dmm_ranges_for_function, optimal_dmm_range_for_point,
-    DmmBackupOutcome, GenericDmmBackup, PrimaryDmmDriver, PrimaryDmmReadError, PrimaryDmmSession,
+    active_dmm_nplc, active_dmm_resolution_short_label, apply_resolution_label_to_config,
+    dmm_integration_column_header, dmm_integration_kind, dmm_max_direct_amps, dmm_nplc_bounds,
+    dmm_ranges_for_function, optimal_dmm_range_for_point, DmmBackupOutcome, DmmIntegrationKind,
+    GenericDmmBackup, PrimaryDmmDriver, PrimaryDmmReadError, PrimaryDmmSession,
+    MIL6010B_REVERSAL_MAX_SECS, MIL6010B_REVERSAL_MIN_SECS, MIL6010B_REVERSAL_PRESETS,
 };
 pub use protocol::*;
 pub use raw_data::*;
