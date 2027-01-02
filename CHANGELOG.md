@@ -4,6 +4,23 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.43] - 2027-01-01
+
+### Added
+- **Interactive Extreme Tick-Mark Axis Limit Locking Across All Charts**:
+  - Added right-click (mouse) and double-tap (touch) extreme tick-mark editing on every X and Y axis boundary (`X Min`, `X Max`, `Y Min`, `Y Max`) across all charts in `Pandora-Calibration`, `Pandora-3458A`, `Pandora-PPA`, and `Pandora-Gateway`.
+  - Entering a finite floating-point value locks that chart boundary to the chosen limit; clearing the input to blank (or clicking **Unlock**) removes the lock and immediately restores automatic rescaling.
+- **Configurable Clickable Button Visual Affordance**:
+  - Added a **Button Style** option (`Subtle Border`, `Tinted Text`, `Border + Tint`) in **Options** (and the Gateway top bar) so clickable buttons are always clearly distinguishable from static labels, defaulting to `Subtle Border` and persisted across sessions.
+
+### Changed
+- **Explicit Axis Titles & Units Across All Charts**:
+  - Audited all charts across all applications and ensured every horizontal and vertical axis displays a clear title with explicit units (including frequency/test-point labels on shift bar charts, measured-value and count units on datalogger/histogram plots, and temperature/elapsed-time units on gateway and deep-analyzer plots).
+
+### Fixed
+- **I/O Stream Log Manual Scroll-Lock & Clear Log Auto-Scroll Reset**:
+  - Fixed **I/O Stream Log** (`Clear Trace` / `Clear Log`) across `Pandora-Calibration`, `Pandora-3458A`, and `Pandora-PPA` so manually scrolling away from the latest row by even 1 line locks the viewport at the current position, while clicking **Clear Trace** / **Clear Log** (or **Jump to Latest**) always clears the sequence lock and resets scrolling back to automatic so newly captured lines appear immediately instead of remaining hidden.
+
 ## [0.8.42] - 2027-01-01
 
 ### Added

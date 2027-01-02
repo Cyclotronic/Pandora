@@ -762,9 +762,13 @@ impl CalDeepAnalyzerPanel {
                 .height(trend_h)
                 .y_grid_spacer(bounded_dynamic_y_grid_spacer(trend_h, None))
                 .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
-                .x_axis_label("Elapsed Time (days)")
-                .y_axis_label("Shift (ppm)")
+                .x_axis_label("Elapsed Time [days]")
+                .y_axis_label("Shift [ppm]")
                 .show(ui, |plot_ui| {
+                    crate::theme::apply_standalone_axis_locks(
+                        plot_ui,
+                        "deep_cal_historical_trends_plot",
+                    );
                     plot_ui.hline(
                         HLine::new(0.0)
                             .name("0 ppm")
@@ -1046,9 +1050,13 @@ impl CalDeepAnalyzerPanel {
                     .height(thermal_h)
                     .y_grid_spacer(bounded_dynamic_y_grid_spacer(thermal_h, None))
                     .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
-                    .x_axis_label("Calibration Temperature (°C)")
-                    .y_axis_label("Shift (ppm)")
+                    .x_axis_label("Calibration Temperature [°C]")
+                    .y_axis_label("Shift [ppm]")
                     .show(ui, |plot_ui| {
+                        crate::theme::apply_standalone_axis_locks(
+                            plot_ui,
+                            "deep_cal_thermal_scatter",
+                        );
                         plot_ui.points(
                             Points::new(temp_pts)
                                 .name("Shift vs Temp")
@@ -1311,9 +1319,13 @@ impl CalDeepAnalyzerPanel {
                     .height(ab_h)
                     .y_grid_spacer(bounded_dynamic_y_grid_spacer(ab_h, None))
                     .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
-                    .x_axis_label("Constant Index")
-                    .y_axis_label("Δ (B − A) ppm")
+                    .x_axis_label("Constant Index [#]")
+                    .y_axis_label("Δ (B − A) [ppm]")
                     .show(ui, |plot_ui| {
+                        crate::theme::apply_standalone_axis_locks(
+                            plot_ui,
+                            "deep_cal_ab_delta_bars",
+                        );
                         plot_ui.bar_chart(BarChart::new(bars).name("Δ (B − A) ppm"));
                     });
                 resizable_chart_handle(ui, "deep_cal_ab_delta_bars", 210.0, 140.0, 640.0, pal);

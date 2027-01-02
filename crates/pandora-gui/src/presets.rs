@@ -143,6 +143,8 @@ pub struct LastSessionSnapshot {
     #[serde(default = "default_ui_font_size")]
     pub ui_font_size: f32,
     #[serde(default)]
+    pub button_affordance: crate::theme::ButtonAffordanceStyle,
+    #[serde(default)]
     pub monochrome_verdicts: bool,
     #[serde(default)]
     pub raw_scientific_readout: bool,

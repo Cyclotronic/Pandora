@@ -772,10 +772,16 @@ impl GpibMonitor {
     }
 
     fn show_bus_trace(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let lock_seq_id = egui::Id::new("gpib_bus_trace_scroll_lock_max_seq");
+        let reset_scroll_id = egui::Id::new("gpib_bus_trace_reset_scroll");
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut app.gpib_paused, "Pause Capture");
             if ui.button("Clear Trace").clicked() {
                 app.bus_events.clear();
+                ui.ctx().data_mut(|d| {
+                    d.remove::<u64>(lock_seq_id);
+                    d.insert_temp(reset_scroll_id, true);
+                });
             }
 
             ui.separator();
@@ -838,6 +844,10 @@ impl GpibMonitor {
                     Ok(events) => {
                         app.gpib_paused = true;
                         app.bus_events.clear();
+                        ui.ctx().data_mut(|d| {
+                            d.remove::<u64>(lock_seq_id);
+                            d.insert_temp(reset_scroll_id, true);
+                        });
                         for ev in events.into_iter().rev() {
                             app.bus_events.push_back(ev);
                         }
@@ -970,10 +980,10 @@ impl GpibMonitor {
             None
         };
 
-        let lock_seq_id = egui::Id::new("gpib_bus_trace_scroll_lock_max_seq");
         let mut locked_max_seq: Option<u64> = ui.ctx().data(|d| d.get_temp(lock_seq_id));
         if app.bus_events.is_empty() {
             locked_max_seq = None;
+            ui.ctx().data_mut(|d| d.remove::<u64>(lock_seq_id));
         }
         let pending_new_cnt: usize = locked_max_seq.map_or(0, |max_s| {
             app.bus_events
@@ -994,11 +1004,14 @@ impl GpibMonitor {
                     .clicked()
                 {
                     locked_max_seq = None;
-                    ui.ctx().data_mut(|d| d.remove::<u64>(lock_seq_id));
+                    ui.ctx().data_mut(|d| {
+                        d.remove::<u64>(lock_seq_id);
+                        d.insert_temp(reset_scroll_id, true);
+                    });
                 }
                 ui.label(
                     RichText::new(
-                        "View is frozen at your scroll position while live capture continues in background. Scroll to top to resume live autoscroll.",
+                        "View is frozen at your scroll position while live capture continues in background. Scroll to top or click Clear Trace to resume live autoscroll.",
                     )
                     .size(11.5)
                     .color(pal.text_secondary),
@@ -1154,6 +1167,14 @@ impl GpibMonitor {
 
         grid.toolbar(ui);
 
+        let did_reset_scroll = ui.ctx().data_mut(|d| {
+            let v = d.get_temp::<bool>(reset_scroll_id).unwrap_or(false);
+            if v {
+                d.remove::<bool>(reset_scroll_id);
+            }
+            v
+        });
+
         let scroll_out = crate::theme::show_bidirectional_table(
             ui,
             "gpib_bus_trace_hscroll",
@@ -1169,7 +1190,9 @@ impl GpibMonitor {
                     .max_scroll_height(trace_tbl_h)
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
 
-                if let Some(target) = grid.scroll_target() {
+                if did_reset_scroll {
+                    table = table.vertical_scroll_offset(0.0);
+                } else if let Some(target) = grid.scroll_target() {
                     table = table.scroll_to_row(target, None);
                 }
 
@@ -1443,10 +1466,10 @@ impl GpibMonitor {
             },
         );
 
-        // Update scroll-lock state: if the user scrolled away from row 0 (latest command), freeze
-        // the view's max sequence number so background frames don't shift visible rows. When the
-        // user scrolls back to row 0 (latest), automatically re-enable live autoscroll.
-        if !filtered.is_empty() && grid.visible_min_row != usize::MAX {
+        // Update scroll-lock state: if the user scrolled away from row 0 (even 1 line manually),
+        // freeze the view's max sequence number so background frames don't shift visible rows.
+        // Clearing the trace or scrolling back to row 0 automatically restores live autoscroll.
+        if !did_reset_scroll && !filtered.is_empty() && grid.visible_min_row != usize::MAX {
             if grid.visible_min_row > 0 {
                 if locked_max_seq.is_none() {
                     if let Some(top_ev) = app.bus_events.front() {
@@ -1888,6 +1911,7 @@ impl GpibMonitor {
     }
 
     fn show_activity_log(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        let act_reset_scroll_id = egui::Id::new("gpib_activity_log_reset_scroll");
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Session Activity, Backup & Fault History")
@@ -1899,6 +1923,8 @@ impl GpibMonitor {
             }
             if ui.button("Clear Log").clicked() {
                 app.activity_log.clear();
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(act_reset_scroll_id, true));
             }
         });
         ui.add_space(6.0);
@@ -1955,6 +1981,14 @@ impl GpibMonitor {
 
         grid.toolbar(ui);
 
+        let act_did_reset_scroll = ui.ctx().data_mut(|d| {
+            let v = d.get_temp::<bool>(act_reset_scroll_id).unwrap_or(false);
+            if v {
+                d.remove::<bool>(act_reset_scroll_id);
+            }
+            v
+        });
+
         let scroll_out = crate::theme::show_bidirectional_table(
             ui,
             "gpib_activity_log_hscroll",
@@ -1970,7 +2004,9 @@ impl GpibMonitor {
                     .max_scroll_height(trace_tbl_h)
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
 
-                if let Some(target) = grid.scroll_target() {
+                if act_did_reset_scroll {
+                    table = table.vertical_scroll_offset(0.0);
+                } else if let Some(target) = grid.scroll_target() {
                     table = table.scroll_to_row(target, None);
                 }
 

@@ -613,6 +613,7 @@ pub struct Cal5700App {
     pub ui_font_family: crate::theme::UiFontFamily,
     pub applied_ui_font: Option<crate::theme::UiFontFamily>,
     pub ui_font_size: f32,
+    pub button_affordance: crate::theme::ButtonAffordanceStyle,
     pub monochrome_verdicts: bool,
     pub show_verdict_legend: bool,
     pub zoom_controller: crate::theme::UiZoomController,
@@ -1539,6 +1540,7 @@ impl Cal5700App {
             ui_font_family: crate::theme::UiFontFamily::BuiltIn,
             applied_ui_font: None,
             ui_font_size: crate::theme::DEFAULT_UI_FONT_SIZE,
+            button_affordance: crate::theme::ButtonAffordanceStyle::default(),
             monochrome_verdicts: false,
             show_verdict_legend: false,
             zoom_controller: crate::theme::UiZoomController::default(),
@@ -2574,6 +2576,7 @@ impl Cal5700App {
             ui_zoom: self.ui_zoom,
             ui_font_family: self.ui_font_family,
             ui_font_size: self.ui_font_size,
+            button_affordance: self.button_affordance,
             monochrome_verdicts: self.monochrome_verdicts,
             raw_scientific_readout: self.raw_scientific_readout,
             graph_time_axis_mode: self.graph_time_axis_mode,
@@ -2997,6 +3000,7 @@ impl Cal5700App {
                 crate::theme::UI_FONT_SIZE_MIN,
                 crate::theme::UI_FONT_SIZE_MAX,
             );
+            self.button_affordance = snap.button_affordance;
             self.monochrome_verdicts = snap.monochrome_verdicts;
             self.raw_scientific_readout = snap.raw_scientific_readout;
             self.graph_time_axis_mode = snap.graph_time_axis_mode;
@@ -7095,11 +7099,12 @@ impl Cal5700App {
         }
 
         if self.style_dirty {
-            crate::theme::apply_theme_with_font_size(
+            crate::theme::apply_theme_with_options(
                 ctx,
                 self.theme_mode,
                 self.ui_zoom,
                 self.ui_font_size,
+                self.button_affordance,
             );
             self.style_dirty = false;
         }

@@ -456,6 +456,27 @@ impl OptionsDrawerPanel {
                 }
             });
 
+            ui.add_space(5.0);
+
+            // Clickable button visual affordance row
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Button Style:").strong());
+                for &style_opt in crate::theme::ButtonAffordanceStyle::ALL {
+                    let active = app.button_affordance == style_opt;
+                    if ui
+                        .selectable_label(active, style_opt.label())
+                        .on_hover_text(
+                            "Configure how clickable buttons are visually distinguished from static labels (subtle border, tinted text, or both)",
+                        )
+                        .clicked()
+                    {
+                        app.button_affordance = style_opt;
+                        app.style_dirty = true;
+                        app.persist_local_state();
+                    }
+                }
+            });
+
             ui.add_space(6.0);
 
             // Left Panel toggle lives in Options only for Study3458a; Calibrator suites keep a single

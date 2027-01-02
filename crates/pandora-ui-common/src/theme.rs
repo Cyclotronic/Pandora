@@ -742,8 +742,39 @@ pub fn apply_ui_font(ctx: &egui::Context, family: UiFontFamily) -> bool {
     applied
 }
 
+/// Configurable visual affordance for clickable buttons so interactive elements are
+/// clearly distinguishable from static labels across all Pandora applications.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ButtonAffordanceStyle {
+    /// Subtle low-visibility border around clickable buttons (default).
+    #[default]
+    SubtleBorder,
+    /// Distinct tinted text label on clickable buttons without a prominent border.
+    TintedLabel,
+    /// Both a subtle low-visibility border and distinct tinted text label.
+    BorderAndTint,
+}
+
+impl ButtonAffordanceStyle {
+    pub const ALL: &'static [Self] = &[Self::SubtleBorder, Self::TintedLabel, Self::BorderAndTint];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SubtleBorder => "Subtle Border",
+            Self::TintedLabel => "Tinted Text",
+            Self::BorderAndTint => "Border + Tint",
+        }
+    }
+}
+
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode, zoom: f32) {
-    apply_theme_with_font_size(ctx, mode, zoom, DEFAULT_UI_FONT_SIZE);
+    apply_theme_with_options(
+        ctx,
+        mode,
+        zoom,
+        DEFAULT_UI_FONT_SIZE,
+        ButtonAffordanceStyle::default(),
+    );
 }
 
 pub fn apply_theme_with_font_size(
@@ -751,6 +782,22 @@ pub fn apply_theme_with_font_size(
     mode: ThemeMode,
     zoom: f32,
     base_font_size: f32,
+) {
+    apply_theme_with_options(
+        ctx,
+        mode,
+        zoom,
+        base_font_size,
+        ButtonAffordanceStyle::default(),
+    );
+}
+
+pub fn apply_theme_with_options(
+    ctx: &egui::Context,
+    mode: ThemeMode,
+    zoom: f32,
+    base_font_size: f32,
+    button_affordance: ButtonAffordanceStyle,
 ) {
     ctx.set_zoom_factor(zoom.clamp(0.75, 2.25));
     // Touchscreen-friendly single-tap responsiveness: raise the default click jitter tolerance
@@ -854,6 +901,7 @@ pub fn apply_theme_with_font_size(
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
 
+    visuals.button_frame = true;
     visuals.widgets.inactive.bg_fill = if pal.is_dark {
         Color32::from_rgb(36, 41, 50)
     } else {
@@ -864,15 +912,34 @@ pub fn apply_theme_with_font_size(
     } else {
         Color32::from_rgb(220, 229, 240)
     };
-    visuals.widgets.inactive.bg_stroke = Stroke::new(
-        1.0_f32,
-        if pal.is_dark {
-            Color32::from_rgb(56, 74, 102)
-        } else {
-            Color32::from_rgb(128, 146, 168)
-        },
-    );
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.1_f32, pal.text_primary);
+    let subtle_border_col = if pal.is_dark {
+        Color32::from_rgba_unmultiplied(120, 148, 186, 130)
+    } else {
+        Color32::from_rgba_unmultiplied(88, 112, 144, 145)
+    };
+    let faint_border_col = if pal.is_dark {
+        Color32::from_rgba_unmultiplied(72, 92, 122, 65)
+    } else {
+        Color32::from_rgba_unmultiplied(136, 154, 178, 80)
+    };
+    let tinted_btn_fg = if pal.is_dark {
+        Color32::from_rgb(138, 206, 255)
+    } else {
+        Color32::from_rgb(12, 74, 158)
+    };
+    let (inactive_stroke, inactive_fg) = match button_affordance {
+        ButtonAffordanceStyle::SubtleBorder => {
+            (Stroke::new(1.0_f32, subtle_border_col), pal.text_primary)
+        }
+        ButtonAffordanceStyle::TintedLabel => {
+            (Stroke::new(0.75_f32, faint_border_col), tinted_btn_fg)
+        }
+        ButtonAffordanceStyle::BorderAndTint => {
+            (Stroke::new(1.0_f32, subtle_border_col), tinted_btn_fg)
+        }
+    };
+    visuals.widgets.inactive.bg_stroke = inactive_stroke;
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.1_f32, inactive_fg);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
 
     visuals.widgets.hovered.bg_fill = if pal.is_dark {
@@ -2324,6 +2391,574 @@ pub fn show_time_axis_mode_segmented(
     changed
 }
 
+/// Which extreme tick mark of a 2D chart axis is being locked or edited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AxisExtreme {
+    XMin,
+    XMax,
+    YMin,
+    YMax,
+}
+
+impl AxisExtreme {
+    pub const ALL: [Self; 4] = [Self::XMin, Self::XMax, Self::YMin, Self::YMax];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::XMin => "X Min",
+            Self::XMax => "X Max",
+            Self::YMin => "Y Min",
+            Self::YMax => "Y Max",
+        }
+    }
+}
+
+/// Per-chart user-locked axis boundary limits entered via right-click or touch double-tap on
+/// extreme tick marks. Clearing a value (`None`) returns that bound to normal automatic scaling.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AxisBoundLocks {
+    pub x_min: Option<f64>,
+    pub x_max: Option<f64>,
+    pub y_min: Option<f64>,
+    pub y_max: Option<f64>,
+}
+
+impl AxisBoundLocks {
+    pub fn is_empty(&self) -> bool {
+        self.x_min.is_none() && self.x_max.is_none() && self.y_min.is_none() && self.y_max.is_none()
+    }
+
+    pub fn has_x_lock(&self) -> bool {
+        self.x_min.is_some() || self.x_max.is_some()
+    }
+
+    pub fn has_y_lock(&self) -> bool {
+        self.y_min.is_some() || self.y_max.is_some()
+    }
+
+    pub fn get(&self, extreme: AxisExtreme) -> Option<f64> {
+        match extreme {
+            AxisExtreme::XMin => self.x_min,
+            AxisExtreme::XMax => self.x_max,
+            AxisExtreme::YMin => self.y_min,
+            AxisExtreme::YMax => self.y_max,
+        }
+    }
+
+    pub fn set(&mut self, extreme: AxisExtreme, val: Option<f64>) {
+        match extreme {
+            AxisExtreme::XMin => self.x_min = val,
+            AxisExtreme::XMax => self.x_max = val,
+            AxisExtreme::YMin => self.y_min = val,
+            AxisExtreme::YMax => self.y_max = val,
+        }
+    }
+
+    /// Applies optional min/max locks to a single axis `(auto_min, auto_max)`, guaranteeing
+    /// finite strictly increasing bounds (`lo < hi`).
+    pub fn apply_to_axis(
+        auto_min: f64,
+        auto_max: f64,
+        lock_min: Option<f64>,
+        lock_max: Option<f64>,
+    ) -> (f64, f64) {
+        let fallback_span = if auto_min.is_finite() && auto_max.is_finite() {
+            (auto_max - auto_min).abs().max(1e-6)
+        } else {
+            1.0
+        };
+        match (
+            lock_min.filter(|v| v.is_finite()),
+            lock_max.filter(|v| v.is_finite()),
+        ) {
+            (Some(lo), Some(hi)) => {
+                if (hi - lo).abs() < 1e-12 {
+                    let pad = lo.abs().max(1.0) * 0.05;
+                    (lo - pad, lo + pad)
+                } else if lo < hi {
+                    (lo, hi)
+                } else {
+                    (hi, lo)
+                }
+            }
+            (Some(lo), None) => {
+                let hi = if auto_max.is_finite() && auto_max > lo {
+                    auto_max
+                } else {
+                    lo + fallback_span
+                };
+                (lo, hi)
+            }
+            (None, Some(hi)) => {
+                let lo = if auto_min.is_finite() && auto_min < hi {
+                    auto_min
+                } else {
+                    hi - fallback_span
+                };
+                (lo, hi)
+            }
+            (None, None) => (auto_min, auto_max),
+        }
+    }
+
+    /// Applies any locked X/Y extremes to `(x, y)` bounds.
+    pub fn apply_to_bounds(&self, x: (f64, f64), y: (f64, f64)) -> ((f64, f64), (f64, f64)) {
+        (
+            Self::apply_to_axis(x.0, x.1, self.x_min, self.x_max),
+            Self::apply_to_axis(y.0, y.1, self.y_min, self.y_max),
+        )
+    }
+}
+
+/// Parses user text from an extreme tick-mark editor:
+/// - Empty / whitespace-only string -> `Ok(None)` (removes lock, restores automatic scaling)
+/// - Finite floating-point value -> `Ok(Some(v))` (locks axis extreme to `v`)
+/// - Invalid / NaN / Infinity -> `Err(...)`
+pub fn parse_axis_lock_input(raw: &str) -> Result<Option<f64>, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    match trimmed.parse::<f64>() {
+        Ok(v) if v.is_finite() => Ok(Some(v)),
+        _ => Err("Enter a finite number, or clear to unlock"),
+    }
+}
+
+fn axis_locks_data_id(plot_key_id: egui::Id) -> egui::Id {
+    egui::Id::new(("pandora_axis_bound_locks", plot_key_id))
+}
+
+pub fn get_axis_bound_locks(ctx: &egui::Context, plot_key_id: egui::Id) -> AxisBoundLocks {
+    ctx.data(|d| {
+        d.get_temp::<AxisBoundLocks>(axis_locks_data_id(plot_key_id))
+            .unwrap_or_default()
+    })
+}
+
+pub fn set_axis_bound_locks(ctx: &egui::Context, plot_key_id: egui::Id, locks: AxisBoundLocks) {
+    let key = axis_locks_data_id(plot_key_id);
+    ctx.data_mut(|d| {
+        if locks.is_empty() {
+            d.remove::<AxisBoundLocks>(key);
+        } else {
+            d.insert_temp(key, locks);
+        }
+    });
+}
+
+#[derive(Clone, Debug)]
+struct ActiveAxisLockEditor {
+    plot_key_id: egui::Id,
+    extreme: AxisExtreme,
+    buf: String,
+    anchor: egui::Pos2,
+    error: Option<&'static str>,
+    just_opened: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ExtremeTapRecord {
+    plot_key_id: egui::Id,
+    extreme: AxisExtreme,
+    time: f64,
+    pos: egui::Pos2,
+}
+
+fn axis_extreme_hit_rects(frame: egui::Rect) -> [(AxisExtreme, egui::Rect); 4] {
+    let y_left = frame.left() - 78.0;
+    let y_right = frame.left() + 8.0;
+    let x_top = frame.bottom() - 4.0;
+    let x_bottom = frame.bottom() + 36.0;
+    let mid_x = frame.center().x;
+
+    let y_max = egui::Rect::from_min_max(
+        egui::pos2(y_left, frame.top() - 10.0),
+        egui::pos2(y_right, (frame.top() + 26.0).min(frame.center().y - 2.0)),
+    );
+    let y_min = egui::Rect::from_min_max(
+        egui::pos2(y_left, (frame.bottom() - 26.0).max(frame.center().y + 2.0)),
+        egui::pos2(y_right, frame.bottom() + 4.0),
+    );
+    let x_min = egui::Rect::from_min_max(
+        egui::pos2(frame.left() + 8.0, x_top),
+        egui::pos2((frame.left() + 88.0).min(mid_x - 4.0), x_bottom),
+    );
+    let x_max = egui::Rect::from_min_max(
+        egui::pos2((frame.right() - 88.0).max(mid_x + 4.0), x_top),
+        egui::pos2(frame.right() + 12.0, x_bottom),
+    );
+    [
+        (AxisExtreme::YMax, y_max),
+        (AxisExtreme::YMin, y_min),
+        (AxisExtreme::XMin, x_min),
+        (AxisExtreme::XMax, x_max),
+    ]
+}
+
+fn format_axis_lock_value(v: f64) -> String {
+    if !v.is_finite() {
+        return String::new();
+    }
+    let clean = if v == 0.0 { 0.0 } else { v };
+    if clean.abs() >= 1e6 || (clean != 0.0 && clean.abs() < 1e-4) {
+        format!("{clean:.6e}")
+    } else {
+        let s = format!("{clean:.6}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+fn current_extreme_value(bounds: ([f64; 2], [f64; 2]), extreme: AxisExtreme) -> f64 {
+    match extreme {
+        AxisExtreme::XMin => bounds.0[0],
+        AxisExtreme::XMax => bounds.1[0],
+        AxisExtreme::YMin => bounds.0[1],
+        AxisExtreme::YMax => bounds.1[1],
+    }
+}
+
+/// Renders interactive hit-zones, visual lock indicators, and the inline floating editor for
+/// right-click or touch double-tap extreme tick-mark axis locking on any `egui_plot` chart.
+pub fn show_axis_extreme_lock_overlay(
+    ctx: &egui::Context,
+    plot_key_id: egui::Id,
+    frame: egui::Rect,
+    bounds_min: [f64; 2],
+    bounds_max: [f64; 2],
+) {
+    if !frame.is_finite() || frame.width() < 24.0 || frame.height() < 24.0 {
+        return;
+    }
+    let is_dark = ctx.style().visuals.dark_mode;
+    let accent = if is_dark {
+        Color32::from_rgb(56, 189, 248)
+    } else {
+        Color32::from_rgb(2, 132, 199)
+    };
+    let hover_fill = if is_dark {
+        Color32::from_rgba_unmultiplied(56, 189, 248, 34)
+    } else {
+        Color32::from_rgba_unmultiplied(2, 132, 199, 28)
+    };
+    let lock_fill = if is_dark {
+        Color32::from_rgba_unmultiplied(245, 158, 11, 46)
+    } else {
+        Color32::from_rgba_unmultiplied(217, 119, 6, 36)
+    };
+    let lock_stroke = if is_dark {
+        Color32::from_rgb(251, 191, 36)
+    } else {
+        Color32::from_rgb(180, 83, 9)
+    };
+
+    let mut locks = get_axis_bound_locks(ctx, plot_key_id);
+    let rects = axis_extreme_hit_rects(frame);
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::new(("pandora_axis_lock_overlay", plot_key_id)),
+    ));
+
+    let editor_id = egui::Id::new("pandora_active_axis_lock_editor");
+    let tap_id = egui::Id::new("pandora_axis_lock_last_tap");
+
+    let (hover_pos, secondary_click_pos, double_click_pos, primary_release_pos, now) =
+        ctx.input(|i| {
+            let latest = i.pointer.latest_pos();
+            let interact = i.pointer.interact_pos();
+            let sec = if i.pointer.secondary_clicked() {
+                interact.or(latest)
+            } else {
+                None
+            };
+            let dbl = if i
+                .pointer
+                .button_double_clicked(egui::PointerButton::Primary)
+            {
+                interact.or(latest)
+            } else {
+                None
+            };
+            let touch_release = i.events.iter().find_map(|ev| match ev {
+                egui::Event::Touch {
+                    phase: egui::TouchPhase::End,
+                    pos,
+                    ..
+                } => Some(*pos),
+                _ => None,
+            });
+            (latest, sec, dbl, touch_release, i.time)
+        });
+
+    let mut trigger: Option<(AxisExtreme, egui::Rect)> = None;
+    let mut hovered_extreme: Option<(AxisExtreme, egui::Rect)> = None;
+
+    for (extreme, rect) in rects {
+        if let Some(hp) = hover_pos {
+            if rect.contains(hp) {
+                hovered_extreme = Some((extreme, rect));
+            }
+        }
+        if let Some(pos) = secondary_click_pos {
+            if rect.contains(pos) {
+                trigger = Some((extreme, rect));
+            }
+        }
+        if trigger.is_none() {
+            if let Some(pos) = double_click_pos {
+                if rect.contains(pos) {
+                    trigger = Some((extreme, rect));
+                }
+            }
+        }
+        if trigger.is_none() {
+            if let Some(pos) = primary_release_pos {
+                if rect.contains(pos) {
+                    let prev = ctx.data(|d| d.get_temp::<ExtremeTapRecord>(tap_id));
+                    if let Some(prev) = prev {
+                        if prev.plot_key_id == plot_key_id
+                            && prev.extreme == extreme
+                            && (now - prev.time) <= 0.45
+                            && prev.pos.distance(pos) <= 28.0
+                        {
+                            trigger = Some((extreme, rect));
+                            ctx.data_mut(|d| d.remove::<ExtremeTapRecord>(tap_id));
+                        } else {
+                            ctx.data_mut(|d| {
+                                d.insert_temp(
+                                    tap_id,
+                                    ExtremeTapRecord {
+                                        plot_key_id,
+                                        extreme,
+                                        time: now,
+                                        pos,
+                                    },
+                                );
+                            });
+                        }
+                    } else {
+                        ctx.data_mut(|d| {
+                            d.insert_temp(
+                                tap_id,
+                                ExtremeTapRecord {
+                                    plot_key_id,
+                                    extreme,
+                                    time: now,
+                                    pos,
+                                },
+                            );
+                        });
+                    }
+                }
+            }
+        }
+
+        // Paint persistent lock indicator on locked extremes and subtle hover affordance
+        let is_locked = locks.get(extreme).is_some();
+        let is_hovered = hovered_extreme.is_some_and(|(e, _)| e == extreme);
+        if is_locked {
+            painter.rect(
+                rect.shrink(1.0),
+                CornerRadius::same(3),
+                lock_fill,
+                Stroke::new(1.2_f32, lock_stroke),
+                egui::StrokeKind::Inside,
+            );
+        } else if is_hovered {
+            painter.rect(
+                rect.shrink(1.0),
+                CornerRadius::same(3),
+                hover_fill,
+                Stroke::new(1.0_f32, accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+
+    if let Some((extreme, _rect)) = hovered_extreme {
+        let cur_val = locks
+            .get(extreme)
+            .unwrap_or_else(|| current_extreme_value((bounds_min, bounds_max), extreme));
+        let status = if locks.get(extreme).is_some() {
+            format!(
+                "{} LOCKED = {} — Right-click or double-tap to edit/unlock",
+                extreme.label(),
+                format_axis_lock_value(cur_val)
+            )
+        } else {
+            format!(
+                "{} = {} — Right-click or double-tap to lock axis bound",
+                extreme.label(),
+                format_axis_lock_value(cur_val)
+            )
+        };
+        egui::show_tooltip_at_pointer(
+            ctx,
+            egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::new(("pandora_axis_lock_tip", plot_key_id, extreme)),
+            ),
+            egui::Id::new(("pandora_axis_lock_tip_id", plot_key_id, extreme)),
+            |ui| {
+                ui.label(egui::RichText::new(status).size(11.5));
+            },
+        );
+    }
+
+    if let Some((extreme, rect)) = trigger {
+        let init_val = locks
+            .get(extreme)
+            .unwrap_or_else(|| current_extreme_value((bounds_min, bounds_max), extreme));
+        let screen = ctx.screen_rect();
+        let anchor = egui::pos2(
+            rect.center()
+                .x
+                .clamp(screen.left() + 8.0, (screen.right() - 230.0).max(8.0)),
+            rect.center()
+                .y
+                .clamp(screen.top() + 8.0, (screen.bottom() - 108.0).max(8.0)),
+        );
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                editor_id,
+                ActiveAxisLockEditor {
+                    plot_key_id,
+                    extreme,
+                    buf: format_axis_lock_value(init_val),
+                    anchor,
+                    error: None,
+                    just_opened: true,
+                },
+            );
+        });
+    }
+
+    // Render inline editor popup if active for this chart
+    let active_editor = ctx
+        .data(|d| d.get_temp::<ActiveAxisLockEditor>(editor_id))
+        .filter(|ed| ed.plot_key_id == plot_key_id);
+    if let Some(mut ed) = active_editor {
+        let mut close_editor = false;
+        let mut commit_requested = false;
+        let mut unlock_requested = false;
+
+        egui::Area::new(egui::Id::new((
+            "pandora_axis_lock_editor_area",
+            plot_key_id,
+            ed.extreme,
+        )))
+        .order(egui::Order::Foreground)
+        .fixed_pos(ed.anchor)
+        .show(ctx, |ui| {
+            let pal = Palette::for_mode(if is_dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            });
+            egui::Frame::popup(ui.style())
+                .fill(pal.card_bg)
+                .stroke(Stroke::new(1.2_f32, accent))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_min_width(205.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("Lock {} Bound", ed.extreme.label()))
+                                .strong()
+                                .size(12.0),
+                        );
+                    });
+                    ui.label(
+                        egui::RichText::new("Enter value, or leave blank to auto-scale")
+                            .size(10.5)
+                            .color(pal.text_secondary),
+                    );
+                    let te_resp = ui.add(
+                        egui::TextEdit::singleline(&mut ed.buf)
+                            .desired_width(185.0)
+                            .hint_text("blank = auto"),
+                    );
+                    if ed.just_opened {
+                        te_resp.request_focus();
+                        ed.just_opened = false;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        close_editor = true;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        commit_requested = true;
+                    }
+                    if let Some(err) = ed.error {
+                        ui.label(egui::RichText::new(err).size(10.5).color(pal.bad));
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Apply").clicked() {
+                            commit_requested = true;
+                        }
+                        if ui.small_button("Unlock").clicked() {
+                            unlock_requested = true;
+                        }
+                        if ui.small_button("Cancel").clicked() {
+                            close_editor = true;
+                        }
+                    });
+                });
+        });
+
+        if unlock_requested {
+            locks.set(ed.extreme, None);
+            set_axis_bound_locks(ctx, plot_key_id, locks);
+            close_editor = true;
+        } else if commit_requested {
+            match parse_axis_lock_input(&ed.buf) {
+                Ok(opt_val) => {
+                    locks.set(ed.extreme, opt_val);
+                    set_axis_bound_locks(ctx, plot_key_id, locks);
+                    close_editor = true;
+                }
+                Err(msg) => {
+                    ed.error = Some(msg);
+                }
+            }
+        }
+
+        if close_editor {
+            ctx.data_mut(|d| d.remove::<ActiveAxisLockEditor>(editor_id));
+        } else {
+            ctx.data_mut(|d| d.insert_temp(editor_id, ed));
+        }
+    }
+}
+
+/// Applies user extreme tick-mark axis locks and renders the right-click / touch double-tap
+/// lock overlay for standalone `egui_plot::Plot::new(...)` charts that do not go through
+/// [`apply_plot_zoom_and_preset_bounds`].
+pub fn apply_standalone_axis_locks(
+    plot_ui: &mut egui_plot::PlotUi<'_>,
+    plot_key: impl std::hash::Hash,
+) {
+    let plot_key_id = egui::Id::new(plot_key);
+    let locks = get_axis_bound_locks(plot_ui.ctx(), plot_key_id);
+    let mut b = plot_ui.plot_bounds();
+    if !locks.is_empty() {
+        let cur_min = b.min();
+        let cur_max = b.max();
+        let ((x0, x1), (y0, y1)) =
+            locks.apply_to_bounds((cur_min[0], cur_max[0]), (cur_min[1], cur_max[1]));
+        let ((sx0, sx1), (sy0, sy1)) = sanitize_plot_bounds((x0, x1), (y0, y1), false);
+        b = egui_plot::PlotBounds::from_min_max([sx0, sy0], [sx1, sy1]);
+        plot_ui.set_plot_bounds(b);
+    }
+    show_axis_extreme_lock_overlay(
+        plot_ui.ctx(),
+        plot_key_id,
+        *plot_ui.transform().frame(),
+        b.min(),
+        b.max(),
+    );
+}
+
 fn bounds_approx_eq(cur: egui_plot::PlotBounds, fx0: f64, fy0: f64, fx1: f64, fy1: f64) -> bool {
     let cur_min = cur.min();
     let cur_max = cur.max();
@@ -2347,6 +2982,8 @@ fn apply_plot_zoom_and_bounds_inner(
     clamp_x_non_negative: bool,
 ) {
     let self_scope = egui::Id::new(id_str);
+    let axis_locks = get_axis_bound_locks(plot_ui.ctx(), self_scope);
+    let plot_frame = *plot_ui.transform().frame();
     let x_scope: egui::Id = plot_ui
         .ctx()
         .data(|d| d.get_temp::<egui::Id>(egui::Id::new(("plot_x_link_group", id_str))))
@@ -2434,6 +3071,7 @@ fn apply_plot_zoom_and_bounds_inner(
                 (by.0 + dy_data, by.1 + dy_data),
                 clamp_x_nn,
             );
+            let (sx, sy) = axis_locks.apply_to_bounds(sx, sy);
             if is_x_linked {
                 plot_ui.ctx().data_mut(|d| d.insert_temp(linked_x_key, sx));
             }
@@ -2442,6 +3080,13 @@ fn apply_plot_zoom_and_bounds_inner(
                 [sx.1, sy.1],
             ));
             draw_subtle_grid_marks_for_bounds(plot_ui, [sx.0, sy.0], [sx.1, sy.1]);
+            show_axis_extreme_lock_overlay(
+                plot_ui.ctx(),
+                self_scope,
+                plot_frame,
+                [sx.0, sy.0],
+                [sx.1, sy.1],
+            );
             return;
         }
     } else if resp.dragged_by(egui::PointerButton::Secondary) {
@@ -2500,6 +3145,7 @@ fn apply_plot_zoom_and_bounds_inner(
                     ny1 = mid + min_span_y * 0.5;
                 }
                 let (sx, sy) = sanitize_plot_bounds((nx0, nx1), (ny0, ny1), clamp_x_nn);
+                let (sx, sy) = axis_locks.apply_to_bounds(sx, sy);
                 if is_x_linked && modifiers.shift {
                     plot_ui.ctx().data_mut(|d| d.insert_temp(linked_x_key, sx));
                 }
@@ -2508,6 +3154,13 @@ fn apply_plot_zoom_and_bounds_inner(
                     [sx.1, sy.1],
                 ));
                 draw_subtle_grid_marks_for_bounds(plot_ui, [sx.0, sy.0], [sx.1, sy.1]);
+                show_axis_extreme_lock_overlay(
+                    plot_ui.ctx(),
+                    self_scope,
+                    plot_frame,
+                    [sx.0, sy.0],
+                    [sx.1, sy.1],
+                );
                 return;
             }
         }
@@ -2545,15 +3198,27 @@ fn apply_plot_zoom_and_bounds_inner(
             (y0, y1)
         };
         let ((fx0, fx1), (fy0, fy1)) = sanitize_plot_bounds((fx0, fx1), (fy0, fy1), clamp_x_nn);
+        let ((fx0, fx1), (fy0, fy1)) = axis_locks.apply_to_bounds((fx0, fx1), (fy0, fy1));
         if is_x_linked && user_zoomed_x {
             plot_ui
                 .ctx()
                 .data_mut(|d| d.insert_temp(linked_x_key, (fx0, fx1)));
         }
-        if !has_plot_mem || freshly_mounted || !bounds_approx_eq(cur, fx0, fy0, fx1, fy1) {
+        if !has_plot_mem
+            || freshly_mounted
+            || !axis_locks.is_empty()
+            || !bounds_approx_eq(cur, fx0, fy0, fx1, fy1)
+        {
             plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max([fx0, fy0], [fx1, fy1]));
         }
         draw_subtle_grid_marks_for_bounds(plot_ui, [fx0, fy0], [fx1, fy1]);
+        show_axis_extreme_lock_overlay(
+            plot_ui.ctx(),
+            self_scope,
+            plot_frame,
+            [fx0, fy0],
+            [fx1, fy1],
+        );
         return;
     }
 
@@ -2568,7 +3233,7 @@ fn apply_plot_zoom_and_bounds_inner(
     };
     let need_resync_x = is_x_linked && freshly_mounted && linked_x.is_some();
     let need_clamp_nn = clamp_x_nn && (!cur_x_valid || cur_min[0] < 0.0);
-    if !cur_x_valid || !cur_y_valid || need_resync_x || need_clamp_nn {
+    if !cur_x_valid || !cur_y_valid || need_resync_x || need_clamp_nn || !axis_locks.is_empty() {
         let raw_x = if let Some((lx0, lx1)) = linked_x.filter(|_| is_x_linked && freshly_mounted) {
             (lx0, lx1)
         } else if cur_x_valid {
@@ -2582,10 +3247,19 @@ fn apply_plot_zoom_and_bounds_inner(
             preset_y.unwrap_or(fallback_y)
         };
         let ((sx0, sx1), (sy0, sy1)) = sanitize_plot_bounds(raw_x, raw_y, clamp_x_nn);
+        let ((sx0, sx1), (sy0, sy1)) = axis_locks.apply_to_bounds((sx0, sx1), (sy0, sy1));
         plot_ui.set_plot_bounds(egui_plot::PlotBounds::from_min_max([sx0, sy0], [sx1, sy1]));
         draw_subtle_grid_marks_for_bounds(plot_ui, [sx0, sy0], [sx1, sy1]);
+        show_axis_extreme_lock_overlay(
+            plot_ui.ctx(),
+            self_scope,
+            plot_frame,
+            [sx0, sy0],
+            [sx1, sy1],
+        );
     } else {
         draw_subtle_grid_marks_for_bounds(plot_ui, cur_min, cur_max);
+        show_axis_extreme_lock_overlay(plot_ui.ctx(), self_scope, plot_frame, cur_min, cur_max);
     }
 }
 
@@ -4259,5 +4933,88 @@ mod tests {
             zoom >= after_first - 1e-5,
             "zoom oscillated backward on stationary pinch: {after_first} -> {zoom}"
         );
+    }
+
+    #[test]
+    fn axis_bound_locks_parse_apply_and_unlock_cleanly() {
+        assert_eq!(parse_axis_lock_input(""), Ok(None));
+        assert_eq!(parse_axis_lock_input("   "), Ok(None));
+        assert_eq!(parse_axis_lock_input("-10.25"), Ok(Some(-10.25)));
+        assert_eq!(parse_axis_lock_input("1.5e-3"), Ok(Some(0.0015)));
+        assert!(parse_axis_lock_input("NaN").is_err());
+        assert!(parse_axis_lock_input("inf").is_err());
+        assert!(parse_axis_lock_input("abc").is_err());
+
+        let mut locks = AxisBoundLocks::default();
+        assert!(locks.is_empty());
+        assert_eq!(
+            locks.apply_to_bounds((0.0, 10.0), (-5.0, 5.0)),
+            ((0.0, 10.0), (-5.0, 5.0))
+        );
+
+        // Lock Y Max only: Y Min follows auto logic
+        locks.set(AxisExtreme::YMax, Some(2.5));
+        assert_eq!(
+            locks.apply_to_bounds((0.0, 10.0), (-5.0, 5.0)),
+            ((0.0, 10.0), (-5.0, 2.5))
+        );
+
+        // Lock both X bounds (even if entered inverted, bounds stay valid lo < hi)
+        locks.set(AxisExtreme::XMin, Some(10.0));
+        locks.set(AxisExtreme::XMax, Some(-10.0));
+        assert_eq!(
+            locks.apply_to_bounds((0.0, 5.0), (-5.0, 5.0)),
+            ((-10.0, 10.0), (-5.0, 2.5))
+        );
+
+        // Unlocking returns that extreme to normal auto-scaling
+        locks.set(AxisExtreme::YMax, None);
+        locks.set(AxisExtreme::XMin, None);
+        locks.set(AxisExtreme::XMax, None);
+        assert!(locks.is_empty());
+        assert_eq!(
+            locks.apply_to_bounds((0.0, 10.0), (-5.0, 5.0)),
+            ((0.0, 10.0), (-5.0, 5.0))
+        );
+    }
+
+    #[test]
+    fn button_affordance_styles_configure_distinct_border_and_label_visuals() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let ctx_border = egui::Context::default();
+            apply_theme_with_options(
+                &ctx_border,
+                mode,
+                1.0,
+                DEFAULT_UI_FONT_SIZE,
+                ButtonAffordanceStyle::SubtleBorder,
+            );
+            let s_border = ctx_border.style().visuals.widgets.inactive;
+
+            let ctx_tint = egui::Context::default();
+            apply_theme_with_options(
+                &ctx_tint,
+                mode,
+                1.0,
+                DEFAULT_UI_FONT_SIZE,
+                ButtonAffordanceStyle::TintedLabel,
+            );
+            let s_tint = ctx_tint.style().visuals.widgets.inactive;
+
+            let ctx_both = egui::Context::default();
+            apply_theme_with_options(
+                &ctx_both,
+                mode,
+                1.0,
+                DEFAULT_UI_FONT_SIZE,
+                ButtonAffordanceStyle::BorderAndTint,
+            );
+            let s_both = ctx_both.style().visuals.widgets.inactive;
+
+            assert!(s_border.bg_stroke.width >= 1.0);
+            assert_ne!(s_border.fg_stroke.color, s_tint.fg_stroke.color);
+            assert_eq!(s_both.bg_stroke, s_border.bg_stroke);
+            assert_eq!(s_both.fg_stroke.color, s_tint.fg_stroke.color);
+        }
     }
 }

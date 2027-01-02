@@ -1474,12 +1474,14 @@ impl ThermalSweepUiState {
                     );
                     let preview = self.config.profile.preview_trajectory(120);
                     let annots = self.config.profile.annotated_segments();
-                    Plot::new(format!("{}_time_series_plot", self.id_salt))
+                    let ts_plot_id = format!("{}_time_series_plot", self.id_salt);
+                    Plot::new(ts_plot_id.clone())
                         .height(ts_h)
                         .legend(Legend::default())
                         .x_axis_label("Elapsed Time (hours)")
                         .y_axis_label("Temperature (°C) / DUT Deviation (ppm)")
                         .show(ui, |plot_ui| {
+                            theme::apply_standalone_axis_locks(plot_ui, &ts_plot_id);
                             plot_ui.line(
                                 Line::new(PlotPoints::from_iter(
                                     preview.iter().map(|&(h, t)| [h, t]),
@@ -1572,7 +1574,8 @@ impl ThermalSweepUiState {
                             .size(12.5)
                             .color(pal.table_chart_title),
                     );
-                    Plot::new(format!("{}_tc_curve_plot", self.id_salt))
+                    let tc_plot_id = format!("{}_tc_curve_plot", self.id_salt);
+                    Plot::new(tc_plot_id.clone())
                         .height(tc_h)
                         .legend(Legend::default())
                         .x_axis_label(format!(
@@ -1581,6 +1584,7 @@ impl ThermalSweepUiState {
                         ))
                         .y_axis_label("DUT Deviation (ppm)")
                         .show(ui, |plot_ui| {
+                            theme::apply_standalone_axis_locks(plot_ui, &tc_plot_id);
                             if let Some(ref tc) = self.analysis {
                                 let up_pts: Vec<[f64; 2]> = tc
                                     .points

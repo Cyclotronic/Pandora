@@ -613,6 +613,7 @@ fn draw_single_vi_pane(
                         [pane.x_max, pane.y_max],
                     ));
                 }
+                crate::theme::apply_standalone_axis_locks(plot_ui, &plot_id);
 
                 // Optional golden reference trace overlay (dashed)
                 if pane.show_reference_overlay && !reference_traces.is_empty() {

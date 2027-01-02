@@ -1585,7 +1585,8 @@ impl ServiceFunctionsPanel {
                                         .include_x(x_max)
                                         .include_y(-y_lim)
                                         .include_y(y_lim)
-                                        .y_axis_label("Shift (% of Spec)")
+                                        .x_axis_label("Frequency / Test Point [Hz]")
+                                        .y_axis_label("Shift [% of Spec]")
                                         .x_axis_formatter(move |mark, _| {
                                             let idx = mark.value.round() as isize - 1;
                                             if (mark.value - mark.value.round()).abs() < 0.05
@@ -1598,6 +1599,9 @@ impl ServiceFunctionsPanel {
                                             }
                                         })
                                         .show(ui, |plot_ui| {
+                                            crate::theme::apply_standalone_axis_locks(
+                                                plot_ui, &plot_id,
+                                            );
                                             plot_ui.hline(
                                                 HLine::new(0.0)
                                                     .color(pal.border_strong)

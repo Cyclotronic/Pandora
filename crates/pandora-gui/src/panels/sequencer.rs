@@ -1890,7 +1890,7 @@ impl SequencerPanel {
                     .allow_boxed_zoom(false)
                     .show_grid([false, false])
                     .y_axis_min_width(if is_zero { 66.0 } else { 48.0 })
-                    .x_axis_label("Sample #")
+                    .x_axis_label("Sample Index [#]")
                     .y_axis_label(y_axis_unit)
                     .y_grid_spacer(crate::theme::bounded_dynamic_y_grid_spacer(
                         seq_plot_h, spec_tick,
@@ -1928,6 +1928,7 @@ impl SequencerPanel {
                             [0.5, -y_half],
                             [x_max, y_half],
                         ));
+                        crate::theme::apply_standalone_axis_locks(plot_ui, "seq_inline_live_plot");
                         crate::theme::draw_subtle_grid_marks(plot_ui);
                         plot_ui.hline(
                             HLine::new(0.0)

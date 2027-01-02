@@ -358,13 +358,14 @@ impl PpaDataloggerUiState {
                 Plot::new("ppa_datalog_summary_plot")
                     .height(summary_h)
                     .legend(Legend::default())
-                    .x_axis_label("Elapsed Time (s)")
+                    .x_axis_label("Elapsed Time [s]")
                     .y_axis_label(if self.plot_ppm_mode {
-                        "Deviation from Mean (ppm)"
+                        "Deviation from Mean [ppm]"
                     } else {
-                        "Measured Value"
+                        "Measured Value [native unit]"
                     })
                     .show(ui, |plot_ui| {
+                        theme::apply_standalone_axis_locks(plot_ui, "ppa_datalog_summary_plot");
                         for (idx, (slot, pts)) in self.samples_by_slot.iter().enumerate() {
                             if pts.is_empty() {
                                 continue;
@@ -493,14 +494,18 @@ impl PpaDataloggerUiState {
                                     140.0,
                                     750.0,
                                 );
+                                let detail_unit =
+                                    raw_samples.first().map(|s| s.unit.as_str()).unwrap_or("V");
                                 Plot::new("ppa_datalog_detail_plot")
                                     .height(detail_h)
                                     .legend(Legend::default())
-                                    .x_axis_label("Elapsed Time (s)")
-                                    .y_axis_label(
-                                        raw_samples.first().map(|s| s.unit.as_str()).unwrap_or("V"),
-                                    )
+                                    .x_axis_label("Elapsed Time [s]")
+                                    .y_axis_label(format!("Measured Value [{detail_unit}]"))
                                     .show(ui, |plot_ui| {
+                                        theme::apply_standalone_axis_locks(
+                                            plot_ui,
+                                            "ppa_datalog_detail_plot",
+                                        );
                                         plot_ui.line(
                                             Line::new(PlotPoints::from(detail_pts))
                                                 .name("Reading")
@@ -555,13 +560,17 @@ impl PpaDataloggerUiState {
                                     140.0,
                                     750.0,
                                 );
+                                let hist_unit =
+                                    raw_samples.first().map(|s| s.unit.as_str()).unwrap_or("V");
                                 Plot::new("ppa_datalog_hist_plot")
                                     .height(hist_h)
-                                    .x_axis_label(
-                                        raw_samples.first().map(|s| s.unit.as_str()).unwrap_or("V"),
-                                    )
-                                    .y_axis_label("Count")
+                                    .x_axis_label(format!("Measured Value [{hist_unit}]"))
+                                    .y_axis_label("Sample Count [#]")
                                     .show(ui, |plot_ui| {
+                                        theme::apply_standalone_axis_locks(
+                                            plot_ui,
+                                            "ppa_datalog_hist_plot",
+                                        );
                                         plot_ui.bar_chart(
                                             BarChart::new(bars)
                                                 .name("Distribution")

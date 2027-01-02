@@ -124,6 +124,7 @@ pub struct CharacterizationApp {
     pub show_panels: bool,
     pub theme_mode: ThemeMode,
     pub ui_zoom: f32,
+    pub button_affordance: theme::ButtonAffordanceStyle,
     pub zoom_controller: theme::UiZoomController,
     pub fullscreen_mode: bool,
     pub options_drawer_open: bool,
@@ -251,6 +252,7 @@ impl CharacterizationApp {
             show_panels: true,
             theme_mode: initial_theme,
             ui_zoom: initial_zoom,
+            button_affordance: theme::ButtonAffordanceStyle::default(),
             zoom_controller: theme::UiZoomController::default(),
             fullscreen_mode: false,
             options_drawer_open: false,
@@ -831,7 +833,13 @@ impl CharacterizationApp {
         }
 
         if self.style_dirty {
-            theme::apply_theme(ctx, self.theme_mode, self.ui_zoom);
+            theme::apply_theme_with_options(
+                ctx,
+                self.theme_mode,
+                self.ui_zoom,
+                theme::DEFAULT_UI_FONT_SIZE,
+                self.button_affordance,
+            );
             self.style_dirty = false;
         }
         let pal = Palette::for_mode(self.theme_mode);
@@ -3693,6 +3701,8 @@ impl CharacterizationApp {
     }
 
     fn draw_io_log_workspace(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let ppa_lock_seq_id = egui::Id::new("ppa_io_stream_scroll_lock_max_seq");
+        let ppa_reset_scroll_id = egui::Id::new("ppa_io_stream_reset_scroll");
         ui.heading(
             RichText::new("I/O Stream Log, GPIB Bus Scanner & Manual Console")
                 .color(pal.table_chart_title),
@@ -3754,8 +3764,12 @@ impl CharacterizationApp {
             if self.io_subtab == 0 {
                 ui.label("Filter:");
                 ui.text_edit_singleline(&mut self.bus_filter);
-                if ui.button("Clear View").clicked() {
+                if ui.button("Clear Log").clicked() {
                     self.bus_events.clear();
+                    ui.ctx().data_mut(|d| {
+                        d.remove::<u64>(ppa_lock_seq_id);
+                        d.insert_temp(ppa_reset_scroll_id, true);
+                    });
                 }
             }
         });
@@ -3766,18 +3780,62 @@ impl CharacterizationApp {
 
         ui.allocate_ui(egui::vec2(ui.available_width(), top_h), |ui| {
             if self.io_subtab == 0 {
+                let mut locked_max_seq: Option<u64> = ui.ctx().data(|d| d.get_temp(ppa_lock_seq_id));
+                if self.bus_events.is_empty() {
+                    locked_max_seq = None;
+                    ui.ctx().data_mut(|d| d.remove::<u64>(ppa_lock_seq_id));
+                }
+                let pending_new_cnt = locked_max_seq.map_or(0, |max_s| {
+                    self.bus_events.iter().filter(|ev| ev.seq > max_s).count()
+                });
+                if locked_max_seq.is_some() {
+                    ui.horizontal_wrapped(|ui| {
+                        crate::theme::draw_pill(
+                            ui,
+                            &format!("SCROLL LOCKED (+{pending_new_cnt} new)"),
+                            Color32::WHITE,
+                            pal.weak,
+                        );
+                        if ui.button("Jump to Latest (Resume Autoscroll)").clicked() {
+                            locked_max_seq = None;
+                            ui.ctx().data_mut(|d| {
+                                d.remove::<u64>(ppa_lock_seq_id);
+                                d.insert_temp(ppa_reset_scroll_id, true);
+                            });
+                        }
+                        ui.label(
+                            RichText::new(
+                                "Scroll locked at your position while live capture continues. Scroll to bottom or click Clear Log to resume autoscroll.",
+                            )
+                            .size(11.5)
+                            .color(pal.text_secondary),
+                        );
+                    });
+                    ui.add_space(4.0);
+                }
+
+                let did_reset_scroll = ui.ctx().data_mut(|d| {
+                    let v = d.get_temp::<bool>(ppa_reset_scroll_id).unwrap_or(false);
+                    if v {
+                        d.remove::<bool>(ppa_reset_scroll_id);
+                    }
+                    v
+                });
+
                 let q = self.bus_filter.trim().to_ascii_lowercase();
-                let matching: Vec<&BusEvent> = if q.is_empty() {
-                    self.bus_events.iter().collect()
-                } else {
-                    self.bus_events
-                        .iter()
-                        .filter(|ev| {
-                            ev.payload.to_ascii_lowercase().contains(&q)
-                                || ev.target.to_ascii_lowercase().contains(&q)
-                        })
-                        .collect()
-                };
+                let matching: Vec<&BusEvent> = self
+                    .bus_events
+                    .iter()
+                    .filter(|ev| match locked_max_seq {
+                        Some(max_s) => ev.seq <= max_s,
+                        None => true,
+                    })
+                    .filter(|ev| {
+                        q.is_empty()
+                            || ev.payload.to_ascii_lowercase().contains(&q)
+                            || ev.target.to_ascii_lowercase().contains(&q)
+                    })
+                    .collect();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Seq").strong().color(pal.text_muted));
                     ui.add_space(28.0);
@@ -3801,11 +3859,14 @@ impl CharacterizationApp {
                     .scroll_bar_visibility(
                         egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
                     )
-                    .stick_to_bottom(true);
+                    .stick_to_bottom(locked_max_seq.is_none());
+                if did_reset_scroll {
+                    io_scroll = io_scroll.vertical_scroll_offset(f32::MAX);
+                }
                 if io_avail_w.is_finite() && io_avail_w > 1.0 {
                     io_scroll = io_scroll.max_width(io_avail_w);
                 }
-                io_scroll.show_rows(ui, row_h, matching.len(), |ui, row_range| {
+                let scroll_out = io_scroll.show_rows(ui, row_h, matching.len(), |ui, row_range| {
                     for idx in row_range {
                         if let Some(ev) = matching.get(idx) {
                             ui.horizontal(|ui| {
@@ -3821,6 +3882,22 @@ impl CharacterizationApp {
                         }
                     }
                 });
+                if !did_reset_scroll && !matching.is_empty() {
+                    let overflow_h = scroll_out.content_size.y - scroll_out.inner_rect.height();
+                    if overflow_h > row_h * 0.5 {
+                        let dist_from_bottom = overflow_h - scroll_out.state.offset.y;
+                        if dist_from_bottom >= row_h * 0.5 {
+                            if locked_max_seq.is_none() {
+                                if let Some(last_ev) = self.bus_events.back() {
+                                    ui.ctx()
+                                        .data_mut(|d| d.insert_temp(ppa_lock_seq_id, last_ev.seq));
+                                }
+                            }
+                        } else if locked_max_seq.is_some() {
+                            ui.ctx().data_mut(|d| d.remove::<u64>(ppa_lock_seq_id));
+                        }
+                    }
+                }
             } else if self.io_subtab == 1 {
                 // GPIB Bus Scanner subtab
                 ui.horizontal_wrapped(|ui| {
@@ -4209,6 +4286,25 @@ impl CharacterizationApp {
                                 }
                             });
 
+                            ui.add_space(5.0);
+
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Button Style:").strong());
+                                for &style_opt in theme::ButtonAffordanceStyle::ALL {
+                                    let active = self.button_affordance == style_opt;
+                                    if ui
+                                        .selectable_label(active, style_opt.label())
+                                        .on_hover_text(
+                                            "Configure how clickable buttons are visually distinguished from static labels",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.button_affordance = style_opt;
+                                        self.style_dirty = true;
+                                    }
+                                }
+                            });
+
                             ui.add_space(6.0);
 
                             // UI Scale / Rescale row
@@ -4245,6 +4341,25 @@ impl CharacterizationApp {
                                     self.ui_zoom = (pct / 100.0).clamp(0.75, 2.25);
                                     self.style_dirty = true;
                                     self.save_local_config();
+                                }
+                            });
+
+                            ui.add_space(5.0);
+
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Button Style:").strong());
+                                for &style_opt in theme::ButtonAffordanceStyle::ALL {
+                                    let active = self.button_affordance == style_opt;
+                                    if ui
+                                        .selectable_label(active, style_opt.label())
+                                        .on_hover_text(
+                                            "Configure how clickable buttons are visually distinguished from static labels",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.button_affordance = style_opt;
+                                        self.style_dirty = true;
+                                    }
                                 }
                             });
 
