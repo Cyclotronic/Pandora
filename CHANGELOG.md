@@ -4,6 +4,15 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.59] - 2027-01-02
+
+### Added
+- **Universal Adjustments Dry-Run Mode Across All Instruments (`pandora-core`, `pandora-gui`, `pandora-web`)**:
+  - Added `RunConfiguration::adjustment_dry_run` (and `ResolvedRunLimits::adjustment_dry_run`) so operators can opt into a zero-bus-I/O, zero-NVM-write **Universal Dry-Run Mode** for *any* instrument's adjustment workflow — including OEM-validated calibrators/DMMs (Fluke 5700A/5720A/5730A, Fluke 5450A, Datron 4708/4808, HP 3458A) as well as Dry-Run-Only instruments (Fluke 5440A/B, Datron 4200A, Datron 1271/1281/4950, Fluke 8508A, Keithley 2001/2002/182/2182, HP 34420A, Siglent SDM3065X) — without unlocking live NVM writes or switching endpoints to Simulator.
+  - Added zero-hardware-I/O Dry-Run execution paths in `pandora-core/src/engine.rs` for `StartCampaign` (`run_adjustment_dry_run`), `ResetRangeConstants` (`FORMAT RNG`), and Fluke 5450A standalone adjustments (2-Wire Enhancement, SPCAL EAROM, and `PERSONALITY`), logging every planned step, GPIB/R2D2/HPL command, and NVM write effect cleanly to the Activity Log without opening any physical transport session.
+  - Added the **Universal Dry-Run Mode** banner and toggle in **Adjustments** (`sequencer.rs`) and **HP 3458A External Artifact Adjustment** (`service_3458a.rs`), inline one-click **Enable Dry-Run Mode** action on Dry-Run-Only hardware banners, unlocked parameter editing while Dry-Run Mode is active, auto-populated Dry-Run Protocol preview table, and a `DRY` status badge in the left navigation rail (`app.rs`).
+  - Exposed `adjustment_dry_run` in Web Console `/api/state`, added `POST /api/adjustments/dry-run`, and allowed `POST /api/campaign/start` for adjustment modes while Dry-Run Mode is active (`pandora-web/src/web_server.rs`).
+
 ## [0.8.58] - 2027-01-02
 
 ### Added

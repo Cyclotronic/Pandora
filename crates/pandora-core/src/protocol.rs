@@ -4067,6 +4067,14 @@ pub struct RunConfiguration {
     pub dont_stop_on_faults: bool,
     #[serde(default)]
     pub adjustments_unlocked: bool,
+    /// Universal opt-in Dry-Run mode for Instrument Adjustments.
+    ///
+    /// When `true`, any adjustment campaign or standalone adjustment action (including
+    /// OEM-validated instruments) runs strictly as a zero-hardware-I/O Dry-Run Preview
+    /// without opening physical transport sessions, transmitting bus commands, or
+    /// writing NVM/EEPROM/CalRAM, and without requiring the live adjustment unlock password.
+    #[serde(default)]
+    pub adjustment_dry_run: bool,
     #[serde(default)]
     pub meter_5790a_endpoint: Option<EndpointConfig>,
     #[serde(default)]
@@ -4768,7 +4776,13 @@ impl RunConfiguration {
 
     /// Returns a blocking operator message if the requested adjustment workflow is not yet
     /// OEM-validated for live hardware execution and targets a non-simulator endpoint.
+    ///
+    /// Returns `None` when `adjustment_dry_run` is enabled because Dry-Run mode performs
+    /// zero hardware I/O and zero NVM/EEPROM writes.
     pub fn live_adjustment_block_reason(&self, phases: &[CalibrationPhase]) -> Option<String> {
+        if self.adjustment_dry_run {
+            return None;
+        }
         let is_dmm_adjustment = self.operation_mode == OperationMode::ArtifactAdjustment3458A
             || phases.contains(&CalibrationPhase::Meter3458AArtifactCal);
         if is_dmm_adjustment
@@ -4776,7 +4790,7 @@ impl RunConfiguration {
             && !matches!(self.meter_endpoint, EndpointConfig::Simulated { .. })
         {
             return Some(format!(
-                "Dry-Run Preview / Simulator Only: {} calibration/adjustment procedure has not yet completed line-by-line OEM manual validation and is blocked on live hardware. Switch the DMM endpoint to Simulator to preview.",
+                "Dry-Run Preview / Simulator Only: {} calibration/adjustment procedure has not yet completed line-by-line OEM manual validation and is blocked on live hardware. Enable Dry-Run Mode above or switch the DMM endpoint to Simulator to preview.",
                 self.primary_dmm.label()
             ));
         }
@@ -4796,7 +4810,7 @@ impl RunConfiguration {
             && !matches!(self.calibrator_endpoint, EndpointConfig::Simulated { .. })
         {
             return Some(format!(
-                "Dry-Run Preview / Simulator Only: {} calibration/adjustment procedure has not yet completed line-by-line OEM manual validation and is blocked on live hardware. Switch the calibrator endpoint to Simulator to preview.",
+                "Dry-Run Preview / Simulator Only: {} calibration/adjustment procedure has not yet completed line-by-line OEM manual validation and is blocked on live hardware. Enable Dry-Run Mode above or switch the calibrator endpoint to Simulator to preview.",
                 self.calibrator_family.label()
             ));
         }
@@ -4868,6 +4882,7 @@ impl Default for RunConfiguration {
             lab_env_summary: None,
             dont_stop_on_faults: false,
             adjustments_unlocked: false,
+            adjustment_dry_run: false,
             meter_5790a_endpoint: None,
             use_5790a_for_acv: false,
             use_5790a_for_aci: false,
@@ -12920,7 +12935,8 @@ mod tests {
             None
         ));
 
-        // Live hardware adjustment for Datron 1281 is blocked; Simulator preview is allowed
+        // Live hardware adjustment for Datron 1281 is blocked when Dry-Run Mode is off;
+        // enabling universal Dry-Run Mode OR switching to Simulator permits preview.
         let mut cfg = RunConfiguration {
             operation_mode: OperationMode::ArtifactAdjustment3458A,
             primary_dmm: PrimaryReferenceDmm::Datron1281,
@@ -12932,12 +12948,35 @@ mod tests {
         assert!(cfg
             .live_adjustment_block_reason(&[CalibrationPhase::Meter3458AArtifactCal])
             .is_some());
+        cfg.adjustment_dry_run = true;
+        assert!(cfg
+            .live_adjustment_block_reason(&[CalibrationPhase::Meter3458AArtifactCal])
+            .is_none());
+        cfg.adjustment_dry_run = false;
         cfg.meter_endpoint = EndpointConfig::Simulated {
             profile: "datron1281".into(),
             pad: 16,
         };
         assert!(cfg
             .live_adjustment_block_reason(&[CalibrationPhase::Meter3458AArtifactCal])
+            .is_none());
+
+        // Universal Dry-Run Mode also allows previewing unvalidated calibrators (e.g. Fluke 5440B,
+        // Datron 4200A) on live VISA endpoints without blocking, while live mode stays blocked.
+        let mut cal_cfg = RunConfiguration {
+            operation_mode: OperationMode::FullRangeAdjustment57xx,
+            calibrator_family: CalibratorFamily::Fluke5440B,
+            calibrator_endpoint: EndpointConfig::Visa {
+                resource: "GPIB0::5::INSTR".into(),
+            },
+            ..Default::default()
+        };
+        assert!(cal_cfg
+            .live_adjustment_block_reason(&[CalibrationPhase::RangeAdjustment])
+            .is_some());
+        cal_cfg.adjustment_dry_run = true;
+        assert!(cal_cfg
+            .live_adjustment_block_reason(&[CalibrationPhase::RangeAdjustment])
             .is_none());
 
         // Live hardware adjustment for HP 3458A remains allowed

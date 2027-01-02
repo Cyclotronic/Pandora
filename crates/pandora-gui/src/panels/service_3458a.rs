@@ -682,7 +682,9 @@ impl Service3458aPanel {
                         .strong()
                         .color(pal.text_primary),
                 );
-                if app.config.adjustments_unlocked {
+                if app.config.adjustment_dry_run {
+                    draw_pill(ui, "DRY-RUN", Color32::WHITE, pal.accent);
+                } else if app.config.adjustments_unlocked {
                     draw_pill(ui, "UNLOCKED", Color32::WHITE, pal.hv_danger);
                 } else {
                     draw_pill(ui, "LOCKED", Color32::from_rgb(20, 20, 20), pal.weak);
@@ -760,6 +762,21 @@ impl Service3458aPanel {
                         ui.add_space(4.0);
                         ui.label(RichText::new(err).color(pal.bad).strong());
                     }
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(
+                            &mut app.config.adjustment_dry_run,
+                            RichText::new("Universal Dry-Run Mode (Zero Bus I/O & Zero CalRAM Writes)")
+                                .size(12.4)
+                                .strong(),
+                        )
+                        .on_hover_text(
+                            "Preview the complete HP 3458A artifact adjustment command sequence in the Activity Log without opening a GPIB session, unlocking CalRAM, or sending any hardware commands.",
+                        );
+                        if app.config.adjustment_dry_run {
+                            draw_pill(ui, "DRY-RUN ACTIVE", Color32::WHITE, pal.accent);
+                        }
+                    });
                 });
 
             ui.add_space(10.0);
@@ -1027,33 +1044,52 @@ impl Service3458aPanel {
             ui.add_space(10.0);
 
             let running = app.phase_status.3;
+            let dry_run = app.config.adjustment_dry_run;
             ui.horizontal_wrapped(|ui| {
-                let can_start = unlocked && !running && selected.is_some();
+                let can_start = (dry_run || unlocked) && !running && (dry_run || selected.is_some());
+                let start_fill = if !can_start {
+                    pal.border
+                } else if dry_run {
+                    pal.accent
+                } else {
+                    pal.hv_danger
+                };
                 let start_btn = egui::Button::new(
-                    RichText::new("Start 3458A Artifact Adjustment")
-                        .strong()
-                        .color(Color32::WHITE),
+                    RichText::new(if dry_run {
+                        "Run Dry-Run: 3458A Artifact Adjustment"
+                    } else {
+                        "Start 3458A Artifact Adjustment"
+                    })
+                    .strong()
+                    .color(Color32::WHITE),
                 )
-                .fill(if can_start { pal.hv_danger } else { pal.border });
+                .fill(start_fill);
                 if ui
                     .add_enabled(can_start, start_btn)
-                    .on_hover_text(if !unlocked {
-                        "Enter the Adjustment Unlock Password above to enable execution"
+                    .on_hover_text(if dry_run {
+                        "Runs a zero-bus-I/O Dry-Run preview of the selected HP 3458A artifact adjustment sequence (0 hardware commands, 0 CalRAM writes)"
+                    } else if !unlocked {
+                        "Enable Dry-Run Mode or enter the Adjustment Unlock Password above to enable execution"
                     } else {
                         "Executes the selected HP 3458A artifact adjustment sequence on the target meter"
                     })
                     .clicked()
                 {
                     if let Some((_, _, ep)) = selected {
-                        app.config.set_reference_dmm_enabled(true);
                         app.config.meter_endpoint = ep;
-                        app.config.operation_mode = OperationMode::ArtifactAdjustment3458A;
-                        app.config.io_timeout_secs = u64::from(app.cal72_io_timeout_secs.max(5));
-                        let _ = app.channels.cmd_tx.send(EngineCommand::StartCampaign {
-                            config: app.config.clone(),
-                            phases: vec![CalibrationPhase::Meter3458AArtifactCal],
-                        });
                     }
+                    app.config.set_reference_dmm_enabled(true);
+                    app.config.primary_dmm = pandora_core::PrimaryReferenceDmm::Hp3458A;
+                    app.config.operation_mode = OperationMode::ArtifactAdjustment3458A;
+                    app.config.io_timeout_secs = u64::from(app.cal72_io_timeout_secs.max(5));
+                    if dry_run {
+                        app.simulated_adjustment_steps =
+                            pandora_core::protocol::simulate_adjustment_plan(&app.config);
+                    }
+                    let _ = app.channels.cmd_tx.send(EngineCommand::StartCampaign {
+                        config: app.config.clone(),
+                        phases: vec![CalibrationPhase::Meter3458AArtifactCal],
+                    });
                 }
                 if ui
                     .add_enabled(

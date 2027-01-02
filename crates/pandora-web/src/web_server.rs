@@ -1245,6 +1245,7 @@ struct WebRunConfigView<'a> {
     custom_ref_uncert_ppm: Option<f64>,
     global_soak_delay_secs: Option<f64>,
     adjustments_unlocked: bool,
+    adjustment_dry_run: bool,
 }
 
 #[derive(Serialize)]
@@ -1919,6 +1920,7 @@ fn handle_http_connection(
                     custom_ref_uncert_ppm: g.run_config.custom_ref_uncert_ppm,
                     global_soak_delay_secs: g.run_config.global_soak_delay_secs,
                     adjustments_unlocked: g.run_config.adjustments_unlocked,
+                    adjustment_dry_run: g.run_config.adjustment_dry_run,
                 },
                 completed_results: completed_results_slice
                     .iter()
@@ -2744,6 +2746,31 @@ fn handle_http_connection(
             });
             write_json(&mut stream, 200, &body.to_string())
         }
+        ("POST", "/api/adjustments/dry-run") => {
+            #[derive(Deserialize, Default)]
+            struct AdjDryRunReq {
+                #[serde(default)]
+                enabled: bool,
+            }
+            let Ok(req) = serde_json::from_slice::<AdjDryRunReq>(body_bytes) else {
+                return write_json(&mut stream, 400, r#"{"error":"Invalid dry-run JSON"}"#);
+            };
+            let Some(seq) = claim_seq_or_reject(&mut stream, shared, client_seq)? else {
+                return Ok(());
+            };
+            let dry_run = {
+                let mut g = shared.write().unwrap_or_else(|e| e.into_inner());
+                g.run_config.adjustment_dry_run = req.enabled;
+                g.mcp_config_dirty = true;
+                g.run_config.adjustment_dry_run
+            };
+            let body = serde_json::json!({
+                "ok": true,
+                "control_seq": seq,
+                "adjustment_dry_run": dry_run,
+            });
+            write_json(&mut stream, 200, &body.to_string())
+        }
         ("POST", "/api/service/backup-calibrator") => {
             let cfg = shared
                 .read()
@@ -3508,11 +3535,14 @@ fn handle_http_connection(
                     return write_json(&mut stream, 400, &err.to_string());
                 }
                 let eff_mode = req.operation_mode.unwrap_or(g.run_config.operation_mode);
-                if eff_mode.writes_nvm() && !g.run_config.adjustments_unlocked {
+                if eff_mode.writes_nvm()
+                    && !g.run_config.adjustments_unlocked
+                    && !g.run_config.adjustment_dry_run
+                {
                     return write_json(
                         &mut stream,
                         403,
-                        r#"{"ok":false,"error":"Adjustments are locked — enter the adjustment unlock password first"}"#,
+                        r#"{"ok":false,"error":"Adjustments are locked — enable Dry-Run Mode or enter the adjustment unlock password first"}"#,
                     );
                 }
             }

@@ -1037,21 +1037,28 @@ impl SequencerPanel {
                 pal.weak,
             ),
         };
-        let write = match &app.pending_gate {
-            Some((_, OperatorGate::ConfirmCalStore { .. })) => (
-                "APPROVAL PENDING: calibration store".to_string(),
-                pal.hv_danger,
-            ),
-            Some(_) => ("Run is waiting for your answer".to_string(), pal.weak),
-            None if gated_store => (
-                "Stops for your approval before CAL_STORE".to_string(),
-                pal.text_primary,
-            ),
-            None => (
-                "No commit approval in this mode: constants are written as the run proceeds"
-                    .to_string(),
-                pal.weak,
-            ),
+        let write = if app.config.adjustment_dry_run {
+            (
+                "DRY-RUN MODE — 0 hardware commands, 0 NVM/EEPROM writes".to_string(),
+                pal.accent_fg(),
+            )
+        } else {
+            match &app.pending_gate {
+                Some((_, OperatorGate::ConfirmCalStore { .. })) => (
+                    "APPROVAL PENDING: calibration store".to_string(),
+                    pal.hv_danger,
+                ),
+                Some(_) => ("Run is waiting for your answer".to_string(), pal.weak),
+                None if gated_store => (
+                    "Stops for your approval before CAL_STORE".to_string(),
+                    pal.text_primary,
+                ),
+                None => (
+                    "No commit approval in this mode: constants are written as the run proceeds"
+                        .to_string(),
+                    pal.weak,
+                ),
+            }
         };
         for (name, (value, color)) in [("Wiring", wiring), ("Backup", backup), ("Write", write)] {
             ui.horizontal_wrapped(|ui| {
@@ -1127,13 +1134,14 @@ impl SequencerPanel {
             let is_running = app.phase_status.3;
 
             if for_adjustments {
+                let dry_run = app.config.adjustment_dry_run;
                 let dmm_unvalidated = app.config.operation_mode
                     == OperationMode::ArtifactAdjustment3458A
                     && !app.config.primary_dmm.oem_calibration_validated();
                 let cal_unvalidated = app.config.operation_mode
                     != OperationMode::ArtifactAdjustment3458A
                     && !app.config.calibrator_family.oem_calibration_validated();
-                if dmm_unvalidated || cal_unvalidated {
+                if !dry_run && (dmm_unvalidated || cal_unvalidated) {
                     let target_lbl = if dmm_unvalidated {
                         app.config.primary_dmm.label()
                     } else {
@@ -1164,26 +1172,43 @@ impl SequencerPanel {
                         .corner_radius(egui::CornerRadius::same(4))
                         .inner_margin(egui::Margin::same(8))
                         .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(if is_sim {
-                                    format!(
-                                        "DRY-RUN PREVIEW / SIMULATOR ONLY — {target_lbl} adjustment procedure is awaiting line-by-line OEM manual validation. Simulator preview is enabled; live GPIB hardware adjustment/NVM writes are blocked."
-                                    )
-                                } else {
-                                    format!(
-                                        "BLOCKED ON LIVE HARDWARE (DRY-RUN PREVIEW ONLY) — {target_lbl} adjustment procedure has not yet completed line-by-line OEM manual validation. Switch the endpoint to Simulator to preview."
-                                    )
-                                })
-                                .size(11.8)
-                                .strong()
-                                .color(if is_sim { pal.weak } else { pal.bad }),
-                            );
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(if is_sim {
+                                        format!(
+                                            "DRY-RUN PREVIEW / SIMULATOR ONLY — {target_lbl} adjustment procedure is awaiting line-by-line OEM manual validation. Simulator preview is enabled; live GPIB hardware adjustment/NVM writes are blocked."
+                                        )
+                                    } else {
+                                        format!(
+                                            "BLOCKED ON LIVE HARDWARE (DRY-RUN PREVIEW ONLY) — {target_lbl} adjustment procedure has not yet completed line-by-line OEM manual validation. Enable Dry-Run Mode or switch the endpoint to Simulator to preview."
+                                        )
+                                    })
+                                    .size(11.8)
+                                    .strong()
+                                    .color(if is_sim { pal.weak } else { pal.bad }),
+                                );
+                                if !is_sim
+                                    && ui
+                                        .button(
+                                            RichText::new("Enable Dry-Run Mode")
+                                                .strong()
+                                                .color(pal.accent_fg()),
+                                        )
+                                        .clicked()
+                                {
+                                    app.config.adjustment_dry_run = true;
+                                    app.sync_config_from_forms();
+                                    app.simulated_adjustment_steps =
+                                        simulate_adjustment_plan(&app.config);
+                                }
+                            });
                         });
                 }
             }
 
             ui.horizontal_wrapped(|ui| {
-                let start_lbl = if compact_protocol_bar {
+                let dry_run_adj = for_adjustments && app.config.adjustment_dry_run;
+                let base_start_lbl = if compact_protocol_bar {
                     match app.config.capture_stage {
                         CaptureStageMode::AsFound => "Start Calibration (As-Found)",
                         CaptureStageMode::AsReturned => "Start Calibration (As-Returned)",
@@ -1217,7 +1242,16 @@ impl SequencerPanel {
                         }
                     }
                 };
+                let start_lbl: String = if dry_run_adj {
+                    format!(
+                        "Run Dry-Run: {}",
+                        base_start_lbl.trim_start_matches("Start ")
+                    )
+                } else {
+                    base_start_lbl.to_string()
+                };
                 let dmm_dry_run_blocked = for_adjustments
+                    && !dry_run_adj
                     && app.config.operation_mode == OperationMode::ArtifactAdjustment3458A
                     && !app.config.primary_dmm.oem_calibration_validated()
                     && !matches!(
@@ -1225,6 +1259,7 @@ impl SequencerPanel {
                         pandora_transport::EndpointConfig::Simulated { .. }
                     );
                 let cal_dry_run_blocked = for_adjustments
+                    && !dry_run_adj
                     && app.config.operation_mode != OperationMode::ArtifactAdjustment3458A
                     && !app.config.calibrator_family.oem_calibration_validated()
                     && !matches!(
@@ -1234,14 +1269,18 @@ impl SequencerPanel {
                 let dry_run_blocked = dmm_dry_run_blocked || cal_dry_run_blocked;
                 let can_start = !is_running
                     && app.service_op_progress.is_none()
-                    && (!for_adjustments || (app.config.adjustments_unlocked && !dry_run_blocked));
-                let start_fill = if for_adjustments {
+                    && (!for_adjustments
+                        || dry_run_adj
+                        || (app.config.adjustments_unlocked && !dry_run_blocked));
+                let start_fill = if dry_run_adj {
+                    pal.accent
+                } else if for_adjustments {
                     pal.btn_warn_fill()
                 } else {
                     pal.btn_start_fill()
                 };
                 let start_btn = egui::Button::new(
-                    RichText::new(start_lbl)
+                    RichText::new(&start_lbl)
                         .size(14.5)
                         .strong()
                         .color(Palette::contrast_fg(start_fill)),
@@ -1250,10 +1289,10 @@ impl SequencerPanel {
                 .min_size(egui::vec2(240.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
 
                 let start_resp = ui.add_enabled(can_start, start_btn).on_disabled_hover_text(
-                    if for_adjustments && !app.config.adjustments_unlocked {
-                        "Locked: enter the Adjustment Unlock Password above to enable NVM adjustment runs"
+                    if for_adjustments && !dry_run_adj && !app.config.adjustments_unlocked {
+                        "Locked: enable Dry-Run Mode above to preview safely, or enter the Adjustment Unlock Password to arm live NVM writes"
                     } else if for_adjustments && dry_run_blocked {
-                        "Blocked on live hardware (Dry-Run Preview Only): awaiting OEM manual validation — switch endpoint to Simulator to preview"
+                        "Blocked on live hardware (Dry-Run Preview Only): awaiting OEM manual validation — enable Dry-Run Mode above or switch endpoint to Simulator"
                     } else {
                         "Wait for the active run or service operation to finish"
                     },
@@ -1278,7 +1317,12 @@ impl SequencerPanel {
                         app.live_pre_samples.clear();
                         app.live_post_samples.clear();
                         app.sync_ial_context_to_config();
-                        app.active_workspace = crate::WorkspaceTab::BlockDiagram;
+                        if dry_run_adj {
+                            app.simulated_adjustment_steps =
+                                simulate_adjustment_plan(&app.config);
+                        } else {
+                            app.active_workspace = crate::WorkspaceTab::BlockDiagram;
+                        }
                         let _ = app.channels.cmd_tx.send(EngineCommand::StartCampaign {
                             config: app.config.clone(),
                             phases,
@@ -7535,6 +7579,66 @@ impl SequencerPanel {
                         }
                     });
 
+                ui.add_space(8.0);
+
+                // 1b. Universal Opt-In Dry-Run Mode Banner (available for ALL instruments)
+                let dry_run_on = app.config.adjustment_dry_run;
+                let dry_bg = if dry_run_on {
+                    pal.accent_soft_bg
+                } else {
+                    pal.card_alt_bg
+                };
+                let dry_border = if dry_run_on { pal.accent } else { pal.border };
+                Frame::NONE
+                    .fill(dry_bg)
+                    .stroke(Stroke::new(
+                        if dry_run_on { 1.5_f32 } else { 1.0_f32 },
+                        dry_border,
+                    ))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(14, 9))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            if dry_run_on {
+                                draw_pill(ui, "DRY-RUN MODE ACTIVE", Color32::WHITE, pal.accent);
+                            } else {
+                                draw_pill(
+                                    ui,
+                                    "LIVE HARDWARE MODE",
+                                    pal.text_secondary,
+                                    pal.card_bg,
+                                );
+                            }
+                            let toggle_resp = ui
+                                .checkbox(
+                                    &mut app.config.adjustment_dry_run,
+                                    RichText::new(
+                                        "Universal Dry-Run Mode (Zero Bus I/O & Zero NVM Writes)",
+                                    )
+                                    .size(13.2)
+                                    .strong(),
+                                )
+                                .on_hover_text(
+                                    "When enabled, every adjustment procedure and action (including OEM-validated instruments) runs strictly in zero-hardware-I/O Dry-Run Preview mode without opening bus sessions, sending commands, writing NVM/EEPROM, or requiring the live unlock password.",
+                                );
+                            if toggle_resp.changed() && app.config.adjustment_dry_run {
+                                app.sync_config_from_forms();
+                                app.simulated_adjustment_steps =
+                                    simulate_adjustment_plan(&app.config);
+                            }
+                        });
+                        ui.label(
+                            RichText::new(if app.config.adjustment_dry_run {
+                                "Active for all instruments: edit parameters, inspect the exact command plan, and run full Dry-Run previews safely without unlocking live NVM writes or touching physical hardware."
+                            } else {
+                                "Enable Universal Dry-Run Mode to preview any instrument's adjustment procedure (OEM-validated or Dry-Run-Only) safely with zero bus traffic before executing live."
+                            })
+                            .size(12.0)
+                            .color(pal.text_secondary),
+                        );
+                    });
+
                 ui.add_space(10.0);
 
                 if app.config.calibrator_family.is_fluke_5450a() {
@@ -7603,11 +7707,14 @@ impl SequencerPanel {
                             }
                         });
 
-                        let f5450_live_blocked = !matches!(
-                            app.config.calibrator_endpoint,
-                            pandora_transport::EndpointConfig::Simulated { .. }
-                        ) && !pandora_core::CalibratorFamily::Fluke5450A
-                            .oem_calibration_validated();
+                        let f5450_dry = app.config.adjustment_dry_run;
+                        let f5450_live_blocked = !f5450_dry
+                            && !matches!(
+                                app.config.calibrator_endpoint,
+                                pandora_transport::EndpointConfig::Simulated { .. }
+                            )
+                            && !pandora_core::CalibratorFamily::Fluke5450A
+                                .oem_calibration_validated();
                         if f5450_live_blocked {
                             ui.add_space(4.0);
                             egui::Frame::new()
@@ -7643,8 +7750,12 @@ impl SequencerPanel {
                             );
                             if ui
                                 .add_enabled(
-                                    unlocked && !f5450_live_blocked,
-                                    egui::Button::new("Run 2-Wire Enhancement"),
+                                    f5450_dry || (unlocked && !f5450_live_blocked),
+                                    egui::Button::new(if f5450_dry {
+                                        "Run 2-Wire Enhancement (Dry-Run)"
+                                    } else {
+                                        "Run 2-Wire Enhancement"
+                                    }),
                                 )
                                 .clicked()
                             {
@@ -7784,8 +7895,15 @@ impl SequencerPanel {
                             ui.checkbox(&mut app.fluke5450a_spcal_armed, "Arm EAROM Write");
                             if ui
                                 .add_enabled(
-                                    unlocked && app.fluke5450a_spcal_armed && !f5450_live_blocked,
-                                    egui::Button::new("Write SPCAL EAROM"),
+                                    f5450_dry
+                                        || (unlocked
+                                            && app.fluke5450a_spcal_armed
+                                            && !f5450_live_blocked),
+                                    egui::Button::new(if f5450_dry {
+                                        "Write SPCAL EAROM (Dry-Run)"
+                                    } else {
+                                        "Write SPCAL EAROM"
+                                    }),
                                 )
                                 .clicked()
                             {
@@ -7822,8 +7940,12 @@ impl SequencerPanel {
                             );
                             if ui
                                 .add_enabled(
-                                    unlocked && !f5450_live_blocked,
-                                    egui::Button::new("Set PERSONALITY"),
+                                    f5450_dry || (unlocked && !f5450_live_blocked),
+                                    egui::Button::new(if f5450_dry {
+                                        "Set PERSONALITY (Dry-Run)"
+                                    } else {
+                                        "Set PERSONALITY"
+                                    }),
                                 )
                                 .clicked()
                             {
@@ -7926,14 +8048,20 @@ impl SequencerPanel {
                     card_frame(pal).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
-                            RichText::new(if app.config.adjustments_unlocked {
+                            RichText::new(if app.config.adjustment_dry_run {
+                                "ADJUSTMENT PROCEDURE • DRY-RUN MODE (zero bus I/O, zero NVM writes)"
+                            } else if app.config.adjustments_unlocked {
                                 "ADJUSTMENT PROCEDURE • writes non-volatile memory"
                             } else {
-                                "ADJUSTMENT PROCEDURE • preview (unlock password above to arm execution)"
+                                "ADJUSTMENT PROCEDURE • preview (enable Dry-Run Mode or unlock password above)"
                             })
                             .size(13.0)
                             .strong()
-                            .color(pal.weak),
+                            .color(if app.config.adjustment_dry_run {
+                                pal.accent_fg()
+                            } else {
+                                pal.weak
+                            }),
                         );
                         ui.add_space(4.0);
                         ui.columns(available_adj_modes.len(), |cols| {
@@ -7982,7 +8110,7 @@ impl SequencerPanel {
                 let show_57xx_artifacts = app.config.calibrator_family.is_fluke();
                 let show_ref_dmm_adj = app.config.has_reference_dmm();
                 if show_57xx_artifacts || show_ref_dmm_adj {
-                ui.add_enabled_ui(app.config.adjustments_unlocked, |ui| {
+                ui.add_enabled_ui(app.config.adjustments_unlocked || app.config.adjustment_dry_run, |ui| {
                     let cols_n = if show_57xx_artifacts && show_ref_dmm_adj && ui.available_width() >= 1350.0 {
                         2
                     } else {

@@ -3054,6 +3054,7 @@ impl Cal5700App {
             self.config.operation_mode = mcp_cfg.operation_mode;
             self.config.perform_adjustment = mcp_cfg.perform_adjustment;
             self.config.adjustments_unlocked = mcp_cfg.adjustments_unlocked;
+            self.config.adjustment_dry_run = mcp_cfg.adjustment_dry_run;
             self.config.cal_spec_interval = mcp_cfg.cal_spec_interval;
             self.config.ref_spec_interval = mcp_cfg.ref_spec_interval;
             self.config.meter_has_opt002 = mcp_cfg.meter_has_opt002;
@@ -6997,7 +6998,9 @@ impl Cal5700App {
             (
                 WorkspaceTab::Adjustments,
                 "Adjustments",
-                Some(if self.config.adjustments_unlocked {
+                Some(if self.config.adjustment_dry_run {
+                    "DRY".to_string()
+                } else if self.config.adjustments_unlocked {
                     "OPEN".to_string()
                 } else {
                     "LOCK".to_string()
@@ -7268,7 +7271,9 @@ impl Cal5700App {
             self.drift_subview = DriftLabSubView::SessionAndImport;
         }
 
-        let adj_badge = if self.config.adjustments_unlocked {
+        let adj_badge = if self.config.adjustment_dry_run {
+            "DRY"
+        } else if self.config.adjustments_unlocked {
             "OPEN"
         } else {
             "LOCK"

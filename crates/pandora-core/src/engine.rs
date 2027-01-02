@@ -3004,6 +3004,14 @@ impl EngineWorker {
             }
             EngineCommand::ResetRangeConstants { config } => {
                 self.last_config = config.clone();
+                if config.adjustment_dry_run {
+                    self.log(
+                        LogLevel::Info,
+                        "[DRY-RUN] FORMAT RNG preview: would capture pre-reset backup, then send `FORMAT RNG` to reset TW1..TW60 range multipliers to 1.0 (0 hardware commands sent, 0 NVM writes).".into(),
+                    );
+                    self.emit_phase(None, "Dry-Run preview complete", 1.0, false);
+                    return;
+                }
                 if !config.adjustments_unlocked {
                     self.emit_error(
                         "Adjustment lock",
@@ -3216,6 +3224,10 @@ impl EngineWorker {
                             || (config.calibrator_family.is_datron()
                                 && *p == CalibrationPhase::ZeroCalibration)
                     });
+                if requires_adjustment_unlock && config.adjustment_dry_run {
+                    self.run_adjustment_dry_run(&config, &phases);
+                    return;
+                }
                 if requires_adjustment_unlock && !config.adjustments_unlocked {
                     let reason = "Adjustment modes are locked — enter the 'Unlock Adjustments' password in 5. Adjustments before running adjustments".to_string();
                     self.emit_error("Adjustment lock", reason.clone());
@@ -13767,11 +13779,111 @@ impl EngineWorker {
         }
     }
 
+    fn run_adjustment_dry_run(&mut self, config: &RunConfiguration, phases: &[CalibrationPhase]) {
+        let steps = crate::protocol::simulate_adjustment_plan(config);
+        let target_lbl = if config.operation_mode == crate::OperationMode::ArtifactAdjustment3458A {
+            config.primary_dmm.label()
+        } else {
+            config.calibrator_family.label()
+        };
+        let phase_hint = phases.first().copied();
+        let total = steps.len().max(1);
+        self.emit_phase(
+            phase_hint,
+            &format!(
+                "Dry-Run adjustment preview: {target_lbl} ({} steps)",
+                steps.len()
+            ),
+            0.0,
+            true,
+        );
+        self.log(
+            LogLevel::Info,
+            format!(
+                "[DRY-RUN] Starting zero-bus-I/O adjustment preview for {} ({} steps; 0 hardware commands will be sent, 0 NVM/EEPROM writes).",
+                target_lbl,
+                steps.len()
+            ),
+        );
+        for (idx, step) in steps.iter().enumerate() {
+            let cal_cmds = if step.calibrator_commands.is_empty() {
+                "-".to_string()
+            } else {
+                step.calibrator_commands.join(" ; ")
+            };
+            let dmm_cmds = if step.meter_commands.is_empty() {
+                "-".to_string()
+            } else {
+                step.meter_commands.join(" ; ")
+            };
+            self.log(
+                LogLevel::Info,
+                format!(
+                    "[DRY-RUN {}/{}] {} — {} | Cal: {} | DMM: {} | NVM: {}",
+                    idx + 1,
+                    steps.len(),
+                    step.group,
+                    step.title,
+                    cal_cmds,
+                    dmm_cmds,
+                    step.nvm_write_effect
+                ),
+            );
+            self.emit_phase(
+                phase_hint,
+                &format!("Dry-Run {}/{}: {}", idx + 1, steps.len(), step.title),
+                (idx + 1) as f32 / total as f32,
+                true,
+            );
+        }
+        let summary = format!(
+            "Dry-Run adjustment preview complete for {} ({} steps, 0 hardware commands sent, 0 NVM writes)",
+            target_lbl,
+            steps.len()
+        );
+        self.log(LogLevel::Success, format!("[DRY-RUN] {summary}"));
+        let _ = self.ev_tx.send(EngineEvent::CampaignFinished {
+            aborted: false,
+            summary,
+        });
+        self.emit_phase(None, "Dry-Run preview complete", 1.0, false);
+    }
+
     fn handle_fluke5450a_two_wire_enhancement(
         &mut self,
         config: &RunConfiguration,
         dmm_short_ohms: f64,
     ) {
+        if config.adjustment_dry_run {
+            let status = pandora_instruments::Fluke5450aStatus {
+                raw: "DRY-RUN PREVIEW (0 BUS I/O)".to_string(),
+                display_value: format!("{dmm_short_ohms:.6}"),
+                mode: pandora_instruments::Fluke5450aMode::Output,
+                multiplier: pandora_instruments::Fluke5450aMultiplier::X1,
+                error_units: pandora_instruments::Fluke5450aErrorUnits::Ppm,
+                cal_switch: pandora_instruments::Fluke5450aCalSwitchState::Disabled,
+                ext_guard: false,
+                two_wire_comp: true,
+                personality: "DRY-RUN".to_string(),
+                error_flag: false,
+                d1_flag: false,
+            };
+            let res = pandora_instruments::Fluke5450aTwoWireEnhancementResult {
+                entered_short_ohms: dmm_short_ohms,
+                verified_short_ohms: Some(dmm_short_ohms),
+                status,
+            };
+            self.log(
+                LogLevel::Success,
+                format!(
+                    "[DRY-RUN] Fluke 5450A 2-Wire Enhancement preview: would verify CAL=DISABLED, send `SHORT;`, `2W_COMP ON;`, `ENTER {dmm_short_ohms:.6};`, query `VALUE;`, return `OPEN;` (0 hardware commands sent, 0 EAROM writes)."
+                ),
+            );
+            let _ = self
+                .ev_tx
+                .send(EngineEvent::Fluke5450aTwoWireEnhancementDone(Ok(res)));
+            return;
+        }
         if !matches!(config.calibrator_endpoint, EndpointConfig::Simulated { .. })
             && !crate::CalibratorFamily::Fluke5450A.oem_calibration_validated()
         {
@@ -13829,6 +13941,41 @@ impl EngineWorker {
         actual_ohms: f64,
         two_wire: bool,
     ) {
+        if config.adjustment_dry_run {
+            let status = pandora_instruments::Fluke5450aStatus {
+                raw: "DRY-RUN PREVIEW (0 BUS I/O)".to_string(),
+                display_value: format!("{actual_ohms:.8}"),
+                mode: pandora_instruments::Fluke5450aMode::Output,
+                multiplier: pandora_instruments::Fluke5450aMultiplier::X1,
+                error_units: pandora_instruments::Fluke5450aErrorUnits::Ppm,
+                cal_switch: pandora_instruments::Fluke5450aCalSwitchState::SpCal,
+                ext_guard: false,
+                two_wire_comp: two_wire,
+                personality: "DRY-RUN".to_string(),
+                error_flag: false,
+                d1_flag: false,
+            };
+            let res = pandora_instruments::Fluke5450aSpcalStepResult {
+                nominal_ohms,
+                two_wire,
+                previous_ohms: Some(nominal_ohms),
+                entered_actual_ohms: actual_ohms,
+                verified_ohms: Some(actual_ohms),
+                change_display: "DRY-RUN (0 EAROM writes)".to_string(),
+                status,
+            };
+            self.log(
+                LogLevel::Success,
+                format!(
+                    "[DRY-RUN] Fluke 5450A SPCAL EAROM Adjustment preview ({nominal_ohms} Ω, {}): would verify SP CAL + ENABLE, select {nominal_ohms} Ω, send `ENTRY {actual_ohms:.8};`, query `VALUE;` and `CHANGE;`, return `OPEN;` (0 hardware commands sent, 0 EAROM writes).",
+                    if two_wire { "2W" } else { "4W" }
+                ),
+            );
+            let _ = self
+                .ev_tx
+                .send(EngineEvent::Fluke5450aSpcalAdjustDone(Ok(res)));
+            return;
+        }
         if !matches!(config.calibrator_endpoint, EndpointConfig::Simulated { .. })
             && !crate::CalibratorFamily::Fluke5450A.oem_calibration_validated()
         {
@@ -14040,6 +14187,15 @@ impl EngineWorker {
     }
 
     fn handle_fluke5450a_set_personality(&mut self, config: &RunConfiguration, text: &str) {
+        if config.adjustment_dry_run {
+            self.log(
+                LogLevel::Success,
+                format!(
+                    "[DRY-RUN] Fluke 5450A PERSONALITY preview: would send `PERSONALITY \"{text}\";` and verify via `STAT;` (0 hardware commands sent, 0 EAROM writes)."
+                ),
+            );
+            return;
+        }
         if !matches!(config.calibrator_endpoint, EndpointConfig::Simulated { .. })
             && !crate::CalibratorFamily::Fluke5450A.oem_calibration_validated()
         {
@@ -29238,6 +29394,75 @@ mod tests {
             got_locked_abort,
             "Adjustment must remain locked after verification run"
         );
+
+        let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn universal_adjustment_dry_run_mode_runs_zero_io_for_all_instruments() {
+        let ch = spawn_engine();
+        let out_dir = std::env::temp_dir().join("pandora_universal_adj_dry_run_test");
+        let _ = std::fs::remove_dir_all(&out_dir);
+
+        // 1. OEM-validated instrument (Fluke 5720A) on a non-simulated VISA endpoint with
+        //    `adjustments_unlocked = false` and `adjustment_dry_run = true` must execute
+        //    purely as a zero-bus-I/O Dry-Run preview without opening VISA or requiring unlock.
+        let mut cfg_5720 = sim_config(&out_dir);
+        cfg_5720.calibrator_family = CalibratorFamily::Fluke5720A;
+        cfg_5720.calibrator_endpoint = EndpointConfig::Visa {
+            resource: "GPIB0::1::INSTR".into(),
+        };
+        cfg_5720.operation_mode = crate::OperationMode::ArtifactAdjustment57xx;
+        cfg_5720.adjustments_unlocked = false;
+        cfg_5720.adjustment_dry_run = true;
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: cfg_5720,
+                phases: vec![CalibrationPhase::ExternalArtifactCal],
+            })
+            .unwrap();
+        let mut got_5720_ok = false;
+        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(5)) {
+            if let EngineEvent::CampaignFinished { aborted, summary } = ev {
+                assert!(!aborted, "5720A dry-run must not abort: {summary}");
+                assert!(summary.contains("Dry-Run"), "unexpected summary: {summary}");
+                assert!(
+                    summary.contains("0 hardware commands"),
+                    "unexpected summary: {summary}"
+                );
+                got_5720_ok = true;
+                break;
+            }
+        }
+        assert!(got_5720_ok, "expected 5720A dry-run CampaignFinished");
+
+        // 2. DryRunOnly DMM (Datron 1281) on a live VISA endpoint with `adjustments_unlocked = false`
+        //    and `adjustment_dry_run = true` must also preview cleanly without blocking.
+        let mut cfg_1281 = sim_config(&out_dir);
+        cfg_1281.operation_mode = crate::OperationMode::ArtifactAdjustment3458A;
+        cfg_1281.primary_dmm = crate::PrimaryReferenceDmm::Datron1281;
+        cfg_1281.meter_endpoint = EndpointConfig::Visa {
+            resource: "GPIB0::16::INSTR".into(),
+        };
+        cfg_1281.adjustments_unlocked = false;
+        cfg_1281.adjustment_dry_run = true;
+        ch.cmd_tx
+            .send(EngineCommand::StartCampaign {
+                config: cfg_1281,
+                phases: vec![CalibrationPhase::Meter3458AArtifactCal],
+            })
+            .unwrap();
+        let mut got_1281_ok = false;
+        while let Ok(ev) = ch.event_rx.recv_timeout(Duration::from_secs(5)) {
+            if let EngineEvent::CampaignFinished { aborted, summary } = ev {
+                assert!(!aborted, "1281 dry-run must not abort: {summary}");
+                assert!(summary.contains("Dry-Run"), "unexpected summary: {summary}");
+                got_1281_ok = true;
+                break;
+            }
+        }
+        assert!(got_1281_ok, "expected Datron 1281 dry-run CampaignFinished");
 
         let _ = ch.cmd_tx.send(EngineCommand::Shutdown);
         let _ = std::fs::remove_dir_all(&out_dir);

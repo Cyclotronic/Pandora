@@ -182,6 +182,8 @@ pub struct ResolvedRunLimits {
     pub hv_interlock_threshold_v: f64,
     pub hv_unlocked: bool,
     pub adjustments_unlocked: bool,
+    #[serde(default)]
+    pub adjustment_dry_run: bool,
     pub hp3458a_max_direct_amps: f64,
     pub hp3458a_max_peak_volts: f64,
     pub hp3458a_max_volt_hz: f64,
@@ -1488,6 +1490,7 @@ pub fn resolve_test_plan(
         hv_interlock_threshold_v: PLAN_HV_INTERLOCK_THRESHOLD_V,
         hv_unlocked: eff_cfg.allow_hv_above_100v,
         adjustments_unlocked: eff_cfg.adjustments_unlocked,
+        adjustment_dry_run: eff_cfg.adjustment_dry_run,
         hp3458a_max_direct_amps: HP3458A_MAX_DIRECT_AMPS,
         hp3458a_max_peak_volts: HP3458A_MAX_PEAK_VOLTS,
         hp3458a_max_volt_hz: HP3458A_MAX_VOLT_HZ,
