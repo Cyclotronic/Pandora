@@ -1426,3 +1426,28 @@ fn cal_check_monitored_retries_transient_stb_timeout_without_bus_clear() {
     );
     assert_eq!(*last_stb_tmo.lock().unwrap(), Some(Duration::from_secs(45)));
 }
+
+#[test]
+fn fluke_57xx_option_a5_a6_missing_3904_is_classified_as_info_notice() {
+    assert!(is_fluke_57xx_info_fault(
+        FLUKE_57XX_FAULT_OPTIONAL_A5_A6_MISSING,
+        "Optional Assemblies A5/A6 Are Missing"
+    ));
+    assert!(is_fluke_57xx_info_fault(
+        0,
+        "Optional Assemblies A5/A6 Are Missing"
+    ));
+    assert!(!is_fluke_57xx_info_fault(3905, "A6: Phase Lock Loop Fault"));
+    assert!(!is_fluke_57xx_info_fault(
+        836,
+        "Calibration switch disabled"
+    ));
+
+    assert!(is_fluke_57xx_info_bus_payload("3904"));
+    assert!(is_fluke_57xx_info_bus_payload("EXPLAIN? 3904"));
+    assert!(is_fluke_57xx_info_bus_payload(
+        "\"Optional Assemblies A5/A6 Are Missing\""
+    ));
+    assert!(!is_fluke_57xx_info_bus_payload("EXPLAIN? 3905"));
+    assert!(!is_fluke_57xx_info_bus_payload("FAULT?"));
+}

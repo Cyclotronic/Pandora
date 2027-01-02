@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.46] - 2027-01-02
+
+### Changed
+- **Fluke 5700A / 5720A / 5730A Missing Optional Wideband Assemblies (`3904`) Classified as `INFO`**:
+  - Added OEM-verified classification (`is_fluke_57xx_info_fault` / `is_fluke_57xx_info_bus_payload`) for Fluke 5700A/5720A/5730A diagnostic code `3904` (`Optional Assemblies A5/A6 Are Missing`) so units without the optional Wideband AC module no longer surface red error faults.
+  - Updated **Instrument Fault Queue Viewer** with an explicit **Severity** column (`INFO` in accent blue vs. `FAULT` in red) and separated real fault counts from `INFO` notices in `*TST? / DIAG` status pills and banners.
+  - Updated `CAL_CHK` and `Self-Diagnostics` activity logs (`LogLevel::Info`), the live **I/O Stream Log** (`[INFO]` accent highlight instead of red error styling), and the calibrator VFD header readout to treat code `3904` as informational rather than a hardware fault.
+
 ## [0.8.45] - 2027-01-02
 
 ### Changed

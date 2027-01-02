@@ -10,6 +10,28 @@ use chrono::Utc;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+/// Fluke 5700A / 5720A / 5730A diagnostic code for missing optional Wideband A5/A6 assemblies
+/// (Operators Manual Appendix A, 3900-Level Self Diagnostics: `3904 — Optional Assemblies A5/A6 Are Missing`).
+pub const FLUKE_57XX_FAULT_OPTIONAL_A5_A6_MISSING: u16 = 3904;
+
+/// Returns `true` when a Fluke 5700A/5720A/5730A fault queue entry is purely informational
+/// rather than a hardware error (specifically code `3904`: Optional Assemblies A5/A6 Are Missing).
+pub fn is_fluke_57xx_info_fault(code: u16, explanation: &str) -> bool {
+    if code == FLUKE_57XX_FAULT_OPTIONAL_A5_A6_MISSING {
+        return true;
+    }
+    let up = explanation.to_ascii_uppercase();
+    up.contains("A5/A6") && up.contains("MISSING")
+}
+
+/// Returns `true` when a raw GPIB bus payload refers to the informational Option A5/A6 missing
+/// notice (`3904` / `"Optional Assemblies A5/A6 Are Missing"`).
+pub fn is_fluke_57xx_info_bus_payload(payload: &str) -> bool {
+    let up = payload.to_ascii_uppercase();
+    let trim = up.trim().trim_matches('"');
+    trim == "3904" || trim == "EXPLAIN? 3904" || (up.contains("A5/A6") && up.contains("MISSING"))
+}
+
 impl Fluke5700Driver {
     pub fn identify(&mut self) -> Result<CalibratorLiveState, FlukeError> {
         let is_sim = self.is_simulated_endpoint();
@@ -180,7 +202,11 @@ impl Fluke5700Driver {
                 .to_string();
             faults.push((code, explanation));
         }
-        if let Some(last) = faults.last() {
+        if let Some(last) = faults
+            .iter()
+            .rev()
+            .find(|(c, e)| !is_fluke_57xx_info_fault(*c, e))
+        {
             if let Some(st) = &mut self.live_state {
                 st.last_fault = Some(last.clone());
                 if faults

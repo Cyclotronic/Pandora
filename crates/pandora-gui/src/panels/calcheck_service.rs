@@ -275,7 +275,15 @@ impl ServiceFunctionsPanel {
                 );
             }
         }
-        let ok = summary.faults.is_empty();
+        let real_faults = summary
+            .faults
+            .iter()
+            .filter(|(c, e)| {
+                *c != 0 && !pandora_instruments::fluke5700::is_fluke_57xx_info_fault(*c, e)
+            })
+            .count();
+        let info_notices = summary.faults.len().saturating_sub(real_faults);
+        let ok = real_faults == 0;
         let label = if summary.report_title.trim().is_empty() {
             if is_cal {
                 "CAL_RPT? CAL"
@@ -285,12 +293,16 @@ impl ServiceFunctionsPanel {
         } else {
             summary.report_title.trim()
         };
+        let info_suffix = if info_notices > 0 {
+            format!(", {info_notices} INFO")
+        } else {
+            String::new()
+        };
         let msg = format!(
-            "{label} completed for {} SN {} ({} entries, {} faults)",
+            "{label} completed for {} SN {} ({} entries, {real_faults} faults{info_suffix})",
             summary.model,
             summary.serial,
             summary.shifts.len(),
-            summary.faults.len()
         );
         let link_p = summary.report_txt_path.clone().or_else(|| {
             if is_cal {
@@ -344,18 +356,28 @@ impl ServiceFunctionsPanel {
         for (code, expl) in &faults {
             self.fault_queue_log.push((ts.clone(), *code, expl.clone()));
         }
-        let ok = status_code == 0 && faults.iter().all(|(code, _)| *code == 0);
+        let real_faults = faults
+            .iter()
+            .filter(|(c, e)| {
+                *c != 0 && !pandora_instruments::fluke5700::is_fluke_57xx_info_fault(*c, e)
+            })
+            .count();
+        let info_notices = faults.len().saturating_sub(real_faults);
+        let ok = real_faults == 0 && (status_code == 0 || info_notices > 0);
         let msg = if status_code == 0 && faults.is_empty() {
             "Self-Diagnostics PASSED (code 0, 0 faults queued).".to_string()
         } else if ok {
             format!(
-                "Remote Standby & Option Diagnostics PASSED (code 0, {} finding(s) recorded).",
-                faults.len()
+                "Self-Diagnostics PASSED (code {status_code}, 0 faults, {info_notices} INFO notice(s) recorded)."
             )
         } else {
+            let info_suffix = if info_notices > 0 {
+                format!(", {info_notices} INFO")
+            } else {
+                String::new()
+            };
             format!(
-                "Self-Diagnostics reported status {status_code} ({} fault/finding entry(s)).",
-                faults.len()
+                "Self-Diagnostics reported status {status_code} ({real_faults} fault(s){info_suffix})."
             )
         };
         self.last_self_test = Some((status_code, faults));
@@ -2397,15 +2419,25 @@ impl ServiceFunctionsPanel {
                     .color(pal.table_chart_title),
                 );
                 if let Some((code, ref f)) = self.last_self_test {
+                    let real_f = f
+                        .iter()
+                        .filter(|(c, e)| {
+                            *c != 0
+                                && !pandora_instruments::fluke5700::is_fluke_57xx_info_fault(*c, e)
+                        })
+                        .count();
+                    let info_f = f.len().saturating_sub(real_f);
+                    let pill_txt = if info_f > 0 {
+                        format!("*TST? / DIAG = {code} ({real_f} faults, {info_f} INFO)")
+                    } else {
+                        format!("*TST? / DIAG = {code} ({real_f} faults)")
+                    };
+                    let pill_ok = real_f == 0 && (code == 0 || info_f > 0);
                     draw_pill(
                         ui,
-                        &format!("*TST? / DIAG = {code} ({} faults)", f.len()),
+                        &pill_txt,
                         Color32::WHITE,
-                        if code == 0 && f.is_empty() {
-                            pal.good
-                        } else {
-                            pal.bad
-                        },
+                        if pill_ok { pal.good } else { pal.bad },
                     );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2453,11 +2485,12 @@ impl ServiceFunctionsPanel {
                             .resizable(true)
                             .min_scrolled_height(fault_h)
                             .max_scroll_height(fault_h)
-                            .column(Column::initial((avail_w * 0.20).max(145.0)))
-                            .column(Column::initial((avail_w * 0.10).max(72.0)))
+                            .column(Column::initial((avail_w * 0.19).max(145.0)))
+                            .column(Column::initial(64.0))
+                            .column(Column::initial((avail_w * 0.09).max(64.0)))
                             .column(Column::remainder().at_least(200.0))
                             .header(22.0, |mut h| {
-                                for c in ["Timestamp", "Code", "EXPLAIN? Description"] {
+                                for c in ["Timestamp", "Severity", "Code", "EXPLAIN? Description"] {
                                     h.col(|ui| {
                                         ui.label(RichText::new(c).strong());
                                     });
@@ -2466,15 +2499,28 @@ impl ServiceFunctionsPanel {
                             .body(|body| {
                                 body.rows(22.0, self.fault_queue_log.len(), |mut row| {
                                     let (ts, code, expl) = &self.fault_queue_log[row.index()];
+                                    let is_info = *code == 0
+                                        || pandora_instruments::fluke5700::is_fluke_57xx_info_fault(
+                                            *code, expl,
+                                        );
+                                    let sev_col = if is_info { pal.accent } else { pal.bad };
                                     row.col(|ui| {
                                         ui.monospace(ts);
+                                    });
+                                    row.col(|ui| {
+                                        ui.label(
+                                            RichText::new(if is_info { "INFO" } else { "FAULT" })
+                                                .monospace()
+                                                .strong()
+                                                .color(sev_col),
+                                        );
                                     });
                                     row.col(|ui| {
                                         ui.label(
                                             RichText::new(code.to_string())
                                                 .monospace()
                                                 .strong()
-                                                .color(pal.bad),
+                                                .color(sev_col),
                                         );
                                     });
                                     row.col(|ui| {

@@ -2024,12 +2024,15 @@ impl HeaderPanel {
                                                         if let Some((f_code, ref f_msg)) =
                                                             cs.last_fault
                                                         {
+                                                            let is_info = pandora_instruments::fluke5700::is_fluke_57xx_info_fault(
+                                                                f_code, f_msg,
+                                                            );
                                                             Self::draw_vfd_aux_kv(
                                                                 ui,
                                                                 &vfd,
-                                                                "FAULT",
+                                                                if is_info { "INFO" } else { "FAULT" },
                                                                 &format!("{f_code}: {f_msg}"),
-                                                                pal.bad,
+                                                                if is_info { pal.accent } else { pal.bad },
                                                             );
                                                         } else if let Some(ct) = cs.cal_temp_c {
                                                             Self::draw_vfd_aux_kv(

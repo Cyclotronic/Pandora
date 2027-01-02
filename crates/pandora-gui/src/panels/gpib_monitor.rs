@@ -1231,17 +1231,23 @@ impl GpibMonitor {
                             let ev = &app.bus_events[filtered[r]];
                             let (inst_lbl, gw_lbl, bus_lbl, pad_lbl) = ev.display_address_columns();
                             let payload_up = ev.payload.to_ascii_uppercase();
-                            let is_err_row = matches!(
-                                ev.direction,
-                                BusDirection::Error | BusDirection::GateRefused
-                            ) || payload_up.contains("FAULT")
-                                || payload_up.contains("ERROR")
-                                || payload_up.contains("TIMEOUT");
+                            let is_info_notice_row =
+                                pandora_instruments::fluke5700::is_fluke_57xx_info_bus_payload(
+                                    &ev.payload,
+                                );
+                            let is_err_row = !is_info_notice_row
+                                && (matches!(
+                                    ev.direction,
+                                    BusDirection::Error | BusDirection::GateRefused
+                                ) || payload_up.contains("FAULT")
+                                    || payload_up.contains("ERROR")
+                                    || payload_up.contains("TIMEOUT"));
                             let err_row_col = if pal.is_dark {
                                 Color32::from_rgb(255, 138, 138)
                             } else {
                                 Color32::from_rgb(200, 38, 38)
                             };
+                            let info_row_col = pal.accent;
                             // Distinct per-device hue tint & accent color for rapid multi-instrument visual scanning.
                             let dev_hash = {
                                 let mut h: usize = 5381;
@@ -1284,6 +1290,8 @@ impl GpibMonitor {
                             };
                             let base_text_col = if is_err_row {
                                 err_row_col
+                            } else if is_info_notice_row {
+                                info_row_col
                             } else {
                                 pal.text_primary
                             };
@@ -1422,14 +1430,21 @@ impl GpibMonitor {
                                 |ui| {
                                     let clean =
                                         ev.payload.replace('\n', "\\n").replace('\r', "\\r");
-                                    let text = if ev.eoi {
-                                        format!("{clean}   [EOI]")
+                                    let decorated = if is_info_notice_row {
+                                        format!("[INFO] {clean}")
                                     } else {
                                         clean
+                                    };
+                                    let text = if ev.eoi {
+                                        format!("{decorated}   [EOI]")
+                                    } else {
+                                        decorated
                                     };
                                     let cmd_trim = payload_up.trim();
                                     let highlight_col = if is_err_row {
                                         Some(err_row_col)
+                                    } else if is_info_notice_row {
+                                        Some(info_row_col)
                                     } else if cmd_trim.starts_with("OPER")
                                         || cmd_trim.contains("; OPER")
                                     {

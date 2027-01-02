@@ -3488,21 +3488,41 @@ impl EngineWorker {
                                 };
                                 let mut summary = CalCheckSummary::from(exec);
                                 summary.history_csv_path = csv_opt.clone();
+                                let mut real_fault_count = 0usize;
+                                let mut info_count = 0usize;
                                 for (fc, fm) in &summary.faults {
-                                    self.log(LogLevel::Warn, format!("CAL_CHK fault {fc}: {fm}"));
+                                    if pandora_instruments::fluke5700::is_fluke_57xx_info_fault(
+                                        *fc, fm,
+                                    ) {
+                                        info_count += 1;
+                                        self.log(
+                                            LogLevel::Info,
+                                            format!("CAL_CHK INFO {fc}: {fm}"),
+                                        );
+                                    } else {
+                                        real_fault_count += 1;
+                                        self.log(
+                                            LogLevel::Warn,
+                                            format!("CAL_CHK fault {fc}: {fm}"),
+                                        );
+                                    }
                                 }
+                                let info_suffix = if info_count > 0 {
+                                    format!(", {info_count} INFO")
+                                } else {
+                                    String::new()
+                                };
                                 self.log(
-                                    if summary.faults.is_empty() {
+                                    if real_fault_count == 0 {
                                         LogLevel::Success
                                     } else {
                                         LogLevel::Warn
                                     },
                                     format!(
-                                        "Completed CAL_CHK on {} SN {} ({} shift entries, {} faults; CSV: {:?})",
+                                        "Completed CAL_CHK on {} SN {} ({} shift entries, {real_fault_count} faults{info_suffix}; CSV: {:?})",
                                         summary.model,
                                         summary.serial,
                                         summary.shifts.len(),
-                                        summary.faults.len(),
                                         csv_opt
                                     ),
                                 );
@@ -5342,19 +5362,37 @@ impl EngineWorker {
                                 message: Some(msg),
                             });
                         }
+                        let mut real_fault_count = 0usize;
+                        let mut info_count = 0usize;
                         for (fc, fm) in &faults {
-                            self.log(LogLevel::Warn, format!("Self-Diagnostics fault {fc}: {fm}"));
+                            if pandora_instruments::fluke5700::is_fluke_57xx_info_fault(*fc, fm) {
+                                info_count += 1;
+                                self.log(
+                                    LogLevel::Info,
+                                    format!("Self-Diagnostics INFO {fc}: {fm}"),
+                                );
+                            } else {
+                                real_fault_count += 1;
+                                self.log(
+                                    LogLevel::Warn,
+                                    format!("Self-Diagnostics fault {fc}: {fm}"),
+                                );
+                            }
                         }
+                        let info_suffix = if info_count > 0 {
+                            format!(", {info_count} INFO")
+                        } else {
+                            String::new()
+                        };
                         self.log(
-                            if status_code == 0 && faults.is_empty() {
+                            if real_fault_count == 0 && (status_code == 0 || info_count > 0) {
                                 LogLevel::Success
                             } else {
                                 LogLevel::Warn
                             },
                             format!(
-                                "Completed Self-Diagnostics ({}, DIAGFLT CONT): code={status_code}, {} fault(s)",
+                                "Completed Self-Diagnostics ({}, DIAGFLT CONT): code={status_code}, {real_fault_count} fault(s){info_suffix}",
                                 scope.diag_scpi_cmd(),
-                                faults.len()
                             ),
                         );
                         let _ = self.ev_tx.send(EngineEvent::SelfTestCompleted {
