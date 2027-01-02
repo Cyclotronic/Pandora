@@ -481,109 +481,401 @@ impl ResultsPanel {
                 crate::panels::cal_specs::CalibrationSpecsPanel::show(app, ui, pal);
             });
 
-            // Action & Dataset Toolbar (Save PDF, Export CSV+JSON, Save Data, Load Data + Append, Clear All)
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let stage_has_data = app
-                    .completed_results
-                    .iter()
-                    .any(|r| stage_stats(r, as_returned).is_some());
-                let mut pdf_request = None;
-                let pdf_btn = egui::Button::new(
-                    RichText::new(format!("Save PDF: {}", stage_label(as_returned)))
-                        .strong()
-                        .color(Color32::WHITE),
-                )
-                .fill(pal.accent);
-                if ui
-                    .add_enabled(stage_has_data, pdf_btn)
-                    .on_hover_text(
-                        "Writes two PDF files into your Reports directory: a Simplified Summary PDF (*_summary.pdf: Certificate Table + Performance Overview) and a Full PDF (*_full.pdf: includes Per-Point Sample & Uncertainty pages)",
-                    )
-                    .on_disabled_hover_text("No readings for the stage shown here")
-                    .clicked()
-                {
-                    pdf_request = Some(Some(if as_returned {
-                        CertificateStage::AsReturned
-                    } else {
-                        CertificateStage::AsFound
-                    }));
+            // Poll any in-flight native file dialog running on a background thread so the UI
+            // thread never freezes while the OS file dialog is open.
+            let mut completed_dialog = None;
+            if let Some(ref rx) = app.pending_dataset_dialog {
+                match rx.try_recv() {
+                    Ok(res) => completed_dialog = Some(res),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        app.pending_dataset_dialog = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 }
-                if any_post
-                    && ui
-                        .button("Save Both PDFs")
+            }
+            if let Some((kind, fallback_path, outcome)) = completed_dialog {
+                app.pending_dataset_dialog = None;
+                match (kind, outcome) {
+                    (crate::app::DatasetDialogKind::Save, DialogOutcome::Selected(chosen)) => {
+                        if let Err(err) = app.save_results_dataset_to_path(&chosen) {
+                            app.last_export_banner = Some((false, err, Vec::new()));
+                        }
+                    }
+                    (
+                        crate::app::DatasetDialogKind::Save,
+                        DialogOutcome::FallbackModalNeeded,
+                    ) => {
+                        app.dataset_file_modal_is_save = true;
+                        app.dataset_file_path_text = fallback_path.display().to_string();
+                        app.dataset_file_modal_open = true;
+                    }
+                    (crate::app::DatasetDialogKind::Load, DialogOutcome::Selected(chosen)) => {
+                        let append = app.append_loaded_results;
+                        if let Err(err) = app.load_results_dataset_from_path(&chosen, append) {
+                            app.last_export_banner = Some((false, err, Vec::new()));
+                        }
+                    }
+                    (
+                        crate::app::DatasetDialogKind::Load,
+                        DialogOutcome::FallbackModalNeeded,
+                    ) => {
+                        app.dataset_file_modal_is_save = false;
+                        if app.dataset_file_path_text.trim().is_empty() {
+                            app.dataset_file_path_text = fallback_path.display().to_string();
+                        }
+                        app.dataset_file_modal_open = true;
+                    }
+                    (crate::app::DatasetDialogKind::Upgrade, DialogOutcome::Selected(chosen)) => {
+                        let outcome = pandora_core::record_upgrade::upgrade_file(&chosen);
+                        let text = outcome.describe();
+                        let copies = match &outcome {
+                            pandora_core::record_upgrade::UpgradeOutcome::Upgraded {
+                                copy, ..
+                            } => vec![copy.clone()],
+                            _ => Vec::new(),
+                        };
+                        app.last_export_banner = Some((!outcome.is_failure(), text, copies));
+                    }
+                    (
+                        crate::app::DatasetDialogKind::ExportRaw,
+                        DialogOutcome::Selected(chosen),
+                    ) => {
+                        if let Err(err) = app.export_raw_results_to_path(&chosen) {
+                            app.last_export_banner = Some((false, err, Vec::new()));
+                        }
+                    }
+                    (
+                        crate::app::DatasetDialogKind::ExportRaw,
+                        DialogOutcome::FallbackModalNeeded,
+                    ) => {
+                        if let Err(err) = app.export_raw_results_to_path(&fallback_path) {
+                            app.last_export_banner = Some((false, err, Vec::new()));
+                        }
+                    }
+                    (
+                        crate::app::DatasetDialogKind::ImportRaw,
+                        DialogOutcome::Selected(chosen),
+                    ) => {
+                        let append = app.append_loaded_results;
+                        if let Err(err) = app.import_raw_results_from_path(&chosen, append) {
+                            app.last_export_banner = Some((false, err, Vec::new()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let dialog_busy = app.pending_dataset_dialog.is_some();
+
+            // Grouped Export Data Module (always visible in both Standard and Novice modes)
+            ui.add_space(4.0);
+            let mut export_pdf_request: Option<Option<CertificateStage>> = None;
+            let mut export_csv_json_clicked = false;
+            let mut save_data_clicked = false;
+            let mut export_raw_clicked = false;
+            let mut suncal_run_pt: Option<pandora_core::RangePointResult> = None;
+            let mut open_suncal_pdf: Option<std::path::PathBuf> = None;
+            let stage_has_data = app
+                .completed_results
+                .iter()
+                .any(|r| stage_stats(r, as_returned).is_some());
+            let has_results = !app.completed_results.is_empty();
+            let focused_pt = app
+                .focused_result_idx()
+                .map(|i| app.completed_results[i].clone());
+            let suncal_busy = app.suncal_running_point.is_some();
+            let suncal_existing = focused_pt.as_ref().and_then(|pt| {
+                app.suncal_reports
+                    .get(&(pt.index, as_returned))
+                    .cloned()
+            });
+            let export_out_dir = pandora_transport::resolve_app_path(&app.config.output_dir);
+            let novice_mode = app.novice_mode;
+
+            crate::panels::export_data::show_export_data_module(
+                ui,
+                pal,
+                "results",
+                &mut app.results_export_filename,
+                crate::panels::export_data::DEFAULT_CALIBRATION_EXPORT_NAME,
+                &export_out_dir,
+                novice_mode,
+                |ui| {
+                    let pdf_btn = egui::Button::new(
+                        RichText::new(format!("Save PDF: {}", stage_label(as_returned)))
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(pal.accent);
+                    if ui
+                        .add_enabled(stage_has_data, pdf_btn)
                         .on_hover_text(
-                            "Writes two separate PDF certificates, one titled As-Found and one titled As-Returned",
+                            "Writes two PDF files into your Reports directory using the File Name above: a Simplified Summary PDF (*_summary.pdf) and a Full PDF (*_full.pdf)",
+                        )
+                        .on_disabled_hover_text("No readings for the stage shown here")
+                        .clicked()
+                    {
+                        export_pdf_request = Some(Some(if as_returned {
+                            CertificateStage::AsReturned
+                        } else {
+                            CertificateStage::AsFound
+                        }));
+                    }
+
+                    if any_post
+                        && ui
+                            .button("Save Both PDFs")
+                            .on_hover_text(
+                                "Writes two separate PDF certificates (As-Found and As-Returned) using the File Name above",
+                            )
+                            .clicked()
+                    {
+                        export_pdf_request = Some(None);
+                    }
+
+                    if ui
+                        .add_enabled(has_results, egui::Button::new("Export CSV + JSON"))
+                        .on_hover_text(
+                            "Exports one CSV and one JSON holding every point into your Reports directory using the File Name above",
                         )
                         .clicked()
-                {
-                    pdf_request = Some(None);
-                }
-                if let Some(stage) = pdf_request {
-                    use std::hash::{Hash, Hasher};
-                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                    format!("{stage:?}").hash(&mut hasher);
-                    app.completed_results.len().hash(&mut hasher);
-                    for r in &app.completed_results {
-                        r.index.hash(&mut hasher);
-                        r.nominal.to_bits().hash(&mut hasher);
-                        r.pre_stats.mean.to_bits().hash(&mut hasher);
-                        r.post_stats.as_ref().map(|s| s.mean.to_bits()).hash(&mut hasher);
-                        r.annotation.hash(&mut hasher);
+                    {
+                        export_csv_json_clicked = true;
                     }
-                    let fp = hasher.finish();
-                    let is_dup = app
+
+                    if ui
+                        .add_enabled(
+                            has_results && !dialog_busy,
+                            egui::Button::new(RichText::new("Save Data...").strong()),
+                        )
+                        .on_hover_text(
+                            "Choose a destination .json file (pre-filled with File Name above) to save all captured calibration points and user tags",
+                        )
+                        .clicked()
+                    {
+                        save_data_clicked = true;
+                    }
+
+                    if ui
+                        .add_enabled(
+                            has_results && !dialog_busy,
+                            egui::Button::new(RichText::new("Export RAW data").strong()),
+                        )
+                        .on_hover_text(
+                            "Export ALL captured individual raw samples (kept + discarded settling readings + environmental samples) to a portable .raw.json file",
+                        )
+                        .clicked()
+                    {
+                        export_raw_clicked = true;
+                    }
+
+                    if let Some(ref sel_pt) = focused_pt {
+                        let has_stage = stage_stats(sel_pt, as_returned).is_some();
+                        let run_lbl = format!("Suncal PDF: #{}", sel_pt.index + 1);
+                        if ui
+                            .add_enabled(!suncal_busy && has_stage, egui::Button::new(run_lbl))
+                            .on_hover_text(
+                                "Saves a Sandia Suncal .yaml project for the selected point and stage, runs host 'suncal', and links the generated PDF report",
+                            )
+                            .on_disabled_hover_text(
+                                "No readings for this point and stage, or Suncal is already running",
+                            )
+                            .clicked()
+                        {
+                            suncal_run_pt = Some(sel_pt.clone());
+                        }
+                        if suncal_busy {
+                            draw_pill(ui, "Running Suncal…", Color32::WHITE, pal.accent);
+                        }
+                        if let Some((ref yaml_p, ref pdf_p)) = suncal_existing {
+                            if pdf_p.exists()
+                                && ui
+                                    .add(egui::Link::new(
+                                        RichText::new("📄 Open Suncal PDF")
+                                            .strong()
+                                            .color(pal.accent_fg()),
+                                    ))
+                                    .on_hover_text(format!(
+                                        "PDF: {}\nYAML: {}",
+                                        pdf_p.display(),
+                                        yaml_p.display()
+                                    ))
+                                    .clicked()
+                            {
+                                open_suncal_pdf = Some(pdf_p.clone());
+                            }
+                        }
+                    }
+                },
+            );
+
+            if let Some(stage) = export_pdf_request {
+                use std::hash::{Hash, Hasher};
+                let custom_name = app.results_export_filename.trim();
+                let fname = if !custom_name.is_empty() {
+                    crate::panels::export_data::resolve_export_filename(
+                        custom_name,
+                        crate::panels::export_data::DEFAULT_CALIBRATION_EXPORT_NAME,
+                        "pdf",
+                    )
+                } else {
+                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                    let cal_slug = app.config.calibrator_family.filename_slug();
+                    let modes_slug = report_modes_slug(&app.completed_results);
+                    if stage == Some(CertificateStage::AsReturned) {
+                        format!("{cal_slug}_as_returned_{modes_slug}_{ts}.pdf")
+                    } else {
+                        format!("{cal_slug}_as_found_{modes_slug}_{ts}.pdf")
+                    }
+                };
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                format!("{stage:?}").hash(&mut hasher);
+                fname.hash(&mut hasher);
+                app.completed_results.len().hash(&mut hasher);
+                for r in &app.completed_results {
+                    r.index.hash(&mut hasher);
+                    r.nominal.to_bits().hash(&mut hasher);
+                    r.pre_stats.mean.to_bits().hash(&mut hasher);
+                    r.post_stats
+                        .as_ref()
+                        .map(|s| s.mean.to_bits())
+                        .hash(&mut hasher);
+                    r.annotation.hash(&mut hasher);
+                }
+                let fp = hasher.finish();
+                let is_dup = app
+                    .last_pdf_report_fingerprint
+                    .as_ref()
+                    .is_some_and(|(prev_fp, _)| *prev_fp == fp);
+                if is_dup && app.duplicate_report_warn_fp != Some(fp) {
+                    let prev_name = app
                         .last_pdf_report_fingerprint
                         .as_ref()
-                        .is_some_and(|(prev_fp, _)| *prev_fp == fp);
-                    if is_dup && app.duplicate_report_warn_fp != Some(fp) {
-                        let prev_name = app
-                            .last_pdf_report_fingerprint
-                            .as_ref()
-                            .map(|(_, n)| n.as_str())
-                            .unwrap_or("previous report");
-                        app.duplicate_report_warn_fp = Some(fp);
-                        app.last_export_banner = Some((
-                            false,
-                            format!(
-                                "Duplicate report detected: identical data was already exported as `{prev_name}`. Click Save PDF again to confirm creating another copy."
-                            ),
-                            Vec::new(),
-                        ));
-                    } else {
-                        app.duplicate_report_warn_fp = None;
-                        app.sync_config_from_forms();
-                        let ts = Utc::now().format("%Y%m%d_%H%M%S");
-                        let cal_slug = app.config.calibrator_family.filename_slug();
-                        let modes_slug = report_modes_slug(&app.completed_results);
-                        let fname = if stage == Some(CertificateStage::AsReturned) {
-                            format!("{cal_slug}_as_returned_{modes_slug}_{ts}.pdf")
-                        } else {
-                            format!("{cal_slug}_as_found_{modes_slug}_{ts}.pdf")
-                        };
-                        app.last_pdf_report_fingerprint = Some((fp, fname.clone()));
-                        let pdf_path = app.config.output_dir.join(&fname);
-                        app.last_export_banner = Some((
-                            true,
-                            format!(
-                                "Generating PDF certificate in {}...",
-                                app.config.output_dir.display()
-                            ),
-                            Vec::new(),
-                        ));
-                        app.sync_ial_context_to_config();
-                        let cal_id = app.formatted_calibrator_id();
-                        let meter_id = app.formatted_meter_id(false);
-                        let _ = app.channels.cmd_tx.send(EngineCommand::GeneratePdfReport {
-                            results: app.completed_results.clone(),
-                            config: app.config.clone(),
-                            calibrator_id: cal_id,
-                            meter_id,
-                            output_path: pdf_path,
-                            stage,
-                        });
-                    }
+                        .map(|(_, n)| n.as_str())
+                        .unwrap_or("previous report");
+                    app.duplicate_report_warn_fp = Some(fp);
+                    app.last_export_banner = Some((
+                        false,
+                        format!(
+                            "Duplicate report detected: identical data was already exported as `{prev_name}`. Click Save PDF again to confirm creating another copy."
+                        ),
+                        Vec::new(),
+                    ));
+                } else {
+                    app.duplicate_report_warn_fp = None;
+                    app.sync_config_from_forms();
+                    app.last_pdf_report_fingerprint = Some((fp, fname.clone()));
+                    let pdf_path = app.config.output_dir.join(&fname);
+                    app.last_export_banner = Some((
+                        true,
+                        format!(
+                            "Generating PDF certificate `{fname}` in {}...",
+                            app.config.output_dir.display()
+                        ),
+                        Vec::new(),
+                    ));
+                    app.sync_ial_context_to_config();
+                    let cal_id = app.formatted_calibrator_id();
+                    let meter_id = app.formatted_meter_id(false);
+                    let _ = app.channels.cmd_tx.send(EngineCommand::GeneratePdfReport {
+                        results: app.completed_results.clone(),
+                        config: app.config.clone(),
+                        calibrator_id: cal_id,
+                        meter_id,
+                        output_path: pdf_path,
+                        stage,
+                    });
                 }
+            }
+
+            if export_csv_json_clicked {
+                app.sync_config_from_forms();
+                app.sync_ial_context_to_config();
+                let custom_name = app.results_export_filename.trim();
+                let (csv_path, json_path) = if !custom_name.is_empty() {
+                    (
+                        crate::panels::export_data::resolve_export_path(
+                            &app.config.output_dir,
+                            custom_name,
+                            crate::panels::export_data::DEFAULT_CALIBRATION_EXPORT_NAME,
+                            "csv",
+                        ),
+                        crate::panels::export_data::resolve_export_path(
+                            &app.config.output_dir,
+                            custom_name,
+                            crate::panels::export_data::DEFAULT_CALIBRATION_EXPORT_NAME,
+                            "json",
+                        ),
+                    )
+                } else {
+                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
+                    let cal_slug = app.config.calibrator_family.filename_slug();
+                    let modes_slug = report_modes_slug(&app.completed_results);
+                    (
+                        app.config
+                            .output_dir
+                            .join(format!("{cal_slug}_results_{modes_slug}_{ts}.csv")),
+                        app.config
+                            .output_dir
+                            .join(format!("{cal_slug}_results_{modes_slug}_{ts}.json")),
+                    )
+                };
+                let _ = app.channels.cmd_tx.send(EngineCommand::ExportCsvJson {
+                    results: app.completed_results.clone(),
+                    csv_path,
+                    json_path,
+                    config: Some(app.config.clone()),
+                });
+            }
+
+            if save_data_clicked {
+                app.sync_config_from_forms();
+                let out_dir = pandora_transport::resolve_app_path(&app.config.output_dir);
+                let def_name = crate::panels::export_data::resolve_export_filename(
+                    &app.results_export_filename,
+                    crate::panels::export_data::DEFAULT_CALIBRATION_EXPORT_NAME,
+                    "json",
+                );
+                let fallback = out_dir.join(&def_name);
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ctx = ui.ctx().clone();
+                app.pending_dataset_dialog = Some(rx);
+                std::thread::spawn(move || {
+                    let out = pick_save_dataset_json(Some(&out_dir), &def_name);
+                    let _ = tx.send((crate::app::DatasetDialogKind::Save, fallback, out));
+                    ctx.request_repaint();
+                });
+            }
+
+            if export_raw_clicked {
+                app.sync_config_from_forms();
+                let out_dir = pandora_transport::resolve_app_path(&app.config.output_dir);
+                let def_name = crate::panels::export_data::resolve_export_filename(
+                    &app.results_export_filename,
+                    crate::panels::export_data::DEFAULT_CALIBRATION_EXPORT_NAME,
+                    "raw.json",
+                );
+                let fallback = out_dir.join(&def_name);
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ctx = ui.ctx().clone();
+                app.pending_dataset_dialog = Some(rx);
+                std::thread::spawn(move || {
+                    let out = pick_save_dataset_json(Some(&out_dir), &def_name);
+                    let _ = tx.send((crate::app::DatasetDialogKind::ExportRaw, fallback, out));
+                    ctx.request_repaint();
+                });
+            }
+
+            if let Some(sel_pt) = suncal_run_pt {
+                app.trigger_host_suncal_for_point(&sel_pt);
+            }
+            if let Some(pdf_p) = open_suncal_pdf {
+                Cal5700App::open_file_with_os_default(&pdf_p);
+            }
+
+            // Table Display & Session Toolbar (Units, Verdict Legend, Load/Import Data, Clear All)
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
 
                 let unit_toggle_lbl = if app.results_show_abs_units {
                     "Table Units: SI"
@@ -610,153 +902,7 @@ impl ResultsPanel {
                     app.show_verdict_legend = !app.show_verdict_legend;
                 }
 
-                if ui
-                    .add_enabled(
-                        !app.completed_results.is_empty(),
-                        egui::Button::new("Export CSV + JSON"),
-                    )
-                    .on_hover_text(
-                        "Exports one CSV and one JSON holding every point into your Reports directory",
-                    )
-                    .clicked()
-                {
-                    app.sync_config_from_forms();
-                    app.sync_ial_context_to_config();
-                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
-                    let cal_slug = app.config.calibrator_family.filename_slug();
-                    let modes_slug = report_modes_slug(&app.completed_results);
-                    let csv_path = app
-                        .config
-                        .output_dir
-                        .join(format!("{cal_slug}_results_{modes_slug}_{ts}.csv"));
-                    let json_path = app
-                        .config
-                        .output_dir
-                        .join(format!("{cal_slug}_results_{modes_slug}_{ts}.json"));
-                    let _ = app.channels.cmd_tx.send(EngineCommand::ExportCsvJson {
-                        results: app.completed_results.clone(),
-                        csv_path,
-                        json_path,
-                        config: Some(app.config.clone()),
-                    });
-                }
-
                 ui.separator();
-
-                // Poll any in-flight native file dialog running on a background thread so the UI
-                // thread never freezes while the OS file dialog is open.
-                let mut completed_dialog = None;
-                if let Some(ref rx) = app.pending_dataset_dialog {
-                    match rx.try_recv() {
-                        Ok(res) => completed_dialog = Some(res),
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                            app.pending_dataset_dialog = None;
-                        }
-                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                    }
-                }
-                if let Some((kind, fallback_path, outcome)) = completed_dialog {
-                    app.pending_dataset_dialog = None;
-                    match (kind, outcome) {
-                        (crate::app::DatasetDialogKind::Save, DialogOutcome::Selected(chosen)) => {
-                            if let Err(err) = app.save_results_dataset_to_path(&chosen) {
-                                app.last_export_banner = Some((false, err, Vec::new()));
-                            }
-                        }
-                        (
-                            crate::app::DatasetDialogKind::Save,
-                            DialogOutcome::FallbackModalNeeded,
-                        ) => {
-                            app.dataset_file_modal_is_save = true;
-                            app.dataset_file_path_text = fallback_path.display().to_string();
-                            app.dataset_file_modal_open = true;
-                        }
-                        (crate::app::DatasetDialogKind::Load, DialogOutcome::Selected(chosen)) => {
-                            let append = app.append_loaded_results;
-                            if let Err(err) = app.load_results_dataset_from_path(&chosen, append) {
-                                app.last_export_banner = Some((false, err, Vec::new()));
-                            }
-                        }
-                        (
-                            crate::app::DatasetDialogKind::Load,
-                            DialogOutcome::FallbackModalNeeded,
-                        ) => {
-                            app.dataset_file_modal_is_save = false;
-                            if app.dataset_file_path_text.trim().is_empty() {
-                                app.dataset_file_path_text = fallback_path.display().to_string();
-                            }
-                            app.dataset_file_modal_open = true;
-                        }
-                        (
-                            crate::app::DatasetDialogKind::Upgrade,
-                            DialogOutcome::Selected(chosen),
-                        ) => {
-                            let outcome = pandora_core::record_upgrade::upgrade_file(&chosen);
-                            let text = outcome.describe();
-                            let copies = match &outcome {
-                                pandora_core::record_upgrade::UpgradeOutcome::Upgraded {
-                                    copy,
-                                    ..
-                                } => vec![copy.clone()],
-                                _ => Vec::new(),
-                            };
-                            app.last_export_banner = Some((!outcome.is_failure(), text, copies));
-                        }
-                        (
-                            crate::app::DatasetDialogKind::ExportRaw,
-                            DialogOutcome::Selected(chosen),
-                        ) => {
-                            if let Err(err) = app.export_raw_results_to_path(&chosen) {
-                                app.last_export_banner = Some((false, err, Vec::new()));
-                            }
-                        }
-                        (
-                            crate::app::DatasetDialogKind::ExportRaw,
-                            DialogOutcome::FallbackModalNeeded,
-                        ) => {
-                            if let Err(err) = app.export_raw_results_to_path(&fallback_path) {
-                                app.last_export_banner = Some((false, err, Vec::new()));
-                            }
-                        }
-                        (
-                            crate::app::DatasetDialogKind::ImportRaw,
-                            DialogOutcome::Selected(chosen),
-                        ) => {
-                            let append = app.append_loaded_results;
-                            if let Err(err) = app.import_raw_results_from_path(&chosen, append) {
-                                app.last_export_banner = Some((false, err, Vec::new()));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                let dialog_busy = app.pending_dataset_dialog.is_some();
-
-                // Save Data...
-                if ui
-                    .add_enabled(
-                        !app.completed_results.is_empty() && !dialog_busy,
-                        egui::Button::new(RichText::new("Save Data...").strong()),
-                    )
-                    .on_hover_text(
-                        "Choose a destination .json file in Explorer to save all captured calibration points and user tags",
-                    )
-                    .clicked()
-                {
-                    app.sync_config_from_forms();
-                    let out_dir = pandora_transport::resolve_app_path(&app.config.output_dir);
-                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
-                    let def_name = format!("{}_data_{ts}.json", app.flavor.bin_name());
-                    let fallback = out_dir.join(&def_name);
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let ctx = ui.ctx().clone();
-                    app.pending_dataset_dialog = Some(rx);
-                    std::thread::spawn(move || {
-                        let out = pick_save_dataset_json(Some(&out_dir), &def_name);
-                        let _ = tx.send((crate::app::DatasetDialogKind::Save, fallback, out));
-                        ctx.request_repaint();
-                    });
-                }
 
                 // Load Data... + Append data?
                 if ui
@@ -786,31 +932,6 @@ impl ResultsPanel {
                         "When checked, 'Load Data...' and 'Import RAW data' append loaded points to existing results instead of replacing them",
                     );
 
-                // Export RAW data / Import RAW data (all captured raw samples per point)
-                if ui
-                    .add_enabled(
-                        !app.completed_results.is_empty() && !dialog_busy,
-                        egui::Button::new(RichText::new("Export RAW data").strong()),
-                    )
-                    .on_hover_text(
-                        "Export ALL captured individual raw samples (kept + discarded settling readings + environmental samples) for every test point to a portable .raw.json file",
-                    )
-                    .clicked()
-                {
-                    app.sync_config_from_forms();
-                    let out_dir = pandora_transport::resolve_app_path(&app.config.output_dir);
-                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
-                    let def_name = format!("{}_raw_{ts}.raw.json", app.flavor.bin_name());
-                    let fallback = out_dir.join(&def_name);
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let ctx = ui.ctx().clone();
-                    app.pending_dataset_dialog = Some(rx);
-                    std::thread::spawn(move || {
-                        let out = pick_save_dataset_json(Some(&out_dir), &def_name);
-                        let _ = tx.send((crate::app::DatasetDialogKind::ExportRaw, fallback, out));
-                        ctx.request_repaint();
-                    });
-                }
                 if ui
                     .add_enabled(
                         !is_running && !dialog_busy,
@@ -873,52 +994,6 @@ impl ResultsPanel {
                     }
                     if ui.button("Cancel").clicked() {
                         app.confirm_clear_results_armed = false;
-                    }
-                }
-
-                if let Some(sel_pt) = app
-                    .focused_result_idx()
-                    .map(|i| app.completed_results[i].clone())
-                {
-                    let suncal_busy = app.suncal_running_point.is_some();
-                    let has_stage = stage_stats(&sel_pt, as_returned).is_some();
-                    let run_lbl = format!("Suncal PDF: #{}", sel_pt.index + 1);
-                    if ui
-                        .add_enabled(!suncal_busy && has_stage, egui::Button::new(run_lbl))
-                        .on_hover_text(
-                            "Saves a Sandia Suncal .yaml project for the selected point and stage, runs host 'suncal', and links the generated PDF report",
-                        )
-                        .on_disabled_hover_text(
-                            "No readings for this point and stage, or Suncal is already running",
-                        )
-                        .clicked()
-                    {
-                        app.trigger_host_suncal_for_point(&sel_pt);
-                    }
-                    if suncal_busy {
-                        draw_pill(ui, "Running Suncal…", Color32::WHITE, pal.accent);
-                    }
-                    if let Some((yaml_p, pdf_p)) = app
-                        .suncal_reports
-                        .get(&(sel_pt.index, as_returned))
-                        .cloned()
-                    {
-                        if pdf_p.exists()
-                            && ui
-                                .add(egui::Link::new(
-                                    RichText::new("📄 Open Suncal PDF")
-                                        .strong()
-                                        .color(pal.accent_fg()),
-                                ))
-                                .on_hover_text(format!(
-                                    "PDF: {}\nYAML: {}",
-                                    pdf_p.display(),
-                                    yaml_p.display()
-                                ))
-                                .clicked()
-                        {
-                            Cal5700App::open_file_with_os_default(&pdf_p);
-                        }
                     }
                 }
             });

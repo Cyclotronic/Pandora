@@ -5,6 +5,7 @@
 //! and CSV / DSV / PDF report export.
 
 use crate::theme::{card_frame, draw_pill, Palette};
+#[cfg(test)]
 use chrono::Utc;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
@@ -321,8 +322,10 @@ pub struct AcFlatnessPanel {
     pub last_table_panel_rect: Option<egui::Rect>,
     /// Number of prior records preserved at the start of an active rerun when `keep_data_on_reruns` is ON.
     pub(crate) rerun_base_len: usize,
-    /// Mirrors `Cal5700App::novice_mode` to hide advanced sweep controls & data export/import buttons.
+    /// Mirrors `Cal5700App::novice_mode` to hide advanced sweep controls while keeping Export Data accessible.
     pub novice_mode: bool,
+    /// User-editable base file name (without extension) for AC Flatness / WBV PDF/CSV/DSV/RAW exports.
+    pub export_filename: String,
 }
 
 impl Default for AcFlatnessPanel {
@@ -340,6 +343,8 @@ impl Default for AcFlatnessPanel {
             last_table_panel_rect: None,
             rerun_base_len: 0,
             novice_mode: false,
+            export_filename: crate::panels::export_data::DEFAULT_AC_FLATNESS_EXPORT_NAME
+                .to_string(),
         }
     }
 }
@@ -350,6 +355,7 @@ impl AcFlatnessPanel {
     pub fn new_wbv() -> Self {
         Self {
             sweep: AcFlatnessSweepConfig::default_wbv(),
+            export_filename: crate::panels::export_data::DEFAULT_WBV_EXPORT_NAME.to_string(),
             ..Self::default()
         }
     }
@@ -1228,71 +1234,6 @@ impl AcFlatnessPanel {
                     channels.trigger_emergency_standby();
                 }
 
-                if !self.novice_mode {
-                if ui
-                    .add_enabled(
-                        !self.records.is_empty(),
-                        egui::Button::new("Export RAW data").min_size(egui::vec2(118.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
-                    )
-                    .on_hover_text(
-                        "Export ALL captured individual raw samples (kept + discarded) and point records to a portable .raw.json file",
-                    )
-                    .clicked()
-                {
-                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
-                    let out_dir = pandora_transport::resolve_app_path(&config.output_dir);
-                    let def_name = format!(
-                        "{}_raw_{}_{}_{ts}.raw.json",
-                        if self.sweep.is_wideband() { "wbv" } else { "ac_flatness" },
-                        self.sweep.function,
-                        self.sweep.range_token
-                    );
-                    let chosen = match crate::file_dialog::pick_save_dataset_json(
-                        Some(&out_dir),
-                        &def_name,
-                    ) {
-                        crate::file_dialog::DialogOutcome::Selected(p) => Some(p),
-                        crate::file_dialog::DialogOutcome::FallbackModalNeeded => {
-                            Some(out_dir.join(&def_name))
-                        }
-                        crate::file_dialog::DialogOutcome::Cancelled => None,
-                    };
-                    if let Some(path) = chosen {
-                        let raw_file = pandora_core::PandoraRawDataFile::new(
-                            if config.calibrator_family.is_datron() {
-                                "Pandora-Datron"
-                            } else {
-                                "Pandora-57xx"
-                            },
-                            pandora_core::PandoraRawDataPayload::AcFlatnessSweep {
-                                is_wbv: self.sweep.is_wideband(),
-                                records: self.records.clone(),
-                            },
-                        );
-                        let n_raw = raw_file.total_raw_samples;
-                        match pandora_core::save_raw_data_file(&path, &raw_file) {
-                            Ok(written) => {
-                                self.status_banner = Some((
-                                    true,
-                                    format!(
-                                        "Exported RAW data ({} pts, {n_raw} samples) -> {}",
-                                        self.records.len(),
-                                        written.display()
-                                    ),
-                                    Some(written),
-                                ));
-                            }
-                            Err(e) => {
-                                self.status_banner = Some((
-                                    false,
-                                    format!("RAW data export failed: {e}"),
-                                    None,
-                                ));
-                            }
-                        }
-                    }
-                }
-
                 if ui
                     .add_enabled(
                         !is_sweep_running,
@@ -1345,146 +1286,259 @@ impl AcFlatnessPanel {
                         }
                     }
                 }
-
-                if ui
-                    .add_enabled(
-                        !self.records.is_empty(),
-                        egui::Button::new("Export CSV").min_size(egui::vec2(96.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
-                    )
-                    .clicked()
-                {
-                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
-                    let path = config.output_dir.join(format!(
-                        "ac_flatness_{}_{}_{ts}.csv",
-                        self.sweep.function, self.sweep.range_token
-                    ));
-                    match export_ac_flatness_records(&self.records, &path, false) {
-                        Ok(()) => {
-                            self.status_banner = Some((
-                                true,
-                                format!("Exported AC Flatness CSV -> {}", path.display()),
-                                Some(path),
-                            ));
-                        }
-                        Err(e) => {
-                            self.status_banner =
-                                Some((false, format!("CSV export failed: {e}"), None));
-                        }
-                    }
-                }
-
-                if ui
-                    .add_enabled(
-                        !self.records.is_empty(),
-                        egui::Button::new("Export DSV").min_size(egui::vec2(96.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
-                    )
-                    .clicked()
-                {
-                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
-                    let path = config.output_dir.join(format!(
-                        "ac_flatness_{}_{}_{ts}.dsv",
-                        self.sweep.function, self.sweep.range_token
-                    ));
-                    match export_ac_flatness_records(&self.records, &path, true) {
-                        Ok(()) => {
-                            self.status_banner = Some((
-                                true,
-                                format!("Exported semicolon DSV -> {}", path.display()),
-                                Some(path),
-                            ));
-                        }
-                        Err(e) => {
-                            self.status_banner =
-                                Some((false, format!("DSV export failed: {e}"), None));
-                        }
-                    }
-                }
-                }
-
-                let pdf_resp = ui.add_enabled(
-                    !self.records.is_empty(),
-                    egui::Button::new(
-                        RichText::new("Save PDF Report")
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(pal.accent)
-                    .min_size(egui::vec2(138.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
-                );
-                crate::theme::novice_datatip(
-                    &pdf_resp,
-                    self.novice_mode,
-                    "Save Flatness PDF Report",
-                    "Generates a printable PDF report with AC flatness deviation charts, instrument metadata, and tabular frequency-response results.",
-                );
-                if pdf_resp.clicked() {
-                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
-                    let path = config.output_dir.join(format!(
-                        "ac_flatness_{}_{}_{ts}.pdf",
-                        self.sweep.function, self.sweep.range_token
-                    ));
-                    let mut cal_id = calibrator_state
-                        .map(|c| format!("{} SN {}", model_display_str(c.model), c.serial))
-                        .unwrap_or_else(|| config.calibrator_family.label().to_string());
-                    if !config.user_tags.calibrator.trim().is_empty() {
-                        cal_id.push_str(&format!(" [{}]", config.user_tags.calibrator.trim()));
-                    }
-                    let mut mtr_id = match self.sweep.ref_meter {
-                        LinearityRefMeter::Fluke5790A => meter_5790a_state
-                            .map(|f| format!("Fluke 5790A SN {}", f.serial))
-                            .unwrap_or_else(|| "Fluke 5790A".to_string()),
-                        LinearityRefMeter::Hp3458A => meter_state
-                            .map(|m| m.id_string.clone())
-                            .unwrap_or_else(|| "HP 3458A".to_string()),
-                        LinearityRefMeter::Datron1271 => "Datron 1271".to_string(),
-                        LinearityRefMeter::Datron1281 => "Datron 1281".to_string(),
-                        LinearityRefMeter::Datron4950 => "Datron 4950".to_string(),
-                        LinearityRefMeter::Fluke8508a => "Fluke 8508A".to_string(),
-                        LinearityRefMeter::Keithley2001 => "Keithley 2001".to_string(),
-                        LinearityRefMeter::Keithley2002 => "Keithley 2002".to_string(),
-                        LinearityRefMeter::Hp34420a => "HP 34420A".to_string(),
-                        LinearityRefMeter::Keithley182 => "Keithley 182".to_string(),
-                        LinearityRefMeter::Keithley2182 => "Keithley 2182/A".to_string(),
-                        LinearityRefMeter::SiglentSdm3065x => "Siglent SDM3065X".to_string(),
-                    };
-                    let mtr_tag = match self.sweep.ref_meter {
-                        LinearityRefMeter::Fluke5790A => config.user_tags.meter_5790a.trim(),
-                        LinearityRefMeter::Hp3458A
-                        | LinearityRefMeter::Datron1271
-                        | LinearityRefMeter::Datron1281
-                        | LinearityRefMeter::Datron4950
-                        | LinearityRefMeter::Fluke8508a
-                        | LinearityRefMeter::Keithley2001
-                        | LinearityRefMeter::Keithley2002
-                        | LinearityRefMeter::Hp34420a
-                        | LinearityRefMeter::Keithley182
-                        | LinearityRefMeter::Keithley2182
-                        | LinearityRefMeter::SiglentSdm3065x => config.user_tags.meter_3458a.trim(),
-                    };
-                    if !mtr_tag.is_empty() {
-                        mtr_id.push_str(&format!(" [{mtr_tag}]"));
-                    }
-                    match write_ac_flatness_pdf_report(
-                        &self.sweep,
-                        &self.records,
-                        &cal_id,
-                        &mtr_id,
-                        &path,
-                    ) {
-                        Ok(p) => {
-                            self.status_banner = Some((
-                                true,
-                                format!("Saved AC Flatness PDF report -> {}", p.display()),
-                                Some(p),
-                            ));
-                        }
-                        Err(e) => {
-                            self.status_banner =
-                                Some((false, format!("PDF export failed: {e}"), None));
-                        }
-                    }
-                }
             });
+
+            // Grouped Export Data Module (always visible in both Standard and Novice modes)
+            ui.add_space(6.0);
+            let default_stem = if self.sweep.is_wideband() {
+                crate::panels::export_data::DEFAULT_WBV_EXPORT_NAME
+            } else {
+                crate::panels::export_data::DEFAULT_AC_FLATNESS_EXPORT_NAME
+            };
+            let id_salt = if self.sweep.is_wideband() {
+                "wbv_flatness"
+            } else {
+                "ac_flatness"
+            };
+            let has_records = !self.records.is_empty();
+            let novice_mode = self.novice_mode;
+            let export_out_dir = pandora_transport::resolve_app_path(&config.output_dir);
+            let mut export_pdf_clicked = false;
+            let mut export_csv_clicked = false;
+            let mut export_dsv_clicked = false;
+            let mut export_raw_clicked = false;
+
+            crate::panels::export_data::show_export_data_module(
+                ui,
+                pal,
+                id_salt,
+                &mut self.export_filename,
+                default_stem,
+                &export_out_dir,
+                novice_mode,
+                |ui| {
+                    let pdf_resp = ui.add_enabled(
+                        has_records,
+                        egui::Button::new(
+                            RichText::new("Save PDF Report")
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.accent)
+                        .min_size(egui::vec2(138.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
+                    );
+                    crate::theme::novice_datatip(
+                        &pdf_resp,
+                        novice_mode,
+                        "Save Flatness PDF Report",
+                        "Generates a printable PDF report with AC flatness deviation charts, instrument metadata, and tabular frequency-response results.",
+                    );
+                    if pdf_resp.clicked() {
+                        export_pdf_clicked = true;
+                    }
+
+                    if ui
+                        .add_enabled(
+                            has_records,
+                            egui::Button::new("Export CSV")
+                                .min_size(egui::vec2(96.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
+                        )
+                        .on_hover_text("Export AC flatness results as comma-separated CSV using the File Name above")
+                        .clicked()
+                    {
+                        export_csv_clicked = true;
+                    }
+
+                    if ui
+                        .add_enabled(
+                            has_records,
+                            egui::Button::new("Export DSV")
+                                .min_size(egui::vec2(96.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
+                        )
+                        .on_hover_text("Export AC flatness results as semicolon-delimited DSV using the File Name above")
+                        .clicked()
+                    {
+                        export_dsv_clicked = true;
+                    }
+
+                    if ui
+                        .add_enabled(
+                            has_records,
+                            egui::Button::new("Export RAW data")
+                                .min_size(egui::vec2(118.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
+                        )
+                        .on_hover_text(
+                            "Export ALL captured individual raw samples (kept + discarded) and point records to a portable .raw.json file",
+                        )
+                        .clicked()
+                    {
+                        export_raw_clicked = true;
+                    }
+                },
+            );
+
+            if export_raw_clicked {
+                let out_dir = pandora_transport::resolve_app_path(&config.output_dir);
+                let def_name = crate::panels::export_data::resolve_export_filename(
+                    &self.export_filename,
+                    default_stem,
+                    "raw.json",
+                );
+                let chosen = match crate::file_dialog::pick_save_dataset_json(
+                    Some(&out_dir),
+                    &def_name,
+                ) {
+                    crate::file_dialog::DialogOutcome::Selected(p) => Some(p),
+                    crate::file_dialog::DialogOutcome::FallbackModalNeeded => {
+                        Some(out_dir.join(&def_name))
+                    }
+                    crate::file_dialog::DialogOutcome::Cancelled => None,
+                };
+                if let Some(path) = chosen {
+                    let raw_file = pandora_core::PandoraRawDataFile::new(
+                        if config.calibrator_family.is_datron() {
+                            "Pandora-Datron"
+                        } else {
+                            "Pandora-57xx"
+                        },
+                        pandora_core::PandoraRawDataPayload::AcFlatnessSweep {
+                            is_wbv: self.sweep.is_wideband(),
+                            records: self.records.clone(),
+                        },
+                    );
+                    let n_raw = raw_file.total_raw_samples;
+                    match pandora_core::save_raw_data_file(&path, &raw_file) {
+                        Ok(written) => {
+                            self.status_banner = Some((
+                                true,
+                                format!(
+                                    "Exported RAW data ({} pts, {n_raw} samples) -> {}",
+                                    self.records.len(),
+                                    written.display()
+                                ),
+                                Some(written),
+                            ));
+                        }
+                        Err(e) => {
+                            self.status_banner =
+                                Some((false, format!("RAW data export failed: {e}"), None));
+                        }
+                    }
+                }
+            }
+
+            if export_csv_clicked {
+                let path = crate::panels::export_data::resolve_export_path(
+                    &config.output_dir,
+                    &self.export_filename,
+                    default_stem,
+                    "csv",
+                );
+                match export_ac_flatness_records(&self.records, &path, false) {
+                    Ok(()) => {
+                        self.status_banner = Some((
+                            true,
+                            format!("Exported AC Flatness CSV -> {}", path.display()),
+                            Some(path),
+                        ));
+                    }
+                    Err(e) => {
+                        self.status_banner =
+                            Some((false, format!("CSV export failed: {e}"), None));
+                    }
+                }
+            }
+
+            if export_dsv_clicked {
+                let path = crate::panels::export_data::resolve_export_path(
+                    &config.output_dir,
+                    &self.export_filename,
+                    default_stem,
+                    "dsv",
+                );
+                match export_ac_flatness_records(&self.records, &path, true) {
+                    Ok(()) => {
+                        self.status_banner = Some((
+                            true,
+                            format!("Exported semicolon DSV -> {}", path.display()),
+                            Some(path),
+                        ));
+                    }
+                    Err(e) => {
+                        self.status_banner =
+                            Some((false, format!("DSV export failed: {e}"), None));
+                    }
+                }
+            }
+
+            if export_pdf_clicked {
+                let path = crate::panels::export_data::resolve_export_path(
+                    &config.output_dir,
+                    &self.export_filename,
+                    default_stem,
+                    "pdf",
+                );
+                let mut cal_id = calibrator_state
+                    .map(|c| format!("{} SN {}", model_display_str(c.model), c.serial))
+                    .unwrap_or_else(|| config.calibrator_family.label().to_string());
+                if !config.user_tags.calibrator.trim().is_empty() {
+                    cal_id.push_str(&format!(" [{}]", config.user_tags.calibrator.trim()));
+                }
+                let mut mtr_id = match self.sweep.ref_meter {
+                    LinearityRefMeter::Fluke5790A => meter_5790a_state
+                        .map(|f| format!("Fluke 5790A SN {}", f.serial))
+                        .unwrap_or_else(|| "Fluke 5790A".to_string()),
+                    LinearityRefMeter::Hp3458A => meter_state
+                        .map(|m| m.id_string.clone())
+                        .unwrap_or_else(|| "HP 3458A".to_string()),
+                    LinearityRefMeter::Datron1271 => "Datron 1271".to_string(),
+                    LinearityRefMeter::Datron1281 => "Datron 1281".to_string(),
+                    LinearityRefMeter::Datron4950 => "Datron 4950".to_string(),
+                    LinearityRefMeter::Fluke8508a => "Fluke 8508A".to_string(),
+                    LinearityRefMeter::Keithley2001 => "Keithley 2001".to_string(),
+                    LinearityRefMeter::Keithley2002 => "Keithley 2002".to_string(),
+                    LinearityRefMeter::Hp34420a => "HP 34420A".to_string(),
+                    LinearityRefMeter::Keithley182 => "Keithley 182".to_string(),
+                    LinearityRefMeter::Keithley2182 => "Keithley 2182/A".to_string(),
+                    LinearityRefMeter::SiglentSdm3065x => "Siglent SDM3065X".to_string(),
+                };
+                let mtr_tag = match self.sweep.ref_meter {
+                    LinearityRefMeter::Fluke5790A => config.user_tags.meter_5790a.trim(),
+                    LinearityRefMeter::Hp3458A
+                    | LinearityRefMeter::Datron1271
+                    | LinearityRefMeter::Datron1281
+                    | LinearityRefMeter::Datron4950
+                    | LinearityRefMeter::Fluke8508a
+                    | LinearityRefMeter::Keithley2001
+                    | LinearityRefMeter::Keithley2002
+                    | LinearityRefMeter::Hp34420a
+                    | LinearityRefMeter::Keithley182
+                    | LinearityRefMeter::Keithley2182
+                    | LinearityRefMeter::SiglentSdm3065x => config.user_tags.meter_3458a.trim(),
+                };
+                if !mtr_tag.is_empty() {
+                    mtr_id.push_str(&format!(" [{mtr_tag}]"));
+                }
+                match write_ac_flatness_pdf_report(
+                    &self.sweep,
+                    &self.records,
+                    &cal_id,
+                    &mtr_id,
+                    &path,
+                ) {
+                    Ok(p) => {
+                        self.status_banner = Some((
+                            true,
+                            format!("Saved AC Flatness PDF report -> {}", p.display()),
+                            Some(p),
+                        ));
+                    }
+                    Err(e) => {
+                        self.status_banner =
+                            Some((false, format!("PDF export failed: {e}"), None));
+                    }
+                }
+            }
         });
 
         ui.add_space(6.0);

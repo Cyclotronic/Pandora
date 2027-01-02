@@ -2670,8 +2670,10 @@ pub struct LinearitySweepPanel {
     pub last_table_panel_rect: Option<egui::Rect>,
     /// Number of prior records preserved at the start of an active rerun when `keep_data_on_reruns` is ON.
     pub(crate) rerun_base_len: usize,
-    /// Mirrors `Cal5700App::novice_mode` to hide advanced sweep controls & data export/import buttons.
+    /// Mirrors `Cal5700App::novice_mode` to hide advanced sweep controls while keeping Export Data accessible.
     pub novice_mode: bool,
+    /// User-editable base file name (without extension) for Linearity PDF/CSV/DSV/RAW exports.
+    pub export_filename: String,
 }
 
 impl Default for LinearitySweepPanel {
@@ -2696,6 +2698,7 @@ impl Default for LinearitySweepPanel {
             last_table_panel_rect: None,
             rerun_base_len: 0,
             novice_mode: false,
+            export_filename: crate::panels::export_data::DEFAULT_LINEARITY_EXPORT_NAME.to_string(),
         }
     }
 }
@@ -3720,68 +3723,6 @@ impl LinearitySweepPanel {
 
                 ui.separator();
 
-                if !self.novice_mode {
-                if ui
-                    .add_enabled(
-                        !self.records.is_empty(),
-                        egui::Button::new("Export RAW data").min_size(egui::vec2(118.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
-                    )
-                    .on_hover_text(
-                        "Export ALL captured individual raw samples (primary + auxiliary meters, kept + discarded) to a portable .raw.json file",
-                    )
-                    .clicked()
-                {
-                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
-                    let out_dir = pandora_transport::resolve_app_path(&config.output_dir);
-                    let def_name = format!(
-                        "linearity_raw_{}_{}_{ts}.raw.json",
-                        self.sweep.function, self.sweep.range_token
-                    );
-                    let chosen = match crate::file_dialog::pick_save_dataset_json(
-                        Some(&out_dir),
-                        &def_name,
-                    ) {
-                        crate::file_dialog::DialogOutcome::Selected(p) => Some(p),
-                        crate::file_dialog::DialogOutcome::FallbackModalNeeded => {
-                            Some(out_dir.join(&def_name))
-                        }
-                        crate::file_dialog::DialogOutcome::Cancelled => None,
-                    };
-                    if let Some(path) = chosen {
-                        let raw_file = pandora_core::PandoraRawDataFile::new(
-                            if config.calibrator_family.is_datron() {
-                                "Pandora-Datron"
-                            } else {
-                                "Pandora-57xx"
-                            },
-                            pandora_core::PandoraRawDataPayload::LinearitySweep {
-                                records: self.records.clone(),
-                            },
-                        );
-                        let n_raw = raw_file.total_raw_samples;
-                        match pandora_core::save_raw_data_file(&path, &raw_file) {
-                            Ok(written) => {
-                                self.status_banner = Some((
-                                    true,
-                                    format!(
-                                        "Exported RAW data ({} pts, {n_raw} samples) -> {}",
-                                        self.records.len(),
-                                        written.display()
-                                    ),
-                                    Some(written),
-                                ));
-                            }
-                            Err(e) => {
-                                self.status_banner = Some((
-                                    false,
-                                    format!("RAW data export failed: {e}"),
-                                    None,
-                                ));
-                            }
-                        }
-                    }
-                }
-
                 if ui
                     .add_enabled(
                         !is_sweep_running,
@@ -3833,134 +3774,241 @@ impl LinearitySweepPanel {
                         }
                     }
                 }
-
-                if ui
-                    .add_enabled(
-                        !self.records.is_empty(),
-                        egui::Button::new("Export CSV").min_size(egui::vec2(92.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
-                    )
-                    .clicked()
-                {
-                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
-                    let path = config.output_dir.join(format!(
-                        "linearity_{}_{}_{ts}.csv",
-                        self.sweep.function, self.sweep.range_token
-                    ));
-                    match export_linearity_records(&self.records, &path, false) {
-                        Ok(()) => {
-                            self.status_banner = Some((
-                                true,
-                                format!("Exported CSV to {}", path.display()),
-                                Some(path),
-                            ));
-                        }
-                        Err(e) => {
-                            self.status_banner =
-                                Some((false, format!("CSV export failed: {e}"), None));
-                        }
-                    }
-                }
-
-                if ui
-                    .add_enabled(
-                        !self.records.is_empty(),
-                        egui::Button::new("Export DSV").min_size(egui::vec2(92.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
-                    )
-                    .clicked()
-                {
-                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
-                    let path = config.output_dir.join(format!(
-                        "linearity_{}_{}_{ts}.dsv",
-                        self.sweep.function, self.sweep.range_token
-                    ));
-                    match export_linearity_records(&self.records, &path, true) {
-                        Ok(()) => {
-                            self.status_banner = Some((
-                                true,
-                                format!("Exported semicolon DSV to {}", path.display()),
-                                Some(path),
-                            ));
-                        }
-                        Err(e) => {
-                            self.status_banner =
-                                Some((false, format!("DSV export failed: {e}"), None));
-                        }
-                    }
-                }
-                }
-
-                let pdf_resp = ui
-                    .add_enabled(
-                        !self.records.is_empty(),
-                        egui::Button::new(RichText::new("Export PDF").strong())
-                            .min_size(egui::vec2(106.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
-                    )
-                    .on_hover_text(
-                        "Generate Landscape A4 PDF with full-page light-theme vector INL chart, ±1σ error bars, user tags, and recorded table",
-                    );
-                crate::theme::novice_datatip(
-                    &pdf_resp,
-                    self.novice_mode,
-                    "Export Linearity PDF",
-                    "Saves a printable A4 PDF report containing the INL linearity chart, repeatability error bars, instrument tags, and full measurement table.",
-                );
-                if pdf_resp.clicked() {
-                    let ts = Utc::now().format("%Y%m%d_%H%M%S");
-                    let path = config.output_dir.join(format!(
-                        "linearity_{}_{}_{ts}.pdf",
-                        self.sweep.function, self.sweep.range_token
-                    ));
-                    let mut cal_id = calibrator_state
-                        .map(|c| format!("{} SN {}", model_display_str(c.model), c.serial))
-                        .unwrap_or_else(|| config.calibrator_family.label().to_string());
-                    if !config.user_tags.calibrator.trim().is_empty() {
-                        cal_id.push_str(&format!(" [{}]", config.user_tags.calibrator.trim()));
-                    }
-                    let mut mtr_id = if self.sweep.ref_meter == LinearityRefMeter::Fluke5790A {
-                        let base = meter_5790a_state
-                            .map(|m| format!("Fluke {} SN {}", m.model, m.serial))
-                            .unwrap_or_else(|| "Fluke 5790A".to_string());
-                        let tag = config.user_tags.meter_5790a.trim();
-                        if tag.is_empty() {
-                            base
-                        } else {
-                            format!("{base} [{tag}]")
-                        }
-                    } else {
-                        let base = meter_state
-                            .map(|m| m.id_string.clone())
-                            .unwrap_or_else(|| "HP 3458A".to_string());
-                        let tag = config.user_tags.meter_3458a.trim();
-                        if tag.is_empty() {
-                            base
-                        } else {
-                            format!("{base} [{tag}]")
-                        }
-                    };
-                    if mtr_id.is_empty() {
-                        mtr_id = self.sweep.ref_meter.label().to_string();
-                    }
-                    match write_linearity_pdf_report(
-                        &self.sweep,
-                        &self.records,
-                        &cal_id,
-                        &mtr_id,
-                        &path,
-                    ) {
-                        Ok(p) => {
-                            self.status_banner = Some((
-                                true,
-                                format!("Saved Linearity PDF report to {}", p.display()),
-                                Some(p),
-                            ));
-                        }
-                        Err(e) => {
-                            self.status_banner =
-                                Some((false, format!("PDF export failed: {e}"), None));
-                        }
-                    }
-                }
             });
+
+            // Grouped Export Data Module (always visible in both Standard and Novice modes)
+            ui.add_space(6.0);
+            let has_records = !self.records.is_empty();
+            let novice_mode = self.novice_mode;
+            let export_out_dir = pandora_transport::resolve_app_path(&config.output_dir);
+            let mut export_pdf_clicked = false;
+            let mut export_csv_clicked = false;
+            let mut export_dsv_clicked = false;
+            let mut export_raw_clicked = false;
+
+            crate::panels::export_data::show_export_data_module(
+                ui,
+                pal,
+                "linearity",
+                &mut self.export_filename,
+                crate::panels::export_data::DEFAULT_LINEARITY_EXPORT_NAME,
+                &export_out_dir,
+                novice_mode,
+                |ui| {
+                    let pdf_resp = ui
+                        .add_enabled(
+                            has_records,
+                            egui::Button::new(
+                                RichText::new("Export PDF")
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(pal.accent)
+                            .min_size(egui::vec2(106.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
+                        )
+                        .on_hover_text(
+                            "Generate Landscape A4 PDF with full-page light-theme vector INL chart, ±1σ error bars, user tags, and recorded table",
+                        );
+                    crate::theme::novice_datatip(
+                        &pdf_resp,
+                        novice_mode,
+                        "Export Linearity PDF",
+                        "Saves a printable A4 PDF report containing the INL linearity chart, repeatability error bars, instrument tags, and full measurement table.",
+                    );
+                    if pdf_resp.clicked() {
+                        export_pdf_clicked = true;
+                    }
+
+                    if ui
+                        .add_enabled(
+                            has_records,
+                            egui::Button::new("Export CSV")
+                                .min_size(egui::vec2(92.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
+                        )
+                        .on_hover_text("Export linearity results as comma-separated CSV using the File Name above")
+                        .clicked()
+                    {
+                        export_csv_clicked = true;
+                    }
+
+                    if ui
+                        .add_enabled(
+                            has_records,
+                            egui::Button::new("Export DSV")
+                                .min_size(egui::vec2(92.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
+                        )
+                        .on_hover_text("Export linearity results as semicolon-delimited DSV using the File Name above")
+                        .clicked()
+                    {
+                        export_dsv_clicked = true;
+                    }
+
+                    if ui
+                        .add_enabled(
+                            has_records,
+                            egui::Button::new("Export RAW data")
+                                .min_size(egui::vec2(118.0, crate::theme::UNIFORM_CONTROL_HEIGHT)),
+                        )
+                        .on_hover_text(
+                            "Export ALL captured individual raw samples (primary + auxiliary meters, kept + discarded) to a portable .raw.json file",
+                        )
+                        .clicked()
+                    {
+                        export_raw_clicked = true;
+                    }
+                },
+            );
+
+            if export_raw_clicked {
+                let out_dir = pandora_transport::resolve_app_path(&config.output_dir);
+                let def_name = crate::panels::export_data::resolve_export_filename(
+                    &self.export_filename,
+                    crate::panels::export_data::DEFAULT_LINEARITY_EXPORT_NAME,
+                    "raw.json",
+                );
+                let chosen = match crate::file_dialog::pick_save_dataset_json(
+                    Some(&out_dir),
+                    &def_name,
+                ) {
+                    crate::file_dialog::DialogOutcome::Selected(p) => Some(p),
+                    crate::file_dialog::DialogOutcome::FallbackModalNeeded => {
+                        Some(out_dir.join(&def_name))
+                    }
+                    crate::file_dialog::DialogOutcome::Cancelled => None,
+                };
+                if let Some(path) = chosen {
+                    let raw_file = pandora_core::PandoraRawDataFile::new(
+                        if config.calibrator_family.is_datron() {
+                            "Pandora-Datron"
+                        } else {
+                            "Pandora-57xx"
+                        },
+                        pandora_core::PandoraRawDataPayload::LinearitySweep {
+                            records: self.records.clone(),
+                        },
+                    );
+                    let n_raw = raw_file.total_raw_samples;
+                    match pandora_core::save_raw_data_file(&path, &raw_file) {
+                        Ok(written) => {
+                            self.status_banner = Some((
+                                true,
+                                format!(
+                                    "Exported RAW data ({} pts, {n_raw} samples) -> {}",
+                                    self.records.len(),
+                                    written.display()
+                                ),
+                                Some(written),
+                            ));
+                        }
+                        Err(e) => {
+                            self.status_banner =
+                                Some((false, format!("RAW data export failed: {e}"), None));
+                        }
+                    }
+                }
+            }
+
+            if export_csv_clicked {
+                let path = crate::panels::export_data::resolve_export_path(
+                    &config.output_dir,
+                    &self.export_filename,
+                    crate::panels::export_data::DEFAULT_LINEARITY_EXPORT_NAME,
+                    "csv",
+                );
+                match export_linearity_records(&self.records, &path, false) {
+                    Ok(()) => {
+                        self.status_banner = Some((
+                            true,
+                            format!("Exported CSV to {}", path.display()),
+                            Some(path),
+                        ));
+                    }
+                    Err(e) => {
+                        self.status_banner =
+                            Some((false, format!("CSV export failed: {e}"), None));
+                    }
+                }
+            }
+
+            if export_dsv_clicked {
+                let path = crate::panels::export_data::resolve_export_path(
+                    &config.output_dir,
+                    &self.export_filename,
+                    crate::panels::export_data::DEFAULT_LINEARITY_EXPORT_NAME,
+                    "dsv",
+                );
+                match export_linearity_records(&self.records, &path, true) {
+                    Ok(()) => {
+                        self.status_banner = Some((
+                            true,
+                            format!("Exported semicolon DSV to {}", path.display()),
+                            Some(path),
+                        ));
+                    }
+                    Err(e) => {
+                        self.status_banner =
+                            Some((false, format!("DSV export failed: {e}"), None));
+                    }
+                }
+            }
+
+            if export_pdf_clicked {
+                let path = crate::panels::export_data::resolve_export_path(
+                    &config.output_dir,
+                    &self.export_filename,
+                    crate::panels::export_data::DEFAULT_LINEARITY_EXPORT_NAME,
+                    "pdf",
+                );
+                let mut cal_id = calibrator_state
+                    .map(|c| format!("{} SN {}", model_display_str(c.model), c.serial))
+                    .unwrap_or_else(|| config.calibrator_family.label().to_string());
+                if !config.user_tags.calibrator.trim().is_empty() {
+                    cal_id.push_str(&format!(" [{}]", config.user_tags.calibrator.trim()));
+                }
+                let mut mtr_id = if self.sweep.ref_meter == LinearityRefMeter::Fluke5790A {
+                    let base = meter_5790a_state
+                        .map(|m| format!("Fluke {} SN {}", m.model, m.serial))
+                        .unwrap_or_else(|| "Fluke 5790A".to_string());
+                    let tag = config.user_tags.meter_5790a.trim();
+                    if tag.is_empty() {
+                        base
+                    } else {
+                        format!("{base} [{tag}]")
+                    }
+                } else {
+                    let base = meter_state
+                        .map(|m| m.id_string.clone())
+                        .unwrap_or_else(|| "HP 3458A".to_string());
+                    let tag = config.user_tags.meter_3458a.trim();
+                    if tag.is_empty() {
+                        base
+                    } else {
+                        format!("{base} [{tag}]")
+                    }
+                };
+                if mtr_id.is_empty() {
+                    mtr_id = self.sweep.ref_meter.label().to_string();
+                }
+                match write_linearity_pdf_report(
+                    &self.sweep,
+                    &self.records,
+                    &cal_id,
+                    &mtr_id,
+                    &path,
+                ) {
+                    Ok(p) => {
+                        self.status_banner = Some((
+                            true,
+                            format!("Saved Linearity PDF report to {}", p.display()),
+                            Some(p),
+                        ));
+                    }
+                    Err(e) => {
+                        self.status_banner =
+                            Some((false, format!("PDF export failed: {e}"), None));
+                    }
+                }
+            }
 
             if !self.novice_mode && self.show_aux_meters_drawer {
                 ui.add_space(6.0);

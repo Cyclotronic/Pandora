@@ -753,6 +753,7 @@ pub struct Cal5700App {
     pub results_func_filter: String,
     pub results_grade_filter: usize,
     pub results_stage_as_returned: bool,
+    pub results_export_filename: String,
     pub last_export_banner: Option<(bool, String, Vec<PathBuf>)>,
     /// Generated Suncal (YAML, PDF) pairs keyed by (point index, As-Returned).
     pub suncal_reports: BTreeMap<(usize, bool), (PathBuf, PathBuf)>,
@@ -1646,6 +1647,8 @@ impl Cal5700App {
             results_func_filter: "ALL".to_string(),
             results_grade_filter: 0,
             results_stage_as_returned: false,
+            results_export_filename: crate::panels::export_data::DEFAULT_CALIBRATION_EXPORT_NAME
+                .to_string(),
             last_export_banner: None,
             engine_storage_faults: std::collections::BTreeMap::new(),
             bus_storage_faults: Vec::new(),

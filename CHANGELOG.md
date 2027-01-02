@@ -4,6 +4,20 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.41] - 2027-01-01
+
+### Added
+- **Unified Export Data Module & Editable File Name Textbox**:
+  - Grouped all data and report export options (PDF certificates/reports, CSV, DSV, JSON, dataset save, RAW sample export, and Suncal PDF where applicable) into a single clearly labeled **Export Data** module card across Calibration Results, DUT Linearity, and AC Flatness / Wideband (WBV) workspaces.
+  - Added an editable **File Name** textbox pre-filled with a generic default stem (`calibration_results`, `linearity_sweep`, `ac_flatness_sweep`, `wbv_flatness_sweep`) and a one-click **Reset** button so operators can customize output file names before saving; file extensions are appended cleanly and invalid filename characters are sanitized automatically.
+
+### Changed
+- **Export Data Available in Novice Mode**:
+  - Removed Novice Mode hiding of CSV, DSV, and RAW data export/import controls in Linearity and AC Flatness / WBV views so the full **Export Data** module is always accessible in both Standard and Novice modes.
+- **Faster Incremental Workspace & Test Builds**:
+  - Pinned internal workspace library crates (15 crates that do not read `CARGO_PKG_VERSION`) to `"0.8.0"` so patch version bumps no longer force full workspace recompilation across untouched crates, while `pandora-gui`, `pandora-core`, and `pandora-web` continue tracking `[workspace.package] version`.
+  - Configured `[profile.dev]` and `[profile.test]` with `debug = "line-tables-only"` and `debug = 0` for external dependencies to reduce dev/test link memory and link latency without affecting `[profile.release]` binaries.
+
 ## [0.8.40] - 2027-01-01
 
 ### Added

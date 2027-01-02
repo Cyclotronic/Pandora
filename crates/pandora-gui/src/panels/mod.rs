@@ -9,6 +9,7 @@ pub mod config_modal;
 pub mod connection;
 pub mod datalogger_3458a;
 pub mod dcc_bridge;
+pub mod export_data;
 pub mod gpib_monitor;
 pub mod header;
 pub mod help_reference;

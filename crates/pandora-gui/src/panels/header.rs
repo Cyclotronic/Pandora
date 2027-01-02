@@ -618,7 +618,7 @@ impl HeaderPanel {
                         &nr,
                         app.novice_mode,
                         "Novice Mode",
-                        "Novice Mode simplifies the workspace by hiding advanced configuration panels, table columns, and export controls, and shows 5-second hover descriptions on buttons.",
+                        "Novice Mode simplifies the workspace by hiding advanced configuration panels and extra table columns while keeping Export Data controls accessible and showing 5-second hover descriptions on buttons.",
                     );
                     leftmost_right_x = leftmost_right_x.min(nr.rect.left());
                     if nr.clicked() {
