@@ -7980,41 +7980,180 @@ impl EngineWorker {
                         seen_rows as f32 / (total_rows as f32),
                         true,
                     );
-                    let prog_res = fluke
-                        .program_and_verify_output(
-                            CalFunction::Resistance4W,
-                            row.nominal,
-                            0.0,
-                            true,
-                            false,
-                            false,
-                        )
-                        .map_err(|e| e.to_string())
-                        .and_then(|st| {
-                            if self.is_aborted_flag_or_epoch() {
-                                return Err("Emergency standby active".to_string());
+                    let mut bridge_cfg = row
+                        .mil6010b_override
+                        .clone()
+                        .unwrap_or_else(|| config.mil6010b_config.clone());
+                    let rx_src_type = bridge_cfg.rx_source_type;
+                    let rs_src_type = bridge_cfg.rs_source_type;
+                    let mut rs_src_armed = false;
+
+                    // Program RX terminal per IAL role (`DutCalibrator`, `ReferenceCalibrator`, or `FixedStandard`).
+                    let ref_nominal = match rx_src_type {
+                        pandora_instruments::DccTerminalSourceType::DutCalibrator => {
+                            let prog_res = fluke
+                                .program_and_verify_output(
+                                    CalFunction::Resistance4W,
+                                    row.nominal,
+                                    0.0,
+                                    true,
+                                    false,
+                                    false,
+                                )
+                                .map_err(|e| e.to_string())
+                                .and_then(|st| {
+                                    if self.is_aborted_flag_or_epoch() {
+                                        return Err("Emergency standby active".to_string());
+                                    }
+                                    fluke.operate().map_err(|e| e.to_string())?;
+                                    Ok(st.output_value)
+                                });
+                            self.check_abort(fluke)?;
+                            match prog_res {
+                                Ok(v) => v,
+                                Err(msg) => {
+                                    handle_point_err(self, fluke, point_counter, msg, Vec::new())?;
+                                    continue;
+                                }
                             }
-                            fluke.operate().map_err(|e| e.to_string())?;
-                            Ok(st.output_value)
-                        });
-                    self.check_abort(fluke)?;
-                    let ref_nominal = match prog_res {
-                        Ok(v) => v,
-                        Err(msg) => {
-                            handle_point_err(self, fluke, point_counter, msg, Vec::new())?;
-                            continue;
+                        }
+                        pandora_instruments::DccTerminalSourceType::ReferenceCalibrator => {
+                            let target_rx = if bridge_cfg.rx_nominal_ohms.is_finite()
+                                && bridge_cfg.rx_nominal_ohms > 0.0
+                            {
+                                bridge_cfg.rx_nominal_ohms
+                            } else {
+                                row.nominal
+                            };
+                            if let Some(ref_src) =
+                                config.mil6010b_rs_source.as_ref().filter(|s| s.enabled)
+                            {
+                                match self.program_mil6010b_rs_source(ref_src, target_rx) {
+                                    Ok(Some(rb)) => {
+                                        rs_src_armed = true;
+                                        rb
+                                    }
+                                    Ok(None) => target_rx,
+                                    Err(e) => {
+                                        handle_point_err(
+                                            self,
+                                            fluke,
+                                            point_counter,
+                                            format!(
+                                                "DCC Rx Reference calibrator ({}) failed: {e}",
+                                                ref_src.label
+                                            ),
+                                            Vec::new(),
+                                        )?;
+                                        continue;
+                                    }
+                                }
+                            } else {
+                                handle_point_err(
+                                    self,
+                                    fluke,
+                                    point_counter,
+                                    "RX Type is set to Reference calibrator, but no Reference calibrator is active in Bench Connection / Block Diagram.".to_string(),
+                                    Vec::new(),
+                                )?;
+                                continue;
+                            }
+                        }
+                        pandora_instruments::DccTerminalSourceType::FixedStandard => {
+                            if bridge_cfg.rx_nominal_ohms.is_finite()
+                                && bridge_cfg.rx_nominal_ohms > 0.0
+                            {
+                                bridge_cfg.rx_nominal_ohms
+                            } else {
+                                row.nominal
+                            }
                         }
                     };
                     if let Some(st) = fluke.live_state() {
                         let _ = self.ev_tx.send(EngineEvent::CalibratorState(st.clone()));
                     }
-                    let mut bridge_cfg = row
-                        .mil6010b_override
-                        .clone()
-                        .unwrap_or_else(|| config.mil6010b_config.clone());
                     bridge_cfg.rx_nominal_ohms = ref_nominal;
+
+                    // Program RS terminal per IAL role (`ReferenceCalibrator`, `DutCalibrator`, or `FixedStandard`).
+                    match rs_src_type {
+                        pandora_instruments::DccTerminalSourceType::ReferenceCalibrator => {
+                            if let Some(rs_src) =
+                                config.mil6010b_rs_source.as_ref().filter(|s| s.enabled)
+                            {
+                                match self.program_mil6010b_rs_source(rs_src, bridge_cfg.rs_ohms) {
+                                    Ok(Some(rb)) => {
+                                        rs_src_armed = true;
+                                        bridge_cfg.rs_ohms = rb;
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        let _ = fluke.standby();
+                                        handle_point_err(
+                                            self,
+                                            fluke,
+                                            point_counter,
+                                            format!(
+                                                "DCC Rs Reference calibrator ({}) failed: {e}",
+                                                rs_src.label
+                                            ),
+                                            Vec::new(),
+                                        )?;
+                                        continue;
+                                    }
+                                }
+                            } else {
+                                let _ = fluke.standby();
+                                handle_point_err(
+                                    self,
+                                    fluke,
+                                    point_counter,
+                                    "RS Type is set to Reference calibrator, but no Reference calibrator is active in Bench Connection / Block Diagram.".to_string(),
+                                    Vec::new(),
+                                )?;
+                                continue;
+                            }
+                        }
+                        pandora_instruments::DccTerminalSourceType::DutCalibrator
+                            if rx_src_type
+                                != pandora_instruments::DccTerminalSourceType::DutCalibrator =>
+                        {
+                            let prog_rs = fluke
+                                .program_and_verify_output(
+                                    CalFunction::Resistance4W,
+                                    bridge_cfg.rs_ohms,
+                                    0.0,
+                                    true,
+                                    false,
+                                    false,
+                                )
+                                .map_err(|e| e.to_string())
+                                .and_then(|st| {
+                                    fluke.operate().map_err(|e| e.to_string())?;
+                                    Ok(st.output_value)
+                                });
+                            match prog_rs {
+                                Ok(rb) if rb.is_finite() && rb > 0.0 => bridge_cfg.rs_ohms = rb,
+                                Ok(_) => {}
+                                Err(msg) => {
+                                    if rs_src_armed {
+                                        if let Some(rs_src) = config.mil6010b_rs_source.as_ref() {
+                                            self.standby_mil6010b_rs_source(rs_src);
+                                        }
+                                    }
+                                    handle_point_err(self, fluke, point_counter, msg, Vec::new())?;
+                                    continue;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                     if let Err(err) = bridge_cfg.validate() {
                         let _ = fluke.standby();
+                        if rs_src_armed {
+                            if let Some(rs_src) = config.mil6010b_rs_source.as_ref() {
+                                self.standby_mil6010b_rs_source(rs_src);
+                            }
+                        }
                         handle_point_err(
                             self,
                             fluke,
@@ -8024,10 +8163,17 @@ impl EngineWorker {
                         )?;
                         continue;
                     }
-                    let (spec_ppm, spec_source) = match fluke.query_live_uncert(ref_nominal) {
-                        Ok(u) => (u.ppm.max(1e-6), "UNCERT? live".to_string()),
-                        Err(_) => (row.spec_fallback_ppm, "Protocol table fallback".to_string()),
-                    };
+                    let (spec_ppm, spec_source) =
+                        if bridge_cfg.rx_uncert_ppm > 0.0 && bridge_cfg.rx_uncert_ppm.is_finite() {
+                            (bridge_cfg.rx_uncert_ppm, "IAL Rx Unc".to_string())
+                        } else {
+                            match fluke.query_live_uncert(ref_nominal) {
+                                Ok(u) => (u.ppm.max(1e-6), "UNCERT? live".to_string()),
+                                Err(_) => {
+                                    (row.spec_fallback_ppm, "Protocol table fallback".to_string())
+                                }
+                            }
+                        };
                     let settle_secs = eff_soak_override.or(row.settle_secs).unwrap_or_else(|| {
                         default_soak_delay_secs_for_point(
                             config.calibrator_family,
@@ -8054,6 +8200,11 @@ impl EngineWorker {
                         Ok(s) => s,
                         Err(e) => {
                             let _ = fluke.standby();
+                            if rs_src_armed {
+                                if let Some(rs_src) = config.mil6010b_rs_source.as_ref() {
+                                    self.standby_mil6010b_rs_source(rs_src);
+                                }
+                            }
                             handle_point_err(
                                 self,
                                 fluke,
@@ -8078,20 +8229,6 @@ impl EngineWorker {
                         eff_samples.max(1)
                     };
                     bridge_cfg.meas_count = count as u32;
-                    let rs_src_active = if let Some(rs_src) =
-                        config.mil6010b_rs_source.as_ref().filter(|s| s.enabled)
-                    {
-                        self.program_mil6010b_rs_source(rs_src, bridge_cfg.rs_ohms)
-                            .map_err(|e| format!("DCC Rs source ({}) failed: {e}", rs_src.label))
-                    } else {
-                        Ok(false)
-                    };
-                    if let Err(err_s) = rs_src_active {
-                        let _ = fluke.standby();
-                        handle_point_err(self, fluke, point_counter, err_s, Vec::new())?;
-                        continue;
-                    }
-                    let rs_src_armed = rs_src_active.unwrap_or(false);
                     let run_started = Instant::now();
                     let mut acquired_rx_ohms: Vec<f64> = Vec::with_capacity(count);
                     let mut last_uncert_ppm = pandora_instruments::compute_measurand_uncertainty(
@@ -9850,19 +9987,20 @@ impl EngineWorker {
             || self.reset_epoch.load(Ordering::SeqCst) != self.active_epoch
     }
 
-    /// Connects to and programs a secondary resistance-sourcing instrument serving as the MIL 6010B
-    /// DCC Bridge `Rs` reference standard (e.g., Fluke 5720A as `Rs` + Fluke 5450A as `Rx`).
+    /// Connects to and programs a secondary resistance-sourcing instrument serving as a MIL 6010B
+    /// DCC Bridge terminal (`Rs` or `Rx` in dual-calibrator ratiometric setups), returning the
+    /// actual readback resistance in Ohms when armed.
     fn program_mil6010b_rs_source(
         &mut self,
         rs_src: &crate::protocol::Mil6010bRsSourceConfig,
-        rs_ohms: f64,
-    ) -> Result<bool, String> {
-        if !rs_src.enabled || !rs_ohms.is_finite() || rs_ohms <= 0.0 {
-            return Ok(false);
+        target_ohms: f64,
+    ) -> Result<Option<f64>, String> {
+        if !rs_src.enabled || !target_ohms.is_finite() || target_ohms <= 0.0 {
+            return Ok(None);
         }
         let tgt = rs_src.endpoint.format_bus_target(
             if rs_src.label.is_empty() {
-                "DCC Rs Source"
+                "DCC Reference Calibrator"
             } else {
                 &rs_src.label
             },
@@ -9877,17 +10015,17 @@ impl EngineWorker {
                 Duration::from_secs(10),
             )
             .map_err(|e| format!("connect failed on {}: {e}", rs_src.endpoint.bus_summary()))?;
-        match rs_src.family {
+        let readback_ohms = match rs_src.family {
             CalibratorFamily::Fluke5450A => {
                 let mut f5450 = pandora_instruments::Fluke5450aDriver::new(&mut *sess);
                 f5450
-                    .select_resistance(rs_ohms)
-                    .map_err(|e| format!("Fluke 5450A Rs select {rs_ohms} Ω failed: {e}"))?;
+                    .select_resistance(target_ohms)
+                    .map_err(|e| format!("Fluke 5450A select {target_ohms} Ω failed: {e}"))?
             }
             CalibratorFamily::Datron4708 | CalibratorFamily::Datron4808 => {
                 let mut datron =
                     Datron4708Driver::with_timeout(&mut *sess, Duration::from_secs(10));
-                let mag = rs_ohms.abs();
+                let mag = target_ohms.abs();
                 let range_code = if mag <= 15.0 {
                     1
                 } else if mag <= 150.0 {
@@ -9914,28 +10052,38 @@ impl EngineWorker {
                     override_hv_delay: false,
                     engage_output: true,
                 };
-                datron
+                let verified = datron
                     .program_and_verify_output(&req)
-                    .map_err(|e| format!("Datron Rs output {rs_ohms} Ω failed: {e}"))?;
+                    .map_err(|e| format!("Datron output {target_ohms} Ω failed: {e}"))?;
+                if verified.readback_value.is_finite() && verified.readback_value > 0.0 {
+                    verified.readback_value
+                } else {
+                    target_ohms
+                }
             }
             _ => {
                 // Fluke 5700A / 5720A / 5730A
                 let mut fluke = Fluke5700Driver::new(sess);
-                fluke
+                let st = fluke
                     .program_and_verify_output(
                         CalFunction::Resistance4W,
-                        rs_ohms,
+                        target_ohms,
                         0.0,
                         true,
                         false,
                         false,
                     )
-                    .map_err(|e| format!("Fluke 57xx Rs output {rs_ohms} Ω failed: {e}"))?;
+                    .map_err(|e| format!("Fluke 57xx output {target_ohms} Ω failed: {e}"))?;
                 fluke
                     .operate()
-                    .map_err(|e| format!("Fluke 57xx Rs operate failed: {e}"))?;
+                    .map_err(|e| format!("Fluke 57xx operate failed: {e}"))?;
+                if st.output_value.is_finite() && st.output_value > 0.0 {
+                    st.output_value
+                } else {
+                    target_ohms
+                }
             }
-        }
+        };
         let is_sim = matches!(rs_src.endpoint, EndpointConfig::Simulated { .. });
         if !is_sim {
             std::thread::sleep(Duration::from_secs(2));
@@ -9943,11 +10091,11 @@ impl EngineWorker {
         self.log(
             LogLevel::Info,
             format!(
-                "Dual-source DCC: programmed Rs standard {} ({:?}) to {} Ω.",
-                rs_src.label, rs_src.family, rs_ohms
+                "Dual-source DCC: programmed {} ({:?}) to {} Ω (readback {:.8} Ω).",
+                rs_src.label, rs_src.family, target_ohms, readback_ohms
             ),
         );
-        Ok(true)
+        Ok(Some(readback_ohms))
     }
 
     /// Places the optional secondary MIL 6010B `Rs` resistance source back into safe standby/open.
@@ -13792,19 +13940,32 @@ impl EngineWorker {
                     .unwrap_or(config.discard_first_readings)
                     .min(nreads.saturating_sub(1));
                 bridge_cfg.meas_count = nreads as u32;
-                let rs_src_armed = if let Some(rs_src) =
-                    config.mil6010b_rs_source.as_ref().filter(|s| s.enabled)
+                let rs_src_armed = if bridge_cfg.rs_source_type
+                    == pandora_instruments::DccTerminalSourceType::ReferenceCalibrator
                 {
-                    match self.program_mil6010b_rs_source(rs_src, bridge_cfg.rs_ohms) {
-                        Ok(armed) => armed,
-                        Err(e) => {
-                            let _ = f5450.select_open();
-                            release_5450_dmm(&mut dmm);
-                            return Err(CampaignAbort::Error(format!(
-                                "DCC Rs source ({}) failed: {e}",
-                                rs_src.label
-                            )));
+                    if let Some(rs_src) = config.mil6010b_rs_source.as_ref().filter(|s| s.enabled) {
+                        match self.program_mil6010b_rs_source(rs_src, bridge_cfg.rs_ohms) {
+                            Ok(Some(rb)) => {
+                                bridge_cfg.rs_ohms = rb;
+                                true
+                            }
+                            Ok(None) => false,
+                            Err(e) => {
+                                let _ = f5450.select_open();
+                                release_5450_dmm(&mut dmm);
+                                return Err(CampaignAbort::Error(format!(
+                                    "DCC Rs Reference calibrator ({}) failed: {e}",
+                                    rs_src.label
+                                )));
+                            }
                         }
+                    } else {
+                        let _ = f5450.select_open();
+                        release_5450_dmm(&mut dmm);
+                        return Err(CampaignAbort::Error(
+                            "RS Type is set to Reference calibrator, but no Reference calibrator is active in Bench Connection / Block Diagram."
+                                .to_string(),
+                        ));
                     }
                 } else {
                     false
@@ -21189,6 +21350,65 @@ impl EngineWorker {
                     };
                     let mut bridge = pandora_instruments::Mil6010bDriver::new(sess);
                     bridge_cfg.meas_count = eff_samples as u32;
+                    let rs_src_armed = if bridge_cfg.rs_source_type
+                        == pandora_instruments::DccTerminalSourceType::ReferenceCalibrator
+                    {
+                        if let Some(rs_src) =
+                            config.mil6010b_rs_source.as_ref().filter(|s| s.enabled)
+                        {
+                            match self.program_mil6010b_rs_source(rs_src, bridge_cfg.rs_ohms) {
+                                Ok(Some(rb)) => {
+                                    bridge_cfg.rs_ohms = rb;
+                                    true
+                                }
+                                Ok(None) => false,
+                                Err(e) => {
+                                    let _ = datron.standby();
+                                    if let Err(ab) = handle_datron_point_err(
+                                        self,
+                                        &mut datron,
+                                        &mut completed_pts,
+                                        format!(
+                                            "DCC Rs Reference calibrator ({}) failed: {e}",
+                                            rs_src.label
+                                        ),
+                                    ) {
+                                        release_datron_3458(&mut meter);
+                                        if meter_5790a.is_some()
+                                            || config.meter_5790a_endpoint.is_some()
+                                        {
+                                            self.emergency_reset_and_park_5790a(
+                                                config,
+                                                meter_5790a.as_mut(),
+                                            );
+                                        }
+                                        return Err(ab);
+                                    }
+                                    continue;
+                                }
+                            }
+                        } else {
+                            let _ = datron.standby();
+                            if let Err(ab) = handle_datron_point_err(
+                                self,
+                                &mut datron,
+                                &mut completed_pts,
+                                "RS Type is set to Reference calibrator, but no Reference calibrator is active in Bench Connection / Block Diagram.".to_string(),
+                            ) {
+                                release_datron_3458(&mut meter);
+                                if meter_5790a.is_some() || config.meter_5790a_endpoint.is_some() {
+                                    self.emergency_reset_and_park_5790a(
+                                        config,
+                                        meter_5790a.as_mut(),
+                                    );
+                                }
+                                return Err(ab);
+                            }
+                            continue;
+                        }
+                    } else {
+                        false
+                    };
                     let run_started = Instant::now();
                     let mut acquired_rx_ohms = Vec::with_capacity(eff_samples);
                     let mut last_uncert_ppm = pandora_instruments::compute_measurand_uncertainty(
@@ -21242,6 +21462,11 @@ impl EngineWorker {
                     })();
                     if bridge.live_state().measuring {
                         let _ = bridge.standby();
+                    }
+                    if rs_src_armed {
+                        if let Some(rs_src) = config.mil6010b_rs_source.as_ref() {
+                            self.standby_mil6010b_rs_source(rs_src);
+                        }
                     }
                     let _ = self
                         .ev_tx

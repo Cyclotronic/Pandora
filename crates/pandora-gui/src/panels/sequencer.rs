@@ -4148,9 +4148,16 @@ impl SequencerPanel {
             ZeroNull,
             Sense,
             NplcAper,
-            DccRs,
-            DccRsUnc,
+            DccRxType,
+            DccRxSource,
+            DccRxValue,
+            DccRsType,
+            DccRsSource,
+            DccRsValue,
             DccIx,
+            DccIs,
+            DccRxUnc,
+            DccRsUnc,
             DccRevT,
             DccOrient,
             DccMeasM,
@@ -4185,9 +4192,16 @@ impl SequencerPanel {
                         | ProtocolTableGroup::Dci => "NPLC",
                         _ => "NPLC / APER(s)",
                     },
-                    Self::DccRs => "Ref Rs (Ω)",
-                    Self::DccRsUnc => "Rs Unc (ppm)",
+                    Self::DccRxType => "RX Type",
+                    Self::DccRxSource => "RX Source",
+                    Self::DccRxValue => "RX Value",
+                    Self::DccRsType => "RS Type",
+                    Self::DccRsSource => "RS Source",
+                    Self::DccRsValue => "RS Value",
                     Self::DccIx => "Test Ix (mA)",
+                    Self::DccIs => "Test Is (mA)",
+                    Self::DccRxUnc => "Rx Unc (ppm)",
+                    Self::DccRsUnc => "Rs Unc (ppm)",
                     Self::DccRevT => "Rev T (s)",
                     Self::DccOrient => "Orientation",
                     Self::DccMeasM => "Meas M",
@@ -4215,9 +4229,16 @@ impl SequencerPanel {
                     Self::ZeroNull => Column::initial(96.0),
                     Self::Sense => Column::initial(62.0),
                     Self::NplcAper => Column::initial(96.0),
-                    Self::DccRs => Column::initial(98.0),
-                    Self::DccRsUnc => Column::initial(86.0),
-                    Self::DccIx => Column::initial(86.0),
+                    Self::DccRxType => Column::initial(156.0),
+                    Self::DccRxSource => Column::initial(96.0),
+                    Self::DccRxValue => Column::initial(112.0),
+                    Self::DccRsType => Column::initial(156.0),
+                    Self::DccRsSource => Column::initial(96.0),
+                    Self::DccRsValue => Column::initial(112.0),
+                    Self::DccIx => Column::initial(88.0),
+                    Self::DccIs => Column::initial(92.0),
+                    Self::DccRxUnc => Column::initial(90.0),
+                    Self::DccRsUnc => Column::initial(90.0),
                     Self::DccRevT => Column::initial(68.0),
                     Self::DccOrient => Column::initial(100.0),
                     Self::DccMeasM => Column::initial(66.0),
@@ -4366,12 +4387,16 @@ impl SequencerPanel {
         let cols: Vec<ProtocolCol> = match active_group {
             ProtocolTableGroup::OhmDcc => vec![
                 ProtocolCol::On,
-                ProtocolCol::Range,
-                ProtocolCol::Value,
-                ProtocolCol::Unit,
-                ProtocolCol::DccRs,
-                ProtocolCol::DccRsUnc,
+                ProtocolCol::DccRxType,
+                ProtocolCol::DccRxSource,
+                ProtocolCol::DccRxValue,
+                ProtocolCol::DccRsType,
+                ProtocolCol::DccRsSource,
+                ProtocolCol::DccRsValue,
                 ProtocolCol::DccIx,
+                ProtocolCol::DccIs,
+                ProtocolCol::DccRxUnc,
+                ProtocolCol::DccRsUnc,
                 ProtocolCol::DccRevT,
                 ProtocolCol::DccOrient,
                 ProtocolCol::DccMeasM,
@@ -4509,6 +4534,80 @@ impl SequencerPanel {
         let global_reject = app.config.discard_first_readings;
         let active_primary_dmm = app.config.primary_dmm;
         let default_6010b_cfg = app.config.mil6010b_config.clone();
+        let cal_interval = app.config.cal_spec_interval;
+        let dut_driver_id: String = app
+            .block_diagram
+            .bench_setup
+            .active_instances_by_role(pandora_instruments::ial::InstrumentType::Dut)
+            .into_iter()
+            .filter_map(|inst| app.block_diagram.inventory.get(&inst.footprint_id))
+            .find(|fp| fp.family == pandora_instruments::ial::InstrumentFamily::Calibrator)
+            .map(|fp| fp.driver_id.clone())
+            .unwrap_or_else(|| {
+                pandora_core::protocol::driver_id_for_calibrator_family(cal_family).to_string()
+            });
+        let ref_driver_id: String = app
+            .config
+            .mil6010b_rs_source
+            .as_ref()
+            .filter(|s| s.enabled && !s.driver_id.is_empty())
+            .map(|s| s.driver_id.clone())
+            .or_else(|| {
+                app.block_diagram
+                    .bench_setup
+                    .active_instances_with_footprint(&app.block_diagram.inventory)
+                    .into_iter()
+                    .find(|(inst, fp)| {
+                        fp.family == pandora_instruments::ial::InstrumentFamily::Calibrator
+                            && matches!(
+                                inst.instrument_type,
+                                pandora_instruments::ial::InstrumentType::MeasurementReference
+                                    | pandora_instruments::ial::InstrumentType::Standard
+                            )
+                    })
+                    .map(|(_, fp)| fp.driver_id.clone())
+            })
+            .unwrap_or_else(|| dut_driver_id.clone());
+        let mut fixed_ohm_standards: Vec<(String, String, f64, f64)> = app
+            .block_diagram
+            .inventory
+            .footprints
+            .values()
+            .filter(|f| f.family == pandora_instruments::ial::InstrumentFamily::FixedPointStandard)
+            .filter_map(|f| {
+                let meta = f.fixed_point_standard.as_ref()?;
+                let fn_up = meta.function.trim().to_ascii_uppercase();
+                let is_ohm = fn_up.is_empty()
+                    || matches!(
+                        fn_up.as_str(),
+                        "OHM" | "OHM4W" | "OHM2W" | "OHM-DCC" | "RES" | "FRES"
+                    );
+                if !is_ohm {
+                    return None;
+                }
+                let val = meta.value_at_temp(meta.ref_temp_c);
+                let tag = if !f.display_tag.trim().is_empty() {
+                    f.display_tag.clone()
+                } else {
+                    f.footprint_id.as_str().to_string()
+                };
+                let lbl = format!(
+                    "{tag} ({} Ω)",
+                    pandora_instruments::units::format_trimmed_value(val, 6)
+                );
+                Some((
+                    f.footprint_id.as_str().to_string(),
+                    lbl,
+                    val,
+                    meta.uncertainty_ppm,
+                ))
+            })
+            .collect();
+        fixed_ohm_standards.sort_by(|a, b| {
+            a.2.partial_cmp(&b.2)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.cmp(&b.1))
+        });
         let table_h = (crate::theme::remaining_viewport_height(ui) - 44.0).max(300.0);
 
         let headers: Vec<&'static str> = cols.iter().map(|c| c.header(active_group)).collect();
@@ -4577,19 +4676,64 @@ impl SequencerPanel {
                         crate::grid::Cell::number(format!("{n}"), n, "")
                     }
                 }
-                ProtocolCol::DccRs => {
+                ProtocolCol::DccRxType => {
+                    let t = pt
+                        .mil6010b_override
+                        .as_ref()
+                        .map_or(default_6010b_cfg.rx_source_type, |c| c.rx_source_type);
+                    crate::grid::Cell::text(t.label())
+                }
+                ProtocolCol::DccRxSource => {
+                    let c_opt = pt.mil6010b_override.as_ref();
+                    let t = c_opt.map_or(default_6010b_cfg.rx_source_type, |c| c.rx_source_type);
+                    if t == pandora_instruments::DccTerminalSourceType::FixedStandard {
+                        crate::grid::Cell::empty("")
+                    } else {
+                        let tok = c_opt
+                            .map(|c| c.rx_source_token.as_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&pt.range_token);
+                        crate::grid::Cell::text(tok)
+                    }
+                }
+                ProtocolCol::DccRxValue => crate::grid::Cell::number(
+                    format!(
+                        "{} Ω",
+                        pandora_instruments::units::format_trimmed_value(pt.value, 8)
+                    ),
+                    pt.value,
+                    "Ω",
+                ),
+                ProtocolCol::DccRsType => {
+                    let t = pt
+                        .mil6010b_override
+                        .as_ref()
+                        .map_or(default_6010b_cfg.rs_source_type, |c| c.rs_source_type);
+                    crate::grid::Cell::text(t.label())
+                }
+                ProtocolCol::DccRsSource => {
+                    let c_opt = pt.mil6010b_override.as_ref();
+                    let t = c_opt.map_or(default_6010b_cfg.rs_source_type, |c| c.rs_source_type);
+                    if t == pandora_instruments::DccTerminalSourceType::FixedStandard {
+                        crate::grid::Cell::empty("")
+                    } else {
+                        let tok = c_opt.map(|c| c.rs_source_token.as_str()).unwrap_or("");
+                        crate::grid::Cell::text(tok)
+                    }
+                }
+                ProtocolCol::DccRsValue => {
                     let rs = pt
                         .mil6010b_override
                         .as_ref()
                         .map_or(default_6010b_cfg.rs_ohms, |c| c.rs_ohms);
-                    crate::grid::Cell::number(format!("{rs:.6} Ω"), rs, "Ω")
-                }
-                ProtocolCol::DccRsUnc => {
-                    let u = pt
-                        .mil6010b_override
-                        .as_ref()
-                        .map_or(default_6010b_cfg.rs_uncert_ppm, |c| c.rs_uncert_ppm);
-                    crate::grid::Cell::number(format!("{u:.3} ppm"), u, "ppm")
+                    crate::grid::Cell::number(
+                        format!(
+                            "{} Ω",
+                            pandora_instruments::units::format_trimmed_value(rs, 8)
+                        ),
+                        rs,
+                        "Ω",
+                    )
                 }
                 ProtocolCol::DccIx => {
                     let ix = pt
@@ -4597,6 +4741,31 @@ impl SequencerPanel {
                         .as_ref()
                         .map_or(default_6010b_cfg.ix_ma, |c| c.ix_ma);
                     crate::grid::Cell::number(format!("{ix:.3} mA"), ix, "mA")
+                }
+                ProtocolCol::DccIs => {
+                    let mut cfg_tmp = pt
+                        .mil6010b_override
+                        .clone()
+                        .unwrap_or_else(|| default_6010b_cfg.clone());
+                    if pt.value > 0.0 {
+                        cfg_tmp.rx_nominal_ohms = pt.value;
+                    }
+                    let is_ma = cfg_tmp.expected_is_ma();
+                    crate::grid::Cell::number(format!("{is_ma:.3} mA"), is_ma, "mA")
+                }
+                ProtocolCol::DccRxUnc => {
+                    let u = pt
+                        .mil6010b_override
+                        .as_ref()
+                        .map_or(default_6010b_cfg.rx_uncert_ppm, |c| c.rx_uncert_ppm);
+                    crate::grid::Cell::number(format!("{u:.3} ppm"), u, "ppm")
+                }
+                ProtocolCol::DccRsUnc => {
+                    let u = pt
+                        .mil6010b_override
+                        .as_ref()
+                        .map_or(default_6010b_cfg.rs_uncert_ppm, |c| c.rs_uncert_ppm);
+                    crate::grid::Cell::number(format!("{u:.3} ppm"), u, "ppm")
                 }
                 ProtocolCol::DccRevT => {
                     let t = pt
@@ -5139,24 +5308,205 @@ impl SequencerPanel {
                                             });
                                         }
                                     }
-                                    ProtocolCol::DccRs => {
+                                    ProtocolCol::DccRxType => {
                                         let pt_val = pt.value;
+                                        let pt_rng = pt.range_token.clone();
                                         let cfg = pt.mil6010b_override.get_or_insert_with(|| {
                                             let mut c = default_6010b_cfg.clone();
                                             if pt_val > 0.0 {
                                                 c.rx_nominal_ohms = pt_val;
                                             }
+                                            if c.rx_source_token.is_empty() {
+                                                c.rx_source_token = pt_rng.clone();
+                                            }
                                             c
                                         });
-                                        ui.add(
-                                            egui::DragValue::new(&mut cfg.rs_ohms)
-                                                .speed(1e-3)
-                                                .range(1e-4..=1e9)
-                                                .fixed_decimals(6)
-                                                .suffix(" Ω"),
-                                        );
+                                        let prev_type = cfg.rx_source_type;
+                                        ui.horizontal(|ui| {
+                                            crate::theme::combo_box(("tp_dcc_rx_type", gi))
+                                                .selected_text(cfg.rx_source_type.label())
+                                                .width(if cfg.rx_source_type
+                                                    == pandora_instruments::DccTerminalSourceType::FixedStandard
+                                                {
+                                                    74.0
+                                                } else {
+                                                    144.0
+                                                })
+                                                .show_ui(ui, |ui| {
+                                                    for st in pandora_instruments::DccTerminalSourceType::ALL {
+                                                        ui.selectable_value(
+                                                            &mut cfg.rx_source_type,
+                                                            st,
+                                                            st.label(),
+                                                        );
+                                                    }
+                                                });
+                                            if cfg.rx_source_type != prev_type {
+                                                match cfg.rx_source_type {
+                                                    pandora_instruments::DccTerminalSourceType::FixedStandard => {
+                                                        cfg.rx_source_token.clear();
+                                                        let best = fixed_ohm_standards
+                                                            .iter()
+                                                            .min_by(|a, b| {
+                                                                let da = (a.2 - pt.value).abs();
+                                                                let db = (b.2 - pt.value).abs();
+                                                                da.partial_cmp(&db)
+                                                                    .unwrap_or(std::cmp::Ordering::Equal)
+                                                            });
+                                                        if let Some((fp_id, _, val, unc)) = best {
+                                                            cfg.rx_footprint_id = Some(fp_id.clone());
+                                                            pt.value = *val;
+                                                            cfg.rx_nominal_ohms = *val;
+                                                            cfg.rx_uncert_ppm = *unc;
+                                                        }
+                                                    }
+                                                    pandora_instruments::DccTerminalSourceType::DutCalibrator
+                                                    | pandora_instruments::DccTerminalSourceType::ReferenceCalibrator => {
+                                                        cfg.rx_footprint_id = None;
+                                                        let drv = if cfg.rx_source_type
+                                                            == pandora_instruments::DccTerminalSourceType::DutCalibrator
+                                                        {
+                                                            dut_driver_id.as_str()
+                                                        } else {
+                                                            ref_driver_id.as_str()
+                                                        };
+                                                        let (tok, _, val) =
+                                                            pandora_core::protocol::dcc_nearest_cardinal_for_driver(
+                                                                drv,
+                                                                pt.value,
+                                                            );
+                                                        cfg.rx_source_token = tok.to_string();
+                                                        pt.range_token = tok.to_string();
+                                                        pt.value = val;
+                                                        cfg.rx_nominal_ohms = val;
+                                                        if let Some(u) = pandora_core::live_eval::lookup_ial_resistance_uncertainty_ppm(
+                                                            drv,
+                                                            val,
+                                                            cal_interval,
+                                                        ) {
+                                                            cfg.rx_uncert_ppm = u;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if cfg.rx_source_type
+                                                == pandora_instruments::DccTerminalSourceType::FixedStandard
+                                            {
+                                                let cur_std = cfg
+                                                    .rx_footprint_id
+                                                    .as_deref()
+                                                    .and_then(|id| {
+                                                        fixed_ohm_standards
+                                                            .iter()
+                                                            .find(|(k, _, _, _)| k == id)
+                                                    })
+                                                    .map(|(_, lbl, _, _)| lbl.as_str())
+                                                    .unwrap_or(if fixed_ohm_standards.is_empty() {
+                                                        "(no std)"
+                                                    } else {
+                                                        "Select std..."
+                                                    });
+                                                crate::theme::combo_box(("tp_dcc_rx_std", gi))
+                                                    .selected_text(cur_std)
+                                                    .width(74.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for (fp_id, lbl, val, unc) in
+                                                            &fixed_ohm_standards
+                                                        {
+                                                            let sel = cfg
+                                                                .rx_footprint_id
+                                                                .as_deref()
+                                                                == Some(fp_id.as_str());
+                                                            if ui
+                                                                .selectable_label(sel, lbl.as_str())
+                                                                .clicked()
+                                                            {
+                                                                cfg.rx_footprint_id =
+                                                                    Some(fp_id.clone());
+                                                                pt.value = *val;
+                                                                cfg.rx_nominal_ohms = *val;
+                                                                cfg.rx_uncert_ppm = *unc;
+                                                            }
+                                                        }
+                                                    });
+                                            }
+                                        });
                                     }
-                                    ProtocolCol::DccRsUnc => {
+                                    ProtocolCol::DccRxSource => {
+                                        let pt_val = pt.value;
+                                        let pt_rng = pt.range_token.clone();
+                                        let cfg = pt.mil6010b_override.get_or_insert_with(|| {
+                                            let mut c = default_6010b_cfg.clone();
+                                            if pt_val > 0.0 {
+                                                c.rx_nominal_ohms = pt_val;
+                                            }
+                                            if c.rx_source_token.is_empty() {
+                                                c.rx_source_token = pt_rng.clone();
+                                            }
+                                            c
+                                        });
+                                        let is_fixed = cfg.rx_source_type
+                                            == pandora_instruments::DccTerminalSourceType::FixedStandard;
+                                        if is_fixed {
+                                            ui.add_enabled_ui(false, |ui| {
+                                                crate::theme::combo_box(("tp_dcc_rx_src_dis", gi))
+                                                    .selected_text("")
+                                                    .width(86.0)
+                                                    .show_ui(ui, |_| {});
+                                            });
+                                        } else {
+                                            let drv = if cfg.rx_source_type
+                                                == pandora_instruments::DccTerminalSourceType::DutCalibrator
+                                            {
+                                                dut_driver_id.as_str()
+                                            } else {
+                                                ref_driver_id.as_str()
+                                            };
+                                            let choices =
+                                                pandora_core::protocol::dcc_cardinal_choices_for_driver(
+                                                    drv,
+                                                );
+                                            if cfg.rx_source_token.is_empty() {
+                                                let (tok, _, _) =
+                                                    pandora_core::protocol::dcc_nearest_cardinal_for_driver(
+                                                        drv,
+                                                        pt.value,
+                                                    );
+                                                cfg.rx_source_token = tok.to_string();
+                                            }
+                                            let cur_lbl = choices
+                                                .iter()
+                                                .find(|(t, _, _)| {
+                                                    t.eq_ignore_ascii_case(&cfg.rx_source_token)
+                                                })
+                                                .map(|(_, l, _)| *l)
+                                                .unwrap_or(&cfg.rx_source_token);
+                                            crate::theme::combo_box(("tp_dcc_rx_src", gi))
+                                                .selected_text(cur_lbl)
+                                                .width(86.0)
+                                                .show_ui(ui, |ui| {
+                                                    for &(tok, lbl, val) in choices {
+                                                        let sel = cfg
+                                                            .rx_source_token
+                                                            .eq_ignore_ascii_case(tok);
+                                                        if ui.selectable_label(sel, lbl).clicked() {
+                                                            cfg.rx_source_token = tok.to_string();
+                                                            pt.range_token = tok.to_string();
+                                                            pt.value = val;
+                                                            cfg.rx_nominal_ohms = val;
+                                                            if let Some(u) = pandora_core::live_eval::lookup_ial_resistance_uncertainty_ppm(
+                                                                drv,
+                                                                val,
+                                                                cal_interval,
+                                                            ) {
+                                                                cfg.rx_uncert_ppm = u;
+                                                            }
+                                                        }
+                                                    }
+                                                });
+                                        }
+                                    }
+                                    ProtocolCol::DccRxValue => {
                                         let pt_val = pt.value;
                                         let cfg = pt.mil6010b_override.get_or_insert_with(|| {
                                             let mut c = default_6010b_cfg.clone();
@@ -5165,13 +5515,273 @@ impl SequencerPanel {
                                             }
                                             c
                                         });
-                                        ui.add(
-                                            egui::DragValue::new(&mut cfg.rs_uncert_ppm)
-                                                .speed(0.01)
-                                                .range(0.0..=1000.0)
-                                                .fixed_decimals(3)
-                                                .suffix(" ppm"),
-                                        );
+                                        let is_fixed = cfg.rx_source_type
+                                            == pandora_instruments::DccTerminalSourceType::FixedStandard;
+                                        if is_fixed {
+                                            if let Some((_, _, std_val, std_unc)) = cfg
+                                                .rx_footprint_id
+                                                .as_deref()
+                                                .and_then(|id| {
+                                                    fixed_ohm_standards
+                                                        .iter()
+                                                        .find(|(k, _, _, _)| k == id)
+                                                })
+                                            {
+                                                pt.value = *std_val;
+                                                cfg.rx_nominal_ohms = *std_val;
+                                                if cfg.rx_uncert_ppm <= 0.0 {
+                                                    cfg.rx_uncert_ppm = *std_unc;
+                                                }
+                                            }
+                                        }
+                                        ui.add_enabled_ui(!is_fixed, |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(&mut pt.value)
+                                                        .custom_formatter(|v, _| {
+                                                            pandora_instruments::units::format_trimmed_value(
+                                                                v, 8,
+                                                            )
+                                                        })
+                                                        .speed(1e-3)
+                                                        .range(1e-4..=1e9)
+                                                        .max_decimals(8)
+                                                        .suffix(" Ω"),
+                                                )
+                                                .changed()
+                                            {
+                                                cfg.rx_nominal_ohms = pt.value;
+                                            }
+                                        });
+                                        if pt.value > 0.0 {
+                                            cfg.rx_nominal_ohms = pt.value;
+                                        }
+                                    }
+                                    ProtocolCol::DccRsType => {
+                                        let pt_val = pt.value;
+                                        let cfg = pt.mil6010b_override.get_or_insert_with(|| {
+                                            let mut c = default_6010b_cfg.clone();
+                                            if pt_val > 0.0 {
+                                                c.rx_nominal_ohms = pt_val;
+                                            }
+                                            c
+                                        });
+                                        let prev_type = cfg.rs_source_type;
+                                        ui.horizontal(|ui| {
+                                            crate::theme::combo_box(("tp_dcc_rs_type", gi))
+                                                .selected_text(cfg.rs_source_type.label())
+                                                .width(if cfg.rs_source_type
+                                                    == pandora_instruments::DccTerminalSourceType::FixedStandard
+                                                {
+                                                    74.0
+                                                } else {
+                                                    144.0
+                                                })
+                                                .show_ui(ui, |ui| {
+                                                    for st in pandora_instruments::DccTerminalSourceType::ALL {
+                                                        ui.selectable_value(
+                                                            &mut cfg.rs_source_type,
+                                                            st,
+                                                            st.label(),
+                                                        );
+                                                    }
+                                                });
+                                            if cfg.rs_source_type != prev_type {
+                                                match cfg.rs_source_type {
+                                                    pandora_instruments::DccTerminalSourceType::FixedStandard => {
+                                                        cfg.rs_source_token.clear();
+                                                        let best = fixed_ohm_standards
+                                                            .iter()
+                                                            .min_by(|a, b| {
+                                                                let da = (a.2 - cfg.rs_ohms).abs();
+                                                                let db = (b.2 - cfg.rs_ohms).abs();
+                                                                da.partial_cmp(&db)
+                                                                    .unwrap_or(std::cmp::Ordering::Equal)
+                                                            });
+                                                        if let Some((fp_id, _, val, unc)) = best {
+                                                            cfg.rs_footprint_id = Some(fp_id.clone());
+                                                            cfg.rs_ohms = *val;
+                                                            cfg.rs_uncert_ppm = *unc;
+                                                        }
+                                                    }
+                                                    pandora_instruments::DccTerminalSourceType::DutCalibrator
+                                                    | pandora_instruments::DccTerminalSourceType::ReferenceCalibrator => {
+                                                        cfg.rs_footprint_id = None;
+                                                        let drv = if cfg.rs_source_type
+                                                            == pandora_instruments::DccTerminalSourceType::DutCalibrator
+                                                        {
+                                                            dut_driver_id.as_str()
+                                                        } else {
+                                                            ref_driver_id.as_str()
+                                                        };
+                                                        let (tok, _, val) =
+                                                            pandora_core::protocol::dcc_nearest_cardinal_for_driver(
+                                                                drv,
+                                                                cfg.rs_ohms,
+                                                            );
+                                                        cfg.rs_source_token = tok.to_string();
+                                                        cfg.rs_ohms = val;
+                                                        if let Some(u) = pandora_core::live_eval::lookup_ial_resistance_uncertainty_ppm(
+                                                            drv,
+                                                            val,
+                                                            cal_interval,
+                                                        ) {
+                                                            cfg.rs_uncert_ppm = u;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if cfg.rs_source_type
+                                                == pandora_instruments::DccTerminalSourceType::FixedStandard
+                                            {
+                                                let cur_std = cfg
+                                                    .rs_footprint_id
+                                                    .as_deref()
+                                                    .and_then(|id| {
+                                                        fixed_ohm_standards
+                                                            .iter()
+                                                            .find(|(k, _, _, _)| k == id)
+                                                    })
+                                                    .map(|(_, lbl, _, _)| lbl.as_str())
+                                                    .unwrap_or(if fixed_ohm_standards.is_empty() {
+                                                        "(no std)"
+                                                    } else {
+                                                        "Select std..."
+                                                    });
+                                                crate::theme::combo_box(("tp_dcc_rs_std", gi))
+                                                    .selected_text(cur_std)
+                                                    .width(74.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for (fp_id, lbl, val, unc) in
+                                                            &fixed_ohm_standards
+                                                        {
+                                                            let sel = cfg
+                                                                .rs_footprint_id
+                                                                .as_deref()
+                                                                == Some(fp_id.as_str());
+                                                            if ui
+                                                                .selectable_label(sel, lbl.as_str())
+                                                                .clicked()
+                                                            {
+                                                                cfg.rs_footprint_id =
+                                                                    Some(fp_id.clone());
+                                                                cfg.rs_ohms = *val;
+                                                                cfg.rs_uncert_ppm = *unc;
+                                                            }
+                                                        }
+                                                    });
+                                            }
+                                        });
+                                    }
+                                    ProtocolCol::DccRsSource => {
+                                        let pt_val = pt.value;
+                                        let cfg = pt.mil6010b_override.get_or_insert_with(|| {
+                                            let mut c = default_6010b_cfg.clone();
+                                            if pt_val > 0.0 {
+                                                c.rx_nominal_ohms = pt_val;
+                                            }
+                                            c
+                                        });
+                                        let is_fixed = cfg.rs_source_type
+                                            == pandora_instruments::DccTerminalSourceType::FixedStandard;
+                                        if is_fixed {
+                                            ui.add_enabled_ui(false, |ui| {
+                                                crate::theme::combo_box(("tp_dcc_rs_src_dis", gi))
+                                                    .selected_text("")
+                                                    .width(86.0)
+                                                    .show_ui(ui, |_| {});
+                                            });
+                                        } else {
+                                            let drv = if cfg.rs_source_type
+                                                == pandora_instruments::DccTerminalSourceType::DutCalibrator
+                                            {
+                                                dut_driver_id.as_str()
+                                            } else {
+                                                ref_driver_id.as_str()
+                                            };
+                                            let choices =
+                                                pandora_core::protocol::dcc_cardinal_choices_for_driver(
+                                                    drv,
+                                                );
+                                            if cfg.rs_source_token.is_empty() {
+                                                let (tok, _, _) =
+                                                    pandora_core::protocol::dcc_nearest_cardinal_for_driver(
+                                                        drv,
+                                                        cfg.rs_ohms,
+                                                    );
+                                                cfg.rs_source_token = tok.to_string();
+                                            }
+                                            let cur_lbl = choices
+                                                .iter()
+                                                .find(|(t, _, _)| {
+                                                    t.eq_ignore_ascii_case(&cfg.rs_source_token)
+                                                })
+                                                .map(|(_, l, _)| *l)
+                                                .unwrap_or(&cfg.rs_source_token);
+                                            crate::theme::combo_box(("tp_dcc_rs_src", gi))
+                                                .selected_text(cur_lbl)
+                                                .width(86.0)
+                                                .show_ui(ui, |ui| {
+                                                    for &(tok, lbl, val) in choices {
+                                                        let sel = cfg
+                                                            .rs_source_token
+                                                            .eq_ignore_ascii_case(tok);
+                                                        if ui.selectable_label(sel, lbl).clicked() {
+                                                            cfg.rs_source_token = tok.to_string();
+                                                            cfg.rs_ohms = val;
+                                                            if let Some(u) = pandora_core::live_eval::lookup_ial_resistance_uncertainty_ppm(
+                                                                drv,
+                                                                val,
+                                                                cal_interval,
+                                                            ) {
+                                                                cfg.rs_uncert_ppm = u;
+                                                            }
+                                                        }
+                                                    }
+                                                });
+                                        }
+                                    }
+                                    ProtocolCol::DccRsValue => {
+                                        let pt_val = pt.value;
+                                        let cfg = pt.mil6010b_override.get_or_insert_with(|| {
+                                            let mut c = default_6010b_cfg.clone();
+                                            if pt_val > 0.0 {
+                                                c.rx_nominal_ohms = pt_val;
+                                            }
+                                            c
+                                        });
+                                        let is_fixed = cfg.rs_source_type
+                                            == pandora_instruments::DccTerminalSourceType::FixedStandard;
+                                        if is_fixed {
+                                            if let Some((_, _, std_val, std_unc)) = cfg
+                                                .rs_footprint_id
+                                                .as_deref()
+                                                .and_then(|id| {
+                                                    fixed_ohm_standards
+                                                        .iter()
+                                                        .find(|(k, _, _, _)| k == id)
+                                                })
+                                            {
+                                                cfg.rs_ohms = *std_val;
+                                                if cfg.rs_uncert_ppm <= 0.0 {
+                                                    cfg.rs_uncert_ppm = *std_unc;
+                                                }
+                                            }
+                                        }
+                                        ui.add_enabled_ui(!is_fixed, |ui| {
+                                            ui.add(
+                                                egui::DragValue::new(&mut cfg.rs_ohms)
+                                                    .custom_formatter(|v, _| {
+                                                        pandora_instruments::units::format_trimmed_value(
+                                                            v, 8,
+                                                        )
+                                                    })
+                                                    .speed(1e-3)
+                                                    .range(1e-4..=1e9)
+                                                    .max_decimals(8)
+                                                    .suffix(" Ω"),
+                                            );
+                                        });
                                     }
                                     ProtocolCol::DccIx => {
                                         let pt_val = pt.value;
@@ -5191,6 +5801,140 @@ impl SequencerPanel {
                                                 )
                                                 .fixed_decimals(3)
                                                 .suffix(" mA"),
+                                        );
+                                    }
+                                    ProtocolCol::DccIs => {
+                                        let pt_val = pt.value;
+                                        let cfg = pt.mil6010b_override.get_or_insert_with(|| {
+                                            let mut c = default_6010b_cfg.clone();
+                                            if pt_val > 0.0 {
+                                                c.rx_nominal_ohms = pt_val;
+                                            }
+                                            c
+                                        });
+                                        if pt_val > 0.0 {
+                                            cfg.rx_nominal_ohms = pt_val;
+                                        }
+                                        let is_ma = cfg.expected_is_ma();
+                                        let col_txt = if is_ma
+                                            > pandora_instruments::MIL6010B_MAX_IX_MA
+                                        {
+                                            pal.bad
+                                        } else {
+                                            pal.text_secondary
+                                        };
+                                        ui.label(
+                                            RichText::new(format!("{is_ma:.3} mA"))
+                                                .monospace()
+                                                .color(col_txt),
+                                        )
+                                        .on_hover_text(format!(
+                                            "Readonly: Test Is (mA) = Ix × (Rx / Rs) = {:.3} × ({:.6} / {:.6})",
+                                            cfg.ix_ma, cfg.rx_nominal_ohms, cfg.rs_ohms
+                                        ));
+                                    }
+                                    ProtocolCol::DccRxUnc => {
+                                        let pt_val = pt.value;
+                                        let cfg = pt.mil6010b_override.get_or_insert_with(|| {
+                                            let mut c = default_6010b_cfg.clone();
+                                            if pt_val > 0.0 {
+                                                c.rx_nominal_ohms = pt_val;
+                                            }
+                                            c
+                                        });
+                                        if cfg.rx_uncert_ppm <= 0.0 && pt_val > 0.0 {
+                                            match cfg.rx_source_type {
+                                                pandora_instruments::DccTerminalSourceType::FixedStandard => {
+                                                    if let Some((_, _, _, std_unc)) = cfg
+                                                        .rx_footprint_id
+                                                        .as_deref()
+                                                        .and_then(|id| {
+                                                            fixed_ohm_standards
+                                                                .iter()
+                                                                .find(|(k, _, _, _)| k == id)
+                                                        })
+                                                    {
+                                                        cfg.rx_uncert_ppm = *std_unc;
+                                                    }
+                                                }
+                                                pandora_instruments::DccTerminalSourceType::DutCalibrator => {
+                                                    if let Some(u) = pandora_core::live_eval::lookup_ial_resistance_uncertainty_ppm(
+                                                        &dut_driver_id,
+                                                        pt_val,
+                                                        cal_interval,
+                                                    ) {
+                                                        cfg.rx_uncert_ppm = u;
+                                                    }
+                                                }
+                                                pandora_instruments::DccTerminalSourceType::ReferenceCalibrator => {
+                                                    if let Some(u) = pandora_core::live_eval::lookup_ial_resistance_uncertainty_ppm(
+                                                        &ref_driver_id,
+                                                        pt_val,
+                                                        cal_interval,
+                                                    ) {
+                                                        cfg.rx_uncert_ppm = u;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        ui.add(
+                                            egui::DragValue::new(&mut cfg.rx_uncert_ppm)
+                                                .speed(0.01)
+                                                .range(0.0..=1000.0)
+                                                .fixed_decimals(3)
+                                                .suffix(" ppm"),
+                                        );
+                                    }
+                                    ProtocolCol::DccRsUnc => {
+                                        let pt_val = pt.value;
+                                        let cfg = pt.mil6010b_override.get_or_insert_with(|| {
+                                            let mut c = default_6010b_cfg.clone();
+                                            if pt_val > 0.0 {
+                                                c.rx_nominal_ohms = pt_val;
+                                            }
+                                            c
+                                        });
+                                        if cfg.rs_uncert_ppm <= 0.0 && cfg.rs_ohms > 0.0 {
+                                            match cfg.rs_source_type {
+                                                pandora_instruments::DccTerminalSourceType::FixedStandard => {
+                                                    if let Some((_, _, _, std_unc)) = cfg
+                                                        .rs_footprint_id
+                                                        .as_deref()
+                                                        .and_then(|id| {
+                                                            fixed_ohm_standards
+                                                                .iter()
+                                                                .find(|(k, _, _, _)| k == id)
+                                                        })
+                                                    {
+                                                        cfg.rs_uncert_ppm = *std_unc;
+                                                    }
+                                                }
+                                                pandora_instruments::DccTerminalSourceType::DutCalibrator => {
+                                                    if let Some(u) = pandora_core::live_eval::lookup_ial_resistance_uncertainty_ppm(
+                                                        &dut_driver_id,
+                                                        cfg.rs_ohms,
+                                                        cal_interval,
+                                                    ) {
+                                                        cfg.rs_uncert_ppm = u;
+                                                    }
+                                                }
+                                                pandora_instruments::DccTerminalSourceType::ReferenceCalibrator => {
+                                                    if let Some(u) = pandora_core::live_eval::lookup_ial_resistance_uncertainty_ppm(
+                                                        &ref_driver_id,
+                                                        cfg.rs_ohms,
+                                                        cal_interval,
+                                                    ) {
+                                                        cfg.rs_uncert_ppm = u;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        ui.add(
+                                            egui::DragValue::new(&mut cfg.rs_uncert_ppm)
+                                                .speed(0.01)
+                                                .range(0.0..=1000.0)
+                                                .fixed_decimals(3)
+                                                .suffix(" ppm"),
                                         );
                                     }
                                     ProtocolCol::DccRevT => {

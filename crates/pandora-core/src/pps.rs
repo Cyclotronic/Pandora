@@ -604,6 +604,61 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
                         .rs_uncert_ppm = v;
                 }
             }
+            "dcc_rx_unc" | "dcc_rx_uncert_ppm" => {
+                if let Some(v) = parse_opt_f64_field(raw_v, line_no, "dcc_rx_unc")? {
+                    mil6010b_override
+                        .get_or_insert_with(pandora_instruments::Mil6010bConfig::default)
+                        .rx_uncert_ppm = v;
+                }
+            }
+            "dcc_rx_type" => {
+                let s = unquote_pps_str(raw_v).map_err(|e| format!("Line {line_no}: {e}"))?;
+                mil6010b_override
+                    .get_or_insert_with(pandora_instruments::Mil6010bConfig::default)
+                    .rx_source_type =
+                    pandora_instruments::DccTerminalSourceType::from_pps_token(&s);
+            }
+            "dcc_rx_source" => {
+                let s = unquote_pps_str(raw_v).map_err(|e| format!("Line {line_no}: {e}"))?;
+                mil6010b_override
+                    .get_or_insert_with(pandora_instruments::Mil6010bConfig::default)
+                    .rx_source_token = s.trim().to_string();
+            }
+            "dcc_rx_footprint" => {
+                let s = unquote_pps_str(raw_v).map_err(|e| format!("Line {line_no}: {e}"))?;
+                let s = s.trim().to_string();
+                mil6010b_override
+                    .get_or_insert_with(pandora_instruments::Mil6010bConfig::default)
+                    .rx_footprint_id = if s.is_empty() || s.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    Some(s)
+                };
+            }
+            "dcc_rs_type" => {
+                let s = unquote_pps_str(raw_v).map_err(|e| format!("Line {line_no}: {e}"))?;
+                mil6010b_override
+                    .get_or_insert_with(pandora_instruments::Mil6010bConfig::default)
+                    .rs_source_type =
+                    pandora_instruments::DccTerminalSourceType::from_pps_token(&s);
+            }
+            "dcc_rs_source" => {
+                let s = unquote_pps_str(raw_v).map_err(|e| format!("Line {line_no}: {e}"))?;
+                mil6010b_override
+                    .get_or_insert_with(pandora_instruments::Mil6010bConfig::default)
+                    .rs_source_token = s.trim().to_string();
+            }
+            "dcc_rs_footprint" => {
+                let s = unquote_pps_str(raw_v).map_err(|e| format!("Line {line_no}: {e}"))?;
+                let s = s.trim().to_string();
+                mil6010b_override
+                    .get_or_insert_with(pandora_instruments::Mil6010bConfig::default)
+                    .rs_footprint_id = if s.is_empty() || s.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    Some(s)
+                };
+            }
             "dcc_ix" | "dcc_ix_ma" => {
                 if let Some(v) = parse_opt_f64_field(raw_v, line_no, "dcc_ix")? {
                     mil6010b_override
@@ -918,14 +973,41 @@ pub fn export_pps_spell(
         if let Some(ref dcc) = p.mil6010b_override {
             let _ = write!(
                 out,
-                " dcc_rs={} dcc_rs_unc={} dcc_ix={} dcc_rev_t={} dcc_meas_m={} dcc_stat_j={}",
+                " dcc_rx_type={} dcc_rs_type={} dcc_rs={} dcc_rx_unc={} dcc_rs_unc={} dcc_ix={} dcc_rev_t={} dcc_meas_m={} dcc_stat_j={}",
+                dcc.rx_source_type.pps_token(),
+                dcc.rs_source_type.pps_token(),
                 dcc.rs_ohms,
+                dcc.rx_uncert_ppm,
                 dcc.rs_uncert_ppm,
                 dcc.ix_ma,
                 dcc.reversal_time_secs,
                 dcc.meas_count,
                 dcc.stat_count
             );
+            if !dcc.rx_source_token.trim().is_empty() {
+                let _ = write!(
+                    out,
+                    " dcc_rx_source={}",
+                    format_pps_atom(dcc.rx_source_token.trim())
+                );
+            }
+            if let Some(ref fp) = dcc.rx_footprint_id {
+                if !fp.trim().is_empty() {
+                    let _ = write!(out, " dcc_rx_footprint={}", format_pps_atom(fp.trim()));
+                }
+            }
+            if !dcc.rs_source_token.trim().is_empty() {
+                let _ = write!(
+                    out,
+                    " dcc_rs_source={}",
+                    format_pps_atom(dcc.rs_source_token.trim())
+                );
+            }
+            if let Some(ref fp) = dcc.rs_footprint_id {
+                if !fp.trim().is_empty() {
+                    let _ = write!(out, " dcc_rs_footprint={}", format_pps_atom(fp.trim()));
+                }
+            }
         }
         let _ = writeln!(out);
     }
@@ -1627,5 +1709,76 @@ STEP enabled=true func=DCV cal_range=DC11V value=${v} unit=V freq_hz=0 detector=
         assert_eq!(parsed.points[3].value, 2.0);
         assert_eq!(parsed.points[4].value, 4.0);
         assert_eq!(parsed.points[5].value, 6.0);
+    }
+
+    #[test]
+    fn ohm_dcc_ratiometric_config_and_pps_round_trip() {
+        let mut cfg = pandora_instruments::Mil6010bConfig {
+            ix_ma: 1.0,
+            rs_ohms: 100.0,
+            rx_nominal_ohms: 1_000.0,
+            rx_uncert_ppm: 8.5,
+            rs_uncert_ppm: 2.0,
+            rx_source_type: pandora_instruments::DccTerminalSourceType::DutCalibrator,
+            rx_source_token: "OHM1K".to_string(),
+            rx_footprint_id: None,
+            rs_source_type: pandora_instruments::DccTerminalSourceType::ReferenceCalibrator,
+            rs_source_token: "OHM100".to_string(),
+            rs_footprint_id: None,
+            ..Default::default()
+        };
+        // Test Is (mA) = Ix * (Rx / Rs) = 1.0 * (1000 / 100) = 10.0 mA
+        assert!((cfg.expected_is_ma() - 10.0).abs() < 1e-9);
+        cfg.rs_ohms = 0.0;
+        assert_eq!(cfg.expected_is_ma(), 0.0);
+        cfg.rs_ohms = 100.0;
+
+        // Verify IAL resistance uncertainty lookup for supported calibrator drivers
+        let u_5720 = crate::live_eval::lookup_ial_resistance_uncertainty_ppm(
+            "fluke_5720a",
+            1_000.0,
+            crate::manual_specs::CalInterval::Days90,
+        );
+        assert!(u_5720.is_some_and(|u| u > 0.0 && u < 100.0));
+        let u_5450 = crate::live_eval::lookup_ial_resistance_uncertainty_ppm(
+            "fluke_5450a",
+            100.0,
+            crate::manual_specs::CalInterval::Year1,
+        );
+        assert!(u_5450.is_some_and(|u| u > 0.0 && u < 100.0));
+        let u_4808 = crate::live_eval::lookup_ial_resistance_uncertainty_ppm(
+            "datron_4808",
+            1_000.0,
+            crate::manual_specs::CalInterval::Days90,
+        );
+        assert!(u_4808.is_some_and(|u| u > 0.0 && u < 100.0));
+
+        // Verify PPS round-trip of multi-calibrator OHM-DCC point fields
+        let mut pt = crate::protocol::default_editable_points_for_ohm_dcc(false)
+            .into_iter()
+            .find(|p| (p.value - 1_000.0).abs() < 1e-6)
+            .expect("1 kOhm OHM-DCC default point");
+        pt.mil6010b_override = Some(cfg.clone());
+        let run_cfg = crate::protocol::RunConfiguration::default();
+        let text = export_pps_spell("OHM-DCC Dual Calibrator", &run_cfg, &[pt]);
+        let reparsed = parse_pps_spell(&text).expect("OHM-DCC PPS must reparse");
+        assert_eq!(reparsed.points.len(), 1);
+        let dcc = reparsed.points[0]
+            .mil6010b_override
+            .as_ref()
+            .expect("mil6010b_override preserved");
+        assert_eq!(
+            dcc.rx_source_type,
+            pandora_instruments::DccTerminalSourceType::DutCalibrator
+        );
+        assert_eq!(dcc.rx_source_token, "OHM1K");
+        assert!((dcc.rx_uncert_ppm - 8.5).abs() < 1e-6);
+        assert_eq!(
+            dcc.rs_source_type,
+            pandora_instruments::DccTerminalSourceType::ReferenceCalibrator
+        );
+        assert_eq!(dcc.rs_source_token, "OHM100");
+        assert!((dcc.rs_uncert_ppm - 2.0).abs() < 1e-6);
+        assert!((dcc.rs_ohms - 100.0).abs() < 1e-6);
     }
 }

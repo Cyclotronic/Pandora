@@ -1900,10 +1900,73 @@ impl Cal5700App {
         }
 
         // 1b. Dual-source DCC bridge: if a DCC bridge is active and a secondary resistance-sourcing
-        // IAL calibrator (including a second instance of the same model on a distinct address) is
-        // enabled in the bench setup, bind it automatically to `mil6010b_rs_source`.
+        // IAL calibrator (preferring `MeasurementReference` / `Standard` role, including a second
+        // instance of the same model on a distinct address) is enabled in the bench setup, bind it
+        // automatically to `mil6010b_rs_source` with its resolved endpoint, driver ID, and footprint.
         if has_dcc {
-            let mut found_rs: Option<pandora_core::protocol::Mil6010bRsSourceConfig> = None;
+            let resolve_ep = |raw: Option<&str>| -> pandora_transport::EndpointConfig {
+                let base = self.config.calibrator_endpoint.clone();
+                let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+                    return base;
+                };
+                if s.eq_ignore_ascii_case("sim") || s.eq_ignore_ascii_case("simulated") {
+                    return pandora_transport::EndpointConfig::Simulated {
+                        profile: "5720a".to_string(),
+                        pad: 5,
+                    };
+                }
+                if let Ok(pad) = s.parse::<u8>() {
+                    return match base {
+                        pandora_transport::EndpointConfig::PrologixEthernet {
+                            host,
+                            port,
+                            sad,
+                            ..
+                        } => pandora_transport::EndpointConfig::PrologixEthernet {
+                            host,
+                            port,
+                            pad,
+                            sad,
+                        },
+                        pandora_transport::EndpointConfig::PrologixUsb {
+                            port_name,
+                            baud_rate,
+                            sad,
+                            ..
+                        } => pandora_transport::EndpointConfig::PrologixUsb {
+                            port_name,
+                            baud_rate,
+                            pad,
+                            sad,
+                        },
+                        pandora_transport::EndpointConfig::Vxi11Lan {
+                            host,
+                            interface,
+                            sad,
+                            ..
+                        } => pandora_transport::EndpointConfig::Vxi11Lan {
+                            host,
+                            interface,
+                            pad,
+                            sad,
+                        },
+                        pandora_transport::EndpointConfig::Visa { .. } => {
+                            pandora_transport::EndpointConfig::Visa {
+                                resource: format!("GPIB0::{pad}::INSTR"),
+                            }
+                        }
+                        other => other,
+                    };
+                }
+                let up = s.to_ascii_uppercase();
+                if up.starts_with("GPIB") || up.starts_with("TCPIP") || up.starts_with("ASRL") {
+                    return pandora_transport::EndpointConfig::Visa {
+                        resource: s.to_string(),
+                    };
+                }
+                base
+            };
+
             let primary_dut_fp = self
                 .block_diagram
                 .bench_setup
@@ -1911,40 +1974,50 @@ impl Cal5700App {
                 .into_iter()
                 .next()
                 .map(|i| i.footprint_id.clone());
-            for inst in self.block_diagram.bench_setup.active_instances() {
-                if primary_dut_fp.as_ref() == Some(&inst.footprint_id) {
-                    continue;
-                }
-                let Some(fp) = self.block_diagram.inventory.get(&inst.footprint_id) else {
-                    continue;
-                };
-                if fp.family != pandora_instruments::ial::InstrumentFamily::Calibrator {
-                    continue;
-                }
-                let candidate_fam = match fp.driver_id.as_str() {
-                    "fluke_5700a" => Some(pandora_core::CalibratorFamily::Fluke5700A),
-                    "fluke_5700a_ep" | "fluke_5700aep" => {
-                        Some(pandora_core::CalibratorFamily::Fluke5700Aep)
+
+            let active_calibrators: Vec<_> = self
+                .block_diagram
+                .bench_setup
+                .active_instances()
+                .into_iter()
+                .filter(|inst| primary_dut_fp.as_ref() != Some(&inst.footprint_id))
+                .filter_map(|inst| {
+                    let fp = self.block_diagram.inventory.get(&inst.footprint_id)?;
+                    if fp.family != pandora_instruments::ial::InstrumentFamily::Calibrator {
+                        return None;
                     }
-                    "fluke_5720a" => Some(pandora_core::CalibratorFamily::Fluke5720A),
-                    "fluke_5730a" => Some(pandora_core::CalibratorFamily::Fluke5730A),
-                    "fluke_5450a" => Some(pandora_core::CalibratorFamily::Fluke5450A),
-                    "datron_4708" => Some(pandora_core::CalibratorFamily::Datron4708),
-                    "datron_4808" => Some(pandora_core::CalibratorFamily::Datron4808),
-                    _ => None,
-                };
-                if let Some(fam) = candidate_fam {
-                    let ep = self.config.calibrator_endpoint.clone();
-                    found_rs = Some(pandora_core::protocol::Mil6010bRsSourceConfig {
+                    let fam =
+                        pandora_core::protocol::calibrator_family_for_driver_id(&fp.driver_id)?;
+                    if fam.is_dcv_only() || fam.is_ac_only() {
+                        return None;
+                    }
+                    Some((inst, fp, fam))
+                })
+                .collect();
+
+            // Prefer an instrument explicitly assigned `MeasurementReference` or `Standard` role.
+            let chosen = active_calibrators
+                .iter()
+                .find(|(inst, _, _)| {
+                    matches!(
+                        inst.instrument_type,
+                        pandora_instruments::ial::InstrumentType::MeasurementReference
+                            | pandora_instruments::ial::InstrumentType::Standard
+                    )
+                })
+                .or_else(|| active_calibrators.first());
+
+            self.config.mil6010b_rs_source =
+                chosen.map(
+                    |(inst, fp, fam)| pandora_core::protocol::Mil6010bRsSourceConfig {
                         enabled: true,
-                        family: fam,
-                        endpoint: ep,
+                        family: *fam,
+                        endpoint: resolve_ep(inst.endpoint_override.as_deref()),
                         label: fp.display_tag.clone(),
-                    });
-                    break;
-                }
-            }
-            self.config.mil6010b_rs_source = found_rs;
+                        driver_id: fp.driver_id.clone(),
+                        footprint_id: Some(fp.footprint_id.as_str().to_string()),
+                    },
+                );
         } else {
             self.config.mil6010b_rs_source = None;
         }

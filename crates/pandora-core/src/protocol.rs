@@ -6750,7 +6750,8 @@ impl PreRunAcal3458A {
 }
 
 /// Optional secondary programmable resistance source serving as the MIL 6010B DCC Bridge
-/// reference standard (`Rs`) in dual-source DCC setups (e.g., Fluke 5720A as `Rs` + Fluke 5450A as `Rx`).
+/// reference standard (`Rs`) or secondary ratiometric calibrator in dual-source DCC setups
+/// (e.g., Fluke 5720A as `Reference` + Fluke 5450A or second 5720A as `DUT`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Mil6010bRsSourceConfig {
     #[serde(default)]
@@ -6759,6 +6760,10 @@ pub struct Mil6010bRsSourceConfig {
     pub endpoint: EndpointConfig,
     #[serde(default)]
     pub label: String,
+    #[serde(default)]
+    pub driver_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint_id: Option<String>,
 }
 
 /// Primary reference meter selection for `DUT Linearity` and `DUT AC Flatness` sweeps.
@@ -8773,6 +8778,95 @@ pub fn default_editable_points_for_datron_profile(
     )
 }
 
+/// Maps an IAL calibrator `driver_id` to its [`CalibratorFamily`].
+pub fn calibrator_family_for_driver_id(driver_id: &str) -> Option<CalibratorFamily> {
+    match driver_id.trim().to_ascii_lowercase().as_str() {
+        "fluke_5700a" => Some(CalibratorFamily::Fluke5700A),
+        "fluke_5700a_ep" | "fluke_5700aep" => Some(CalibratorFamily::Fluke5700Aep),
+        "fluke_5720a" => Some(CalibratorFamily::Fluke5720A),
+        "fluke_5730a" => Some(CalibratorFamily::Fluke5730A),
+        "fluke_5440b" | "fluke_5440a" => Some(CalibratorFamily::Fluke5440B),
+        "fluke_5450a" => Some(CalibratorFamily::Fluke5450A),
+        "datron_4708" => Some(CalibratorFamily::Datron4708),
+        "datron_4808" => Some(CalibratorFamily::Datron4808),
+        "datron_4200a" => Some(CalibratorFamily::Datron4200A),
+        _ => None,
+    }
+}
+
+/// Maps a [`CalibratorFamily`] back to its canonical IAL `driver_id`.
+pub fn driver_id_for_calibrator_family(family: CalibratorFamily) -> &'static str {
+    match family {
+        CalibratorFamily::Fluke5700A => "fluke_5700a",
+        CalibratorFamily::Fluke5700Aep => "fluke_5700aep",
+        CalibratorFamily::Fluke5720A => "fluke_5720a",
+        CalibratorFamily::Fluke5730A => "fluke_5730a",
+        CalibratorFamily::Fluke5440B => "fluke_5440b",
+        CalibratorFamily::Fluke5450A => "fluke_5450a",
+        CalibratorFamily::Datron4708 => "datron_4708",
+        CalibratorFamily::Datron4808 => "datron_4808",
+        CalibratorFamily::Datron4200A => "datron_4200a",
+    }
+}
+
+/// Returns the resistance cardinal output choices `(token, label, nominal_ohms)` supported by
+/// an IAL resistance-sourcing calibrator driver within the MIL 6010B DCC bridge range (1 Ω .. 100 kΩ).
+pub fn dcc_cardinal_choices_for_driver(
+    driver_id: &str,
+) -> &'static [(&'static str, &'static str, f64)] {
+    match driver_id.trim().to_ascii_lowercase().as_str() {
+        "datron_4708" | "datron_4808" => &[
+            ("R2", "10 Ω (R2)", 10.0),
+            ("R3", "100 Ω (R3)", 100.0),
+            ("R4", "1 kΩ (R4)", 1_000.0),
+            ("R5", "10 kΩ (R5)", 10_000.0),
+            ("R6", "100 kΩ (R6)", 100_000.0),
+        ],
+        _ => &[
+            ("OHM1", "1 Ω", 1.0),
+            ("OHM1.9", "1.9 Ω", 1.9),
+            ("OHM10", "10 Ω", 10.0),
+            ("OHM19", "19 Ω", 19.0),
+            ("OHM100", "100 Ω", 100.0),
+            ("OHM190", "190 Ω", 190.0),
+            ("OHM1K", "1 kΩ", 1_000.0),
+            ("OHM1.9K", "1.9 kΩ", 1_900.0),
+            ("OHM10K", "10 kΩ", 10_000.0),
+            ("OHM19K", "19 kΩ", 19_000.0),
+            ("OHM100K", "100 kΩ", 100_000.0),
+        ],
+    }
+}
+
+/// Resolves a cardinal source token (e.g. `"OHM10"` or `"R3"`) to its nominal resistance in Ohms.
+pub fn dcc_cardinal_value_for_token(driver_id: &str, token: &str) -> Option<f64> {
+    let tok_up = token.trim().to_ascii_uppercase();
+    dcc_cardinal_choices_for_driver(driver_id)
+        .iter()
+        .find(|(t, _, _)| t.eq_ignore_ascii_case(&tok_up))
+        .map(|(_, _, v)| *v)
+}
+
+/// Finds the nearest supported resistance cardinal `(token, label, nominal_ohms)` for `driver_id`.
+pub fn dcc_nearest_cardinal_for_driver(
+    driver_id: &str,
+    ohms: f64,
+) -> (&'static str, &'static str, f64) {
+    let choices = dcc_cardinal_choices_for_driver(driver_id);
+    if !ohms.is_finite() || ohms <= 0.0 {
+        return choices[0];
+    }
+    choices
+        .iter()
+        .copied()
+        .min_by(|a, b| {
+            let da = (a.2.ln() - ohms.ln()).abs();
+            let db = (b.2.ln() - ohms.ln()).abs();
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .unwrap_or(choices[0])
+}
+
 /// Builds the default `OHM-DCC` (Alternate 4-Wire Resistance via MIL 6010B DCC Bridge)
 /// calibration test points covering `1 Ω ..= 19 kΩ` without short (`0 Ω`).
 pub fn default_editable_points_for_ohm_dcc(is_datron: bool) -> Vec<EditableTestPoint> {
@@ -8799,30 +8893,59 @@ pub fn default_editable_points_for_ohm_dcc(is_datron: bool) -> Vec<EditableTestP
     };
     items
         .iter()
-        .map(|&(range_token, value)| EditableTestPoint {
-            enabled: true,
-            function: "OHM-DCC".to_string(),
-            range_token: range_token.to_string(),
-            value,
-            unit: "OHM".to_string(),
-            freq_hz: 0.0,
-            range_lock_from: None,
-            custom_ref_uncert_ppm: None,
-            dmm_range_override: None,
-            samples_override: None,
-            reject_override: None,
-            nplc_override: None,
-            aper_override: None,
-            soak_delay_secs: None,
-            detector_override: PointDetectorChoice::Mil6010bDcc,
-            max_retries: default_point_retries(),
-            gate_before: None,
-            wiring_group: None,
-            parallel_triggers: Vec::new(),
-            sense_mode: SenseModeChoice::FourWire,
-            mil6010b_override: None,
-            source_footprint_id: None,
-            zero_null_action: Default::default(),
+        .map(|&(range_token, value)| {
+            // Pick a sensible Rs decade within MIL 6010B 1:14 ratio and safe test current Ix.
+            let rs_ohms = if value <= 10.0 {
+                10.0
+            } else if value <= 100.0 {
+                100.0
+            } else if value <= 1_000.0 {
+                1_000.0
+            } else {
+                10_000.0
+            };
+            let ix_ma = if value <= 10.0 {
+                10.0
+            } else if value <= 100.0 {
+                5.0
+            } else if value <= 1_000.0 {
+                1.0
+            } else {
+                0.3
+            };
+            EditableTestPoint {
+                enabled: true,
+                function: "OHM-DCC".to_string(),
+                range_token: range_token.to_string(),
+                value,
+                unit: "OHM".to_string(),
+                freq_hz: 0.0,
+                range_lock_from: None,
+                custom_ref_uncert_ppm: None,
+                dmm_range_override: None,
+                samples_override: None,
+                reject_override: None,
+                nplc_override: None,
+                aper_override: None,
+                soak_delay_secs: None,
+                detector_override: PointDetectorChoice::Mil6010bDcc,
+                max_retries: default_point_retries(),
+                gate_before: None,
+                wiring_group: None,
+                parallel_triggers: Vec::new(),
+                sense_mode: SenseModeChoice::FourWire,
+                mil6010b_override: Some(pandora_instruments::Mil6010bConfig {
+                    ix_ma,
+                    rs_ohms,
+                    rx_nominal_ohms: value,
+                    rx_source_type: pandora_instruments::DccTerminalSourceType::DutCalibrator,
+                    rx_source_token: range_token.to_string(),
+                    rs_source_type: pandora_instruments::DccTerminalSourceType::FixedStandard,
+                    ..Default::default()
+                }),
+                source_footprint_id: None,
+                zero_null_action: Default::default(),
+            }
         })
         .collect()
 }

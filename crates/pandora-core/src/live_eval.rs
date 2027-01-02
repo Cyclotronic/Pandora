@@ -400,6 +400,32 @@ fn map_cal_function(func: &str) -> Option<CalFunction> {
 
 pub use pandora_records::infer_driver_id_from_label;
 
+/// Looks up the published resistance uncertainty (in ppm) for an IAL instrument driver at
+/// `nominal_ohms` under `interval` (for OHM-DCC `Rx Unc (ppm)` / `Rs Unc (ppm)` auto-population).
+pub fn lookup_ial_resistance_uncertainty_ppm(
+    driver_id: &str,
+    nominal_ohms: f64,
+    interval: CalInterval,
+) -> Option<f64> {
+    if !nominal_ohms.is_finite() || nominal_ohms <= 0.0 {
+        return None;
+    }
+    let fp_id = FootprintId::new("FP_DCC_LOOKUP").ok()?;
+    let profile = FootprintSpecProfile::published(fp_id, driver_id, interval);
+    let mode_flags = CaptureModeFlags::default();
+    lookup_driver_spec_ppm(
+        driver_id,
+        "OHM",
+        nominal_ohms,
+        0.0,
+        Some(nominal_ohms),
+        &profile,
+        &mode_flags,
+        None,
+    )
+    .map(|(ppm, _)| ppm)
+}
+
 /// Evaluates the specification or uncertainty (in ppm) for a single instrument driver under the
 /// selected [`FootprintSpecProfile`], returning `(ppm, human_readable_source_label)`.
 #[allow(clippy::too_many_arguments)]

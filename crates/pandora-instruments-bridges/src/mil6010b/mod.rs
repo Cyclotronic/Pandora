@@ -122,6 +122,55 @@ impl Mil6010bOrientation {
     }
 }
 
+/// Identifies which IAL instrument role or manual standard supplies a DCC bridge terminal (`Rx` or `Rs`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum DccTerminalSourceType {
+    /// Active IAL instrument assigned the `DUT` role (default for `Rx`).
+    #[default]
+    DutCalibrator,
+    /// Active IAL instrument assigned the `Measurement Reference` / `Standard` role (secondary calibrator).
+    ReferenceCalibrator,
+    /// Manual `FixedPointStandard` from the IAL footprint inventory / bench setup (default for `Rs`).
+    FixedStandard,
+}
+
+impl DccTerminalSourceType {
+    pub const ALL: [Self; 3] = [
+        Self::DutCalibrator,
+        Self::ReferenceCalibrator,
+        Self::FixedStandard,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DutCalibrator => "DUT calibrator",
+            Self::ReferenceCalibrator => "Reference calibrator",
+            Self::FixedStandard => "Fixed standard",
+        }
+    }
+
+    pub const fn pps_token(self) -> &'static str {
+        match self {
+            Self::DutCalibrator => "dut",
+            Self::ReferenceCalibrator => "reference",
+            Self::FixedStandard => "fixed_standard",
+        }
+    }
+
+    pub fn from_pps_token(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "reference" | "ref" | "reference_calibrator" => Self::ReferenceCalibrator,
+            "fixed" | "fixed_standard" | "standard" | "manual" => Self::FixedStandard,
+            _ => Self::DutCalibrator,
+        }
+    }
+}
+
+fn default_rs_source_type() -> DccTerminalSourceType {
+    DccTerminalSourceType::FixedStandard
+}
+
 /// Configuration parameters for a MIL 6010B DCC resistance bridge measurement run.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Mil6010bConfig {
@@ -140,6 +189,27 @@ pub struct Mil6010bConfig {
     /// Nominal value of unknown resistor `Rx` in Ohms (`B<Rx>`).
     #[serde(default = "default_rx_nominal_ohms")]
     pub rx_nominal_ohms: f64,
+    /// Optional uncertainty of unknown resistor `Rx` in ppm (from IAL instrument specs or fixed standard metadata).
+    #[serde(default)]
+    pub rx_uncert_ppm: f64,
+    /// IAL source role supplying the `Rx` terminal (`DUT calibrator`, `Reference calibrator`, or `Fixed standard`).
+    #[serde(default)]
+    pub rx_source_type: DccTerminalSourceType,
+    /// Cardinal output token programmed into the `Rx` calibrator (empty when `rx_source_type == FixedStandard`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rx_source_token: String,
+    /// Selected IAL footprint ID for `Rx` (used when `rx_source_type == FixedStandard` or specific calibrator binding).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_footprint_id: Option<String>,
+    /// IAL source role supplying the `Rs` terminal (`DUT calibrator`, `Reference calibrator`, or `Fixed standard`).
+    #[serde(default = "default_rs_source_type")]
+    pub rs_source_type: DccTerminalSourceType,
+    /// Cardinal output token programmed into the `Rs` calibrator (empty when `rs_source_type == FixedStandard`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rs_source_token: String,
+    /// Selected IAL footprint ID for `Rs` (used when `rs_source_type == FixedStandard` or specific calibrator binding).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rs_footprint_id: Option<String>,
     /// Measurement count `M` (`M<count>`).
     #[serde(default = "default_meas_count")]
     pub meas_count: u32,
@@ -185,6 +255,13 @@ impl Default for Mil6010bConfig {
             rs_ohms: default_rs_ohms(),
             rs_uncert_ppm: 0.0,
             rx_nominal_ohms: default_rx_nominal_ohms(),
+            rx_uncert_ppm: 0.0,
+            rx_source_type: DccTerminalSourceType::DutCalibrator,
+            rx_source_token: String::new(),
+            rx_footprint_id: None,
+            rs_source_type: default_rs_source_type(),
+            rs_source_token: String::new(),
+            rs_footprint_id: None,
             meas_count: default_meas_count(),
             stat_count: default_stat_count(),
             output_is_ratio: true,
@@ -198,6 +275,17 @@ impl Mil6010bConfig {
     pub fn ratio_rx_over_rs(&self) -> f64 {
         if self.rs_ohms.is_finite() && self.rs_ohms > 0.0 && self.rx_nominal_ohms.is_finite() {
             self.rx_nominal_ohms / self.rs_ohms
+        } else {
+            0.0
+        }
+    }
+
+    /// Computes the expected reference standard current `Is` (mA) = `Ix * (Rx / Rs)`.
+    /// Returns `0.0` if `rs_ohms <= 0` or any input is non-finite.
+    pub fn expected_is_ma(&self) -> f64 {
+        let ratio = self.ratio_rx_over_rs();
+        if self.ix_ma.is_finite() && ratio.is_finite() && ratio > 0.0 {
+            self.ix_ma * ratio
         } else {
             0.0
         }
@@ -1059,6 +1147,7 @@ mod tests {
             stat_count: 10,
             output_is_ratio: true,
             orientation: Mil6010bOrientation::Auto,
+            ..Default::default()
         };
         let cmds = cfg.build_config_commands().unwrap();
         assert_eq!(

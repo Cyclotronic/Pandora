@@ -4,6 +4,23 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.50] - 2027-01-02
+
+### Added
+- **Multi-Calibrator Ratiometric Support & Redesigned `OHM-DCC` Test Points Table**:
+  - Added `DccTerminalSourceType` (`DUT calibrator`, `Reference calibrator`, `Fixed standard`), per-terminal IAL source/footprint/uncertainty fields (`rx_source_type`, `rx_source_token`, `rx_footprint_id`, `rx_uncert_ppm`, `rs_source_type`, `rs_source_token`, `rs_footprint_id`), and `Mil6010bConfig::expected_is_ma()` (`Test Is (mA) = Ix * (Rx / Rs)`) in `pandora-instruments-bridges` / `pandora-instruments`.
+  - Added pure-IAL driver cardinal and resistance uncertainty lookup helpers (`dcc_cardinal_choices_for_driver`, `dcc_nearest_cardinal_for_driver`, `calibrator_family_for_driver_id`, `driver_id_for_calibrator_family`, and `lookup_ial_resistance_uncertainty_ppm`) in `pandora-core`.
+  - Extended `.pps` protocol spell serialization and parsing to round-trip all multi-calibrator `OHM-DCC` fields (`dcc_rx_type`, `dcc_rx_source`, `dcc_rx_footprint`, `dcc_rx_unc`, `dcc_rs_type`, `dcc_rs_source`, `dcc_rs_footprint`).
+
+### Changed
+- **Redesigned `OHM-DCC` Table in Test Points Editor (`sequencer.rs`)**:
+  - Replaced legacy `Range` / `Value` / `Unit` / `Ref Rs (Ω)` columns with exact ratiometric `OHM-DCC` columns: `RX Type`, `RX Source`, `RX Value`, `RS Type`, `RS Source`, `RS Value`, `Test Ix (mA)`, readonly `Test Is (mA)`, `Rx Unc (ppm)`, and `Rs Unc (ppm)` (dropping the redundant `Unit` column).
+  - Selecting `Fixed standard` for `RX Type` or `RS Type` provides a dropdown of resistance Fixed Point Standards defined in Bench Connection / Block Diagram, greys/disables the corresponding `Source` selector, locks `Value` to the standard's resistance, and loads its uncertainty from IAL metadata.
+  - Selecting `DUT calibrator` or `Reference calibrator` populates `RX Source` / `RS Source` with that active IAL driver's resistance cardinals and auto-loads `Rx Unc (ppm)` / `Rs Unc (ppm)` from the IAL instrument library.
+- **Dual-Calibrator Ratiometric Engine Execution (`engine.rs` & `app.rs`)**:
+  - Updated `propagate_diagram_to_bench_and_params` to prefer active `MeasurementReference` / `Standard` calibrators for `mil6010b_rs_source` and resolve per-instance `endpoint_override` addresses cleanly.
+  - Updated `OHM-DCC` execution across Fluke 57xx, Fluke 5450A, and Datron 4708/4808 campaigns to program and read back `Rx` and `Rs` terminals according to each point's `rx_source_type` and `rs_source_type` (`DUT calibrator`, `Reference calibrator`, or `Fixed standard`).
+
 ## [0.8.49] - 2027-01-02
 
 ### Added

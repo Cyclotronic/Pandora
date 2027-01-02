@@ -167,10 +167,10 @@ pub use mil6010b::{
     mil6010b_bridge_uncertainty_ppm, mil6010b_error_code_info,
     parse_error_reply as parse_mil6010b_error_reply,
     parse_measurement_reply as parse_mil6010b_reply,
-    parse_status_reply as parse_mil6010b_status_reply, Mil6010bBridgeError, Mil6010bConfig,
-    Mil6010bDriver, Mil6010bError, Mil6010bLiveState, Mil6010bOrientation, Mil6010bReading,
-    Mil6010bStatus, MIL6010B_DEFAULT_GPIB_PAD, MIL6010B_MAX_IX_MA, MIL6010B_MAX_RATIO,
-    MIL6010B_MIN_IX_MA,
+    parse_status_reply as parse_mil6010b_status_reply, DccTerminalSourceType, Mil6010bBridgeError,
+    Mil6010bConfig, Mil6010bDriver, Mil6010bError, Mil6010bLiveState, Mil6010bOrientation,
+    Mil6010bReading, Mil6010bStatus, MIL6010B_DEFAULT_GPIB_PAD, MIL6010B_MAX_IX_MA,
+    MIL6010B_MAX_RATIO, MIL6010B_MIN_IX_MA,
 };
 pub use probe::{
     build_display_label_commands, build_display_restore_commands, restore_display_normal,
