@@ -2038,9 +2038,9 @@ impl SequencerPanel {
                             }
                             if !pre_pts.is_empty() {
                                 let pre_name = if is_zero {
-                                    format!("As-Found ({z_unit})")
+                                    format!("As-Found [{z_unit}]")
                                 } else {
-                                    "As-Found (ppm)".to_string()
+                                    "As-Found [ppm]".to_string()
                                 };
                                 plot_ui.line(
                                     Line::new(pre_pts.clone())
@@ -2065,9 +2065,9 @@ impl SequencerPanel {
                                 })
                                 .collect();
                             let post_name = if is_zero {
-                                format!("As-Returned ({z_unit})")
+                                format!("As-Returned [{z_unit}]")
                             } else {
-                                "As-Returned (ppm)".to_string()
+                                "As-Returned [ppm]".to_string()
                             };
                             plot_ui.line(
                                 Line::new(post_pts.clone())
@@ -4232,7 +4232,7 @@ impl SequencerPanel {
                     Self::Range => "Range",
                     Self::Value => "Value",
                     Self::Unit => "Unit",
-                    Self::Freq => "Freq (Hz)",
+                    Self::Freq => "Freq [Hz]",
                     Self::Detector => "Detector",
                     Self::Source => "Source",
                     Self::ZeroNull => "Zero NULL",
@@ -4249,15 +4249,15 @@ impl SequencerPanel {
                     Self::DccRsType => "RS Type",
                     Self::DccRsSource => "RS Source",
                     Self::DccRsValue => "RS Value",
-                    Self::DccIx => "Test Ix (mA)",
-                    Self::DccIs => "Test Is (mA)",
-                    Self::DccRxUnc => "Rx Unc (ppm)",
-                    Self::DccRsUnc => "Rs Unc (ppm)",
-                    Self::DccRevT => "Rev T (s)",
+                    Self::DccIx => "Test Ix [mA]",
+                    Self::DccIs => "Test Is [mA]",
+                    Self::DccRxUnc => "Rx Unc [ppm]",
+                    Self::DccRsUnc => "Rs Unc [ppm]",
+                    Self::DccRevT => "Rev T [s]",
                     Self::DccOrient => "Orientation",
                     Self::DccMeasM => "Meas M",
                     Self::DccStatJ => "Stat J",
-                    Self::Soak => "Soak / Settling (s)",
+                    Self::Soak => "Soak / Settling [s]",
                     Self::DmmRange => "DMM Range",
                     Self::Samples => "Samples",
                     Self::Reject => "Reject",
@@ -5976,7 +5976,7 @@ impl SequencerPanel {
                                                 .color(col_txt),
                                         )
                                         .on_hover_text(format!(
-                                            "Readonly: Test Is (mA) = Ix × (Rx / Rs) = {:.3} × ({:.6} / {:.6})",
+                                            "Readonly: Test Is [mA] = Ix × (Rx / Rs) = {:.3} × ({:.6} / {:.6})",
                                             cfg.ix_ma, cfg.rx_nominal_ohms, cfg.rs_ohms
                                         ));
                                     }
@@ -7082,10 +7082,10 @@ impl SequencerPanel {
                             "Range",
                             "Nominal",
                             "Unit",
-                            "Freq (Hz)",
+                            "Freq [Hz]",
                             "Detector",
                             int_col_hdr,
-                            "Soak (s)",
+                            "Soak [s]",
                         ];
                         let cell_at = |r: usize, c: usize| -> crate::grid::Cell {
                             let Some(pt) = preview.get(r) else {
@@ -7617,7 +7617,7 @@ impl SequencerPanel {
                             .strong(),
                         );
                         ui.horizontal_wrapped(|ui| {
-                            ui.label("Measured DMM Short (Ω):");
+                            ui.label("Measured DMM Short [Ω]:");
                             ui.add(
                                 egui::TextEdit::singleline(&mut app.fluke5450a_2w_short_input)
                                     .desired_width(95.0),
@@ -7739,7 +7739,7 @@ impl SequencerPanel {
                                 && ui
                                     .button("Measure Actual via Selected Reference")
                                     .on_hover_text(
-                                        "Outputs the selected 5450A cardinal, measures actual resistance via the chosen 3458A DMM or MIL 6010B DCC Bridge, returns 5450A to OPEN;, and populates Actual (Ω).",
+                                        "Outputs the selected 5450A cardinal, measures actual resistance via the chosen 3458A DMM or MIL 6010B DCC Bridge, returns 5450A to OPEN;, and populates Actual [Ω].",
                                     )
                                     .clicked()
                             {
@@ -7757,7 +7757,7 @@ impl SequencerPanel {
 
                         ui.horizontal_wrapped(|ui| {
                             ui.checkbox(&mut app.fluke5450a_spcal_two_wire, "2W Comp");
-                            ui.label("Actual (Ω):");
+                            ui.label("Actual [Ω]:");
                             ui.add(
                                 egui::TextEdit::singleline(&mut app.fluke5450a_spcal_actual_input)
                                     .desired_width(125.0),

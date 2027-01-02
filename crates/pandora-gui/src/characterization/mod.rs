@@ -2290,7 +2290,7 @@ impl CharacterizationApp {
                         ui.horizontal_wrapped(|ui| {
                             let v_ranges = self.config.k2450_config.model.voltage_ranges();
                             let i_ranges = self.config.k2450_config.model.current_ranges();
-                            ui.label("Fixed Source Range (V):");
+                            ui.label("Fixed Source Range [V]:");
                             let src_lbl = self
                                 .config
                                 .k2450_config
@@ -2323,7 +2323,7 @@ impl CharacterizationApp {
                                         }
                                     }
                                 });
-                            ui.label("Fixed Measure Range (A):");
+                            ui.label("Fixed Measure Range [A]:");
                             let meas_lbl = self
                                 .config
                                 .k2450_config
@@ -2949,7 +2949,7 @@ impl CharacterizationApp {
                                     .speed(0.1)
                                     .range(0.01..=50.0),
                             );
-                            ui.label("Delay (ms):");
+                            ui.label("Delay [ms]:");
                             ui.add(
                                 egui::DragValue::new(&mut self.config.delta_mode.source_delay_ms)
                                     .range(0..=5000),
@@ -3631,10 +3631,10 @@ impl CharacterizationApp {
                         for h in [
                             "Trace",
                             "Pt #",
-                            "V Forced (V)",
-                            "V Measured (V)",
-                            "I Measured (A)",
-                            "Power (mW)",
+                            "V Forced [V]",
+                            "V Measured [V]",
+                            "I Measured [A]",
+                            "Power [mW]",
                             "Status",
                             "Annotation",
                         ] {
@@ -4113,7 +4113,7 @@ impl CharacterizationApp {
                                 ui.selectable_value(&mut self.manual_target_idx, idx, lbl);
                             }
                         });
-                    ui.label("Timeout (ms):");
+                    ui.label("Timeout [ms]:");
                     ui.add(egui::DragValue::new(&mut self.manual_timeout_ms).range(200..=30000));
                     for preset in [
                         "*IDN?",

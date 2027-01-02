@@ -734,7 +734,7 @@ fn draw_pdf_env_chart(
     };
     set_pdf_ink(layer, PDF_INK_DARK);
     layer.use_text(
-        format!("Red: Temperature (C)   |   Blue: Relative Humidity (%RH){p_summary}"),
+        format!("Red: Temperature [C]   |   Blue: Relative Humidity [%RH]{p_summary}"),
         5.6,
         Mm(plot_x),
         Mm(y_mm + 1.8),

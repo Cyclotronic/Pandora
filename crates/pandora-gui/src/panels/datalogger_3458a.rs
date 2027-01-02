@@ -887,7 +887,7 @@ impl Datalogger3458aPanel {
                 let prev_fx = app.datalogger_3458a.summary_force_x;
                 ui.checkbox(
                     &mut app.datalogger_3458a.summary_force_x,
-                    "Force Time Scale (s)",
+                    "Force Time Scale [s]",
                 );
                 if !prev_fx && app.datalogger_3458a.summary_force_x && has_global {
                     app.datalogger_3458a.summary_x_min = auto_t_min;
@@ -1461,7 +1461,7 @@ impl Datalogger3458aPanel {
                             let env_resp = configure_time_axis_plot(
                                 interactive_plot("datalog_env_plot", dl_nonce)
                                     .height(env_h)
-                                    .y_axis_label("Temp (°C) / RH (%)")
+                                    .y_axis_label("Temp [°C] / RH [%]")
                                     .y_grid_spacer(bounded_dynamic_y_grid_spacer(env_h, None))
                                     .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
                                     .legend(Legend::default()),
@@ -1485,7 +1485,7 @@ impl Datalogger3458aPanel {
                                     if !t_pts.is_empty() {
                                         plot_ui.line(
                                             Line::new(PlotPoints::new(t_pts))
-                                                .name("Temp (°C)")
+                                                .name("Temp [°C]")
                                                 .color(Color32::from_rgb(248, 113, 113))
                                                 .width(1.8_f32),
                                         );
@@ -1493,7 +1493,7 @@ impl Datalogger3458aPanel {
                                     if !rh_pts.is_empty() {
                                         plot_ui.line(
                                             Line::new(PlotPoints::new(rh_pts))
-                                                .name("Humidity (%RH)")
+                                                .name("Humidity [%RH]")
                                                 .color(Color32::from_rgb(56, 189, 248))
                                                 .width(1.6_f32),
                                         );
@@ -1511,13 +1511,13 @@ impl Datalogger3458aPanel {
                         // Right: Tempco Scatter + OLS Trendline Chart
                         with_subtle_plot_grid(&mut cols[1], pal, |ui| {
                             let tc_y_label = if allow_rel_ppm {
-                                "Deviation vs med4 (ppm)".to_string()
+                                "Deviation vs med4 [ppm]".to_string()
                             } else {
-                                format!("Deviation vs med4 ({unit})")
+                                format!("Deviation vs med4 [{unit}]")
                             };
                             let tc_resp = interactive_plot("datalog_tempco_plot", 0)
                                 .height(env_h)
-                                .x_axis_label("Ambient Temperature (°C)")
+                                .x_axis_label("Ambient Temperature [°C]")
                                 .y_axis_label(tc_y_label)
                                 .y_grid_spacer(bounded_dynamic_y_grid_spacer(env_h, None))
                                 .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))

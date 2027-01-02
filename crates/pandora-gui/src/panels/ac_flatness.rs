@@ -1540,7 +1540,7 @@ impl AcFlatnessPanel {
                     (0usize, "2D Freq × Amp Color Scatter"),
                     (1, "Deviation (ppm / %) vs Freq"),
                     (2, "Flatness vs Ref Point (Δppm)"),
-                    (3, "Gain Deviation (mdB)"),
+                    (3, "Gain Deviation [mdB]"),
                 ] {
                     if ui
                         .selectable_value(&mut self.plot_mode, m_idx, m_lbl)
@@ -1627,19 +1627,19 @@ impl AcFlatnessPanel {
             ];
 
             let y_lbl = match self.plot_mode {
-                0 => format!("Programmed Amplitude ({})", self.sweep.unit),
+                0 => format!("Programmed Amplitude [{}]", self.sweep.unit),
                 1 => {
                     if use_pct {
-                        "Deviation (%)".to_string()
+                        "Deviation [%]".to_string()
                     } else {
-                        "Deviation (ppm)".to_string()
+                        "Deviation [ppm]".to_string()
                     }
                 }
                 2 => format!(
-                    "AC Flatness vs Ref ({:.4} {} @ {:.0} Hz) (Δppm)",
+                    "AC Flatness vs Ref ({:.4} {} @ {:.0} Hz) [Δppm]",
                     self.sweep.ref_amp, self.sweep.unit, self.sweep.ref_freq_hz
                 ),
-                _ => "Logarithmic Gain Deviation (mdB, 0.001 dB)".to_string(),
+                _ => "Logarithmic Gain Deviation [mdB]".to_string(),
             };
 
             let y_val_of = |r: &AcFlatnessPointRecord| -> f64 {
@@ -1754,9 +1754,9 @@ impl AcFlatnessPanel {
                         ui.set_width(plot_w);
                         crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
                     let x_axis_title = if is_log_x {
-                        "Programmed Frequency (Log10 Scale: Hz / kHz / MHz)"
+                        "Programmed Frequency (Log10) [Hz / kHz / MHz]"
                     } else {
-                        "Programmed Frequency (Hz)"
+                        "Programmed Frequency [Hz]"
                     };
                     let plot_id = if self.sweep.is_wideband() {
                         "wbv_flatness_xy_plot"
@@ -2488,9 +2488,9 @@ impl AcFlatnessPanel {
                     &env_str,
                     vec![
                         ("Samples", Some(r.kept_samples as f64)),
-                        ("Temp (°C)", r.env_temp_c),
-                        ("RH (%)", r.env_rh_pct),
-                        ("Pressure (hPa)", r.env_pressure_hpa),
+                        ("Temp [°C]", r.env_temp_c),
+                        ("RH [%]", r.env_rh_pct),
+                        ("Pressure [hPa]", r.env_pressure_hpa),
                     ],
                 );
                 (cell, env_str)
@@ -2504,11 +2504,11 @@ pub const AC_FLATNESS_HEADERS: [&str; 10] = [
     "#",
     "Cal Range",
     "Amplitude",
-    "Freq (Hz)",
+    "Freq [Hz]",
     "Measured Mean",
     "Deviation",
     "ΔFlat vs Ref",
-    "Gain (mdB)",
+    "Gain [mdB]",
     "±1σ",
     "Kept / THP",
 ];

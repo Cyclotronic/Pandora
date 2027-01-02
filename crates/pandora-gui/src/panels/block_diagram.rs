@@ -4298,7 +4298,7 @@ impl BlockDiagramPanel {
                             ui.text_edit_singleline(&mut app.block_diagram.new_ic_tag);
                             ui.label("Wire / Cable Type:");
                             ui.text_edit_singleline(&mut app.block_diagram.new_ic_wire_type);
-                            ui.label("Length (m):");
+                            ui.label("Length [m]:");
                             ui.text_edit_singleline(&mut app.block_diagram.new_ic_length);
                             ui.horizontal(|ui| {
                                 if ui.button("Add Interconnect").clicked() {
@@ -4563,7 +4563,7 @@ impl BlockDiagramPanel {
                             _ => "Ω",
                         };
 
-                        ui.label(format!("Source Point ({unit_sym}):"));
+                        ui.label(format!("Source Point [{unit_sym}]:"));
                         if ui
                             .add(
                                 egui::DragValue::new(&mut meta.nominal_value_si)
@@ -4576,7 +4576,7 @@ impl BlockDiagramPanel {
                         }
                         ui.end_row();
 
-                        ui.label(format!("Calibrated Val ({unit_sym}):"));
+                        ui.label(format!("Calibrated Val [{unit_sym}]:"));
                         if ui
                             .add(
                                 egui::DragValue::new(&mut meta.calibrated_value_si)
@@ -4589,7 +4589,7 @@ impl BlockDiagramPanel {
                         }
                         ui.end_row();
 
-                        ui.label("Uncertainty (ppm, k=2):");
+                        ui.label("Uncertainty (k=2) [ppm]:");
                         if ui
                             .add(
                                 egui::DragValue::new(&mut meta.uncertainty_ppm)
@@ -4602,7 +4602,7 @@ impl BlockDiagramPanel {
                         }
                         ui.end_row();
 
-                        ui.label("TC α (ppm/°C):");
+                        ui.label("TC α [ppm/°C]:");
                         if ui
                             .add(egui::DragValue::new(&mut meta.tc_alpha_ppm_per_c).speed(0.01))
                             .changed()
@@ -4611,7 +4611,7 @@ impl BlockDiagramPanel {
                         }
                         ui.end_row();
 
-                        ui.label("TC β (ppm/°C²):");
+                        ui.label("TC β [ppm/°C²]:");
                         if ui
                             .add(egui::DragValue::new(&mut meta.tc_beta_ppm_per_c2).speed(0.001))
                             .changed()
@@ -4620,7 +4620,7 @@ impl BlockDiagramPanel {
                         }
                         ui.end_row();
 
-                        ui.label("Ref Temp (°C):");
+                        ui.label("Ref Temp [°C]:");
                         if ui
                             .add(
                                 egui::DragValue::new(&mut meta.ref_temp_c)
@@ -4646,7 +4646,7 @@ impl BlockDiagramPanel {
                         }
                         ui.end_row();
 
-                        ui.label("Max Power (W):");
+                        ui.label("Max Power [W]:");
                         let mut p_w = meta.max_power_w.unwrap_or(0.0);
                         if ui
                             .add(
@@ -4676,7 +4676,7 @@ impl BlockDiagramPanel {
                         }
                         ui.end_row();
 
-                        ui.label("Length (m):");
+                        ui.label("Length [m]:");
                         let mut len_m = ic.length_m.unwrap_or(0.0);
                         if ui
                             .add(
@@ -4703,7 +4703,7 @@ impl BlockDiagramPanel {
                         }
                         ui.end_row();
 
-                        ui.label("Thermal EMF (µV):");
+                        ui.label("Thermal EMF [µV]:");
                         let mut emf = ic.thermal_emf_uv.unwrap_or(0.0);
                         if ui
                             .add(
@@ -4718,7 +4718,7 @@ impl BlockDiagramPanel {
                         }
                         ui.end_row();
 
-                        ui.label("Lead Resistance (Ω):");
+                        ui.label("Lead Resistance [Ω]:");
                         let mut lr = ic.lead_resistance_ohm.unwrap_or(0.0);
                         if ui
                             .add(
@@ -5079,14 +5079,14 @@ impl BlockDiagramPanel {
                                                 ui.label("Serial Number:");
                                                 ui.text_edit_singleline(&mut fp.serial_number);
                                                 ui.end_row();
-                                                ui.label("Source Point (Ω):");
+                                                ui.label("Source Point [Ω]:");
                                                 ui.add(
                                                     egui::DragValue::new(&mut meta.nominal_value_si)
                                                         .speed(1.0)
                                                         .max_decimals(6),
                                                 );
                                                 ui.end_row();
-                                                ui.label("Calibrated Val (Ω):");
+                                                ui.label("Calibrated Val [Ω]:");
                                                 ui.add(
                                                     egui::DragValue::new(
                                                         &mut meta.calibrated_value_si,
@@ -5095,14 +5095,14 @@ impl BlockDiagramPanel {
                                                     .max_decimals(9),
                                                 );
                                                 ui.end_row();
-                                                ui.label("Uncertainty (ppm, k=2):");
+                                                ui.label("Uncertainty (k=2) [ppm]:");
                                                 ui.add(
                                                     egui::DragValue::new(&mut meta.uncertainty_ppm)
                                                         .speed(0.05)
                                                         .range(0.0..=1e5),
                                                 );
                                                 ui.end_row();
-                                                ui.label("TC alpha (ppm/°C):");
+                                                ui.label("TC alpha [ppm/°C]:");
                                                 ui.add(
                                                     egui::DragValue::new(
                                                         &mut meta.tc_alpha_ppm_per_c,
@@ -5110,7 +5110,7 @@ impl BlockDiagramPanel {
                                                     .speed(0.01),
                                                 );
                                                 ui.end_row();
-                                                ui.label("TC beta (ppm/°C²):");
+                                                ui.label("TC beta [ppm/°C²]:");
                                                 ui.add(
                                                     egui::DragValue::new(
                                                         &mut meta.tc_beta_ppm_per_c2,
@@ -5121,7 +5121,7 @@ impl BlockDiagramPanel {
                                                 ui.label("Calibration Date:");
                                                 ui.text_edit_singleline(&mut meta.calibration_date);
                                                 ui.end_row();
-                                                ui.label("Max Power (W):");
+                                                ui.label("Max Power [W]:");
                                                 let mut p_w = meta.max_power_w.unwrap_or(0.1);
                                                 if ui
                                                     .add(
@@ -5197,7 +5197,7 @@ impl BlockDiagramPanel {
                                 ui.text_edit_singleline(&mut app.block_diagram.new_ic_tag);
                                 ui.label("Wire Type:");
                                 ui.text_edit_singleline(&mut app.block_diagram.new_ic_wire_type);
-                                ui.label("Length (m):");
+                                ui.label("Length [m]:");
                                 ui.text_edit_singleline(&mut app.block_diagram.new_ic_length);
                                 ui.label("Serial Number:");
                                 ui.text_edit_singleline(&mut app.block_diagram.new_ic_serial);

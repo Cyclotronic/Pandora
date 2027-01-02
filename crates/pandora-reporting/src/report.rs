@@ -1556,7 +1556,7 @@ fn generate_stage_pdf_report_inner(
         draw_pdf_text(
             &l,
             &format!(
-                "{} PERFORMANCE OVERVIEW — RELATIVE DEVIATION (% OF UUT SPECIFICATION)",
+                "{} PERFORMANCE OVERVIEW — RELATIVE DEVIATION [% OF UUT SPECIFICATION]",
                 stage.short_label()
             ),
             10.5,
@@ -3740,11 +3740,11 @@ pub fn write_ac_flatness_pdf_report(
                 "#",
                 "Cal Rng",
                 "Amplitude",
-                "Freq (Hz)",
+                "Freq [Hz]",
                 "Std Mean",
                 "Deviation",
                 "Flatness",
-                "Gain(mdB)",
+                "Gain [mdB]",
                 "1-sigma",
                 "%Spec",
             ],
@@ -4059,7 +4059,7 @@ pub fn write_linearity_pdf_report(
         l.set_fill_color(rgb(0.12, 0.16, 0.22));
         draw_pdf_text(
             &l,
-            &format!("Nominal Setpoint ({unit_symbol})"),
+            &format!("Nominal Setpoint [{unit_symbol}]"),
             8.2,
             x_left + pw * 0.42,
             16.2,
@@ -4067,7 +4067,7 @@ pub fn write_linearity_pdf_report(
         );
         draw_pdf_text(
             &l,
-            "Best-Fit INL Residual +/- 1-sigma (ppm of FS)",
+            "Best-Fit INL Residual +/- 1-sigma [ppm of FS]",
             8.0,
             x_left,
             y_top + 2.6,

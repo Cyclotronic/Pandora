@@ -626,7 +626,7 @@ impl ConnectionPanel {
                                                 &mut sim_knobs.ambient_temp_c,
                                                 18.0..=30.0,
                                             )
-                                            .text("Simulated Lab Temp (°C)"),
+                                            .text("Simulated Lab Temp [°C]"),
                                         )
                                         .changed()
                                     {

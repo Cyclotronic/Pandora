@@ -794,9 +794,9 @@ impl PlotsPanel {
                     }
                     ui.add_space(2.0);
                     let y_title = if is_zero {
-                    format!("Measured Zero ({unit_lbl})")
+                    format!("Measured Zero [{unit_lbl}]")
                 } else {
-                    "Error (ppm)".to_string()
+                    "Error [ppm]".to_string()
                 };
                 let spec_tick_opt = (app.show_spec_lines && spec_plot > 0.0).then_some(spec_plot);
                 let detail_resp = plot
@@ -883,7 +883,7 @@ impl PlotsPanel {
                                 ];
                                 p.polygon(
                                     Polygon::new(PlotPoints::from(poly))
-                                        .name(format!("As-Found ±1σ Band ({unit_lbl})"))
+                                        .name(format!("As-Found ±1σ Band [{unit_lbl}]"))
                                         .fill_color(pal.pass.gamma_multiply(0.16))
                                         .stroke(egui::Stroke::new(
                                             0.8_f32,
@@ -964,7 +964,7 @@ impl PlotsPanel {
                                     ];
                                     p.polygon(
                                         Polygon::new(PlotPoints::from(poly))
-                                            .name(format!("As-Returned ±1σ Band ({unit_lbl})"))
+                                            .name(format!("As-Returned ±1σ Band [{unit_lbl}]"))
                                             .fill_color(pal.good.gamma_multiply(0.16))
                                             .stroke(egui::Stroke::new(
                                                 0.8_f32,
@@ -2457,7 +2457,7 @@ impl PlotsPanel {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     {
                         use crate::theme::LegendGlyph;
-                        let lbl = format!("{} vs {} (ppm Δ)", diff.left_label, diff.right_label);
+                        let lbl = format!("{} vs {} [ppm Δ]", diff.left_label, diff.right_label);
                         crate::theme::draw_external_legend(
                             ui,
                             pal,
@@ -2470,7 +2470,7 @@ impl PlotsPanel {
                             .y_grid_spacer(bounded_dynamic_y_grid_spacer(vault_h, None))
                             .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
                             .x_axis_label("Changed Calibration Constant #")
-                            .y_axis_label("Shift (ppm Δ)")
+                            .y_axis_label("Shift [ppm Δ]")
                             .show(ui, |plot_ui| {
                                 apply_time_plot_zoom_and_bounds(
                                     plot_ui,
@@ -2482,7 +2482,7 @@ impl PlotsPanel {
                                     None,
                                 );
                                 plot_ui.bar_chart(BarChart::new(bars).name(format!(
-                                    "{} vs {} (ppm Δ)",
+                                    "{} vs {} [ppm Δ]",
                                     diff.left_label, diff.right_label
                                 )));
                             });
@@ -2900,11 +2900,11 @@ impl PlotsPanel {
             .max(1.0);
 
         let x_lbl = if is_zero {
-            format!("Measured Zero Offset ({})", dist.unit_label)
+            format!("Measured Zero Offset [{}]", dist.unit_label)
         } else if in_ppm {
-            "Deviation from Standard (ppm)".to_string()
+            "Deviation from Standard [ppm]".to_string()
         } else {
-            format!("Measured Value ({})", dist.unit_label)
+            format!("Measured Value [{}]", dist.unit_label)
         };
 
         // Consistent, opaque (`alpha = 255`) vertical histogram bars with a crisp 1 px darker
@@ -3405,7 +3405,7 @@ impl PlotsPanel {
                         draw_one_thp(
                             &mut cols[0],
                             "cal5700_thp_temp_plot",
-                            "Temperature (°C)",
+                            "Temperature [°C]",
                             "°C",
                             temp_pts,
                             t_bounds,
@@ -3414,7 +3414,7 @@ impl PlotsPanel {
                         draw_one_thp(
                             &mut cols[1],
                             "cal5700_thp_rh_plot",
-                            "Relative Humidity (%RH)",
+                            "Relative Humidity [%RH]",
                             "%RH",
                             rh_pts,
                             rh_bounds,
@@ -3423,7 +3423,7 @@ impl PlotsPanel {
                         draw_one_thp(
                             &mut cols[2],
                             "cal5700_thp_press_plot",
-                            "Barometric Pressure (hPa)",
+                            "Barometric Pressure [hPa]",
                             "hPa",
                             press_pts,
                             pr_bounds,
@@ -3434,7 +3434,7 @@ impl PlotsPanel {
                     draw_one_thp(
                         ui,
                         "cal5700_thp_temp_plot",
-                        "Temperature (°C)",
+                        "Temperature [°C]",
                         "°C",
                         temp_pts,
                         t_bounds,
@@ -3443,7 +3443,7 @@ impl PlotsPanel {
                     draw_one_thp(
                         ui,
                         "cal5700_thp_rh_plot",
-                        "Relative Humidity (%RH)",
+                        "Relative Humidity [%RH]",
                         "%RH",
                         rh_pts,
                         rh_bounds,
@@ -3452,7 +3452,7 @@ impl PlotsPanel {
                     draw_one_thp(
                         ui,
                         "cal5700_thp_press_plot",
-                        "Barometric Pressure (hPa)",
+                        "Barometric Pressure [hPa]",
                         "hPa",
                         press_pts,
                         pr_bounds,

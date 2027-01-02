@@ -595,19 +595,19 @@ fn show_lab_sensors_card(
             SensorTopology::SeparateChannels => {
                 changed |= show_channel_editor(
                     ui,
-                    "Temperature (°C)",
+                    "Temperature [°C]",
                     "ch_temp",
                     &mut cfg.sensors.temp_channel,
                 );
                 changed |= show_channel_editor(
                     ui,
-                    "Relative Humidity (%RH)",
+                    "Relative Humidity [%RH]",
                     "ch_rh",
                     &mut cfg.sensors.rh_channel,
                 );
                 changed |= show_channel_editor(
                     ui,
-                    "Barometric Pressure (hPa)",
+                    "Barometric Pressure [hPa]",
                     "ch_pres",
                     &mut cfg.sensors.pressure_channel,
                 );
@@ -637,7 +637,7 @@ fn show_lab_sensors_card(
                 || cfg.sensors.manual_fallback.enabled;
             if show_manual_fields {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Temp (°C):");
+                    ui.label("Temp [°C]:");
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut ui_state.manual_temp_text)
@@ -654,7 +654,7 @@ fn show_lab_sensors_card(
                             .filter(|v| v.is_finite());
                         changed = true;
                     }
-                    ui.label("RH (%):");
+                    ui.label("RH [%]:");
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut ui_state.manual_rh_text)
@@ -671,7 +671,7 @@ fn show_lab_sensors_card(
                             .filter(|v| v.is_finite());
                         changed = true;
                     }
-                    ui.label("Pressure (hPa):");
+                    ui.label("Pressure [hPa]:");
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut ui_state.manual_pressure_text)

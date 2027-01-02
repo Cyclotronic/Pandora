@@ -910,7 +910,7 @@ impl Cal72MonitorPanel {
                 );
                 if app.cal72_run_noise_probe {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Integration Time (NPLC):").strong());
+                ui.label(RichText::new("Integration Time [NPLC]:").strong());
                 for &nplc in &[10.0_f64, 100.0] {
                     if ui.selectable_label((app.cal72_noise_nplc - nplc).abs() < 0.1, format!("{nplc:.0}")).clicked() {
                         app.cal72_noise_nplc = nplc;
@@ -2400,7 +2400,7 @@ impl Cal72MonitorPanel {
                 }
             } else {
                 format!(
-                    "1. {meters_summary} — {active_const_title} Relative Change from Day-0 Baseline (ppm)"
+                    "1. {meters_summary} — {active_const_title} Relative Change from Day-0 Baseline [ppm]"
                 )
             };
             ui.label(
@@ -2900,7 +2900,7 @@ impl Cal72MonitorPanel {
                 let plt = configure_time_axis_plot(
                     interactive_plot("cal72_stack_temp", nonce)
                         .height(h_temp)
-                        .y_axis_label("TEMP? (°C)")
+                        .y_axis_label("TEMP? [°C]")
                         .y_grid_spacer(bounded_dynamic_y_grid_spacer(h_temp, None))
                         .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
                         .y_axis_min_width(54.0)
@@ -2974,7 +2974,7 @@ impl Cal72MonitorPanel {
             if stack2_traces.is_empty() {
                 let (head, sub) = if app.cal72_polling_now {
                     (
-                        "Acquiring TEMP? (°C) — temperature trace will appear when Sample #1 completes",
+                        "Acquiring TEMP? [°C] — temperature trace will appear when Sample #1 completes",
                         "Reading internal HP 3458A temperature alongside calibration constants",
                     )
                 } else {
@@ -3055,9 +3055,9 @@ impl Cal72MonitorPanel {
                             .strong()
                             .color(pal.table_chart_title),
                     );
-                    ui.selectable_value(&mut thp_submode, 0, "Temp (°C)");
-                    ui.selectable_value(&mut thp_submode, 1, "Humidity (%RH)");
-                    ui.selectable_value(&mut thp_submode, 2, "Pressure (hPa)");
+                    ui.selectable_value(&mut thp_submode, 0, "Temp [°C]");
+                    ui.selectable_value(&mut thp_submode, 1, "Humidity [%RH]");
+                    ui.selectable_value(&mut thp_submode, 2, "Pressure [hPa]");
                 });
                 if thp_submode != y_mode.thp_submode {
                     y_mode.thp_submode = thp_submode;
@@ -3219,13 +3219,13 @@ impl Cal72MonitorPanel {
                         .strong()
                         .color(pal.text_primary),
                     );
-                    ui.selectable_value(&mut app.cal72_noise_submode, 0, "10 V RMS Noise (ppm)");
+                    ui.selectable_value(&mut app.cal72_noise_submode, 0, "10 V RMS Noise [ppm]");
                     ui.selectable_value(
                         &mut app.cal72_noise_submode,
                         1,
-                        "NPLC 1 vs 100 Offset (ppm)",
+                        "NPLC 1 vs 100 Offset [ppm]",
                     );
-                    ui.selectable_value(&mut app.cal72_noise_submode, 2, "1-Step Allan σy (ppm)");
+                    ui.selectable_value(&mut app.cal72_noise_submode, 2, "1-Step Allan σy [ppm]");
                 });
 
                 let y3_lbl = match app.cal72_noise_submode {
@@ -3390,7 +3390,7 @@ impl Cal72MonitorPanel {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(format!(
-                        "4. {meters_summary} — Time-Detrended {active_const_title} ppms vs TEMP? (°C)"
+                        "4. {meters_summary} — Time-Detrended {active_const_title} ppms vs TEMP? [°C]"
                     ))
                     .size(12.5)
                     .strong()
@@ -3446,7 +3446,7 @@ impl Cal72MonitorPanel {
                         .y_axis_label("Time-Detrended Δ ppm")
                         .y_grid_spacer(bounded_dynamic_y_grid_spacer(h_scatter, None))
                         .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
-                        .x_axis_label("Internal Temperature TEMP? (°C)")
+                        .x_axis_label("Internal Temperature TEMP? [°C]")
                         .show(ui, |plot_ui| {
                             apply_plot_zoom_and_preset_bounds(
                                 plot_ui,
@@ -3713,7 +3713,7 @@ impl Cal72MonitorPanel {
                     } else {
                         let use_days = app.cal72_plot_x_days;
                         let sci_fmt = app.raw_scientific_readout;
-                        let elapsed_hdr = if use_days { "Elapsed (d)" } else { "Elapsed (h)" };
+                        let elapsed_hdr = if use_days { "Elapsed [d]" } else { "Elapsed [h]" };
                         let headers = [
                             "UTC Timestamp",
                             elapsed_hdr,
@@ -4982,7 +4982,7 @@ impl Cal72MonitorPanel {
                             .color(pal.weak),
                     )
                     .on_hover_text(
-                        "Restore Hours and Δ (ppm) to the original first recorded sample across all meters (raw CSV untouched)",
+                        "Restore Hours and Δ [ppm] to the original first recorded sample across all meters (raw CSV untouched)",
                     )
                     .clicked()
                 {
@@ -5044,7 +5044,7 @@ impl Cal72MonitorPanel {
                         "TEMP?",
                         "Lab THP",
                         "CAL? 72",
-                        "Δ (ppm)",
+                        "Δ [ppm]",
                         "CAL? 1,1 (40kΩ)",
                         "CAL? 2,1 (7V)",
                         "Noise RMS",
@@ -5363,7 +5363,7 @@ impl Cal72MonitorPanel {
                             "Updated By",
                             "Baseline",
                             "Latest",
-                            "Net Δ (ppm)",
+                            "Net Δ [ppm]",
                             "Samples",
                             "Action",
                         ] {
@@ -5543,9 +5543,9 @@ pub(crate) fn build_recent_reading_cell(
             Cell::compound(
                 disp,
                 vec![
-                    ("Temp (°C)", row.env_temp_c),
-                    ("RH (%)", row.env_rh_pct),
-                    ("Pressure (hPa)", row.env_pressure_hpa),
+                    ("Temp [°C]", row.env_temp_c),
+                    ("RH [%]", row.env_rh_pct),
+                    ("Pressure [hPa]", row.env_pressure_hpa),
                 ],
             )
         }
@@ -5585,8 +5585,8 @@ pub(crate) fn build_summary_matrix_cell(label: &str, a: &Cal72SlotAnalysis, c: u
                 Cell::compound(
                     txt,
                     vec![
-                        ("Alpha (ppm/day)", Some(alpha)),
-                        ("CI95 (ppm/day)", a.alpha_ci95_ppm_per_day),
+                        ("Alpha [ppm/day]", Some(alpha)),
+                        ("CI95 [ppm/day]", a.alpha_ci95_ppm_per_day),
                     ],
                 )
             }
@@ -5597,7 +5597,7 @@ pub(crate) fn build_summary_matrix_cell(label: &str, a: &Cal72SlotAnalysis, c: u
                 let r2 = a.bivariate_r2.unwrap_or(0.0);
                 Cell::compound(
                     format!("{tc:+.2}/°C ({r2:.2})"),
-                    vec![("Tempco (ppm/°C)", Some(tc)), ("R²", a.bivariate_r2)],
+                    vec![("Tempco [ppm/°C]", Some(tc)), ("R²", a.bivariate_r2)],
                 )
             }
             None => Cell::empty("—"),
@@ -5627,7 +5627,7 @@ pub(crate) fn build_summary_matrix_cell(label: &str, a: &Cal72SlotAnalysis, c: u
             Cell::compound(
                 disp,
                 vec![
-                    ("Aperture Offset (ppm)", a.latest_aperture_offset_ppm),
+                    ("Aperture Offset [ppm]", a.latest_aperture_offset_ppm),
                     ("A3 Hardware Faults", Some(a.hardware_fault_count as f64)),
                     ("A5 NVRAM Warnings", Some(a.nvram_warning_count as f64)),
                     ("Non-A3 Warnings", Some(a.non_a3_warning_count as f64)),

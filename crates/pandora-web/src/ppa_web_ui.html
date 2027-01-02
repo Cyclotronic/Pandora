@@ -257,7 +257,7 @@
             <select id="cfgPSense"><option value="four_wire_kelvin">4-Wire Kelvin</option><option value="two_wire">2-Wire Local</option></select>
           </div>
           <div class="field"><label>NPLC</label><input id="cfgPNplc" type="number" step="any" value="1.0"></div>
-          <div class="field"><label>Settling (ms)</label><input id="cfgPSettle" type="number" min="0" value="5"></div>
+          <div class="field"><label>Settling [ms]</label><input id="cfgPSettle" type="number" min="0" value="5"></div>
         </div>
         <h3>Secondary Step / Bias Channel</h3>
         <div class="form-grid">
@@ -306,7 +306,7 @@
           <div class="field"><label>Detector Channel</label><input id="cfgDeltaCh" type="number" min="1" max="2" value="1"></div>
           <div class="field"><label>Detector NPLC</label><input id="cfgDeltaNplc" type="number" step="any" value="1.0"></div>
           <div class="field"><label>Alternating Cycles</label><input id="cfgDeltaCycles" type="number" min="1" max="20" value="3"></div>
-          <div class="field"><label>Source Delay (ms)</label><input id="cfgDeltaDelay" type="number" min="0" value="10"></div>
+          <div class="field"><label>Source Delay [ms]</label><input id="cfgDeltaDelay" type="number" min="0" value="10"></div>
         </div>
         <div class="field-row" style="margin-top:8px;">
           <label><input type="checkbox" id="cfgDeltaEmf" checked> Cancel Thermal EMF (3-point +I / -I / +I)</label>
@@ -334,7 +334,7 @@
       </div>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>Trace</th><th>Pt</th><th>Step</th><th>V Forced (V)</th><th>V Meas (V)</th><th>I Meas (A)</th><th>Power (W)</th><th>Comp</th></tr></thead>
+          <thead><tr><th>Trace</th><th>Pt</th><th>Step</th><th>V Forced [V]</th><th>V Meas [V]</th><th>I Meas [A]</th><th>Power [W]</th><th>Comp</th></tr></thead>
           <tbody id="dataBody"><tr><td colspan="8" class="muted">No points captured yet.</td></tr></tbody>
         </table>
       </div>
@@ -840,9 +840,9 @@ function drawPlot() {
   // Axis labels
   ctx.fillStyle = dark ? '#c9d1d9' : '#1f2328';
   ctx.font = '12px system-ui, sans-serif';
-  ctx.fillText(appState.x_axis_label || 'Voltage (V)', padL + pw / 2 - 48, H - 8);
+  ctx.fillText(appState.x_axis_label || 'Voltage [V]', padL + pw / 2 - 48, H - 8);
   ctx.save(); ctx.translate(14, padT + ph / 2 + 40); ctx.rotate(-Math.PI / 2);
-  ctx.fillText(logY ? 'log10 |I| (A)' : (appState.y_axis_label || 'Current (A)'), 0, 0);
+  ctx.fillText(logY ? 'log10 |I| [A]' : (appState.y_axis_label || 'Current [A]'), 0, 0);
   ctx.restore();
 
   plottedPoints = [];

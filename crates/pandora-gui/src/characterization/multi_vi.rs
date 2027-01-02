@@ -82,7 +82,7 @@ impl ViAxisQuantity {
 
     pub const fn short_label(self) -> &'static str {
         match self {
-            Self::VoltageV => "Voltage (V)",
+            Self::VoltageV => "Voltage [V]",
             Self::CurrentA => "Current (I)",
             Self::PowerW => "Power (P)",
             Self::StepParam => "Step (Ib / Vgs)",

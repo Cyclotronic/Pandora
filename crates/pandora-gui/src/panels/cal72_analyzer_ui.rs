@@ -1353,9 +1353,9 @@ impl Cal72AnalyzerPanel {
                         }
                     } else if row_plot_h_tl < 240.0 {
                         // The rotated title must not be taller than the plot it labels.
-                        "Δ (ppm)".to_string()
+                        "Δ [ppm]".to_string()
                     } else {
-                        format!("{const_short} Δ (ppm)")
+                        format!("{const_short} Δ [ppm]")
                     };
                     set_plot_x_link_group(ui.ctx(), "xdevs_2x2_tl_stability", x_link);
                     let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
@@ -1631,7 +1631,7 @@ impl Cal72AnalyzerPanel {
                 .show(ui_tr, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(
-                        RichText::new(format!("{meter_hdr} — {const_short} ppms vs TEMP? (°C)"))
+                        RichText::new(format!("{meter_hdr} — {const_short} ppms vs TEMP? [°C]"))
                             .size(13.0)
                             .strong()
                             .color(pal.table_chart_title),
@@ -1684,11 +1684,11 @@ impl Cal72AnalyzerPanel {
                     let plot_resp = with_subtle_plot_grid(ui, pal, |ui| {
                         interactive_plot("xdevs_2x2_tr_tempco", nonce)
                             .height(side_plot_h_tr)
-                            .y_axis_label(format!("{const_short} Detrended (ppm)"))
+                            .y_axis_label(format!("{const_short} Detrended [ppm]"))
                             .y_grid_spacer(bounded_dynamic_y_grid_spacer(side_plot_h_tr, None))
                             .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
                             .y_axis_min_width(48.0)
-                            .x_axis_label("Internal Temperature TEMP? (°C)")
+                            .x_axis_label("Internal Temperature TEMP? [°C]")
                             .show(ui, |plot_ui| {
                                 apply_plot_zoom_and_preset_bounds(
                                     plot_ui,
@@ -1834,7 +1834,7 @@ impl Cal72AnalyzerPanel {
                     ui.set_width(ui.available_width());
                     if !compact {
                         ui.label(
-                            RichText::new(format!("{meter_hdr} — Internal Temperature TEMP? (°C)"))
+                            RichText::new(format!("{meter_hdr} — Internal Temperature TEMP? [°C]"))
                                 .size(13.0)
                                 .strong()
                                 .color(pal.table_chart_title),
@@ -1855,7 +1855,7 @@ impl Cal72AnalyzerPanel {
                         tt.modal_c, tt.min_c, tt.max_c, tt.pk_to_pk_c
                     );
                     let mut bl_leg: Vec<(LegendGlyph, String)> =
-                        vec![(LegendGlyph::Cross(purple_temp), "TEMP? (°C)".into())];
+                        vec![(LegendGlyph::Cross(purple_temp), "TEMP? [°C]".into())];
                     if !deep.points.is_empty() {
                         bl_leg.push((LegendGlyph::DottedLine(purple_temp), modal_s));
                     }
@@ -1879,7 +1879,7 @@ impl Cal72AnalyzerPanel {
                         configure_time_axis_plot(
                             interactive_plot("xdevs_2x2_bl_temp", nonce)
                                 .height(row_plot_h_bl)
-                                .y_axis_label("TEMP? (°C)")
+                                .y_axis_label("TEMP? [°C]")
                                 .y_grid_spacer(bounded_dynamic_y_grid_spacer(row_plot_h_bl, None))
                                 .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
                                 .y_axis_min_width(if y_mode.absolute_mode { 76.0 } else { 52.0 })
@@ -1919,7 +1919,7 @@ impl Cal72AnalyzerPanel {
                                     temp_pts.iter().step_by(stride).copied().collect();
                                 plot_ui.points(
                                     Points::new(cross_pts)
-                                        .name("TEMP? (°C)")
+                                        .name("TEMP? [°C]")
                                         .color(purple_temp)
                                         .radius(4.2_f32)
                                         .shape(MarkerShape::Cross),
@@ -1935,7 +1935,7 @@ impl Cal72AnalyzerPanel {
                             }
 
                             let mut snap_list = vec![SnapSeries {
-                                name: "TEMP? (°C)",
+                                name: "TEMP? [°C]",
                                 points: &temp_pts,
                                 color: purple_temp,
                             }];
@@ -2073,7 +2073,7 @@ impl Cal72AnalyzerPanel {
                                 configure_time_axis_plot(
                                     interactive_plot("xdevs_2x2_br_refs", nonce)
                                         .height(side_plot_h_br)
-                                        .y_axis_label("Ref Relative Change (ppm)")
+                                        .y_axis_label("Ref Relative Change [ppm]")
                                         .y_grid_spacer(bounded_dynamic_y_grid_spacer(
                                             side_plot_h_br,
                                             None,
@@ -2243,7 +2243,7 @@ impl Cal72AnalyzerPanel {
                                 configure_time_axis_plot(
                                     interactive_plot("xdevs_2x2_br_resid", nonce)
                                         .height(side_plot_h_br)
-                                        .y_axis_label("Residual (ppm)")
+                                        .y_axis_label("Residual [ppm]")
                                         .y_grid_spacer(bounded_dynamic_y_grid_spacer(
                                             side_plot_h_br,
                                             None,
@@ -2371,7 +2371,7 @@ impl Cal72AnalyzerPanel {
                                 Option<f64>,
                             ) = match thp_ch {
                                 0 => (
-                                    "Lab Ambient Temp (°C)",
+                                    "Lab Ambient Temp [°C]",
                                     deep.points
                                         .iter()
                                         .filter_map(|p| {
@@ -2382,7 +2382,7 @@ impl Cal72AnalyzerPanel {
                                     thp.temp_r2,
                                 ),
                                 1 => (
-                                    "Lab Humidity (%RH)",
+                                    "Lab Humidity [%RH]",
                                     deep.points
                                         .iter()
                                         .filter_map(|p| {
@@ -2393,7 +2393,7 @@ impl Cal72AnalyzerPanel {
                                     thp.rh_r2,
                                 ),
                                 _ => (
-                                    "Barometric Pressure (hPa)",
+                                    "Barometric Pressure [hPa]",
                                     deep.points
                                         .iter()
                                         .filter_map(|p| {
@@ -2429,7 +2429,7 @@ impl Cal72AnalyzerPanel {
                                 let plt = interactive_plot("xdevs_2x2_br_thp", nonce)
                                     .height(side_plot_h_br)
                                     .x_axis_label(x_lbl)
-                                    .y_axis_label("Time-Detrended Δ (ppm)")
+                                    .y_axis_label("Time-Detrended Δ [ppm]")
                                     .y_grid_spacer(bounded_dynamic_y_grid_spacer(
                                         side_plot_h_br,
                                         None,
@@ -2619,7 +2619,7 @@ impl Cal72AnalyzerPanel {
                     .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
                     .y_axis_min_width(48.0)
                     .height(plot_h)
-                    .x_axis_label("Internal Temperature TEMP? (°C)")
+                    .x_axis_label("Internal Temperature TEMP? [°C]")
                     .show(ui, |plot_ui| {
                         apply_plot_zoom_and_preset_bounds(
                             plot_ui,
@@ -2760,7 +2760,7 @@ impl Cal72AnalyzerPanel {
                 .strong()
                 .color(pal.table_chart_title),
             );
-            let hist_leg = [(LegendGlyph::ShadedBand(col), "Session Share (%) per 0.5 °C")];
+            let hist_leg = [(LegendGlyph::ShadedBand(col), "Session Share [%] per 0.5 °C")];
             draw_external_legend(&mut cols[1], pal, &hist_leg);
 
             let bars: Vec<Bar> = tt
@@ -2786,11 +2786,11 @@ impl Cal72AnalyzerPanel {
 
             let hist_resp = with_subtle_plot_grid(&mut cols[1], pal, |ui| {
                 interactive_plot("deep_temp_hist_plot", nonce)
-                    .y_axis_label("Session Share (%)")
+                    .y_axis_label("Session Share [%]")
                     .y_grid_spacer(bounded_dynamic_y_grid_spacer(plot_h, None))
                     .y_axis_formatter(bounded_dynamic_y_axis_formatter(None))
                     .height(plot_h)
-                    .x_axis_label("TEMP? Bin Center (°C)")
+                    .x_axis_label("TEMP? Bin Center [°C]")
                     .show(ui, |plot_ui| {
                         apply_plot_zoom_and_preset_bounds(
                             plot_ui,
@@ -3709,7 +3709,7 @@ impl Cal72AnalyzerPanel {
             );
             let thr_lbl = format!("±{thresh_val:.2} ppm Jump Limit");
             let step_leg = [
-                (LegendGlyph::SolidLine(col), "Step Innovation (ppm)"),
+                (LegendGlyph::SolidLine(col), "Step Innovation [ppm]"),
                 (LegendGlyph::FilledDiamond(pal.bad), "Persistent Jump"),
                 (LegendGlyph::DashedLine(pal.bad), thr_lbl.as_str()),
             ];
@@ -4374,7 +4374,7 @@ impl Cal72AnalyzerPanel {
                             "Updated By",
                             "Baseline Value",
                             "Latest Value",
-                            "Net Δ (ppm)",
+                            "Net Δ [ppm]",
                             "Samples",
                             "Inspect",
                         ] {

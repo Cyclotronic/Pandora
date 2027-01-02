@@ -1869,7 +1869,7 @@ impl ServiceFunctionsPanel {
                             ui.selectable_value(
                                 &mut self.show_tolerance_gauges,
                                 true,
-                                RichText::new("Tolerance Gauges (% of Spec)").size(12.0),
+                                RichText::new("Tolerance Gauges [% of Spec]").size(12.0),
                             );
                         });
                         ui.add_space(4.0);
@@ -2339,7 +2339,7 @@ impl ServiceFunctionsPanel {
                 ^ u64::from(self.plot_pct_of_spec);
             let y_unit = if self.plot_pct_of_spec { "% spec" } else { "ppm" };
             let y_axis_lbl = if self.plot_pct_of_spec {
-                "Shift (% of Spec)"
+                "Shift [% of Spec]"
             } else {
                 "Shift [ppm]"
             };

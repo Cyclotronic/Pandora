@@ -729,7 +729,7 @@ impl GatewayWorkbenchApp {
                         ui.selectable_value(&mut self.io_termination, t, t.label());
                     }
                 });
-            ui.label("Timeout (ms):");
+            ui.label("Timeout [ms]:");
             ui.add(egui::DragValue::new(&mut self.io_timeout_ms).range(200..=30000));
             ui.checkbox(&mut self.io_hex_mode, "Hex Input");
         });
@@ -1205,7 +1205,7 @@ impl GatewayWorkbenchApp {
                 .y_axis_label("Temperature [°C]")
                 .show(ui, |plot_ui| {
                     crate::theme::apply_standalone_axis_locks(plot_ui, "gateway_health_plot");
-                    plot_ui.line(Line::new(PlotPoints::from(pts)).name("Temperature (C)"));
+                    plot_ui.line(Line::new(PlotPoints::from(pts)).name("Temperature [°C]"));
                     if !gap_pts.is_empty() {
                         plot_ui.points(
                             Points::new(PlotPoints::from(gap_pts))

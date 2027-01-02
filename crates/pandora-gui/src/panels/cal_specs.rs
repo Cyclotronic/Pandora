@@ -257,7 +257,7 @@ impl CalibrationSpecsPanel {
                                             FootprintSpecSelection::CustomFixedPpm(_)
                                         );
                                         if ui
-                                            .selectable_label(is_custom, "Custom Fixed (ppm)")
+                                            .selectable_label(is_custom, "Custom Fixed [ppm]")
                                             .clicked()
                                             && !is_custom
                                         {

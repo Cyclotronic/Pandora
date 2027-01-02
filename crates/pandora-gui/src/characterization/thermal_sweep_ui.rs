@@ -1154,7 +1154,7 @@ impl ThermalSweepUiState {
                                         .speed(0.1)
                                         .suffix(" °C"),
                                 );
-                                ui.label(format!("Hold ({unit_sfx}):"));
+                                ui.label(format!("Hold [{unit_sfx}]:"));
                                 ui.add(
                                     egui::DragValue::new(&mut self.config.profile.time_start_h)
                                         .range(0.0..=dur_max)
@@ -1171,7 +1171,7 @@ impl ThermalSweepUiState {
                                         .speed(0.1)
                                         .suffix(" °C"),
                                 );
-                                ui.label(format!("X ({unit_sfx}):"));
+                                ui.label(format!("X [{unit_sfx}]:"));
                                 ui.add(
                                     egui::DragValue::new(&mut self.config.profile.time_start_h)
                                         .range(0.0..=dur_max)
@@ -1186,7 +1186,7 @@ impl ThermalSweepUiState {
                                         .speed(0.1)
                                         .suffix(" °C"),
                                 );
-                                ui.label(format!("Y ({unit_sfx}):"));
+                                ui.label(format!("Y [{unit_sfx}]:"));
                                 ui.add(
                                     egui::DragValue::new(&mut self.config.profile.time_hold_h)
                                         .range(0.0..=dur_max)
@@ -1235,7 +1235,7 @@ impl ThermalSweepUiState {
                                 );
                             });
                             ui.horizontal(|ui| {
-                                ui.label(format!("A({unit_sfx}):"));
+                                ui.label(format!("A [{unit_sfx}]:"));
                                 ui.add(
                                     egui::DragValue::new(&mut self.config.profile.time_start_h)
                                         .range(0.0..=dur_max)
@@ -1333,7 +1333,7 @@ impl ThermalSweepUiState {
                                 });
                             }
                             ui.horizontal(|ui| {
-                                ui.label(format!("Start({unit_sfx}):"));
+                                ui.label(format!("Start [{unit_sfx}]:"));
                                 ui.add(
                                     egui::DragValue::new(&mut self.config.profile.time_start_h)
                                         .range(0.0..=dur_max)
@@ -1372,14 +1372,14 @@ impl ThermalSweepUiState {
                         if self.config.profile.duration_unit.is_time_unit() {
                             let dt_lbl = match (self.measured_dt_s, self.dynamic_total_samples) {
                                 (Some(dt), Some(pts)) => format!(
-                                    "Sample dt(s): Auto = {dt:.3} s (measured #2→#3, {pts} dynamic samples)"
+                                    "Sample dt [s]: Auto = {dt:.3} s (measured #2→#3, {pts} dynamic samples)"
                                 ),
-                                _ => "Sample dt(s): Auto (measured between sample #2 & #3 at runtime)"
+                                _ => "Sample dt [s]: Auto (measured between sample #2 & #3 at runtime)"
                                     .to_string(),
                             };
                             ui.label(RichText::new(dt_lbl).monospace().size(11.5).color(pal.cyan));
                         } else {
-                            ui.label("Sample dt(s):");
+                            ui.label("Sample dt [s]:");
                             ui.add(
                                 egui::DragValue::new(&mut self.config.profile.sample_period_s)
                                     .range(0.5..=600.0)
@@ -1478,15 +1478,15 @@ impl ThermalSweepUiState {
                     Plot::new(ts_plot_id.clone())
                         .height(ts_h)
                         .legend(Legend::default())
-                        .x_axis_label("Elapsed Time (hours)")
-                        .y_axis_label("Temperature (°C) / DUT Deviation (ppm)")
+                        .x_axis_label("Elapsed Time [hours]")
+                        .y_axis_label("Temperature [°C] / DUT Deviation [ppm]")
                         .show(ui, |plot_ui| {
                             theme::apply_standalone_axis_locks(plot_ui, &ts_plot_id);
                             plot_ui.line(
                                 Line::new(PlotPoints::from_iter(
                                     preview.iter().map(|&(h, t)| [h, t]),
                                 ))
-                                .name("Planned SV (°C)")
+                                .name("Planned SV [°C]")
                                 .style(LineStyle::dashed_dense())
                                 .color(Color32::from_rgb(120, 175, 255)),
                             );
@@ -1530,7 +1530,7 @@ impl ThermalSweepUiState {
                                     .collect();
                                 plot_ui.line(
                                     Line::new(PlotPoints::from(pv_pts))
-                                        .name("TEC PV (°C)")
+                                        .name("TEC PV [°C]")
                                         .color(Color32::from_rgb(255, 165, 60)),
                                 );
                                 let ref_pts: Vec<[f64; 2]> = self
@@ -1546,7 +1546,7 @@ impl ThermalSweepUiState {
                                 plot_ui.line(
                                     Line::new(PlotPoints::from(ref_pts))
                                         .name(format!(
-                                            "Ref {} (°C)",
+                                            "Ref {} [°C]",
                                             self.config.reference_sensor.short_label()
                                         ))
                                         .color(Color32::from_rgb(90, 225, 150)),
@@ -1558,7 +1558,7 @@ impl ThermalSweepUiState {
                                     .collect();
                                 plot_ui.line(
                                     Line::new(PlotPoints::from(dut_pts))
-                                        .name("DUT (ppm)")
+                                        .name("DUT [ppm]")
                                         .color(Color32::from_rgb(60, 215, 235)),
                                 );
                             }
@@ -1579,10 +1579,10 @@ impl ThermalSweepUiState {
                         .height(tc_h)
                         .legend(Legend::default())
                         .x_axis_label(format!(
-                            "Reference Temperature — {} (°C)",
+                            "Reference Temperature — {} [°C]",
                             self.config.reference_sensor.short_label()
                         ))
-                        .y_axis_label("DUT Deviation (ppm)")
+                        .y_axis_label("DUT Deviation [ppm]")
                         .show(ui, |plot_ui| {
                             theme::apply_standalone_axis_locks(plot_ui, &tc_plot_id);
                             if let Some(ref tc) = self.analysis {

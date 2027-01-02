@@ -331,7 +331,7 @@ pub fn write_deep_cal_pdf_report(
         draw_rect(&t_layer, 12.0, 180.5, 273.0, 5.5, rgb(0.16, 0.21, 0.28));
         t_layer.set_fill_color(rgb(1.0, 1.0, 1.0));
         t_layer.use_text(
-            "Constant                     Grp     N    Latest(ppm)   Pk-Pk    Theil-Sen(/d)     30d       90d      365d    Jumps",
+            "Constant                     Grp     N    Latest [ppm]  Pk-Pk    Theil-Sen [/d]    30d       90d      365d    Jumps",
             8.0,
             Mm(14.0),
             Mm(182.0),
@@ -455,7 +455,7 @@ pub fn write_deep_cal_pdf_report(
             draw_rect(&layer2, 12.0, 184.5, 273.0, 5.5, rgb(0.16, 0.21, 0.28));
             layer2.set_fill_color(rgb(1.0, 1.0, 1.0));
             layer2.use_text(
-                "Constant                     Grp       A (ppm)      B (ppm)    Delta(B-A)    Rate(/d)    Status",
+                "Constant                     Grp       A [ppm]      B [ppm]    Delta(B-A)    Rate [/d]   Status",
                 8.0,
                 Mm(14.0),
                 Mm(186.0),

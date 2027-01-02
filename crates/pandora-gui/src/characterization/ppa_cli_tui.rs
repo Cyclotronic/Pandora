@@ -662,7 +662,7 @@ pub fn render_tui_frame(
             }
         }
         TuiTab::DataTable => {
-            out.push_str("  Trace            Pt    V_forced (V)    V_meas (V)      I_meas (A)      Power (W)   Comp\n");
+            out.push_str("  Trace            Pt    V_forced [V]    V_meas [V]      I_meas [A]      Power [W]   Comp\n");
             out.push_str("  --------------------------------------------------------------------------------------\n");
             let mut shown = 0usize;
             for tr in state.live_traces.iter().rev() {
@@ -1065,10 +1065,10 @@ pub fn build_ppa_tui_frame(state: &SharedPpaState, web_url: Option<&str>) -> Tui
     let columns = vec![
         TuiTableColumn::new("Trace", 14),
         TuiTableColumn::new("Pt", 5),
-        TuiTableColumn::new("V_forced(V)", 13),
-        TuiTableColumn::new("V_meas(V)", 13),
-        TuiTableColumn::new("I_meas(A)", 13),
-        TuiTableColumn::new("Power(W)", 12),
+        TuiTableColumn::new("V_forced [V]", 13),
+        TuiTableColumn::new("V_meas [V]", 13),
+        TuiTableColumn::new("I_meas [A]", 13),
+        TuiTableColumn::new("Power [W]", 12),
         TuiTableColumn::new("Comp", 6),
     ];
     let mut rows = Vec::with_capacity(total_pts);
@@ -1205,7 +1205,7 @@ pub fn build_ppa_config_fields(cfg: &ViTracerConfig) -> Vec<ConfigField> {
             "ppa.p_mode",
             "Primary Source Mode",
             p_mode_idx,
-            vec!["Voltage (V)".into(), "Current (A)".into()],
+            vec!["Voltage [V]".into(), "Current [A]".into()],
             "Force Voltage / Measure Current, or Force Current / Measure Voltage",
         ),
         ConfigField::choice(
@@ -1333,7 +1333,7 @@ pub fn build_ppa_config_fields(cfg: &ViTracerConfig) -> Vec<ConfigField> {
             "ppa.s_mode",
             "Secondary Source Mode",
             s_mode_idx,
-            vec!["Voltage (V)".into(), "Current (A)".into()],
+            vec!["Voltage [V]".into(), "Current [A]".into()],
             "Step Voltage (MOSFET/JFET gate) or Step Current (BJT base)",
         ),
         ConfigField::number(

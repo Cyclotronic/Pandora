@@ -4275,7 +4275,7 @@ impl Cal5700App {
                 let eff_ms = self.config.effective_io_timeout_ms();
                 let _ = writeln!(
                     buf,
-                    "I/O Timeout (ms)  : {} ({:.1} s)",
+                    "I/O Timeout [ms]  : {} ({:.1} s)",
                     eff_ms,
                     eff_ms as f64 / 1000.0
                 );
@@ -4460,11 +4460,11 @@ impl Cal5700App {
                 let _ = writeln!(buf, "[3458aStudy Configuration]");
                 let _ = writeln!(buf, "Daemon Active     : {}", self.cal72_active);
                 let _ = writeln!(buf, "Poll Mode         : {:?}", self.cal72_poll_mode);
-                let _ = writeln!(buf, "Interval (min)    : {}", self.cal72_interval_minutes);
-                let _ = writeln!(buf, "I/O Timeout (s)   : {}", self.cal72_io_timeout_secs);
+                let _ = writeln!(buf, "Interval [min]    : {}", self.cal72_interval_minutes);
+                let _ = writeln!(buf, "I/O Timeout [s]   : {}", self.cal72_io_timeout_secs);
                 let _ = writeln!(
                     buf,
-                    "ACAL Waits (s)    : DCV={}s, ALL={}s",
+                    "ACAL Waits [s]    : DCV={}s, ALL={}s",
                     self.cal72_acal_dcv_wait_secs, self.cal72_acal_all_wait_secs
                 );
                 let _ = writeln!(buf, "Status            : {}", self.cal72_status_text);

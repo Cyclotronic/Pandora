@@ -218,10 +218,10 @@ fn draw_table_section(
     let headers = [
         (16.0, "Trace"),
         (58.0, "Pt"),
-        (70.0, "V Forced (V)"),
-        (106.0, "V Meas (V)"),
-        (142.0, "I Meas (A)"),
-        (182.0, "Power (mW)"),
+        (70.0, "V Forced [V]"),
+        (106.0, "V Meas [V]"),
+        (142.0, "I Meas [A]"),
+        (182.0, "Power [mW]"),
         (214.0, "Status"),
         (232.0, "Annotation"),
     ];

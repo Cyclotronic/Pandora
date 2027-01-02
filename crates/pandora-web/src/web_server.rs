@@ -7703,10 +7703,10 @@ mod tests {
     fn web_ui_table_columns_and_captions_match_desktop_parity() {
         // 1. Desktop-matching table headers in web_ui.html
         for expected in [
-            "<th>Function</th><th>Test Point</th><th>Calibrator Output</th><th>Cal Range</th><th>DMM Range</th><th>Standard Reading</th><th>Error</th><th>DMM Uncert.</th><th>UUT Spec</th><th>% Total</th><th>Total Uncertainty</th><th>TUR</th><th>Temp (°C)</th><th>RH (%)</th><th>Press (hPa)</th><th>Verdict</th><th>Flags / Notes</th><th>Annotation</th>",
-            "<th>Value</th><th>Unit</th><th>Freq (Hz)</th><th>Detector</th><th>Sense</th><th>NPLC / APER(s)</th><th>Soak (s)</th><th>Ref Unc (ppm)</th><th>DMM Range</th><th>Samples</th><th>Reject</th><th>Retries</th><th>Gate</th><th>Action</th>",
+            "<th>Function</th><th>Test Point</th><th>Calibrator Output</th><th>Cal Range</th><th>DMM Range</th><th>Standard Reading</th><th>Error</th><th>DMM Uncert.</th><th>UUT Spec</th><th>% Total</th><th>Total Uncertainty</th><th>TUR</th><th>Temp [°C]</th><th>RH [%]</th><th>Press [hPa]</th><th>Verdict</th><th>Flags / Notes</th><th>Annotation</th>",
+            "<th>Value</th><th>Unit</th><th>Freq [Hz]</th><th>Detector</th><th>Sense</th><th>NPLC / APER [s]</th><th>Soak [s]</th><th>Ref Unc [ppm]</th><th>DMM Range</th><th>Samples</th><th>Reject</th><th>Retries</th><th>Gate</th><th>Action</th>",
             "<th>Seq #</th><th>Timestamp</th><th>Instrument</th><th>Gateway / Host</th><th>Interface / Bus</th><th>PAD</th><th>Direction</th><th>Duration</th><th>Payload</th>",
-            "<th>UTC Timestamp</th><th>Hours</th><th>Event</th><th>TEMP?</th><th>Lab THP</th><th>CAL? 72</th><th>Δ (ppm)</th><th>CAL? 1,1 (40kΩ)</th><th>CAL? 2,1 (7V)</th><th>Noise RMS</th><th>NPLC 1-100</th><th>CALSTR?</th><th>Errors</th><th>Annotation</th>",
+            "<th>UTC Timestamp</th><th>Hours</th><th>Event</th><th>TEMP?</th><th>Lab THP</th><th>CAL? 72</th><th>Δ [ppm]</th><th>CAL? 1,1 (40kΩ)</th><th>CAL? 2,1 (7V)</th><th>Noise RMS</th><th>NPLC 1-100</th><th>CALSTR?</th><th>Errors</th><th>Annotation</th>",
         ] {
             assert!(
                 WEB_UI_HTML.contains(expected),

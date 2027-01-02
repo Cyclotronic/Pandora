@@ -584,7 +584,7 @@ impl VaultPanel {
                 "Left Value",
                 "Right Value",
                 "Absolute Δ",
-                "Relative Shift (ppm)",
+                "Relative Shift [ppm]",
             ];
 
             let mut grid = crate::grid::Grid::new(ui, "vault_diff", HEADERS, ids, |r, c| {

@@ -259,7 +259,7 @@ fn build_calibrator_table(snap: &SharedWebSnapshot) -> TuiTableModel {
         TuiTableColumn::new("Func", 6),
         TuiTableColumn::new("Point", 14),
         TuiTableColumn::new("Mean", 15),
-        TuiTableColumn::new("Err(ppm)", 10),
+        TuiTableColumn::new("Err [ppm]", 10),
         TuiTableColumn::new("Spec", 9),
         TuiTableColumn::new("%Spec", 8),
         TuiTableColumn::new("Grade", 7),
@@ -390,9 +390,9 @@ fn build_study3458a_table(snap: &SharedWebSnapshot) -> TuiTableModel {
         TuiTableColumn::new("Slot", 12),
         TuiTableColumn::new("Time UTC", 9),
         TuiTableColumn::new("CAL? 72", 14),
-        TuiTableColumn::new("Delta(ppm)", 11),
-        TuiTableColumn::new("TEMP(°C)", 9),
-        TuiTableColumn::new("Noise(ppm)", 11),
+        TuiTableColumn::new("Delta [ppm]", 11),
+        TuiTableColumn::new("TEMP [°C]", 9),
+        TuiTableColumn::new("Noise [ppm]", 11),
         TuiTableColumn::new("Verdict", 10),
     ];
 

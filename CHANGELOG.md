@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.57] - 2027-01-02
+
+### Changed
+- **Consistent Square-Bracket `[unit]` Notation Across All Desktop GUI, Web Console, TUI, and PDF Reports (`pandora-gui`, `pandora-web`, `pandora-reporting`)**:
+  - Standardized all unit annotations across table column headers, chart axes, series legends, and inspector/parameter fields to use square brackets (`[ppm]`, `[°C]`, `[%RH]`, `[hPa]`, `[Hz]`, `[s]`, `[ms]`, `[V]`, `[A]`, `[mA]`, `[Ω]`, `[µV]`, `[W]`, `[mW]`, `[mdB]`, `[% of Spec]`, `[ppm/°C]`, `[ppm/d]`, `[NPLC]`, etc.) instead of round parentheses so physical units are visually distinct from parenthetical qualifiers and mathematical expressions.
+  - Updated **Desktop GUI** panels: **Test Points Editor & Protocol Preview** (`sequencer.rs`), **Results & Plots / GUM / THP / Vault** (`plots.rs`, `vault.rs`), **AC Flatness / WBV** (`ac_flatness.rs`), **CalCheck & Service** (`calcheck_service.rs`), **Deep Cal Analyzer** (`cal_deep_analyzer_ui.rs`), **CAL? 72 Monitor & Analyzer** (`cal72_monitor.rs`, `cal72_analyzer_ui.rs`), **3458A Datalogger** (`datalogger_3458a.rs`), **Block Diagram Inspector** (`block_diagram.rs`), **Lab Environmentals** (`lab_config.rs`), **MIL 6010B DCC Bridge** (`dcc_bridge.rs`), **Characterization / PPA / Thermal Sweep** (`characterization/`), **Gateway** (`gateway/mod.rs`), and **CLI/TUI** (`tui_runner.rs`).
+  - Updated **Web Console** (`pandora-web/src/web_ui.html`, `ppa_web_ui.html`, and parity tests in `web_server.rs`) and **PDF Reports** (`pandora-reporting/src/report.rs`, `deep_cal_pdf.rs`, `datalog_pdf.rs`, `vi_export.rs`).
+
 ## [0.8.56] - 2027-01-02
 
 ### Added

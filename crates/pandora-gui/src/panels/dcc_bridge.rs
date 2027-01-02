@@ -252,7 +252,7 @@ impl DccBridgePanel {
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label("Reference Standard Rs (A):");
+                        ui.label("Reference Standard Rs [A]:");
                         ui.add(
                             egui::DragValue::new(&mut cfg.rs_ohms)
                                 .speed(1e-4)
@@ -502,8 +502,8 @@ impl DccBridgePanel {
                             ui.label(RichText::new("#").strong());
                             ui.label(RichText::new("UTC Time").strong());
                             ui.label(RichText::new("Ratio (Rx/Rs)").strong());
-                            ui.label(RichText::new("Rx (Ω)").strong());
-                            ui.label(RichText::new("Dev (ppm)").strong());
+                            ui.label(RichText::new("Rx [Ω]").strong());
+                            ui.label(RichText::new("Dev [ppm]").strong());
                             ui.label(RichText::new("u(Rx)").strong());
                             ui.end_row();
                             for s in app.mil6010b_samples.iter().rev().take(200) {
