@@ -6314,25 +6314,49 @@ impl EngineWorker {
                                         auto_gate,
                                     )? == GateDecision::Proceed
                                     {
+                                        let acal_est =
+                                            Self::acal_estimated_secs(AcalKind::All, is_both_sim);
+                                        let acal_op = "HP 3458A Temp-Drift ACAL ALL".to_string();
+                                        let _ = self.ev_tx.send(
+                                            EngineEvent::ServiceOperationProgress {
+                                                operation: acal_op.clone(),
+                                                elapsed_secs: 0,
+                                                estimated_total_secs: acal_est,
+                                                active: true,
+                                            },
+                                        );
+                                        let acal_t0 = Instant::now();
                                         self.emit_phase(
                                             Some(phase),
-                                            "Running HP 3458A ACAL ALL (~11 min on hardware)...",
+                                            "Running HP 3458A ACAL ALL (~13 min on hardware)...",
                                             base_prog + 0.05,
                                             true,
                                         );
                                         let stop_ref = &self.emergency_stop;
-                                        if let Some(m3458) = m.as_3458a_mut() {
+                                        let acal_res = if let Some(m3458) = m.as_3458a_mut() {
                                             m3458
                                                 .run_acal_cancellable(AcalKind::All, || {
                                                     stop_ref.load(Ordering::SeqCst)
                                                 })
+                                                .map(|_| ())
                                                 .map_err(|e| match e {
                                                     pandora_instruments::hp3458a::MeterError::Cancelled => {
                                                         CampaignAbort::EmergencyStop
                                                     }
                                                     other => CampaignAbort::Error(other.to_string()),
-                                                })?;
-                                        }
+                                                })
+                                        } else {
+                                            Ok(())
+                                        };
+                                        let _ = self.ev_tx.send(
+                                            EngineEvent::ServiceOperationProgress {
+                                                operation: acal_op,
+                                                elapsed_secs: acal_t0.elapsed().as_secs(),
+                                                estimated_total_secs: acal_est,
+                                                active: false,
+                                            },
+                                        );
+                                        acal_res?;
                                         m.emit_live_state(&self.ev_tx);
                                     }
                                 }
@@ -10472,6 +10496,153 @@ impl EngineWorker {
         }
     }
 
+    /// Estimated wall-clock duration (seconds) for an HP 3458A `ACAL` operation.
+    const fn acal_estimated_secs(kind: AcalKind, is_sim: bool) -> u64 {
+        match kind {
+            AcalKind::DcVolts => {
+                if is_sim {
+                    2
+                } else {
+                    150
+                }
+            }
+            AcalKind::Ac => {
+                if is_sim {
+                    2
+                } else {
+                    150
+                }
+            }
+            AcalKind::Ohms => {
+                if is_sim {
+                    2
+                } else {
+                    150
+                }
+            }
+            AcalKind::All => {
+                if is_sim {
+                    3
+                } else {
+                    780
+                }
+            }
+        }
+    }
+
+    /// Runs a pre-sweep DMM `ACAL` or `*CAL?` Selfcal while broadcasting live
+    /// `EngineEvent::ServiceOperationProgress` so both the header countdown pill and wait modal
+    /// tick live and clean up reliably on completion or error.
+    fn run_pre_acal_with_progress(
+        &mut self,
+        meter: &mut PrimaryDmmSession,
+        pre_acal: crate::protocol::LinearityPreAcal,
+        meter_label: &str,
+        is_sim: bool,
+        phase_prog: f32,
+    ) -> Result<(), String> {
+        let est_secs = pre_acal.estimated_duration_secs(is_sim);
+        match pre_acal {
+            crate::protocol::LinearityPreAcal::Off => Ok(()),
+            crate::protocol::LinearityPreAcal::Dcv => {
+                let Some(m3458) = meter.as_3458a_mut() else {
+                    return Ok(());
+                };
+                let op_title = format!("{meter_label} ACAL DCV");
+                let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
+                    operation: op_title.clone(),
+                    elapsed_secs: 0,
+                    estimated_total_secs: est_secs,
+                    active: true,
+                });
+                let t0 = Instant::now();
+                self.emit_phase(
+                    None,
+                    &format!("{meter_label}: Running ACAL DCV (est. ~2.5 min)..."),
+                    phase_prog,
+                    true,
+                );
+                let stop_ref = &self.emergency_stop;
+                let res = m3458
+                    .run_acal_cancellable(AcalKind::DcVolts, || stop_ref.load(Ordering::SeqCst))
+                    .map(|_| ())
+                    .map_err(|e| format!("{meter_label} ACAL DCV failed: {e}"));
+                let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
+                    operation: op_title,
+                    elapsed_secs: t0.elapsed().as_secs(),
+                    estimated_total_secs: est_secs,
+                    active: false,
+                });
+                res
+            }
+            crate::protocol::LinearityPreAcal::All => {
+                let Some(m3458) = meter.as_3458a_mut() else {
+                    return Ok(());
+                };
+                let op_title = format!("{meter_label} ACAL ALL");
+                let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
+                    operation: op_title.clone(),
+                    elapsed_secs: 0,
+                    estimated_total_secs: est_secs,
+                    active: true,
+                });
+                let t0 = Instant::now();
+                self.emit_phase(
+                    None,
+                    &format!("{meter_label}: Running ACAL ALL (est. ~12–14 min)..."),
+                    phase_prog,
+                    true,
+                );
+                let stop_ref = &self.emergency_stop;
+                let res = m3458
+                    .run_acal_cancellable(AcalKind::All, || stop_ref.load(Ordering::SeqCst))
+                    .map(|_| ())
+                    .map_err(|e| format!("{meter_label} ACAL ALL failed: {e}"));
+                let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
+                    operation: op_title,
+                    elapsed_secs: t0.elapsed().as_secs(),
+                    estimated_total_secs: est_secs,
+                    active: false,
+                });
+                res
+            }
+            crate::protocol::LinearityPreAcal::Selfcal => {
+                if !matches!(
+                    meter.kind(),
+                    crate::PrimaryReferenceDmm::Datron1281
+                        | crate::PrimaryReferenceDmm::Datron1271
+                        | crate::PrimaryReferenceDmm::Fluke8508a
+                ) {
+                    return Ok(());
+                }
+                let op_title = format!("{meter_label} Pre-Selfcal (*CAL?)");
+                let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
+                    operation: op_title.clone(),
+                    elapsed_secs: 0,
+                    estimated_total_secs: est_secs,
+                    active: true,
+                });
+                let t0 = Instant::now();
+                self.emit_phase(
+                    None,
+                    &format!("{meter_label}: Running Pre-Selfcal (*CAL?, est. ~2–3 min)..."),
+                    phase_prog,
+                    true,
+                );
+                let res = meter
+                    .write_raw("*CAL?", Duration::from_secs(180))
+                    .map_err(|e| format!("{meter_label} Pre-Selfcal (*CAL?) failed: {e}"));
+                let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
+                    operation: op_title,
+                    elapsed_secs: t0.elapsed().as_secs(),
+                    estimated_total_secs: est_secs,
+                    active: false,
+                });
+                res
+            }
+        }
+    }
+
     /// Runs an HP 3458A Auto-Calibration (`ACAL DCV`, `ACAL AC`, `ACAL OHMS`, or `ACAL ALL`)
     /// with a live long-operation wait modal (`EngineEvent::ServiceOperationProgress`), checks
     /// the error queue, and appends captured `CAL?` constants into the shared `Pandora-3458A`
@@ -10483,13 +10654,14 @@ impl EngineWorker {
         context: &str,
     ) -> Result<(), CampaignAbort> {
         let is_sim = matches!(config.meter_endpoint, EndpointConfig::Simulated { .. });
-        let (kind_lbl, est_secs) = match kind {
-            AcalKind::DcVolts => ("DCV", if is_sim { 2 } else { 75 }),
-            AcalKind::Ac => ("AC", if is_sim { 2 } else { 150 }),
-            AcalKind::Ohms => ("OHMS", if is_sim { 2 } else { 120 }),
-            AcalKind::All => ("ALL", if is_sim { 3 } else { 660 }),
+        let kind_lbl = match kind {
+            AcalKind::DcVolts => "DCV",
+            AcalKind::Ac => "AC",
+            AcalKind::Ohms => "OHMS",
+            AcalKind::All => "ALL",
         };
-        let op_title = format!("HP 3458A {context} (ACAL {kind_lbl}) — Please wait");
+        let est_secs = Self::acal_estimated_secs(kind, is_sim);
+        let op_title = format!("HP 3458A {context} (ACAL {kind_lbl})");
         let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
             operation: op_title.clone(),
             elapsed_secs: 0,
@@ -15498,6 +15670,17 @@ impl EngineWorker {
                     GateDecision::Proceed
                     | GateDecision::ProceedWithHarness(_)
                     | GateDecision::RunAcalThenProceed => {
+                        let acal_is_sim =
+                            matches!(config.meter_endpoint, EndpointConfig::Simulated { .. });
+                        let acal_est = Self::acal_estimated_secs(AcalKind::All, acal_is_sim);
+                        let acal_op = "HP 3458A Post-Adjustment ACAL ALL".to_string();
+                        let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
+                            operation: acal_op.clone(),
+                            elapsed_secs: 0,
+                            estimated_total_secs: acal_est,
+                            active: true,
+                        });
+                        let acal_t0 = Instant::now();
                         self.emit_phase(
                             Some(CalibrationPhase::Meter3458AArtifactCal),
                             "Running post-adjustment HP 3458A ACAL ALL...",
@@ -15505,14 +15688,22 @@ impl EngineWorker {
                             true,
                         );
                         let stop_ref = &self.emergency_stop;
-                        meter
+                        let acal_res = meter
                             .run_acal_cancellable(AcalKind::All, || stop_ref.load(Ordering::SeqCst))
+                            .map(|_| ())
                             .map_err(|e| match e {
                                 pandora_instruments::hp3458a::MeterError::Cancelled => {
                                     CampaignAbort::EmergencyStop
                                 }
                                 other => CampaignAbort::Error(other.to_string()),
-                            })?;
+                            });
+                        let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
+                            operation: acal_op,
+                            elapsed_secs: acal_t0.elapsed().as_secs(),
+                            estimated_total_secs: acal_est,
+                            active: false,
+                        });
+                        acal_res?;
                         completed_steps.push("Post-Adj ACAL ALL");
                         acal_completed = true;
                     }
@@ -16251,72 +16442,16 @@ impl EngineWorker {
                 let _ = m3458.query_display_state();
             }
 
-            match sweep.pre_acal {
-                crate::protocol::LinearityPreAcal::Off => {}
-                crate::protocol::LinearityPreAcal::Dcv => {
-                    if let Some(m3458) = meter.as_3458a_mut() {
-                        self.emit_phase(
-                            None,
-                            "Primary 3458A: Running ACAL DCV (est. ~2.5 min)...",
-                            0.02,
-                            true,
-                        );
-                        let stop_ref = &self.emergency_stop;
-                        m3458
-                            .run_acal_cancellable(AcalKind::DcVolts, || {
-                                stop_ref.load(Ordering::SeqCst)
-                            })
-                            .map_err(|e| {
-                                (Vec::new(), format!("Primary 3458A ACAL DCV failed: {e}"))
-                            })?;
-                    }
-                }
-                crate::protocol::LinearityPreAcal::All => {
-                    if let Some(m3458) = meter.as_3458a_mut() {
-                        self.emit_phase(
-                            None,
-                            "Primary 3458A: Running ACAL ALL (est. ~12–14 min)...",
-                            0.02,
-                            true,
-                        );
-                        let stop_ref = &self.emergency_stop;
-                        m3458
-                            .run_acal_cancellable(AcalKind::All, || stop_ref.load(Ordering::SeqCst))
-                            .map_err(|e| {
-                                (Vec::new(), format!("Primary 3458A ACAL ALL failed: {e}"))
-                            })?;
-                    }
-                }
-                crate::protocol::LinearityPreAcal::Selfcal => {
-                    if matches!(
-                        meter.kind(),
-                        crate::PrimaryReferenceDmm::Datron1281
-                            | crate::PrimaryReferenceDmm::Datron1271
-                            | crate::PrimaryReferenceDmm::Fluke8508a
-                    ) {
-                        self.emit_phase(
-                            None,
-                            &format!(
-                                "{}: Running Pre-Selfcal (*CAL?, est. ~2–3 min)...",
-                                meter.kind().short_label()
-                            ),
-                            0.02,
-                            true,
-                        );
-                        meter
-                            .write_raw("*CAL?", Duration::from_secs(180))
-                            .map_err(|e| {
-                                (
-                                    Vec::new(),
-                                    format!(
-                                        "{} Pre-Selfcal (*CAL?) failed: {e}",
-                                        meter.kind().short_label()
-                                    ),
-                                )
-                            })?;
-                    }
-                }
-            }
+            let primary_is_sim = matches!(config.meter_endpoint, EndpointConfig::Simulated { .. });
+            let primary_pre_lbl = format!("Primary {}", meter.kind().short_label());
+            self.run_pre_acal_with_progress(
+                &mut meter,
+                sweep.pre_acal,
+                &primary_pre_lbl,
+                primary_is_sim,
+                0.02,
+            )
+            .map_err(|e| (Vec::new(), e))?;
             meter
                 .configure_measurement_with_range(
                     cal_func,
@@ -16369,78 +16504,16 @@ impl EngineWorker {
                     format!("Aux meter `{}` init failed: {e}", aux_cfg.label),
                 )
             })?;
-            match aux_cfg.pre_acal {
-                crate::protocol::LinearityPreAcal::Off => {}
-                crate::protocol::LinearityPreAcal::Dcv => {
-                    if let Some(m3458) = aux_dmm.as_3458a_mut() {
-                        self.emit_phase(
-                            None,
-                            &format!("{}: Running ACAL DCV (est. ~2.5 min)...", aux_cfg.label),
-                            0.04,
-                            true,
-                        );
-                        let stop_ref = &self.emergency_stop;
-                        m3458
-                            .run_acal_cancellable(AcalKind::DcVolts, || {
-                                stop_ref.load(Ordering::SeqCst)
-                            })
-                            .map_err(|e| {
-                                (
-                                    Vec::new(),
-                                    format!("Aux meter `{}` ACAL DCV failed: {e}", aux_cfg.label),
-                                )
-                            })?;
-                    }
-                }
-                crate::protocol::LinearityPreAcal::All => {
-                    if let Some(m3458) = aux_dmm.as_3458a_mut() {
-                        self.emit_phase(
-                            None,
-                            &format!("{}: Running ACAL ALL (est. ~12–14 min)...", aux_cfg.label),
-                            0.04,
-                            true,
-                        );
-                        let stop_ref = &self.emergency_stop;
-                        m3458
-                            .run_acal_cancellable(AcalKind::All, || stop_ref.load(Ordering::SeqCst))
-                            .map_err(|e| {
-                                (
-                                    Vec::new(),
-                                    format!("Aux meter `{}` ACAL ALL failed: {e}", aux_cfg.label),
-                                )
-                            })?;
-                    }
-                }
-                crate::protocol::LinearityPreAcal::Selfcal => {
-                    if matches!(
-                        aux_dmm.kind(),
-                        crate::PrimaryReferenceDmm::Datron1281
-                            | crate::PrimaryReferenceDmm::Datron1271
-                            | crate::PrimaryReferenceDmm::Fluke8508a
-                    ) {
-                        self.emit_phase(
-                            None,
-                            &format!(
-                                "{}: Running Pre-Selfcal (*CAL?, est. ~2–3 min)...",
-                                aux_cfg.label
-                            ),
-                            0.04,
-                            true,
-                        );
-                        aux_dmm
-                            .write_raw("*CAL?", Duration::from_secs(180))
-                            .map_err(|e| {
-                                (
-                                    Vec::new(),
-                                    format!(
-                                        "Aux meter `{}` Pre-Selfcal (*CAL?) failed: {e}",
-                                        aux_cfg.label
-                                    ),
-                                )
-                            })?;
-                    }
-                }
-            }
+            let aux_is_sim = matches!(aux_cfg.endpoint, EndpointConfig::Simulated { .. });
+            let aux_pre_lbl = format!("Aux `{}`", aux_cfg.label);
+            self.run_pre_acal_with_progress(
+                &mut aux_dmm,
+                aux_cfg.pre_acal,
+                &aux_pre_lbl,
+                aux_is_sim,
+                0.04,
+            )
+            .map_err(|e| (Vec::new(), e))?;
             aux_dmm
                 .configure_measurement_with_range(
                     cal_func,
@@ -17826,6 +17899,15 @@ impl EngineWorker {
             } else if let Some(m3458) = dmm.as_3458a_mut() {
                 let _ = m3458.query_display_state();
             }
+            let ac_primary_pre_lbl = format!("Primary {}", dmm.kind().short_label());
+            self.run_pre_acal_with_progress(
+                &mut dmm,
+                sweep.pre_acal,
+                &ac_primary_pre_lbl,
+                meter_is_sim,
+                0.02,
+            )
+            .map_err(|e| (Vec::new(), e))?;
             let _ = dmm.query_temp_c();
             dmm.emit_live_state(&self.ev_tx);
             meter_3458 = Some(dmm);
@@ -31410,6 +31492,28 @@ mod tests {
             crate::protocol::LinearityPreAcal::Off.estimated_duration_label(),
             None
         );
+        assert_eq!(
+            crate::protocol::LinearityPreAcal::Dcv.estimated_duration_secs(false),
+            150
+        );
+        assert_eq!(
+            crate::protocol::LinearityPreAcal::All.estimated_duration_secs(false),
+            780
+        );
+        assert_eq!(
+            crate::protocol::LinearityPreAcal::Selfcal.estimated_duration_secs(false),
+            150
+        );
+        assert_eq!(
+            crate::protocol::LinearityPreAcal::Off.estimated_duration_secs(false),
+            0
+        );
+        assert_eq!(
+            EngineWorker::acal_estimated_secs(AcalKind::DcVolts, false),
+            150
+        );
+        assert_eq!(EngineWorker::acal_estimated_secs(AcalKind::All, false), 780);
+        assert_eq!(EngineWorker::acal_estimated_secs(AcalKind::All, true), 3);
 
         let ch = spawn_engine_with_hub(TransportHub::new());
         let config = RunConfiguration {

@@ -2761,7 +2761,13 @@ impl Modals {
             return;
         }
 
-        if let Some((ref op_name, elapsed_s, est_total_s)) = app.service_op_progress.clone() {
+        if let Some(svc) = app.service_op_progress.clone() {
+            let op_name = svc.operation.as_str();
+            let elapsed_s = svc.live_elapsed_secs();
+            let est_total_s = svc.estimated_total_secs;
+            let rem_s = svc.remaining_secs();
+            let is_acal = svc.is_acal_or_selfcal();
+
             let screen_rect = ctx.screen_rect();
             egui::Area::new(egui::Id::new("cal5700_service_scrim"))
                 .order(Order::Middle)
@@ -2773,7 +2779,12 @@ impl Modals {
                 });
 
             const SVC_W: f32 = 560.0;
-            let svc_resp = egui::Window::new("Hardware Service Operation in Progress")
+            let win_title = if is_acal {
+                "Auto-Calibration (ACAL) in Progress"
+            } else {
+                "Hardware Service Operation in Progress"
+            };
+            let svc_resp = egui::Window::new(win_title)
                 .order(Order::Foreground)
                 .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
                 .collapsible(false)
@@ -2784,17 +2795,45 @@ impl Modals {
                 .show(ctx, |ui| {
                     ui.set_min_width(SVC_W);
                     ui.set_max_width(SVC_W);
-                    ui.label(RichText::new(format!("Wait for {op_name} to finish")).strong().size(18.0));
+                    ui.label(
+                        RichText::new(format!("Wait for {op_name} to finish"))
+                            .strong()
+                            .size(18.0),
+                    );
                     ui.add_space(8.0);
-                    let rem_s = est_total_s.saturating_sub(elapsed_s);
-                    ui.label(format!("Elapsed: {:02}:{:02}  •  Estimated Remaining: {:02}:{:02} (up to {} s)", elapsed_s / 60, elapsed_s % 60, rem_s / 60, rem_s % 60, est_total_s));
+                    let timer_line = if svc.is_overtime() {
+                        format!(
+                            "Elapsed: {}  •  Over estimate: +{} (est. {} total — finalizing...)",
+                            crate::app::ServiceOpProgressState::format_mm_ss(elapsed_s),
+                            crate::app::ServiceOpProgressState::format_mm_ss(svc.overtime_secs()),
+                            crate::app::ServiceOpProgressState::format_mm_ss(est_total_s),
+                        )
+                    } else {
+                        format!(
+                            "Elapsed: {}  •  Estimated Remaining: {} (est. {} total)",
+                            crate::app::ServiceOpProgressState::format_mm_ss(elapsed_s),
+                            crate::app::ServiceOpProgressState::format_mm_ss(rem_s),
+                            crate::app::ServiceOpProgressState::format_mm_ss(est_total_s),
+                        )
+                    };
+                    ui.label(RichText::new(timer_line).monospace().strong());
                     ui.add_space(4.0);
                     let frac = (elapsed_s as f32 / est_total_s.max(1) as f32).clamp(0.02, 0.99);
                     ui.add(egui::ProgressBar::new(frac).desired_width(SVC_W).animate(true));
                     ui.add_space(8.0);
-                    ui.label("Calibrator internal check/self-test is running in STBY and polled non-invasively via IEEE-488 SPOLL. All other hardware actions are locked until completion.");
+                    let detail_msg = if is_acal {
+                        "Reference DMM internal Auto-Calibration (ACAL / Selfcal) is executing. Do not disturb leads or power until completion; all other hardware actions are locked."
+                    } else {
+                        "Calibrator internal check/self-test is running in STBY and polled non-invasively via IEEE-488 SPOLL. All other hardware actions are locked until completion."
+                    };
+                    ui.label(detail_msg);
                     ui.add_space(14.0);
-                    let abort_btn = egui::Button::new(RichText::new("Abort & Return to Standby (Esc)").strong().color(Color32::WHITE)).fill(pal.hv_danger);
+                    let abort_btn = egui::Button::new(
+                        RichText::new("Abort & Return to Standby (Esc)")
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(pal.hv_danger);
                     if ui.add(abort_btn).clicked() {
                         app.channels.trigger_emergency_standby();
                     }

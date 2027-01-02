@@ -435,22 +435,57 @@ impl HeaderPanel {
                             Color32::from_rgb(254, 243, 199)
                         },
                     );
-                } else if let Some((ref op_lbl, el_s, est_s)) = app.service_op_progress {
-                    let raw_txt = format!("{op_lbl} ({el_s}s / ~{est_s}s)");
-                    let pill_txt = format!(
-                        "⏺ {}",
-                        Self::truncate_bar_text(&raw_txt, max_pill_chars)
-                    );
-                    draw_pill(
-                        ui,
-                        &pill_txt,
-                        Color32::WHITE,
-                        if pal.is_dark {
-                            Color32::from_rgb(14, 116, 144)
-                        } else {
-                            Color32::from_rgb(3, 105, 161)
-                        },
-                    );
+                } else if let Some(ref svc) = app.service_op_progress {
+                    let el_s = svc.live_elapsed_secs();
+                    let rem_s = svc.remaining_secs();
+                    let est_s = svc.estimated_total_secs;
+                    let pill_txt = format!("⏺ {}", svc.header_pill_text(max_pill_chars));
+                    let (fg, bg) = if svc.is_acal_or_selfcal() {
+                        (
+                            Color32::from_rgb(20, 20, 20),
+                            Color32::from_rgb(251, 191, 36),
+                        )
+                    } else {
+                        (
+                            Color32::WHITE,
+                            if pal.is_dark {
+                                Color32::from_rgb(14, 116, 144)
+                            } else {
+                                Color32::from_rgb(3, 105, 161)
+                            },
+                        )
+                    };
+                    let tip = if svc.is_overtime() {
+                        format!(
+                            "{}\nElapsed: {}  •  Over estimate by +{} (est. {})",
+                            svc.operation,
+                            crate::app::ServiceOpProgressState::format_mm_ss(el_s),
+                            crate::app::ServiceOpProgressState::format_mm_ss(svc.overtime_secs()),
+                            crate::app::ServiceOpProgressState::format_mm_ss(est_s),
+                        )
+                    } else {
+                        format!(
+                            "{}\nElapsed: {}  •  Est. remaining: {} (est. total {})",
+                            svc.operation,
+                            crate::app::ServiceOpProgressState::format_mm_ss(el_s),
+                            crate::app::ServiceOpProgressState::format_mm_ss(rem_s),
+                            crate::app::ServiceOpProgressState::format_mm_ss(est_s),
+                        )
+                    };
+                    egui::Frame::NONE
+                        .fill(bg)
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(pill_txt)
+                                    .monospace()
+                                    .size(11.8)
+                                    .strong()
+                                    .color(fg),
+                            )
+                            .on_hover_text(tip);
+                        });
                 } else if app.phase_status.3 {
                     let mut raw_txt = app.phase_status.1.clone();
                     if let Some((_, rem, _)) = app.settling_countdown {

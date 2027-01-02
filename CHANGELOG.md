@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.52] - 2027-01-02
+
+### Added
+- **Live ACAL & Selfcal Estimated Time Remaining Countdown Timer**:
+  - Added `ServiceOpProgressState` in `pandora-gui` (`app.rs`) tracking local wall-clock `started_at` alongside engine-reported progress so both the top-bar status pill and the hardware wait modal tick live every second even while an instrument driver is executing a blocking `ACAL` or `*CAL?` routine.
+  - Added `LinearityPreAcal::estimated_duration_secs(is_sim)` (`protocol.rs`) and unified `EngineWorker::run_pre_acal_with_progress` / `acal_estimated_secs` (`engine.rs`) to broadcast `EngineEvent::ServiceOperationProgress` across **every** DMM auto-calibration path: Pre-Run ACAL, Test Points Editor ACAL Gates, Phase 0 Temp-Drift `ACAL ALL`, Post-Adjustment `ACAL ALL`, Linearity Primary & Auxiliary DMM Pre-ACAL (`ACAL DCV`, `ACAL ALL`, and `*CAL?` Selfcal), and AC Flatness Pre-ACAL.
+
+### Changed
+- **Always-Visible Header Countdown Pill & Context-Aware ACAL Wait Modal (`header.rs`, `modals.rs`)**:
+  - Updated the top-bar status pill (`ServiceOpProgressState::header_pill_text`) to keep the live `MM:SS left` (or `+MM:SS over`) countdown suffix pinned and never truncated away on narrow windows, styled with high-contrast amber for active `ACAL` / `Selfcal` runs and a detailed `MM:SS` hover tooltip.
+  - Updated the wait modal (`modals.rs`) to tick live every second in `MM:SS` format, transition cleanly to overtime indication (`+MM:SS`) if hardware runs past the estimate, and display context-aware DMM Auto-Calibration (`ACAL` / `Selfcal`) title and guidance instead of calibrator-only `STBY` text.
+
 ## [0.8.51] - 2027-01-02
 
 ### Added

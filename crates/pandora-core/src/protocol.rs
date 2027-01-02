@@ -6666,6 +6666,34 @@ impl LinearityPreAcal {
             Self::Selfcal => Some("~2–3 min"),
         }
     }
+
+    /// Estimated wall-clock duration in seconds for live countdown timers (`is_sim` = simulated hardware).
+    pub const fn estimated_duration_secs(self, is_sim: bool) -> u64 {
+        match self {
+            Self::Off => 0,
+            Self::Dcv => {
+                if is_sim {
+                    2
+                } else {
+                    150
+                }
+            }
+            Self::All => {
+                if is_sim {
+                    3
+                } else {
+                    780
+                }
+            }
+            Self::Selfcal => {
+                if is_sim {
+                    2
+                } else {
+                    150
+                }
+            }
+        }
+    }
 }
 
 /// Secondary / multi-meter channel configuration for `DUT Linearity / AC Flatness Sweep` (up to 7 aux meters).

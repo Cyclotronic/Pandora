@@ -599,6 +599,89 @@ impl ModeParamProfile {
     }
 }
 
+/// Live wall-clock progress & countdown state for long-running hardware operations
+/// (e.g., HP 3458A `ACAL DCV` / `ACAL ALL`, DMM `*CAL?` Selfcal, and calibrator `CAL_CHK`).
+///
+/// Tracks `started_at` locally so the header countdown badge and wait modal tick smoothly every
+/// second even while the engine thread is blocked inside an instrument driver call.
+#[derive(Debug, Clone)]
+pub struct ServiceOpProgressState {
+    pub operation: String,
+    pub reported_elapsed_secs: u64,
+    pub estimated_total_secs: u64,
+    pub started_at: std::time::Instant,
+}
+
+impl ServiceOpProgressState {
+    pub fn new(operation: String, elapsed_secs: u64, estimated_total_secs: u64) -> Self {
+        let now = std::time::Instant::now();
+        let started_at = now
+            .checked_sub(std::time::Duration::from_secs(elapsed_secs))
+            .unwrap_or(now);
+        Self {
+            operation,
+            reported_elapsed_secs: elapsed_secs,
+            estimated_total_secs,
+            started_at,
+        }
+    }
+
+    pub fn live_elapsed_secs(&self) -> u64 {
+        self.reported_elapsed_secs
+            .max(self.started_at.elapsed().as_secs())
+    }
+
+    pub fn remaining_secs(&self) -> u64 {
+        self.estimated_total_secs
+            .saturating_sub(self.live_elapsed_secs())
+    }
+
+    pub fn is_overtime(&self) -> bool {
+        self.estimated_total_secs > 0 && self.live_elapsed_secs() > self.estimated_total_secs
+    }
+
+    pub fn overtime_secs(&self) -> u64 {
+        self.live_elapsed_secs()
+            .saturating_sub(self.estimated_total_secs)
+    }
+
+    pub fn is_acal_or_selfcal(&self) -> bool {
+        let up = self.operation.to_ascii_uppercase();
+        up.contains("ACAL") || up.contains("SELFCAL") || up.contains("*CAL?")
+    }
+
+    pub fn format_mm_ss(secs: u64) -> String {
+        format!("{:02}:{:02}", secs / 60, secs % 60)
+    }
+
+    /// Formats a compact header pill string where the live `MM:SS` countdown suffix is NEVER
+    /// truncated away even on narrow windows.
+    pub fn header_pill_text(&self, max_chars: usize) -> String {
+        let suffix = if self.estimated_total_secs == 0 {
+            format!(" • {}", Self::format_mm_ss(self.live_elapsed_secs()))
+        } else if self.is_overtime() {
+            format!(" • +{} over", Self::format_mm_ss(self.overtime_secs()))
+        } else {
+            format!(" • {} left", Self::format_mm_ss(self.remaining_secs()))
+        };
+        let suffix_len = suffix.chars().count();
+        if max_chars <= suffix_len + 3 {
+            return suffix.trim_start_matches(" • ").to_string();
+        }
+        let op_budget = max_chars - suffix_len;
+        let op_trimmed = if self.operation.chars().count() <= op_budget {
+            self.operation.clone()
+        } else if op_budget <= 1 {
+            "…".to_string()
+        } else {
+            let mut s: String = self.operation.chars().take(op_budget - 1).collect();
+            s.push('…');
+            s
+        };
+        format!("{op_trimmed}{suffix}")
+    }
+}
+
 pub struct Cal5700App {
     pub flavor: AppFlavor,
     pub channels: EngineChannels,
@@ -707,7 +790,7 @@ pub struct Cal5700App {
     /// Diff items shown after importing RAW data or a results dataset: `(source_label, diffs)`.
     pub imported_config_diff: Option<(String, Vec<pandora_core::ImportedConfigDiffItem>)>,
     pub campaign_paused: bool,
-    pub service_op_progress: Option<(String, u64, u64)>,
+    pub service_op_progress: Option<ServiceOpProgressState>,
 
     // Live Streaming Samples & Completed Results
     pub active_point_label: String,
@@ -8848,8 +8931,26 @@ impl Cal5700App {
                 estimated_total_secs,
                 active,
             } => {
-                self.service_op_progress =
-                    active.then_some((operation, elapsed_secs, estimated_total_secs));
+                if active {
+                    let updated_existing = match self.service_op_progress.as_mut() {
+                        Some(existing) if existing.operation == operation => {
+                            existing.reported_elapsed_secs =
+                                existing.reported_elapsed_secs.max(elapsed_secs);
+                            existing.estimated_total_secs = estimated_total_secs;
+                            true
+                        }
+                        _ => false,
+                    };
+                    if !updated_existing {
+                        self.service_op_progress = Some(ServiceOpProgressState::new(
+                            operation,
+                            elapsed_secs,
+                            estimated_total_secs,
+                        ));
+                    }
+                } else {
+                    self.service_op_progress = None;
+                }
             }
             EngineEvent::Error { context, message } => {
                 self.service_op_progress = None;
@@ -12170,5 +12271,38 @@ mod tests {
         });
         assert!(!app.config.has_ac_transfer_standard());
         assert!(app.config.meter_5790a_endpoint.is_none());
+    }
+
+    #[test]
+    fn service_op_progress_state_live_countdown_and_header_truncation() {
+        // ACAL DCV with 35 s elapsed out of 150 s => 01:55 left, and suffix is never truncated.
+        let svc =
+            ServiceOpProgressState::new("HP 3458A Pre-Run ACAL (ACAL DCV)".to_string(), 35, 150);
+        assert!(svc.is_acal_or_selfcal());
+        assert!(!svc.is_overtime());
+        assert!(svc.live_elapsed_secs() >= 35);
+        assert!(svc.remaining_secs() <= 115);
+
+        let narrow = svc.header_pill_text(22);
+        assert!(
+            narrow.ends_with(" left"),
+            "narrow header pill must preserve countdown suffix, got: {narrow}"
+        );
+        assert!(narrow.chars().count() <= 22);
+
+        // Overtime operation switches cleanly to "+MM:SS over".
+        let overtime = ServiceOpProgressState::new("Primary 3458A ACAL ALL".to_string(), 800, 780);
+        assert!(overtime.is_overtime());
+        assert!(overtime.overtime_secs() >= 20);
+        let over_pill = overtime.header_pill_text(30);
+        assert!(
+            over_pill.contains("over"),
+            "overtime header pill should indicate overtime, got: {over_pill}"
+        );
+
+        // Non-ACAL calibrator operation is distinguished from ACAL/Selfcal.
+        let cal_chk = ServiceOpProgressState::new("Fluke 5720A CAL_CHK".to_string(), 10, 60);
+        assert!(!cal_chk.is_acal_or_selfcal());
+        assert_eq!(ServiceOpProgressState::format_mm_ss(150), "02:30");
     }
 }
