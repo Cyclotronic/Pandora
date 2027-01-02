@@ -3967,6 +3967,15 @@ pub struct RunConfiguration {
     /// pausing at an operator wiring gate whenever switching between `DIVIDED OUTPUT` and `OUTPUT`.
     #[serde(default)]
     pub fluke_5440_divider_mode: bool,
+    /// When `fluke_5440_divider_mode` is enabled on a Fluke 5440A/B, controls which wiring gate
+    /// runs first: `false` (default) runs DIVIDED OUTPUT (`<= 2.2 V`) first; `true` runs normal
+    /// OUTPUT (`> 2.2 V`) first to avoid swapping leads when already wired to normal OUTPUT.
+    #[serde(default)]
+    pub fluke_5440_normal_output_first: bool,
+    /// Optional thermal-EMF settling wait (seconds) immediately after the operator confirms a
+    /// wiring-change gate so cable-handling thermal voltages decay before measurement begins.
+    #[serde(default)]
+    pub post_gate_thermal_settle_secs: f64,
     #[serde(default)]
     pub current_post: CurrentPostChoice,
     #[serde(default)]
@@ -4404,6 +4413,8 @@ impl Default for RunConfiguration {
             auto_confirm_gates_in_sim: false,
             calibrator_family: CalibratorFamily::Fluke5720A,
             fluke_5440_divider_mode: false,
+            fluke_5440_normal_output_first: false,
+            post_gate_thermal_settle_secs: 0.0,
             current_post: CurrentPostChoice::Aux,
             ext_guard_enabled: false,
             custom_ref_uncert_ppm: None,
@@ -8464,21 +8475,33 @@ pub fn apply_optimal_dmm_ranges_to_points(
     }
 }
 
-/// Builds the default Fluke 5440A/B DCV-only verification table across its normal OUTPUT ranges
-/// (`0 V` through `±1000 V`, within the `±1100 V` ceiling).
+/// Builds the default Fluke 5440A/B DCV-only verification table across all 6 published ranges:
+/// `0–220 mV` & `0.22–2.2 V` (divider/low-V), `0–11 V`, `11–22 V`, `22–275 V`, and `275–1100 V`.
 pub fn default_editable_points_for_fluke5440b(_interval: CalInterval) -> Vec<EditableTestPoint> {
     const POINTS: &[(&str, f64, f64)] = &[
-        ("11V", 0.0, 3.0),
-        ("11V", 0.1, 3.0),
-        ("11V", -0.1, 3.0),
-        ("11V", 1.0, 3.0),
-        ("11V", -1.0, 3.0),
+        ("220mV", 0.0, 3.0),
+        ("220mV", 0.1, 3.0),
+        ("220mV", -0.1, 3.0),
+        ("220mV", 0.2, 3.0),
+        ("220mV", -0.2, 3.0),
+        ("2.2V", 1.0, 3.0),
+        ("2.2V", -1.0, 3.0),
+        ("2.2V", 2.0, 3.0),
+        ("2.2V", -2.0, 3.0),
+        ("11V", 5.0, 4.0),
+        ("11V", -5.0, 4.0),
         ("11V", 10.0, 5.0),
         ("11V", -10.0, 5.0),
+        ("22V", 15.0, 5.0),
+        ("22V", -15.0, 5.0),
         ("22V", 20.0, 5.0),
         ("22V", -20.0, 5.0),
         ("275V", 100.0, 8.0),
         ("275V", -100.0, 8.0),
+        ("275V", 200.0, 8.0),
+        ("275V", -200.0, 8.0),
+        ("1100V", 500.0, 10.0),
+        ("1100V", -500.0, 10.0),
         ("1100V", 1000.0, 12.0),
         ("1100V", -1000.0, 12.0),
     ];

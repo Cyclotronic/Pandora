@@ -1292,7 +1292,17 @@ impl SequencerPanel {
                     app.channels.set_paused(next);
                 }
 
-                let stop_fill = pal.btn_danger_fill();
+                let can_stop = is_running || app.campaign_paused;
+                let stop_fill = if can_stop {
+                    pal.btn_danger_fill()
+                } else {
+                    pal.card_alt_bg
+                };
+                let stop_fg = if can_stop {
+                    Palette::contrast_fg(stop_fill)
+                } else {
+                    pal.text_muted
+                };
                 let stop_btn = egui::Button::new(
                     RichText::new(if is_datron {
                         "Stop & Standby (O0=)"
@@ -1301,11 +1311,11 @@ impl SequencerPanel {
                     })
                     .size(14.0)
                     .strong()
-                    .color(Palette::contrast_fg(stop_fill)),
+                    .color(stop_fg),
                 )
                 .fill(stop_fill)
                 .min_size(egui::vec2(172.0, crate::theme::UNIFORM_CONTROL_HEIGHT));
-                if ui.add(stop_btn).clicked() {
+                if ui.add_enabled(can_stop, stop_btn).clicked() {
                     app.channels.trigger_emergency_standby();
                 }
 
@@ -1438,6 +1448,26 @@ impl SequencerPanel {
                  in STANDBY and prompts an operator wiring gate whenever switching between DIVIDED OUTPUT \
                  and normal OUTPUT (> 2.2 V).",
             );
+            if app.config.fluke_5440_divider_mode && m3458a_on && app.fn_dcv {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(18.0);
+                    ui.label(
+                        RichText::new("5440A/B Gate Order:")
+                            .size(12.0)
+                            .color(pal.text_secondary),
+                    );
+                    ui.radio_value(
+                        &mut app.config.fluke_5440_normal_output_first,
+                        false,
+                        "Divided Output (≤ 2.2 V) first",
+                    );
+                    ui.radio_value(
+                        &mut app.config.fluke_5440_normal_output_first,
+                        true,
+                        "Normal Output (> 2.2 V) first",
+                    );
+                });
+            }
             ui.label(
                 RichText::new(
                     "Fluke 5440A/B is a DC voltage-only calibrator; AC, current, and resistance functions are deactivated.",
@@ -3775,6 +3805,33 @@ impl SequencerPanel {
                                                 .size(12.0)
                                                 .color(pal.text_muted),
                                         );
+                                    }
+                                });
+                                ui.end_row();
+
+                                ui.label("Post-Gate Thermal Settling:");
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.add(
+                                        egui::DragValue::new(
+                                            &mut app.config.post_gate_thermal_settle_secs,
+                                        )
+                                        .speed(1.0)
+                                        .range(0.0..=600.0)
+                                        .fixed_decimals(0)
+                                        .suffix(" s"),
+                                    )
+                                    .on_hover_text(
+                                        "Wait time after confirming a wiring-change gate so cable-handling thermal EMF decays before measurements start (0 s = immediate).",
+                                    );
+                                    for &(lbl, secs) in
+                                        &[("0 s", 0.0), ("30 s", 30.0), ("60 s", 60.0), ("120 s", 120.0)]
+                                    {
+                                        let sel = (app.config.post_gate_thermal_settle_secs - secs)
+                                            .abs()
+                                            < 0.5;
+                                        if ui.selectable_label(sel, lbl).clicked() {
+                                            app.config.post_gate_thermal_settle_secs = secs;
+                                        }
                                     }
                                 });
                                 ui.end_row();

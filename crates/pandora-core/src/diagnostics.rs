@@ -106,7 +106,23 @@ pub fn write_debug_capture_bundle_with_tags(
     } else {
         "debug"
     };
-    let file_prefix = format!("{app_flavor}_{tag}_{}", now.format("%Y%m%d_%H%M%S_%3fZ"));
+    let safe_flavor: String = app_flavor
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe_flavor = safe_flavor.trim_matches('_');
+    let safe_flavor = if safe_flavor.is_empty() {
+        "pandora"
+    } else {
+        safe_flavor
+    };
+    let file_prefix = format!("{safe_flavor}_{tag}_{}", now.format("%Y%m%d_%H%M%S_%3fZ"));
     let diag_dir = match base_dir {
         Some(dir) => resolve_app_path(&dir.join("diagnostics")),
         None => resolve_app_path(Path::new("diagnostics")),
@@ -285,6 +301,34 @@ mod tests {
         let log_txt = std::fs::read_to_string(&bundle.log_path).unwrap();
         assert!(log_txt.contains("User Tags:"));
         assert!(log_txt.contains("Lab-BME280"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn debug_capture_bundle_sanitizes_slashes_in_app_flavor() {
+        let dir = std::env::temp_dir().join("pandora_diag_slash_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let bundle = write_debug_capture_bundle_in_dir(
+            Some(&dir),
+            "5440A/B",
+            "0.8.42",
+            "abc1234",
+            "windows / x86_64",
+            None,
+            None,
+            None,
+            Some("HV interlock locked"),
+            &[],
+        )
+        .expect("slash in flavor must be sanitized so Windows does not return os error 3");
+        assert!(bundle.json_path.exists());
+        assert!(bundle.log_path.exists());
+        let fname = bundle
+            .json_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        assert!(fname.starts_with("5440A_B_auto_fault_"), "got {fname}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

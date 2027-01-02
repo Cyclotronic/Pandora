@@ -1290,6 +1290,7 @@ pub fn help_anchor_for_wiring_group(group: WiringGroup) -> &'static str {
             external_shunt_ohms: Some(_),
         } => "#hv-shunt",
         WiringGroup::DmmVoltageLeads
+        | WiringGroup::Fluke5440DividerLeads
         | WiringGroup::DmmResistance4WLeads
         | WiringGroup::DmmCurrentLeads {
             external_shunt_ohms: None,
@@ -1357,6 +1358,10 @@ pub fn describe_wiring_group(group: WiringGroup) -> (String, String) {
         WiringGroup::DmmVoltageLeads => (
             "Connect 57xx Shielded 2-Wire Voltage + V-GUARD -> HP 3458A (DCV / <= 200 V pk ACV)".to_string(),
             "1. Connect low-thermal shielded pair from 5700/5720A OUTPUT HI/LO -> HP 3458A Front INPUT HI/LO.\n2. Connect 5700/5720A V-GUARD (shield drain) -> HP 3458A GUARD and set the 3458A GUARD switch to OPEN (unlatched).\n3. Keep 3458A HI/LO SENSE and AMPS (I) open (or switch Harness Mode to 5-Wire / 6-Wire Harness). Confirm 3458A Front/Rear is FRONT.".to_string(),
+        ),
+        WiringGroup::Fluke5440DividerLeads => (
+            "Connect Fluke 5440A/B DIVIDED OUTPUT (DIV_HI / DIV_LO) -> Reference DMM (<= 2.2 V)".to_string(),
+            "1. Confirm the Fluke 5440A/B is in STANDBY.\n2. Connect low-thermal leads from Fluke 5440A/B DIVIDED OUTPUT (DIV_HI / DIV_LO) -> Reference DMM Front INPUT HI/LO.\n3. Verify normal OUTPUT posts are disconnected from the DMM while operating in DIVY mode.".to_string(),
         ),
         WiringGroup::DmmHighVoltage2WireLeads => (
             "High Voltage AC (> 200 V pk): Unplug 3458A SENSE HI/LO -> 2-Wire INPUT HI/LO Only".to_string(),
@@ -3365,7 +3370,7 @@ impl EngineWorker {
                     let recent_bus = self.hub.monitor.all_events_chronological();
                     match crate::diagnostics::write_debug_capture_bundle_in_dir(
                         self.auto_bundle_base_dir().as_deref(),
-                        self.last_config.calibrator_family.short_label(),
+                        self.last_config.calibrator_family.filename_slug(),
                         env!("CARGO_PKG_VERSION"),
                         env!("CARGO_PKG_VERSION"),
                         std::env::consts::OS,
@@ -10039,6 +10044,10 @@ impl EngineWorker {
         self.next_gate_id = self.next_gate_id.wrapping_add(1).max(1);
         let expected_gate_id = self.next_gate_id;
         let gate_label = operator_gate_log_label(&gate);
+        let is_wiring_gate = matches!(
+            gate,
+            OperatorGate::WiringChange { .. } | OperatorGate::ProtocolStepGate { .. }
+        );
         let _ = self.ev_tx.send(EngineEvent::GatePending {
             gate_id: expected_gate_id,
             gate,
@@ -10059,6 +10068,46 @@ impl EngineWorker {
                                     gate_decision_log_label(decision)
                                 ),
                             );
+                            if decision == GateDecision::Proceed && is_wiring_gate {
+                                let both_sim = matches!(
+                                    self.last_config.calibrator_endpoint,
+                                    EndpointConfig::Simulated { .. }
+                                ) && matches!(
+                                    self.last_config.meter_endpoint,
+                                    EndpointConfig::Simulated { .. }
+                                );
+                                let settle_s = self
+                                    .last_config
+                                    .post_gate_thermal_settle_secs
+                                    .clamp(0.0, 600.0);
+                                if settle_s > 0.0 && !(both_sim && self.last_config.sim_fast_settle)
+                                {
+                                    self.log(
+                                        LogLevel::Info,
+                                        format!(
+                                            "Post-gate thermal settling wait: {settle_s:.1} s before measurement."
+                                        ),
+                                    );
+                                    let t0 = Instant::now();
+                                    while t0.elapsed().as_secs_f64() < settle_s {
+                                        if self.emergency_stop.load(Ordering::SeqCst) {
+                                            return Err(CampaignAbort::EmergencyStop);
+                                        }
+                                        let rem = (settle_s - t0.elapsed().as_secs_f64()).max(0.0);
+                                        let _ = self.ev_tx.send(EngineEvent::SettlingCountdown {
+                                            point_label: "Post-gate thermal settling".to_string(),
+                                            remaining_secs: rem,
+                                            total_secs: settle_s,
+                                        });
+                                        thread::sleep(Duration::from_millis(100));
+                                    }
+                                    let _ = self.ev_tx.send(EngineEvent::SettlingCountdown {
+                                        point_label: "Post-gate thermal settling".to_string(),
+                                        remaining_secs: 0.0,
+                                        total_secs: settle_s,
+                                    });
+                                }
+                            }
                             return Ok(decision);
                         }
                         self.log(
@@ -12271,6 +12320,22 @@ impl EngineWorker {
             }
         };
 
+        // When Divider mode is enabled, group DIVIDED OUTPUT (<= 2.2 V) and normal OUTPUT (> 2.2 V)
+        // points into two contiguous blocks ordered by the operator's gate preference so cable swaps
+        // are minimized (at most one swap between the two blocks).
+        let dcv_pts = if config.fluke_5440_divider_mode {
+            let (div_pts, norm_pts): (Vec<_>, Vec<_>) = dcv_pts.into_iter().partition(|pt| {
+                pt.value.abs() <= pandora_instruments::FLUKE_5440B_DIVIDER_MAX_VOLTS + 1e-9
+            });
+            if config.fluke_5440_normal_output_first {
+                norm_pts.into_iter().chain(div_pts).collect()
+            } else {
+                div_pts.into_iter().chain(norm_pts).collect()
+            }
+        } else {
+            dcv_pts
+        };
+
         let total = dcv_pts.len();
         let mut completed = self.resume_completed_points.min(total);
         let mut active_divider: Option<bool> = None;
@@ -12296,32 +12361,55 @@ impl EngineWorker {
             let want_divider = config.fluke_5440_divider_mode
                 && pt.value.abs() <= pandora_instruments::FLUKE_5440B_DIVIDER_MAX_VOLTS + 1e-9;
             if config.fluke_5440_divider_mode && active_divider != Some(want_divider) {
-                let stby_ok = f5440.standby().is_ok();
+                let pre_nplc = pt.nplc_override.unwrap_or(config.nplc);
+                let pre_dmm_range = pt.dmm_range_override.unwrap_or_else(|| {
+                    crate::primary_dmm::optimal_dmm_range_for_point(
+                        config.primary_dmm,
+                        CalFunction::DcVolts,
+                        pt.value.abs().max(0.1),
+                        None,
+                    )
+                    .unwrap_or_else(|| pt.value.abs().max(10.0))
+                });
+                // Pre-select the upcoming DCV mode on the reference DMM (idle, awaiting trigger)
+                // and pre-select DIVY/DIVN at 0 V in STANDBY on the 5440A/B so both front panels
+                // clearly indicate the upcoming configuration while remaining safe and inactive.
+                let _ = dmm.configure_measurement_with_range(
+                    CalFunction::DcVolts,
+                    pt.value.abs().max(0.1),
+                    Some(pre_dmm_range),
+                    None,
+                    Some(pre_nplc),
+                );
+                let stby_ok = f5440.set_dcv_output(0.0, want_divider, false).is_ok()
+                    || f5440.standby().is_ok();
                 if let Ok(live) = f5440.probe_identity() {
                     let _ = self.ev_tx.send(EngineEvent::CalibratorState(
                         Self::synthesize_fluke5440b_live_state(&live),
                     ));
                 }
-                let (title, instructions) = if want_divider {
+                let (wiring_group, title, instructions) = if want_divider {
                     (
+                        WiringGroup::Fluke5440DividerLeads,
                         "Fluke 5440A/B: Connect DIVIDED OUTPUT (≤ 2.2 V)".to_string(),
-                        "1. Confirm the Fluke 5440A/B is in STANDBY.\n\
-                         2. Connect the Reference DMM HI / LO leads to the Fluke 5440A/B front-panel DIVIDED OUTPUT binding posts (0 mV–220 mV and 0.22 V–2.2 V precision divider).\n\
-                         3. Click Proceed to engage DIVY and continue low-voltage verification."
+                        "1. Confirm the Fluke 5440A/B is in STANDBY (DIVY selected, 0 V).\n\
+                         2. Connect the Reference DMM HI / LO leads to the Fluke 5440A/B front-panel DIVIDED OUTPUT (DIV_HI / DIV_LO) binding posts (0 mV–220 mV and 0.22 V–2.2 V precision divider).\n\
+                         3. Click Proceed to engage output and continue low-voltage verification."
                             .to_string(),
                     )
                 } else {
                     (
+                        WiringGroup::DmmVoltageLeads,
                         "Fluke 5440A/B: Connect Normal OUTPUT (> 2.2 V)".to_string(),
-                        "1. Confirm the Fluke 5440A/B is in STANDBY.\n\
+                        "1. Confirm the Fluke 5440A/B is in STANDBY (DIVN selected, 0 V).\n\
                          2. Move the Reference DMM HI / LO leads from DIVIDED OUTPUT back to the Fluke 5440A/B normal OUTPUT binding posts (0–1100 V).\n\
-                         3. Click Proceed to engage DIVN and continue verification."
+                         3. Click Proceed to engage output and continue verification."
                             .to_string(),
                     )
                 };
                 let decision = self.await_meter_only_gate(
                     OperatorGate::WiringChange {
-                        group: WiringGroup::DmmVoltageLeads,
+                        group: wiring_group,
                         title,
                         instructions,
                     },
@@ -15632,8 +15720,10 @@ impl EngineWorker {
             }
             let mut f5440 =
                 pandora_instruments::Fluke5440bDriver::new(&mut *cal_sess).with_timeout(tmo);
-            let stby_ok = f5440.standby().is_ok();
+            let _ = f5440.standby();
             if use_divider {
+                let stby_ok =
+                    f5440.set_dcv_output(0.0, true, false).is_ok() || f5440.standby().is_ok();
                 if let Ok(live) = f5440.probe_identity() {
                     let _ = self.ev_tx.send(EngineEvent::CalibratorState(
                         Self::synthesize_fluke5440b_live_state(&live),
@@ -15643,12 +15733,12 @@ impl EngineWorker {
                 let decision = self
                     .await_meter_only_gate(
                         OperatorGate::WiringChange {
-                            group: WiringGroup::DmmVoltageLeads,
+                            group: WiringGroup::Fluke5440DividerLeads,
                             title: "Fluke 5440A/B Linearity: Connect DIVIDED OUTPUT (≤ 2.2 V)"
                                 .to_string(),
-                            instructions: "1. Confirm the Fluke 5440A/B is in STANDBY.\n\
-                                           2. Connect the Reference DMM HI / LO leads to the Fluke 5440A/B front-panel DIVIDED OUTPUT binding posts (0 mV–220 mV / 0.22 V–2.2 V).\n\
-                                           3. Click Proceed to engage DIVY and start the Linearity sweep."
+                            instructions: "1. Confirm the Fluke 5440A/B is in STANDBY (DIVY selected, 0 V).\n\
+                                           2. Connect the Reference DMM HI / LO leads to the Fluke 5440A/B front-panel DIVIDED OUTPUT (DIV_HI / DIV_LO) binding posts (0 mV–220 mV / 0.22 V–2.2 V).\n\
+                                           3. Click Proceed to engage output and start the Linearity sweep."
                                 .to_string(),
                         },
                         auto_confirm,

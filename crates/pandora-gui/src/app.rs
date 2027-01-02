@@ -748,6 +748,8 @@ pub struct Cal5700App {
     /// Standing storage faults of the bus journals (flight log, session recording, bus journal),
     /// refreshed every frame from the transport layer.
     pub bus_storage_faults: Vec<pandora_transport::StorageFault>,
+    /// Last storage-fault summary explicitly dismissed by the operator via the header `×` button.
+    pub dismissed_storage_fault: Option<String>,
     /// Highest bus storage fault already written to the activity log.
     pub storage_fault_seen: u64,
     pub results_func_filter: String,
@@ -1652,6 +1654,7 @@ impl Cal5700App {
             last_export_banner: None,
             engine_storage_faults: std::collections::BTreeMap::new(),
             bus_storage_faults: Vec::new(),
+            dismissed_storage_fault: None,
             storage_fault_seen: 0,
             suncal_reports: BTreeMap::new(),
             suncal_running_point: None,
@@ -4853,7 +4856,7 @@ impl Cal5700App {
         self.bus_storage_faults = pandora_transport::storage_fault_snapshot();
     }
 
-    /// One line naming every standing storage fault, or `None` when storage is healthy.
+    /// One line naming every standing storage fault, or `None` when storage is healthy or dismissed.
     pub fn storage_fault_summary(&self) -> Option<String> {
         let mut parts: Vec<&str> = self
             .engine_storage_faults
@@ -4864,7 +4867,12 @@ impl Cal5700App {
         if parts.is_empty() {
             None
         } else {
-            Some(format!("STORAGE ERROR: {}", parts.join(" | ")))
+            let summary = format!("STORAGE ERROR: {}", parts.join(" | "));
+            if self.dismissed_storage_fault.as_deref() == Some(summary.as_str()) {
+                None
+            } else {
+                Some(summary)
+            }
         }
     }
 
@@ -6567,19 +6575,29 @@ impl Cal5700App {
                 self.channels.set_paused(next);
             }
 
-            let stop_fill = pal.btn_danger_fill();
-            let stop_btn = egui::Button::new(
-                RichText::new("⏹ Stop")
-                    .size(12.2)
-                    .strong()
-                    .color(Palette::contrast_fg(stop_fill)),
-            )
-            .fill(stop_fill)
-            .corner_radius(CornerRadius::same(6))
-            .min_size(egui::vec2(third_w, crate::theme::UNIFORM_CONTROL_HEIGHT));
+            let can_stop = is_running || self.campaign_paused;
+            let stop_fill = if can_stop {
+                pal.btn_danger_fill()
+            } else {
+                pal.card_alt_bg
+            };
+            let stop_fg = if can_stop {
+                Palette::contrast_fg(stop_fill)
+            } else {
+                pal.text_muted
+            };
+            let stop_btn =
+                egui::Button::new(RichText::new("⏹ Stop").size(12.2).strong().color(stop_fg))
+                    .fill(stop_fill)
+                    .corner_radius(CornerRadius::same(6))
+                    .min_size(egui::vec2(third_w, crate::theme::UNIFORM_CONTROL_HEIGHT));
             if ui
-                .add(stop_btn)
-                .on_hover_text("Stop the active run and place calibrator in STANDBY")
+                .add_enabled(can_stop, stop_btn)
+                .on_hover_text(if can_stop {
+                    "Stop the active run and place calibrator in STANDBY"
+                } else {
+                    "No procedure is currently running (use Reset All below for emergency standby)"
+                })
                 .clicked()
             {
                 self.channels.trigger_emergency_standby();

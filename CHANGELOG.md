@@ -4,6 +4,31 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.42] - 2027-01-01
+
+### Added
+- **Post-Gate Thermal Settling Timer**:
+  - Added a configurable **Post-Gate Thermal Settling** delay (`0–600 s`, with quick `0 s / 30 s / 60 s / 120 s` presets) in **Calibration Parameters**. After confirming any wiring-change gate, the engine runs an abortable countdown before starting measurements so cable-handling thermal EMF decays cleanly.
+- **Fluke 5440A/B Gate Order Selector**:
+  - Added a **5440A/B Gate Order** selector (`Divided Output (≤ 2.2 V) first` vs. `Normal Output (> 2.2 V) first`) when Fluke 5440A/B Divider mode (`DIVY`) is enabled. Points are grouped into two contiguous blocks in the chosen order so operators do not have to swap cables unnecessarily at run start.
+- **Fluke 5440A/B Dedicated Divider Wiring Group (`DIV_HI` / `DIV_LO`)**:
+  - Added `WiringGroup::Fluke5440DividerLeads` so the **Block Diagram** explicitly wires `DIV_HI -> HI` and `DIV_LO -> LO` during Fluke 5440A/B Divided Output gates in both Calibration and Linearity workflows.
+
+### Changed
+- **Fluke 5440A/B Full 6-Range Default Test Points**:
+  - Expanded the default Fluke 5440A/B DCV verification table to cover all six published ranges (`0–220 mV`, `0.22–2.2 V`, `0–11 V`, `11–22 V`, `22–275 V`, and `275–1100 V`) at `0 V`, `±0.1 V`, `±0.2 V`, `±1 V`, `±2 V`, `±5 V`, `±10 V`, `±15 V`, `±20 V`, `±100 V`, `±200 V`, `±500 V`, and `±1000 V`.
+- **Safe Instrument Mode Pre-Selection During 5440A/B Wiring Gates**:
+  - Before pausing at a Fluke 5440A/B wiring gate, Pandora now pre-configures the reference DMM to DCV (idle, awaiting trigger) and sets the 5440A/B to `DIVY`/`DIVN` at `0 V` in `STBY` (inactive) so both instruments clearly indicate the upcoming mode while remaining safe during cable changes.
+- **Active-Status Gating for Stop Button**:
+  - Enabled the `⏹ Stop` button in the left-rail control bar and Adjustments run bar only when a procedure is actively running or paused (dimmed when idle or after completion), while keeping **Reset All (Esc)** always available for hardware emergency standby.
+
+### Fixed
+- **Windows `os error 3` on Auto-Fault Diagnostics Bundle & Dismissible Storage Error Banner**:
+  - Fixed diagnostic bundle filenames for calibrator labels containing `/` (such as `5440A/B` and `5700A/EP`) by switching the engine call to `filename_slug()` and sanitizing non-filename characters inside `write_debug_capture_bundle_with_tags`, eliminating `STORAGE ERROR: Diagnostics bundle not written: The system cannot find the path specified. (os error 3)`.
+  - Wired the header toast `×` button to dismiss standing `STORAGE ERROR` notifications instead of leaving them stuck on screen (while still alerting if a new distinct storage fault occurs later).
+- **Consistent Live Capture Plot Across All Measurements**:
+  - Fixed the **Results & Plots** Overview tab flashing the live streaming strip chart only during the first measurement (while `completed_results` was empty) and abruptly swapping it out on the second measurement. While a run is active and following live (no completed row pinned), the live capture view now stays consistently visible across every measurement.
+
 ## [0.8.41] - 2027-01-01
 
 ### Added

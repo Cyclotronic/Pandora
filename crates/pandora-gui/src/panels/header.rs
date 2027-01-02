@@ -809,6 +809,7 @@ impl HeaderPanel {
         // A standing storage fault stays in the header until it clears; it takes the place of
         // the short-lived toast so the operator cannot miss an unrecorded result.
         let storage_fault = app.storage_fault_summary();
+        let showing_storage_fault = storage_fault.is_some();
         let Some((level, full_msg)) = app
             .header_toast
             .as_mut()
@@ -975,6 +976,10 @@ impl HeaderPanel {
             });
 
         if dismiss_clicked {
+            if showing_storage_fault {
+                app.engine_storage_faults.clear();
+                app.dismissed_storage_fault = Some(full_msg);
+            }
             if let Some(ref mut toast) = app.header_toast {
                 toast.dismissed = true;
             }

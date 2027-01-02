@@ -328,6 +328,8 @@ pub enum WiringGroup {
     ArtifactResistance4W { nominal_ohms: u32 },
     /// 5700/5720A `OUTPUT HI/LO` 2-wire leads to 3458A `INPUT HI/LO` (`<= 200 V` peak).
     DmmVoltageLeads,
+    /// Fluke 5440A/B front-panel `DIVIDED OUTPUT` (`DIV_HI`/`DIV_LO`) leads to reference DMM `INPUT HI/LO` (`<= 2.2 V`).
+    Fluke5440DividerLeads,
     /// High-voltage (`> 200 V` peak: `220 V / 1000 V` DC or `200 V..600 V` RMS AC) 2-wire setup
     /// requiring `3458A SENSE HI/LO` (`<= 200 V` pk rated) to be physically unplugged.
     DmmHighVoltage2WireLeads,
@@ -400,6 +402,7 @@ impl WiringGroup {
     /// Standard wiring diagram presets selectable on a `GATE` row in `Test Points Editor`.
     pub const EDITOR_PRESETS: &'static [WiringGroup] = &[
         WiringGroup::DmmVoltageLeads,
+        WiringGroup::Fluke5440DividerLeads,
         WiringGroup::DmmHighVoltage2WireLeads,
         WiringGroup::DmmResistance4WLeads,
         WiringGroup::DmmHighResistance2WGuarded,
@@ -438,6 +441,7 @@ impl WiringGroup {
             } => "10 V Artifact (Reversed)",
             Self::ArtifactResistance4W { .. } => "4W Resistance Artifact",
             Self::DmmVoltageLeads => "2W Voltage Leads (<=200 V)",
+            Self::Fluke5440DividerLeads => "5440A/B Divided Output (<=2.2 V)",
             Self::DmmHighVoltage2WireLeads => "2W High Voltage (>42 V)",
             Self::DmmResistance4WLeads => "4W Kelvin Resistance",
             Self::DmmHighResistance2WGuarded => "2W High Resistance (Guarded)",

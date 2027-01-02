@@ -492,13 +492,20 @@ impl PlotsPanel {
     }
 
     fn show_point(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
+        // Keep the live capture view consistent across all measurements whenever a run is active
+        // and the operator is following live (no pinned completed row). Without this, the first
+        // measurement renders the live strip chart while `completed_results` is empty, and the
+        // second measurement abruptly swaps it out once `focused_result_idx()` becomes `Some(0)`.
         if app.plot_tab == Self::OVERVIEW
-            && app.gum_view_mode == 1
             && app.phase_status.3
             && app.selected_result_idx.is_none()
             && (!app.live_pre_samples.is_empty() || !app.live_post_samples.is_empty())
         {
-            Self::show_live_gum_mc_plot(app, ui, pal);
+            if app.gum_view_mode == 1 {
+                Self::show_live_gum_mc_plot(app, ui, pal);
+            } else {
+                Self::show_strip_chart(app, ui, pal);
+            }
             return;
         }
 

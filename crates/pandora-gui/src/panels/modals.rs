@@ -473,6 +473,10 @@ pub(crate) fn draw_wiring_diagram(
                 format!("{dmm_upper} FRONT"),
                 format!("V-GUARD -> {dmm_short} GUARD • OPEN"),
             ),
+            WiringGroup::Fluke5440DividerLeads => (
+                format!("{dmm_upper} FRONT (DIV ≤ 2.2 V)"),
+                "5440A/B DIVIDED OUTPUT (DIV_HI / DIV_LO)".into(),
+            ),
             WiringGroup::DmmHighVoltage2WireLeads => (
                 format!("{dmm_upper} FRONT (HV)"),
                 "HV > 42 V • SENSE OPEN!".into(),
@@ -641,7 +645,7 @@ pub(crate) fn draw_wiring_diagram(
                 draw_binding_post(&painter, r_vm, col_slo, "V- (Sense LO)", false);
                 draw_binding_post(&painter, r_case, col_grd, "CASE / GUARD", false);
             }
-            WiringGroup::DmmVoltageLeads => {
+            WiringGroup::DmmVoltageLeads | WiringGroup::Fluke5440DividerLeads => {
                 // Shielded pair; 57xx V-GUARD (shield) runs to 3458A GUARD with the GUARD switch OPEN.
                 act_out_hi = true;
                 act_out_lo = true;

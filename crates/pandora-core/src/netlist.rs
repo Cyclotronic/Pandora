@@ -570,6 +570,31 @@ pub fn synthesize_netlist_for_wiring_group(
                 "Source HI/LO connected to Reference HI/LO.".to_string(),
             )
         }
+        WiringGroup::Fluke5440DividerLeads => {
+            if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
+                add_edge(
+                    src,
+                    "DIV_HI",
+                    dst,
+                    "HI",
+                    SignalRole::ForceHi,
+                    Some("DIVIDED HI (<= 2.2 V)"),
+                );
+                add_edge(
+                    src,
+                    "DIV_LO",
+                    dst,
+                    "LO",
+                    SignalRole::ForceLo,
+                    Some("DIVIDED LO"),
+                );
+            }
+            (
+                "Fluke 5440A/B Divided Output Leads (<= 2.2 V)".to_string(),
+                "Fluke 5440A/B DIVIDED OUTPUT (DIV_HI / DIV_LO) connected to Reference DMM HI/LO."
+                    .to_string(),
+            )
+        }
         WiringGroup::DmmHighVoltage2WireLeads => {
             if let (Some(src), Some(dst)) = (&source_fp, &ref_fp) {
                 add_edge(
@@ -1679,5 +1704,24 @@ mod tests {
             last_acal_temp_c: Some(36.0),
         }
         .is_connection_gate());
+    }
+
+    #[test]
+    fn fluke_5440_divider_wiring_group_routes_div_hi_and_div_lo() {
+        let (bench, inv, _) = sample_bench_and_netlist();
+        let net = synthesize_netlist_for_wiring_group(
+            crate::WiringGroup::Fluke5440DividerLeads,
+            &bench,
+            &inv,
+            crate::CableHarnessMode::IndividualLeads,
+        );
+        assert!(net
+            .edges
+            .iter()
+            .any(|e| e.from.terminal == "DIV_HI" && e.to.terminal == "A_HI"));
+        assert!(net
+            .edges
+            .iter()
+            .any(|e| e.from.terminal == "DIV_LO" && e.to.terminal == "A_LO"));
     }
 }
